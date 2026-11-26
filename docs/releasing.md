@@ -67,6 +67,28 @@ The `Release` workflow then:
   build-provenance attestation for every file;
 - publishes the release with the platform table from
   `.github/release-notes.md` and generated change notes.
+- builds the npm package around the same wheel
+  (`tools/build_npm_package.py`), installs it on Linux, Windows and macOS and
+  runs it, and after the GitHub release publishes it to npm with provenance.
+
+## npm
+
+The npm package `akdbx` (`npm/`) holds the release wheel and its SHA-256.
+Its launcher (`npm/lib/launch.js`) makes one private Python environment per
+user at the first run, installs the wheel with pip, and then runs the akdbx
+command. An npm update installs the new wheel into the same environment, so
+the service, extension launchers and skill link from `akdbx setup` stay valid.
+`node --test tests/test_npm_package.js` tests it with stand-in wheels.
+
+The `Publish to npm` job uses npm trusted publishing: no npm token is stored
+in GitHub. The package settings on npmjs.com name this repository and the
+workflow file `release.yml` as the trusted publisher. If you rename the
+workflow, change that setting in the same change.
+
+If the GitHub release is published but the npm job fails, fix the cause and
+rerun only the failed job: the tarball is the workflow's `npm` artifact. Do not
+publish a version by hand that differs from the release wheel. npm does not
+allow a version to be published twice.
 
 If any step fails, nothing is published. Fix the problem with a new version;
 do not move or reuse a published tag. Two exceptions concern only Mozilla's
