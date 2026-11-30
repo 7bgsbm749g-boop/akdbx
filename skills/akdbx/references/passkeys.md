@@ -209,6 +209,26 @@ security-key prompt with a `get` pin as above. The command then continues.
 Pass the URL to the browser without printing it into notes or reports when it
 holds a token.
 
+## Pin refusal reasons (fill extension 0.22.1+)
+
+When the extension cannot arm the document, `pin-passkey` says why:
+`passkey pin refused by the extension (REASON): ...`. The reason is a fixed
+word, never page content:
+
+| Reason | What to do |
+| --- | --- |
+| `tab-url` | The tab no longer shows `--top-url` (a redirect or a client-side step change). Read the address bar, list frames and pin again. |
+| `document` | The frame ID is not the tab's current top document. List frames again and pin the main frame. |
+| `busy` | Eight passkey pins are armed in this browser. Wait 60 seconds. |
+| `timeout` | The extension did not answer within 20 seconds. Pin again; restart the browser if it repeats. |
+| `relay-inject`, `relay-result`, `page-inject`, `page-result`, `install` | The browser refused or lost the extension's scripts in this document. Reload the page, list frames and pin again; report it if it repeats. |
+| `page-no-webauthn` | The top document has no `navigator.credentials`. |
+| `page-locked` | The page made its WebAuthn functions read-only, so akdbx cannot answer there. The page is unchanged. Report the site. |
+| `spec` | The extension and the broker disagree on the pin; update both. |
+
+A page that only freezes `CredentialsContainer.prototype` still works: the
+extension then wraps that document's `navigator.credentials` itself.
+
 ## The browser's own dialog opened first
 
 Some pages start WebAuthn as soon as they load, before you can pin. The

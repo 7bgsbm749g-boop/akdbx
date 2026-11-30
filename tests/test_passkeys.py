@@ -471,3 +471,35 @@ def test_the_cli_passes_on_the_extension_build_refusal_of_a_pin():
     text = extension_route.MISMATCH.format(loaded='0.22.0.1', expected='0.23.0.2')
     assert len(text) > 300
     assert passkey_cli.valid_receipt(SimpleNamespace(command='pin-passkey'), dict(ok=False, error=text), {})
+
+
+def test_the_extensions_refusal_reason_reaches_the_pin_refusal(vault_broker, monkeypatch):
+    """Fill extension 0.22.1 names which arm check failed; the broker passes on only a known word, never page text."""
+    from akdbx import extension_route as route
+    broker, _ = vault_broker
+    replies = []
+
+    class Channel:
+        browser, version, id = 'chrome', '0.22.1.1', 'abcd0123'
+
+        def supports_capture(self):
+            return True
+
+        def supports(self, version):
+            return True
+
+        def checked_call(self, op, timeout, **payload):
+            assert op == 'pin' and payload['kind'] == 'passkey' and timeout == 20
+            return replies.pop(0)
+
+        def notify(self, *args, **kwargs):
+            pass
+    monkeypatch.setattr(broker.extension, '_channels_for', lambda request: ([Channel()], 7))
+    replies.append(dict(ok=False, reason='tab-url'))
+    assert pin_request(broker)['error'].startswith('passkey pin refused by the extension (tab-url): the tab no longer')
+    replies.append(dict(ok=False, reason='page-locked'))
+    assert '(page-locked)' in pin_request(broker)['error']
+    # Anything else is the generic refusal: no page text, no unknown shape.
+    for reply in (dict(ok=False, reason='<script>'), dict(ok=False, reason='tab-url', extra=1), dict(ok=False)):
+        replies.append(reply)
+        assert pin_request(broker)['error'].startswith('passkey pin refused: page missing')

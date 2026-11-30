@@ -12,7 +12,9 @@ observer uses the disposable profile's debugging port only to prepare pages.
 On Linux and macOS, set AKDBX_TEST_EXTENSION_BROWSER to a Chromium that still
 loads an unpacked extension (Chromium or Chrome for Testing; Google Chrome 137+
 does not), and on Linux AKDBX_TEST_BROWSER_NO_SANDBOX=1 on a host without user
-namespaces.
+namespaces. For Google Chrome stable, also set AKDBX_TEST_LOAD_EXTENSION=pipe:
+the lab then loads the extension with Extensions.loadUnpacked over
+--remote-debugging-pipe.
 """
 import contextlib
 import hashlib
@@ -2382,6 +2384,27 @@ window.run = (kind, json, abortAfter) => {
   }, error => { window.outcome = {ok: false, name: error.name}; });
 };
 </script>'''
+# The same relying party behind npm-like headers: a nonce-only CSP with Trusted Types, COEP and COOP.
+STRICT_NONCE = 'c3ludGhldGljLW5vbmNl'
+PAGES['/webauthn-strict'] = (PAGES['/webauthn'].replace('<script>', f'<script nonce="{STRICT_NONCE}">'),
+                             'text/html; charset=utf-8', {
+    'Content-Security-Policy': (f"default-src 'none'; script-src 'nonce-{STRICT_NONCE}' 'unsafe-eval'; "
+                                "script-src-attr 'none'; style-src 'unsafe-inline'; connect-src 'self'; "
+                                "base-uri 'self'; require-trusted-types-for 'script'; trusted-types 'none'"),
+    'Cross-Origin-Embedder-Policy': 'require-corp', 'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Permissions-Policy': 'publickey-credentials-create=(self), publickey-credentials-get=(self)'})
+# A page that freezes the WebAuthn prototype (the extension wraps navigator.credentials itself), and one that also
+# locks its own functions there (the extension must refuse with a reason and change nothing).
+PAGES['/webauthn-frozen'] = PAGES['/webauthn'].replace('<script>', '<script>Object.freeze(CredentialsContainer.prototype);')
+PAGES['/webauthn-locked'] = PAGES['/webauthn'].replace('<script>', """<script>
+for (const name of ["create", "get"]) {
+  const own = CredentialsContainer.prototype[name];
+  Object.defineProperty(navigator.credentials, name, {value: function () { return own.apply(this, arguments); },
+    writable: false, configurable: false});
+}
+Object.freeze(CredentialsContainer.prototype);""").replace(
+    'window.native = () =>', 'window.native = () => !!navigator.credentials.create &&')
 PASSKEY_SITE = dict(title='Synthetic passkey site', username=USERNAME, url=ORIGIN + '/login', group='Web')
 
 
@@ -2528,3 +2551,47 @@ def test_a_passkey_pin_refuses_another_rp_id_and_ends_with_the_vault_lock(passke
     broker.lock()
     assert page_call(lab, 'create', options, abort_after=500)['ok'] is False
     assert broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=pin['target']))['error'] == 'vault locked'
+
+
+def test_a_security_key_registers_on_a_page_with_a_strict_csp_and_trusted_types(passkey_harness):
+    """npm's settings pages send a nonce-only CSP, COEP and COOP; the pin and the answer must work there."""
+    from fido2.webauthn import PublicKeyCredentialUserEntity
+    harness = passkey_harness
+    lab, broker = harness.lab, harness.broker
+    trusted(harness)
+    url = lab.navigate('/webauthn-strict')
+    assert lab.evaluate('native()') is True
+    rp = relying_party()
+    options, state = rp.register_begin(PublicKeyCredentialUserEntity(id=b'strict-user', name=USERNAME,
+                                                                     display_name='Synthetic'))
+    pin = passkey_pin(harness, url, 'create')
+    assert pin['ok'], pin
+    outcome = page_call(lab, 'create', options)
+    assert outcome['ok'], outcome
+    rp.register_complete(state, outcome['json'])
+
+
+def test_a_frozen_webauthn_prototype_still_registers_and_a_locked_page_refuses_with_a_reason(passkey_harness):
+    from fido2.webauthn import PublicKeyCredentialUserEntity
+    harness = passkey_harness
+    lab, broker = harness.lab, harness.broker
+    trusted(harness)
+    rp = relying_party()
+    user = PublicKeyCredentialUserEntity(id=b'frozen-user', name=USERNAME, display_name='Synthetic')
+    url = lab.navigate('/webauthn-frozen')
+    options, state = rp.register_begin(user)
+    pin = passkey_pin(harness, url, 'create')
+    assert pin['ok'], pin
+    outcome = page_call(lab, 'create', options)
+    assert outcome['ok'], outcome
+    rp.register_complete(state, outcome['json'])
+    assert passkey_result(broker, pin, timeout=10)['state'] == 'pending'
+    found = broker.dispatch(dict(action='search', query=PASSKEY_SITE['title']))['entries'][0]
+    broker.dispatch(dict(action='commit-passkey', passkey_protocol=1, handle=found['handle'], metadata=PASSKEY_SITE,
+                         decision='discard'))
+    url = lab.navigate('/webauthn-locked')
+    before = lab.evaluate('navigator.credentials.create.toString()')
+    pin = passkey_pin(harness, url, 'create')
+    assert pin == dict(ok=False, error='passkey pin refused by the extension (page-locked): the page locked '
+                                       'navigator.credentials, so the extension cannot answer here'), pin
+    assert lab.evaluate('navigator.credentials.create.toString()') == before

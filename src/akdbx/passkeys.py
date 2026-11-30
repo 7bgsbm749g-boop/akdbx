@@ -100,6 +100,22 @@ B64URL = re.compile(r'[A-Za-z0-9_-]*')
 INVALID = 'invalid passkey request; nothing changed'
 NOT_ON_ORIGIN = 'passkey refused: the page origin is not one of the entry origins'
 NO_PASSKEY = 'passkey refused: the entry has no passkey for this site; register one first (pin-passkey --mode create)'
+# What each reason code from the extension's passkey arm means (fill extension 0.22.1+).
+REASONS = {
+    'tab-url': 'the tab no longer shows --top-url (read the address bar again, list frames, pin again)',
+    'document': 'the frame is not that tab\'s current top document (list frames again and pin the main frame)',
+    'busy': 'too many armed passkey pins in this browser; wait 60 seconds',
+    'spec': 'the extension and the broker disagree on the pin format; update both',
+    'relay-inject': 'the browser refused the extension\'s script in this document',
+    'relay-result': 'the extension\'s script in this document gave no answer',
+    'page-inject': 'the browser refused the extension\'s page script in this document',
+    'page-result': 'the extension\'s page script gave no answer',
+    'page-no-webauthn': 'the page has no WebAuthn (navigator.credentials) in its top document',
+    'page-locked': 'the page locked navigator.credentials, so the extension cannot answer here',
+    'install': 'the extension could not prepare this document',
+    'timeout': 'the browser extension did not answer within 20 seconds (a busy page or a stopped service worker); '
+               'pin again, and restart the browser if it repeats',
+}
 # One registration per entry at a time: commit-passkey names only the entry, so a second one could replace the first.
 PENDING = 'passkey refused: the entry has a pending passkey; commit-passkey --site-accepted or --discard it first'
 OLD_BROKER = 'broker lacks passkey protocol 1 (passkey_protocol); update the broker'
@@ -495,10 +511,14 @@ class PasskeyManager:
         hub = self.broker.extension
         spec = dict(mode=mode, ttl_ms=PIN_TTL * 1000)
         try:
+            # A busy page can take a while to run the extension's scripts.
             channel, tab_id, pin_id, chain, created = hub._pin('passkey', request, spec, hardened=True,
-                                                               needs=EXTENSION_VERSION)
+                                                               needs=EXTENSION_VERSION, timeout=20)
         except route.StaleExtension as exc:
             return dict(ok=False, error=str(exc))
+        except route.ExtensionRefusal as exc:
+            return dict(ok=False, error=f'passkey pin refused by the extension ({exc.reason}): ' + REASONS.get(
+                exc.reason, 'see the passkeys reference; list frames and pin again'))
         except ExtensionError:
             return dict(ok=False, error='passkey pin refused: page missing, changed or not the top document, or no '
                                         'paired fill extension 0.22.0 or newer; list frames and pin again')

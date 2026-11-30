@@ -295,6 +295,18 @@ jobs:
           # A disposable synthetic profile only; the runner may not allow Chromium's user-namespace sandbox.
           AKDBX_TEST_BROWSER_NO_SANDBOX: '1'
         run: python -m pytest -q -rs tests/test_extension_browser.py --basetemp="${{ runner.temp }}/akdbx-tests" --junitxml="${{ runner.temp }}/extension-browser.xml"
+      # Google Chrome stable ignores --load-extension; the lab loads the extension over the DevTools pipe there.
+      - name: Passkeys and a password fill in Google Chrome stable
+        env:
+          AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
+          AKDBX_TEST_EXTENSION_BROWSER: /usr/bin/google-chrome
+          AKDBX_TEST_LOAD_EXTENSION: pipe
+          AKDBX_TEST_BROWSER_NO_SANDBOX: '1'
+        run: |
+          /usr/bin/google-chrome --version
+          python -m pytest -q -rs tests/test_extension_browser.py \
+            -k "passkey or security_key or strict_csp or frozen or agent_route_fills_the_pinned" \
+            --basetemp="${{ runner.temp }}/akdbx-chrome-stable"
       - name: Private QR import from the toolbar in Chrome for Testing
         env:
           AKDBX_TEST_EXTENSION_BROWSER: ${{ runner.temp }}/cft/chrome-linux64/chrome
