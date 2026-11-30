@@ -926,7 +926,8 @@ async function passkeyWindow(request, kind, tabId, documentId, url, call) {
     if (canonical(opened.facts) !== canonical({request_id: id, tab_id: tabId}) || summary.request_id !== id ||
         summary.kind !== kind || summary.origin !== new URL(url).origin) throw new Error();
   } catch {
-    await passkeyDecision(id, {choice: "fallback"}).catch(() => {});
+    // No wait follows: the cancel ends the broker's request at once, and the browser answers.
+    await passkeyDecision(id, {choice: "cancel"}).catch(() => {});
     return BROWSER;
   }
   const record = {summary, tabId, windowId: null, call, session};
