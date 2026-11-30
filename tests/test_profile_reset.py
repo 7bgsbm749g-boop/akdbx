@@ -290,7 +290,7 @@ def test_chromium_reset_removes_every_trace_and_keeps_the_rest(tmp_path):
     assert {'Default/Sessions/Session_1', 'Default/Sync Data/LevelDB/LOG',
             'Default/IndexedDB/https_claude.ai_0.indexeddb.blob/1/2'} <= kept
     steps = {r['step'] for r in records if 'step' in r}
-    assert {'cache', 'cache-storage', 'by-name', 'leveldb', 'indexeddb', 'leveldb-log', 'sqlite', 'json'} <= steps
+    assert {'cache', 'cache-storage', 'by-name', 'leveldb', 'leveldb-log', 'sqlite', 'json'} <= steps
     assert all('secret' not in json.dumps(r) and 'dark' not in json.dumps(r) for r in records)
 
     default = ud / 'Default'
@@ -307,14 +307,16 @@ def test_chromium_reset_removes_every_trace_and_keeps_the_rest(tmp_path):
     assert L.live_items(default / 'Session Storage') == {
         b'VERSION': b'1', b'next-map-id': b'9', b'namespace-0c2d-https://example.org/': b'8', b'map-8-tab': b'one'}
     prefs = json.loads((default / 'Preferences').read_text())
-    assert prefs['recent'] == ['https://example.org/']
+    # Only the site-data subtree of Preferences changes; other settings are the user's.
+    assert prefs['recent'] == ['https://www.npmjs.com/login', 'https://example.org/']
     assert list(prefs['profile']['content_settings']['exceptions']['cookies']) == ['https://example.org:443,*']
     idb = default / 'IndexedDB'
-    # npmjs.com's own database and github.com's database with DataDome data go; claude.ai's, which only
-    # holds a link to npm, stays whole.
+    # npmjs.com's own database goes; other origins' databases are never changed, whatever they mention.
     assert sorted(p.name for p in idb.iterdir()) == ['https_claude.ai_0.indexeddb.blob',
                                                      'https_claude.ai_0.indexeddb.leveldb',
-                                                     'https_example.org_0.indexeddb.leveldb']
+                                                     'https_example.org_0.indexeddb.leveldb',
+                                                     'https_github.com_0.indexeddb.blob',
+                                                     'https_github.com_0.indexeddb.leveldb']
     assert L.read_manifest(idb / 'https_example.org_0.indexeddb.leveldb').comparator == 'idb_cmp1'
     storage = default / 'Service Worker' / 'CacheStorage'
     assert [p.name for p in storage.iterdir()] == ['9a8b7c']
@@ -417,18 +419,19 @@ def test_firefox_reset(tmp_path):
     result = R.reset_profile(ff, ['npmjs.com'], vendors, extra_dirs=[cache], emit=records.append)
     assert [r for r in records if r.get('step') == 'left'] == []
     assert result['clean'] and result['browser'] == 'firefox'
-    assert (ff / 'prefs.js').read_text() == 'user_pref("a.b", 1);\n'
+    # prefs.js holds the user's settings (home page, add-on ids): kept.
+    assert 'browser.startup.homepage' in (ff / 'prefs.js').read_text()
     assert (ff / 'SiteSecurityServiceState.txt').read_text() == 'example.org:HSTS\t0\t1\n'
     assert sqlite_rows(ff / 'cookies.sqlite', 'moz_cookies') == [(3, '.example.org', 'x', 'c')]
     # Bookmarks and history (places.sqlite) are the user's: kept.
     assert sqlite_rows(ff / 'places.sqlite', 'moz_places') == [(1, 'https://www.npmjs.com/'), (2, 'https://example.org/')]
     assert sorted(p.name for p in (ff / 'storage' / 'default').iterdir()) == ['https+++example.org', 'https+++github.com']
-    assert list((ff / 'storage' / 'default' / 'https+++github.com' / 'idb').iterdir()) == []
+    assert (ff / 'storage' / 'default' / 'https+++github.com' / 'idb' / '1234abc.sqlite').exists()
     assert (ff / 'sessionstore-backups' / 'recovery.jsonlz4').exists()  # Other tabs and windows live there too.
     search = json.loads(R.mozlz4_decompress((ff / 'search.json.mozlz4').read_bytes()))
-    assert search == {'engines': [{'name': 'Example', 'url': 'https://example.org/?q='}]}
+    assert len(search['engines']) == 2  # The user's search engines are kept.
     assert (ff / 'addonStartup.json.lz4').exists()
-    assert json.loads((ff / 'xulstore.json').read_text()) == {'chrome://browser': {'w': 2}}
+    assert 'npmjs.com' in (ff / 'xulstore.json').read_text()  # Window layout: the user's.
     assert not cache.exists()
 
 
@@ -496,7 +499,10 @@ def test_another_origins_local_storage_value_that_mentions_the_site_is_kept(tmp_
                           b'_https://notes.example\x00\x01dd': b'\x01captcha-delivery.com token'})
     result = R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))
     assert result['clean'] and result['kept'] == 1
-    assert L.live_items(local) == {b'_https://notes.example\x00\x01draft': b'\x01see https://www.npmjs.com/package/x'}
+    assert L.live_items(local) == {b'_https://notes.example\x00\x01draft': b'\x01see https://www.npmjs.com/package/x',
+                                   b'_https://notes.example\x00\x01dd': b'\x01captcha-delivery.com token'}
+    # Site-only (no vendors): the same values are kept and the result is clean.
+    assert R.reset_profile(ud, ['npmjs.com'], [], emit=quiet([]))['clean']
 
 
 def test_several_chromium_profiles_need_the_one_the_attempt_used(tmp_path):
@@ -539,3 +545,64 @@ def test_an_interrupted_rebuild_keeps_the_nested_store(tmp_path, monkeypatch):
     assert not proto.exists() and (ud / 'Default' / 'shared_proto_db.akdbx-old' / 'metadata').is_dir()
     assert R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))['clean']
     assert L.live_items(proto / 'metadata') == {b'm': b'nested store'}
+
+
+def test_settings_extensions_and_downloads_stay(tmp_path):
+    ud = tmp_path / 'ud'
+    default = ud / 'Default'
+    default.mkdir(parents=True)
+    local_state = {'profile': {'info_cache': {'Default': {'user_name': 'jo@outlook.com'}}}}
+    (ud / 'Local State').write_text(json.dumps(local_state))
+    prefs = {'session': {'startup_urls': ['https://outlook.com/']}, 'homepage': 'https://outlook.com/',
+             'extensions': {'settings': {'abc': {'granted_permissions': {'explicit_host': ['https://outlook.com/*']}}}},
+             'profile': {'content_settings': {'exceptions': {'cookies': {
+                 'https://outlook.com:443,*': {'setting': 1}, 'https://example.org:443,*': {'setting': 1}}}}}}
+    (default / 'Preferences').write_text(json.dumps(prefs))
+    secure = {'extensions': {'settings': {'abc': {'manifest': {'host_permissions': ['https://outlook.com/*']}}}}}
+    (default / 'Secure Preferences').write_text(json.dumps(secure))
+    history = default / 'History'
+    sqlite_file(history, 'CREATE TABLE urls (url TEXT)', 'urls', [('https://outlook.com/mail',), ('https://example.org/',)])
+    con = sqlite3.connect(history)
+    con.execute('CREATE TABLE downloads (id INTEGER, tab_url TEXT, target_path TEXT)')
+    con.execute('CREATE TABLE downloads_url_chains (id INTEGER, url TEXT)')
+    con.execute("INSERT INTO downloads VALUES (1, 'https://outlook.com/mail', '/home/jo/report.pdf')")
+    con.execute("INSERT INTO downloads_url_chains VALUES (1, 'https://attachments.outlook.com/x')")
+    con.commit()
+    con.close()
+    sw = default / 'Service Worker'
+    (sw / 'ScriptCache').mkdir(parents=True)
+    (sw / 'ScriptCache' / 'abc_0').write_bytes(b'importScripts("https://outlook.com/sw.js")')
+    L.write_fresh(sw / 'Database', {b'REG:https://outlook.com/': b'1', b'REG:https://example.org/': b'2'})
+    result = R.reset_profile(ud, ['outlook.com'], [], emit=quiet([]))
+    assert result['clean'], result
+    assert json.loads((ud / 'Local State').read_text()) == local_state
+    assert json.loads((default / 'Secure Preferences').read_text()) == secure
+    new = json.loads((default / 'Preferences').read_text())
+    assert new['session'] == prefs['session'] and new['homepage'] == prefs['homepage']
+    assert new['extensions'] == prefs['extensions']
+    assert list(new['profile']['content_settings']['exceptions']['cookies']) == ['https://example.org:443,*']
+    assert sqlite_rows(history, 'urls') == [('https://example.org/',)]
+    assert sqlite_rows(history, 'downloads') == [(1, 'https://outlook.com/mail', '/home/jo/report.pdf')]
+    assert sqlite_rows(history, 'downloads_url_chains') == [(1, 'https://attachments.outlook.com/x')]
+    assert not (sw / 'ScriptCache').exists() and not (sw / 'Database').exists()
+
+
+def test_firefox_user_records_stay(tmp_path):
+    ff, _cache = firefox_profile(tmp_path)
+    addresses = {'version': 1, 'addresses': [{'email': 'jo@yahoo.com', 'street-address': '1 Road'}]}
+    (ff / 'autofill-profiles.json').write_text(json.dumps(addresses))
+    account = {'accountData': {'email': 'jo@yahoo.com'}}
+    (ff / 'signedInUser.json').write_text(json.dumps(account))
+    (ff / 'prefs.js').write_text('user_pref("extensions.webextensions.uuids", "{\\"support@lastpass.com\\":\\"u1\\"}");\n')
+    result = R.reset_profile(ff, ['yahoo.com', 'lastpass.com'], [], emit=quiet([]))
+    assert result['clean'], result
+    assert json.loads((ff / 'autofill-profiles.json').read_text()) == addresses
+    assert json.loads((ff / 'signedInUser.json').read_text()) == account
+    assert 'support@lastpass.com' in (ff / 'prefs.js').read_text()
+
+
+def test_a_site_after_a_percent_escape_matches():
+    matcher = R.Matcher(R.site_patterns(['npmjs.com'], []))
+    assert matcher.text('https+++www.recaptcha.net^partitionKey=%28https%2Cnpmjs.com%29')
+    assert matcher.text('https%3A%2F%2Fnpmjs.com%2Flogin')
+    assert not matcher.text('https%3A%2F%2Fmynpmjs.com%2Flogin')

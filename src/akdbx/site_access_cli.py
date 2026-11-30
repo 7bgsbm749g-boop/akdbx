@@ -207,6 +207,8 @@ def add_parser(commands):
     lookup.add_argument('site', help='domain or URL, for example npmjs.com')
     lookup.add_argument('--action', choices=schema.ACTIONS)
     lookup.add_argument('--default-setup', metavar='FILE', help='rank against this setup instead of the saved one')
+    lookup.add_argument('--attempts', type=int, default=0, metavar='N',
+                        help='also show the N most recent attempts (at most 50)')
     lookup.add_argument('--service', help=f'service URL (default {schema.DEFAULT_SERVICE}, or ${SERVICE_ENV})')
 
     submit = actions.add_parser('submit', help='sign and send attempt records (one JSON object, or JSON lines)')
@@ -302,6 +304,8 @@ def _lookup(args, config):
         body['action'] = args.action
     if default:
         body['default_setup'] = default
+    if args.attempts:
+        body['attempts'] = args.attempts
     status, answer = http('POST', service_url(args, config) + '/v1/lookup', body)
     if status != 200:
         return _fail(answer.get('error', f'HTTP {status}'), 1, site=body['site'])

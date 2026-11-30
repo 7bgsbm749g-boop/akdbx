@@ -29,7 +29,9 @@ or `GET /v1/schema` lists every allowed value):
 | `client` | `{"akdbx": "X.Y.Z"}` |
 
 There is no free-text field, so a record cannot carry personal data or an
-instruction to an agent. A new message, vendor or launch flag needs a new code
+instruction to an agent. The site is the one value a contributor spells: it
+must have a known public suffix and a first label of at most 32 characters
+and 3 hyphens. A new message, vendor or launch flag needs a new code
 in `site_access.py` (and a server update); until then agents use `other`.
 
 Setups group by their environment (every group except `behaviour`):
@@ -41,7 +43,7 @@ same verdict for it.
 
 | Request | Answer |
 | --- | --- |
-| `GET /v1/sites/SITE?action=sign_up` | setups (verdict, confirmed, counts, vendors, messages, behaviours) and up to 200 attempts |
+| `GET /v1/sites/SITE?action=sign_up&attempts=N` | setups (verdict `works`, `refused`, `mixed` or `untried`; confirmed, counts, vendors, messages, behaviours), at most 20, and N (at most 50) recent attempts |
 | `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default` and `not_compared` (fields the default does not give) per setup, and a `recommendation`. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`) is never recommended |
 | `GET /v1/sites?vendor=datadome&limit=200` | sites with counts |
 | `GET /v1/schema`, `GET /v1/stats`, `GET /healthz` | schema; record, site and install counts; health |

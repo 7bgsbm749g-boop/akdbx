@@ -33,17 +33,22 @@ akdbx site-access lookup example.com --action sign_up
 or the MCP tool `lookup_site` with `site`, `action` and your `default_setup`.
 The answer lists `setups`, each with:
 
-- `verdict`: `works`, `refused` or `mixed`; `confirmed: true` when two or more
-  independent akdbx installs saw the same result with that setup;
+- `verdict`: `works`, `refused`, `mixed`, or `untried` (a challenge was shown
+  and nobody tried it); `confirmed: true` when two or more independent akdbx
+  installs saw the same result with that setup;
 - `results` (counts by result), `vendors`, `messages`, `challenges`,
   `behaviours` (how the attempts navigated and dragged sliders, with each
   result) and `first_day`/`last_day`;
 - `setup` (the environment) and `changes_from_default`: the fields where that
   setup differs from your default setup.
 
-`recommendation` names the working setup with the fewest changes from your
-default setup (confirmed and recent first), the behaviours that went with it,
-and `default_refused`: setups equal to your default that were refused.
+`recommendation` (first in the answer) names the working setup with the
+fewest changes from your default setup (confirmed and recent first), the
+behaviours that went with it, and `default_refused`: setups equal to your
+default that were refused. The answer lists at most 20 setups
+(`setup_count` gives the total); add `--attempts N` (MCP: `attempts`) to see
+recent attempts too. A setup equals your default only when both
+`changes_from_default` and `not_compared` are empty.
 
 If nothing is recorded, learn the site's vendors from the host with curl,
 never from the browser, for the record and for the reset:
@@ -200,18 +205,21 @@ akdbx site-access reset --profile PROFILE_DIR npmjs.com --vendor datadome --vend
 It removes every trace of the sites and of each check vendor from a
 **stopped** browser profile: what the site or the vendor can read, or what the
 browser sends to them. That is cookies, the site's own storage (also
-partitioned under other sites), caches, service workers, site settings,
-network state and history, and the vendor's data everywhere, also in the
-storage of other sites that embed it (GitHub's DataDome keys under
+partitioned under other sites), caches, service workers, site permissions and
+content settings, network state and history, and keys named for the vendor in
+other sites' Local and Session Storage (GitHub's DataDome keys under
 `github.com` for npm). Then a raw scan of every file and every LevelDB record
 (live and deleted) proves it. Retry only after `clean: true`.
 
 A site matches only at a domain boundary: a reset of `x.com` never touches
-`netflix.com`. The reset keeps the user's own data that no site can read and
-reports matches there as `kept` (they do not stop `clean: true`): saved
-passwords, bookmarks, autofill and form history, session restore (other tabs),
-downloads, sync data, extensions, and another site's storage that only
-mentions the URL (a link in a note).
+`netflix.com`. The reset keeps the user's own data and settings that no site
+can read and reports matches there as `kept` (they do not stop
+`clean: true`): saved passwords, bookmarks, history of downloads, autofill,
+saved addresses and form history, session restore (other tabs), the browser's
+own settings (home page, startup pages, search engines, `Local State`,
+Firefox `prefs.js`), sync data, extensions and their settings, and every
+other site's own databases (IndexedDB, buckets, Firefox `storage/`), whatever
+they mention.
 
 - `PROFILE_DIR` is the Chromium-family user-data folder (the one that holds
   `Default`) or a Firefox profile folder. Stop the browser first; the command

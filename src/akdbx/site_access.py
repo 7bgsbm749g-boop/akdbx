@@ -111,7 +111,12 @@ _LANGUAGE = re.compile(r'[a-z]{2,3}(-[A-Z]{2}|-[0-9]{3}|-[A-Z][a-z]{3})?')
 def time_zones():
     """The IANA time zone names a record may hold (a packaged list, so every platform agrees)."""
     text = resources.files('akdbx').joinpath('site_access_zones.txt').read_text(encoding='utf-8')
-    zones = frozenset(line.strip() for line in text.splitlines() if line.strip() and not line.startswith('#'))
+    zones = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith('#'):
+            alias, _, name = line.partition('=')
+            zones[alias] = name or alias
     if len(zones) < 300:
         raise RuntimeError('time zone list missing or truncated')
     return zones
@@ -263,18 +268,51 @@ def _private_suffixes():
     for line in text.splitlines():
         if '===BEGIN PRIVATE DOMAINS===' in line:
             private = True
+        elif '===END PRIVATE DOMAINS===' in line:
+            private = False
         elif private and line.strip() and not line.startswith('//'):
-            rules.add(line.strip().lstrip('!*.').lower())
+            rules.add(line.split()[0].lower())  # Keeps a wildcard as '*.name' and an exception as '!name'.
     return frozenset(rules)
+
+
+def _under_private_suffix(site):
+    """True when the registrable domain's suffix comes from a private rule, exact or wildcard."""
+    rules = _private_suffixes()
+    labels = site.split('.')
+    for start in range(1, len(labels)):
+        suffix = '.'.join(labels[start:])
+        wildcard = '*.' + '.'.join(labels[start + 1:]) if start + 1 < len(labels) else None
+        if suffix in rules or (wildcard and wildcard in rules and '!' + suffix not in rules):
+            return True
+    return False
+
+
+# The site is the one field a contributor spells. Keep it a plain domain name: a known suffix, and a
+# short first label, so it cannot carry a sentence.
+_SITE_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?')
+
+
+def _known_suffix(suffix):
+    """The suffix is a rule in the Public Suffix List (not only the implicit '*' rule)."""
+    from .public_suffix import _rules
+    rules, _exceptions = _rules()
+    labels = suffix.split('.')
+    return suffix in rules or ('*.' + '.'.join(labels[1:]) in rules if len(labels) > 1 else False)
 
 
 def public_site(value):
     """normalize_site for a public record: a site under a shared private suffix (an account's own
     github.io page) is refused, because its first label can name a person or an account."""
     site = normalize_site(value)
-    if site.split('.', 1)[1] in _private_suffixes():
+    if _under_private_suffix(site):
         raise RecordError(f'{site} is an account-scoped name under a shared suffix; it can name a person, so '
                           'it is not recorded. Record the sign-in provider\'s own site instead.')
+    label, suffix = site.split('.', 1)
+    if not _known_suffix(suffix):
+        raise RecordError(f'{site} has no known public suffix')
+    if not _SITE_LABEL.fullmatch(label) or (label.count('-') > 3 and not label.startswith('xn--')):
+        raise RecordError(f'{site} does not look like a site name (at most 32 characters and 3 hyphens before '
+                          'the suffix)')
     return site
 
 
@@ -291,6 +329,8 @@ def _check_value(group, name, value, rule):
     if callable(rule):
         if not rule(value):
             raise RecordError(f'setup.{group}.{name} must be {rule.describe}')
+        if rule is _time_zone:
+            return time_zones()[value]  # An old link name (Asia/Calcutta) is stored as its zone (Asia/Kolkata).
         return value
     if not _is_enum_value(value) or value not in rule:
         raise RecordError(f'setup.{group}.{name} must be one of {list(rule)}')
@@ -439,10 +479,11 @@ def compare(setup, default):
     changed, unknown = [], []
     for field, value in theirs.items():
         base = ours.get(field)
-        if value == 'unknown' or value == base:
+        if value == base and value != 'unknown':
             continue
-        if base is None or base == 'unknown':
-            unknown.append('.'.join(field))
+        if value == 'unknown' or base is None or base == 'unknown':
+            if not (value == 'unknown' and base in (None, 'unknown')):
+                unknown.append('.'.join(field))
             continue
         changed.append({'field': '.'.join(field), 'default': base, 'setup': value})
     return changed, unknown
@@ -450,7 +491,11 @@ def compare(setup, default):
 
 # Changes that lower the browser's own protection for everything it loads. A setup that needs one is
 # never recommended, whatever the records say.
-SECURITY_REDUCING = {('browser', 'launch_flags'): {'no_sandbox', 'enable_unsafe_swiftshader'}}
+SECURITY_REDUCING = {
+    ('browser', 'launch_flags'): {'no_sandbox', 'enable_unsafe_swiftshader', 'remote_debugging_port'},
+    # A DevTools port gives every local process of the user full control of the browser.
+    ('automation', 'devtools_port'): {'open'},
+}
 
 
 def lowers_security(setup, default):

@@ -22,12 +22,13 @@ anywhere. Reports carry names, relative paths and counts only, never values.
 
 What it removes is what a site or its check vendor can read or that the
 browser sends to them: cookies, storage of the site's own origins (also
-partitioned under other sites), caches, service workers, site settings,
-network state and history. What it keeps is the user's own data that no site
-can read: saved passwords, bookmarks, autofill and form history, session
-restore, downloads and extensions (`KEPT_*`), and another site's storage that
-only mentions the URL. Matches there are reported as `kept`, not as `left`,
-and do not stop `clean: true`.
+partitioned under other sites), caches, service workers, site content
+settings, network state and history, and keys named for the site or vendor in
+other origins' Local and Session Storage. What it keeps is the user's own data
+and settings that no site can read (`KEPT_*`: saved passwords, bookmarks,
+downloads, autofill, session restore, browser settings, extensions) and every
+other origin's own databases. Matches there are reported as `kept`, not as
+`left`, and do not stop `clean: true`.
 """
 from __future__ import annotations
 
@@ -69,12 +70,15 @@ CHROMIUM_CACHE_DIRS = ('Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', '
 FIREFOX_CACHE_DIRS = ('cache2', 'startupCache', 'thumbnails')
 PROFILE_DIR = re.compile(r'^(Default|Profile \d+|Guest Profile|System Profile)$')
 SESSION_NAMES = ('Current Session', 'Current Tabs', 'Last Session', 'Last Tabs')
-# The user's own data, which no site can read: never changed, never counted against `clean`.
+# The user's own data and settings, which no site can read: never changed, never counted against `clean`.
 KEPT_FILES = {
     'chromium': {'Login Data', 'Login Data For Account', 'Web Data', 'Account Web Data', 'Bookmarks',
-                 'Bookmarks.bak', 'DownloadMetadata', *SESSION_NAMES},
-    'firefox': {'logins.json', 'logins-backup.json', 'key4.db', 'cert9.db', 'places.sqlite', 'formhistory.sqlite',
-                'extensions.json', 'addonStartup.json.lz4', 'handlers.json'},
+                 'Bookmarks.bak', 'DownloadMetadata', 'Local State', 'Secure Preferences', 'Shortcuts',
+                 'Top Sites', 'Favicons', *SESSION_NAMES},
+    'firefox': {'logins.json', 'logins-backup.json', 'key4.db', 'cert9.db', 'places.sqlite', 'favicons.sqlite',
+                'formhistory.sqlite', 'autofill-profiles.json', 'signedInUser.json', 'prefs.js', 'user.js',
+                'extensions.json', 'extension-preferences.json', 'extension-settings.json', 'handlers.json',
+                'containers.json', 'xulstore.json', 'storage-sync-v2.sqlite', 'protections.sqlite'},
 }
 KEPT_DIRS = {
     'chromium': {'Sessions', 'Extensions', 'Local Extension Settings', 'Sync Extension Settings',
@@ -82,12 +86,17 @@ KEPT_DIRS = {
                  'Sync Data', 'Sync App Settings'},
     'firefox': {'bookmarkbackups', 'sessionstore-backups', 'extensions', 'browser-extension-data'},
 }
-KEPT_PREFIXES = {'chromium': ('Login Data', 'Web Data', 'Bookmarks'),
-                 'firefox': ('logins', 'places.sqlite', 'formhistory.sqlite', 'key4.db', 'sessionstore')}
-# LevelDB stores keyed by origin: a key is deleted when its key names a match; a value that only
-# mentions a match belongs to another origin and is kept.
+KEPT_PREFIXES = {'chromium': ('Login Data', 'Web Data', 'Bookmarks', 'Favicons', 'Top Sites', 'Shortcuts'),
+                 'firefox': ('logins', 'places.sqlite', 'favicons.sqlite', 'formhistory.sqlite', 'key4.db',
+                             'sessionstore')}
+# Firefox keeps session, search and add-on state compressed: the user's, never changed.
+KEPT_SUFFIXES = {'chromium': (), 'firefox': ('.jsonlz4', '.mozlz4', '.baklz4', '.lz4')}
+# Tables of a cleaned SQLite store that hold the user's own records: never changed.
+KEPT_TABLES = {'History': {'downloads', 'downloads_url_chains', 'downloads_slices', 'meta'}}
+# JSON stores of site data that the reset may change, and in Preferences only these subtrees.
+JSON_STORES = {'Network Persistent State', 'TransportSecurity', 'Preferences'}
+PREFERENCES_SITE_DATA = (('profile', 'content_settings', 'exceptions'),)
 ORIGIN_KEYED = ('Local Storage', 'Session Storage')
-FIREFOX_STATE_FILES = ('SiteSecurityServiceState', 'AlternateServices', 'ClientAuthRememberList')
 MOZLZ4_MAGIC = b'mozLz40\0'
 TEMP = '.akdbx-reset'
 LEFTOVERS = (TEMP, '.akdbx-new', '.akdbx-old')  # From a run that was cut short.
@@ -126,7 +135,10 @@ def _bytes_pattern(pattern: str, wide: bool) -> bytes:
     if '.' not in pattern:
         return body
     label = b'[a-zA-Z0-9-]' + zero
-    return (b'(?<!' + label + b')' + body + b'(?!' + label + b'|\\.' + zero + b'[a-zA-Z0-9]' + zero + b')')
+    hexd = b'[0-9A-Fa-f]' + zero
+    # Also a boundary: right after a percent-escape (%2F, %2C), as in Firefox's partitionKey=%28https%2Csite%29.
+    before = b'(?:(?<!' + label + b')|(?<=%' + zero + hexd + hexd + b'))'
+    return (before + body + b'(?!' + label + b'|\\.' + zero + b'[a-zA-Z0-9]' + zero + b')')
 
 
 class Matcher:
@@ -352,7 +364,8 @@ def kept_reason(rel: Path, browser: str) -> str | None:
         if part in KEPT_DIRS[browser]:
             return f'{part}: user data no site can read'
     name = rel.name
-    if name and (name in KEPT_FILES[browser] or name.startswith(KEPT_PREFIXES[browser])):
+    if name and (name in KEPT_FILES[browser] or name.startswith(KEPT_PREFIXES[browser])
+                 or name.endswith(KEPT_SUFFIXES[browser] or ('\0',))):
         return f'{name}: user data no site can read'
     return None
 
@@ -415,11 +428,10 @@ def _is_indexeddb(path: Path) -> bool:
     return 'IndexedDB' in path.parts or path.name.endswith('.indexeddb.leveldb')
 
 
-def _leveldb_hits(folder: Path, matcher: Matcher | None, values: Matcher | None = None) -> int:
-    """Records whose key matches `matcher` or whose value matches `values` (default: the same)."""
-    values = matcher if values is None else values
+def _leveldb_hits(folder: Path, matcher: Matcher, *, keys_only: bool = False) -> int:
+    """Records (live and deleted) whose key, or (unless keys_only) value, matches."""
     return sum(1 for r in leveldb_raw.iter_records(folder)
-               if (matcher is not None and matcher.raw(r.user_key)) or (values is not None and values.raw(r.value)))
+               if matcher.raw(r.user_key) or (not keys_only and matcher.raw(r.value)))
 
 
 def _remove(path: Path) -> None:
@@ -446,33 +458,73 @@ def _tree_matches(folder: Path, matcher: Matcher) -> bool:
 
 # --- Store cleaners ---------------------------------------------------------
 
+def _sqlite_tables(con) -> list[tuple[str, str, list[str]]]:
+    """(name, quoted name, columns) of each ordinary table."""
+    tables = con.execute("SELECT name, sql FROM sqlite_master WHERE type='table'").fetchall()
+    virtual = [n for n, sql in tables if (sql or '').upper().startswith('CREATE VIRTUAL')]
+    out = []
+    for name, _sql in tables:
+        if name.startswith('sqlite_') or name in virtual or any(name.startswith(v + '_') for v in virtual):
+            continue
+        quoted = '"' + name.replace('"', '""') + '"'
+        columns = [row[1] for row in con.execute(f'PRAGMA table_info({quoted})')]
+        if columns:
+            out.append((name, quoted, columns))
+    return out
+
+
+def _match_function(con, matcher: Matcher) -> None:
+    con.create_function('akdbx_match', 1, lambda value: int(value is not None and (
+        matcher.raw(value) if isinstance(value, bytes) else matcher.text(value))), deterministic=True)
+
+
+def _where(columns: list[str]) -> str:
+    return ' OR '.join('akdbx_match("{}")'.format(c.replace('"', '""')) for c in columns)
+
+
+def sqlite_matches(path: Path, matcher: Matcher) -> tuple[int, int] | None:
+    """(matching rows in tables the reset cleans, matching rows in kept tables), or None if unreadable."""
+    kept_tables = KEPT_TABLES.get(path.name, set())
+    try:
+        con = sqlite3.connect(f'file:{path.as_posix()}?mode=ro', uri=True, timeout=5)
+    except sqlite3.Error:
+        return None
+    try:
+        _match_function(con, matcher)
+        traces = kept = 0
+        for name, quoted, columns in _sqlite_tables(con):
+            count = con.execute(f'SELECT count(*) FROM {quoted} WHERE {_where(columns)}').fetchone()[0]
+            if name in kept_tables:
+                kept += count
+            else:
+                traces += count
+        return traces, kept
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+
+
 def clean_sqlite(path: Path, matcher: Matcher, dry_run: bool) -> tuple[dict, list[str]]:
-    """Delete matching rows in every ordinary table, then VACUUM so free pages keep no copy."""
+    """Delete matching rows in every ordinary table (not the kept ones), then VACUUM so free pages keep no copy."""
     removed, errors = {}, []
+    kept_tables = KEPT_TABLES.get(path.name, set())
     try:
         con = sqlite3.connect(f'file:{path.as_posix()}?mode={"ro" if dry_run else "rw"}', uri=True, timeout=5)
     except sqlite3.Error as error:
         return removed, [type(error).__name__]
-    con.create_function('akdbx_match', 1, lambda value: int(value is not None and (
-        matcher.raw(value) if isinstance(value, bytes) else matcher.text(value))), deterministic=True)
     try:
-        tables = con.execute("SELECT name, sql FROM sqlite_master WHERE type='table'").fetchall()
-        virtual = [n for n, sql in tables if (sql or '').upper().startswith('CREATE VIRTUAL')]
-        for name, _sql in tables:
-            if name.startswith('sqlite_') or name in virtual or any(name.startswith(v + '_') for v in virtual):
+        _match_function(con, matcher)
+        for name, quoted, columns in _sqlite_tables(con):
+            if name in kept_tables:
                 continue
-            quoted = '"' + name.replace('"', '""') + '"'
-            columns = [row[1] for row in con.execute(f'PRAGMA table_info({quoted})')]
-            if not columns:
-                continue
-            where = ' OR '.join('akdbx_match("{}")'.format(c.replace('"', '""')) for c in columns)
-            params = []
+            where = _where(columns)
             try:
-                count = con.execute(f'SELECT count(*) FROM {quoted} WHERE {where}', params).fetchone()[0]
+                count = con.execute(f'SELECT count(*) FROM {quoted} WHERE {where}').fetchone()[0]
                 if count:
                     removed[name] = count
                     if not dry_run:
-                        con.execute(f'DELETE FROM {quoted} WHERE {where}', params)
+                        con.execute(f'DELETE FROM {quoted} WHERE {where}')
             except sqlite3.Error as error:
                 errors.append(f'{name}: {type(error).__name__}')
         if not dry_run:
@@ -513,6 +565,25 @@ def prune_json(value, matcher: Matcher):
     return value, 0
 
 
+def site_data_json(path: Path, data, matcher: Matcher):
+    """(new data, removed) for a JSON store of site data; Preferences only in its site-data subtrees."""
+    if path.name != 'Preferences':
+        return prune_json(data, matcher)
+    removed = 0
+    for keys in PREFERENCES_SITE_DATA:
+        node = data
+        for key in keys:
+            node = node.get(key) if isinstance(node, dict) else None
+        if not isinstance(node, dict):
+            continue
+        for kind, exceptions in node.items():
+            if isinstance(exceptions, dict):
+                for pattern in [p for p in exceptions if matcher.text(p)]:
+                    del exceptions[pattern]
+                    removed += 1
+    return data, removed
+
+
 def _names_match(item, matcher: Matcher) -> bool:
     # A list element that is a record about a matching origin (server entry, NAK pair) goes whole.
     if isinstance(item, list):
@@ -525,12 +596,8 @@ def _names_match(item, matcher: Matcher) -> bool:
 
 class _Reset:
     def __init__(self, profile: Path, matcher: Matcher, browser: str, dry_run: bool,
-                 extra_dirs: list[Path], emit: Emit, dirs: list[Path] | None = None,
-                 vendor: Matcher | None = None):
+                 extra_dirs: list[Path], emit: Emit, dirs: list[Path] | None = None):
         self.profile, self.matcher, self.browser = profile, matcher, browser
-        # The vendors' own markers: their script runs inside the pages that embed it, so a vendor
-        # marker in another origin's storage is a trace; a mention of the site's URL there is not.
-        self.vendor = vendor
         self.dry_run, self.extra_dirs, self._emit = dry_run, extra_dirs, emit
         self.dirs = dirs
         self.steps = 0
@@ -564,7 +631,7 @@ class _Reset:
         return _leveldb_dirs(self.profile, self.browser, self.dirs)
 
     def owned(self, path: Path) -> bool:
-        return origin_owned(self.relpath(path), self.browser)
+        return origin_owned(self.relpath(path), self.browser) or _is_indexeddb(path)
 
     # Caches go whole: Chromium's always, Firefox's and extra folders when they hold a match.
     def caches(self) -> None:
@@ -592,20 +659,27 @@ class _Reset:
                     if not self.dry_run:
                         os.replace(Path(current) / name, base)
 
-    # Cache Storage is a cache too, and third-party cached scripts can merely mention a site's URL:
-    # an origin folder that holds a match goes whole.
-    def cache_storage(self) -> None:
+    # Service worker caches. Cache Storage: an origin folder that holds a match goes whole (third-party
+    # cached scripts can merely mention a site's URL). Script cache: the stored worker scripts and their
+    # registrations go together when a script matches; the workers register again on the next visit.
+    def service_workers(self) -> None:
         for current, dirs, _files in self.walk():
-            if Path(current).name != 'CacheStorage':
-                continue
-            for name in list(dirs):
-                folder = Path(current) / name
-                if self.matcher.text(name) or _tree_matches(folder, self.matcher):
-                    self.drop('cache-storage', folder)
-                    dirs.remove(name)
+            here = Path(current)
+            if here.name == 'CacheStorage':
+                for name in list(dirs):
+                    folder = here / name
+                    if self.matcher.text(name) or _tree_matches(folder, self.matcher):
+                        self.drop('cache-storage', folder)
+                        dirs.remove(name)
+            elif here.name == 'Service Worker' and 'ScriptCache' in dirs \
+                    and _tree_matches(here / 'ScriptCache', self.matcher):
+                self.drop('service-worker-scripts', here / 'ScriptCache')
+                if (here / 'Database').exists():
+                    self.drop('service-worker-scripts', here / 'Database')
+                dirs[:] = [d for d in dirs if d not in ('ScriptCache', 'Database')]
 
     # Folders and files whose name matches (IndexedDB https_SITE_0.*, Firefox storage/default/https+++SITE,
-    # partitioned storage named for the site, ...), and Chrome's stray temporary store copies
+    # storage partitioned under the site, ...), and Chrome's stray temporary store copies
     # (.com.google.Chrome.*), which can hold old data.
     def by_name(self) -> None:
         for current, dirs, files in self.walk():
@@ -659,20 +733,8 @@ class _Reset:
             for name in ('LOG', 'LOG.old'):
                 if (db / name).is_file() and self.matcher.file(db / name):
                     self.drop('leveldb-log', db / name)
-            if self.owned(db) or _is_indexeddb(db):
-                # Another origin's database (its name did not match): vendor data in it is a trace, and
-                # its records depend on each other, so it goes whole; a mention of the site is kept.
-                try:
-                    hits = _leveldb_hits(db, self.vendor)
-                except (leveldb_raw.LevelDBError, OSError) as error:
-                    self.say(step='indexeddb', path=rel, error=type(error).__name__)
-                    continue
-                blob = db.with_name(db.name.replace('.leveldb', '.blob'))
-                if hits or (blob.is_dir() and self.vendor and _tree_matches(blob, self.vendor)):
-                    self.drop('indexeddb', db, records=hits)
-                    if blob.exists():
-                        self.drop('indexeddb', blob)
-                continue
+            if self.owned(db):
+                continue  # Another origin's database (its name did not match): never changed.
             try:
                 self.rebuild(db)
             except (leveldb_raw.LevelDBError, OSError) as error:
@@ -681,18 +743,17 @@ class _Reset:
     def rebuild(self, db: Path) -> None:
         """Delete matching keys (and the Session Storage maps of a matching namespace) by rebuilding the store.
 
-        In stores keyed by origin (Local Storage, Session Storage) a value of another origin goes only
-        when it holds vendor data: one that only mentions the site is that origin's own data.
+        In stores keyed by origin (Local Storage, Session Storage) only a key that names the site or a
+        vendor goes: a value that only mentions one belongs to another origin and stays.
         """
-        keyed = _origin_keyed(db)
-        values = self.vendor if keyed else self.matcher
-        records = _leveldb_hits(db, self.matcher, values)
+        keys_only = _origin_keyed(db)
+        records = _leveldb_hits(db, self.matcher, keys_only=keys_only)
         manifest_hit = any(self.matcher.file(f) for f in db.iterdir() if f.name.startswith('MANIFEST-'))
         if not records and not manifest_hit:
             return
         manifest = leveldb_raw.read_manifest(db)
         items = leveldb_raw.live_items(db)
-        doomed = {k for k, v in items.items() if self.matcher.raw(k) or (values is not None and values.raw(v))}
+        doomed = {k for k, v in items.items() if self.matcher.raw(k) or (not keys_only and self.matcher.raw(v))}
         maps = tuple(b'map-' + items[k] + b'-' for k in doomed
                      if k.startswith(b'namespace-') and items[k].isdigit())
         if maps:
@@ -723,7 +784,7 @@ class _Reset:
         shutil.rmtree(old)
 
     def stores(self) -> None:
-        """SQLite rows, JSON entries and, for Firefox, text lines, state files and mozLz4 files."""
+        """SQLite rows, the JSON stores of site data and Firefox's site state text files."""
         for current, _dirs, files in self.walk():
             here = Path(current)
             for name in files:
@@ -731,56 +792,28 @@ class _Reset:
                 if path.is_symlink() or not path.is_file() or name.endswith(('-journal', '-wal', '-shm', TEMP)):
                     continue
                 if self.owned(path):
-                    self.owned_file(path)
-                    continue
+                    continue  # Another origin's storage (its name did not match): never changed.
                 try:
                     with open(path, 'rb') as handle:
                         head = handle.read(16)
                 except OSError:
                     continue
                 if head.startswith(b'SQLite format 3'):
-                    self.sqlite(path)
-                elif head.startswith(MOZLZ4_MAGIC):
-                    self.mozlz4(path)
-                elif self.browser == 'firefox' and here == self.profile and (
-                        name.endswith('.txt') or name in ('prefs.js', 'user.js')):
+                    removed, errors = clean_sqlite(path, self.matcher, self.dry_run)
+                    if removed or errors:
+                        self.say(step='sqlite', path=self.rel(path), rows=removed,
+                                 **({'errors': errors} if errors else {}))
+                elif self.browser == 'firefox' and here == self.profile and name.endswith('.txt'):
                     self.text_lines(path)
-                elif self.browser == 'firefox' and here == self.profile and name.startswith(FIREFOX_STATE_FILES):
-                    if self.matcher.file(path):
-                        self.drop('state-file', path)
-                elif head.lstrip()[:1] in (b'{', b'[') and path.stat().st_size < 50_000_000:
+                elif self.browser == 'chromium' and name in JSON_STORES:
                     self.json_file(path)
-
-    def owned_file(self, path: Path) -> None:
-        """A file of another origin's storage: only vendor data goes (a site mention is kept)."""
-        if self.vendor is None or not self.matcher.file(path) or not self.vendor.file(path):
-            return
-        if self.browser == 'firefox' and path.parent.name == 'idb' and path.suffix == '.sqlite':
-            # Firefox IndexedDB: rows depend on each other; the database goes whole.
-            self.drop('indexeddb', path)
-            for extra in (Path(str(path) + '-wal'), Path(str(path) + '-shm'), Path(str(path) + '-journal'),
-                          path.with_suffix('.files')):
-                if extra.exists():
-                    self.drop('indexeddb', extra)
-            return
-        with open(path, 'rb') as handle:
-            head = handle.read(16)
-        if head.startswith(b'SQLite format 3'):
-            removed, errors = clean_sqlite(path, self.vendor, self.dry_run)
-            if removed or errors:
-                self.say(step='sqlite', path=self.rel(path), rows=removed, **({'errors': errors} if errors else {}))
-
-    def sqlite(self, path: Path) -> None:
-        removed, errors = clean_sqlite(path, self.matcher, self.dry_run)
-        if removed or errors:
-            self.say(step='sqlite', path=self.rel(path), rows=removed, **({'errors': errors} if errors else {}))
 
     def json_file(self, path: Path) -> None:
         try:
             data = json.loads(path.read_text(encoding='utf8'))
         except (OSError, ValueError, UnicodeDecodeError):
             return
-        new, removed = prune_json(data, self.matcher)
+        new, removed = site_data_json(path, data, self.matcher)
         if removed:
             self.say(step='json', path=self.rel(path), entries=removed)
             if not self.dry_run:
@@ -794,36 +827,17 @@ class _Reset:
             if not self.dry_run:
                 _replace_bytes(path, b''.join(keep))
 
-    def mozlz4(self, path: Path) -> None:
-        """A mozLz4 JSON file that matches is pruned and rewritten (session files are kept data)."""
-        if not self.matcher.file(path):
-            return
-        try:
-            data = json.loads(mozlz4_decompress(path.read_bytes()))
-        except (OSError, ValueError, UnicodeDecodeError):
-            return  # Left for the proof to report.
-        new, removed = prune_json(data, self.matcher)
-        encoded = json.dumps(new, separators=(',', ':')).encode('utf8')
-        if removed and not self.matcher.raw(encoded):
-            self.say(step='mozlz4', path=self.rel(path), entries=removed)
-            if not self.dry_run:
-                _replace_bytes(path, mozlz4_compress(encoded))
-
-    # The proof: every file raw, every LevelDB store record by record (live and deleted). A match in
-    # another origin's storage (only a mention) or in kept user data is reported as `kept`.
+    # The proof: every file raw, every LevelDB store record by record (live and deleted). A match the
+    # reset leaves on purpose (another origin's data, the user's own data and settings, kept tables) is
+    # reported as `kept`; any other match is `left`.
     def scan(self) -> tuple[list[dict], list[dict]]:
         hits, kept = [], []
+        mention = 'another origin\'s data that mentions the site or a vendor'
         stores = set(self.leveldb_dirs())
-        mention = 'another origin\'s data that only mentions the site'
         for db in sorted(stores):
             try:
                 count = _leveldb_hits(db, self.matcher)
-                if self.owned(db) or _is_indexeddb(db):
-                    traces = _leveldb_hits(db, self.vendor)
-                elif _origin_keyed(db):
-                    traces = _leveldb_hits(db, self.matcher, self.vendor)
-                else:
-                    traces = count
+                traces = 0 if self.owned(db) else _leveldb_hits(db, self.matcher, keys_only=_origin_keyed(db))
             except (leveldb_raw.LevelDBError, OSError) as error:
                 hits.append(dict(path=self.rel(db), leveldb_error=type(error).__name__))
                 continue
@@ -842,15 +856,10 @@ class _Reset:
                     path = here / name
                     if self.matcher.text(name):
                         hits.append(dict(path=self.rel(path), name=True))
-                    elif here in stores and leveldb_raw.DATA_FILE.match(name) and not name.endswith('.log'):
-                        continue  # Compressed table blocks: the record scan above is the proof.
-                    elif here in stores and (self.owned(here) or _is_indexeddb(here) or _origin_keyed(here)):
+                    elif here in stores:
                         continue  # Counted by the record scan above.
                     elif not path.is_symlink() and path.is_file() and self.matcher.file(path):
-                        if self.owned(path) and not (self.vendor and self.vendor.file(path)):
-                            kept.append(dict(path=self.rel(path), reason=mention))
-                        else:
-                            hits.append(dict(path=self.rel(path), raw=True))
+                        self.classify(path, hits, kept, mention)
         for root in ([self.profile] if not self.dirs or self.dirs == [self.profile] else self.dirs):
             for current, dirs, files in os.walk(root):
                 here = Path(current)
@@ -860,6 +869,31 @@ class _Reset:
                     if reason and self.matcher.file(here / name):
                         kept.append(dict(path=self.rel(here / name), reason=reason))
         return hits, kept
+
+    def classify(self, path: Path, hits: list, kept: list, mention: str) -> None:
+        if self.owned(path):
+            kept.append(dict(path=self.rel(path), reason=mention))
+            return
+        with open(path, 'rb') as handle:
+            head = handle.read(16)
+        if head.startswith(b'SQLite format 3'):
+            counts = sqlite_matches(path, self.matcher)
+            if counts and not counts[0] and counts[1]:
+                kept.append(dict(path=self.rel(path), rows=counts[1], reason='the user\'s own records'))
+                return
+            hits.append(dict(path=self.rel(path), **({'rows': counts[0]} if counts and counts[0] else {'raw': True})))
+            return
+        if self.browser == 'chromium' and path.name == 'Preferences':
+            try:
+                data = json.loads(path.read_text(encoding='utf8'))
+            except (OSError, ValueError, UnicodeDecodeError):
+                data = None
+            if data is not None:
+                _new, removed = site_data_json(path, data, self.matcher)
+                if not removed:
+                    kept.append(dict(path=self.rel(path), reason='the user\'s settings'))
+                    return
+        hits.append(dict(path=self.rel(path), raw=True))
 
 
 def _choose_dirs(profile: Path, browser: str, profile_directory: str | None) -> list[Path] | None:
@@ -890,14 +924,12 @@ def _prepare(profile, sites, vendors, extra_dirs, dry_run, emit, profile_directo
     if not profile.is_dir():
         raise ValueError(f'{profile} is not a folder')
     matcher = Matcher(site_patterns(sites, vendors))
-    vendor_patterns = site_patterns([], vendors) if vendors is None or any(VENDOR_PATTERNS[v] for v in vendors) else []
-    vendor = Matcher(vendor_patterns) if vendor_patterns else None
     browser = detect_browser(profile)
     extras = [Path(d).expanduser().resolve() for d in extra_dirs]
     if any(d == profile or profile.is_relative_to(d) for d in extras):
         raise ValueError('an extra folder must not hold the profile')
     dirs = _choose_dirs(profile, browser, profile_directory)
-    return _Reset(profile, matcher, browser, dry_run, extras, emit, dirs, vendor)
+    return _Reset(profile, matcher, browser, dry_run, extras, emit, dirs)
 
 
 def _finish(run: _Reset, dry_run: bool) -> dict:
@@ -956,7 +988,7 @@ def reset_profile(profile: Path, sites: list[str], vendors: list[str] | None = N
             **({'profile_directory': run.dirs[0].name} if run.dirs and run.dirs != [run.profile] else {}))
     run.recover()
     run.caches()
-    run.cache_storage()
+    run.service_workers()
     run.by_name()
     if run.browser == 'chromium':
         run.indexed_folders()
