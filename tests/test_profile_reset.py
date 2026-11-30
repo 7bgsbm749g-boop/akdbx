@@ -617,19 +617,23 @@ def test_sqlite_dom_storage_keeps_other_origins_values(tmp_path):
     (ud / 'Local State').write_text('{}')
     db = ud / 'Default' / 'LocalStorage'
     con = sqlite3.connect(db)
-    con.execute('CREATE TABLE maps (map_id INTEGER PRIMARY KEY, storage_key TEXT)')
-    con.execute('CREATE TABLE map_entries (map_id INTEGER, key BLOB, value BLOB)')
-    con.executemany('INSERT INTO maps VALUES (?, ?)', [(1, 'https://www.wikipedia.org/'), (2, 'http://notes.localhost/')])
-    con.executemany('INSERT INTO map_entries VALUES (?, ?, ?)', [
-        (1, b'k', b'v'), (2, b'draft', b'read https://www.wikipedia.org/wiki/LevelDB'), (2, b'plain', b'buy milk'),
-        (2, b'ddSession_datadome', b'x')])
+    # Chrome for Testing 153's own schema (read from a real profile).
+    con.execute('CREATE TABLE maps(row_id INTEGER PRIMARY KEY AUTOINCREMENT,storage_key BLOB NOT NULL,'
+                'last_accessed INTEGER,last_modified INTEGER,total_size INTEGER)')
+    con.execute('CREATE TABLE map_entries(map_id INTEGER NOT NULL,value_compression_type INTEGER NOT NULL,'
+                'key BLOB NOT NULL,value BLOB NOT NULL,PRIMARY KEY(map_id, key)) WITHOUT ROWID')
+    con.executemany('INSERT INTO maps VALUES (?, ?, 0, 0, 0)',
+                    [(1, b'https://www.wikipedia.org/'), (2, b'http://notes.localhost/')])
+    con.executemany('INSERT INTO map_entries VALUES (?, 0, ?, ?)', [
+        (1, b'\x01k', b'\x01v'), (2, b'\x01draft', b'\x01read https://www.wikipedia.org/wiki/LevelDB'),
+        (2, b'\x01plain', b'\x01buy milk'), (2, b'\x01ddSession_datadome', b'\x01x')])
     con.commit()
     con.close()
     result = R.reset_profile(ud, ['wikipedia.org'], emit=quiet([]))
     assert result['clean'] and result['kept'] == 1, result
-    assert sqlite_rows(db, 'maps') == [(2, 'http://notes.localhost/')]
-    assert sqlite_rows(db, 'map_entries') == [(2, b'draft', b'read https://www.wikipedia.org/wiki/LevelDB'),
-                                              (2, b'plain', b'buy milk')]
+    assert sqlite_rows(db, 'maps') == [(2, b'http://notes.localhost/', 0, 0, 0)]
+    assert sqlite_rows(db, 'map_entries') == [
+        (2, 0, b'\x01draft', b'\x01read https://www.wikipedia.org/wiki/LevelDB'), (2, 0, b'\x01plain', b'\x01buy milk')]
 
 
 def test_firefox_service_worker_records_and_bin_state(tmp_path):

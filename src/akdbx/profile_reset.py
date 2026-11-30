@@ -97,8 +97,8 @@ KEPT_TABLES = {'History': {'downloads', 'downloads_url_chains', 'downloads_slice
 JSON_STORES = {'Network Persistent State', 'TransportSecurity', 'Preferences'}
 PREFERENCES_SITE_DATA = (('profile', 'content_settings', 'exceptions'),)
 ORIGIN_KEYED = ('Local Storage', 'Session Storage', 'Service Worker')
-# The same DOM storage kept in SQLite (newer Chromium, Chrome for Testing): maps(map_id, storage_key) and
-# map_entries(map_id, key, value). Handled like the LevelDB stores.
+# The same DOM storage kept in SQLite (newer Chromium, Chrome for Testing): maps(row_id, storage_key, ...)
+# and map_entries(map_id, value_compression_type, key, value). Handled like the LevelDB stores.
 DOM_SQLITE = ('LocalStorage', 'SessionStorage')
 # Firefox site-security and alt-svc state in fixed slots (the host in clear text): removed whole when it
 # matches; Firefox learns it again. The older .txt forms are cleaned line by line.
@@ -533,8 +533,10 @@ def _dom_plan(con, matcher: Matcher):
     plan, counts = [], {}
     for name in keyed:
         where = 'akdbx_match("storage_key")'
-        if 'map_id' in tables[name]:
-            doomed_maps.update(r[0] for r in con.execute(f'SELECT map_id FROM {_q(name)} WHERE {where}'))
+        # The map's id: map_id in session_metadata, row_id in maps (Chromium's real schema).
+        id_column = next((c for c in ('map_id', 'row_id') if c in tables[name]), None)
+        if id_column:
+            doomed_maps.update(r[0] for r in con.execute(f'SELECT {_q(id_column)} FROM {_q(name)} WHERE {where}'))
         count = con.execute(f'SELECT count(*) FROM {_q(name)} WHERE {where}').fetchone()[0]
         if count:
             plan.append((name, where, ()))
