@@ -46,17 +46,22 @@ two ways:
   call. Agents use only this.
 - **Passkey window** (0.60.0+, fill extension 0.23.0, `passkey_window_protocol:
   1`): for the person using the paired extension in their own browser, as with
-  any password manager that keeps passkeys. With no armed pin, a page's
-  `navigator.credentials` call opens a small **akdbx passkey** window when the
-  vault has a passkey for the site (sign-in), or for a registration when
-  private writes are available. The person picks the account, or adds the new
-  passkey to a login entry for the site (one that has none yet) or saves it as
-  a new entry; **Use another device or security key** gives the call to the
-  browser's own WebAuthn unchanged, and **Cancel**, Escape or closing the
-  window refuses it. With nothing to offer, a locked vault or an unpaired
-  extension, the browser answers and no window opens. A registration from the
-  window is saved at once (no `commit-passkey`), as KeePassXC does; the
-  entry's old values stay in its history.
+  any password manager that keeps passkeys. With no armed pin and the vault
+  unlocked, a page's `navigator.credentials` call opens a small **akdbx
+  passkey** window, whether or not the vault has something for the site, so
+  the site cannot learn what the vault holds. The window lists the accounts
+  with a passkey for the site (sign-in), or offers to add the new passkey to
+  a login entry for the site (one that has none yet) or to save it as a new
+  entry (registration); with nothing to offer it says so. **Use another
+  device or security key** gives the call to the browser's own WebAuthn
+  unchanged, and **Cancel**, Escape, closing the window, closing or leaving
+  the tab, or the page's own abort refuses it. A locked vault, an unpaired
+  extension, options that only the browser can check (an RP ID from related
+  origins) and a registration that asks for a roaming security key go to the
+  browser with no window. A credential that the site excluded is checked only
+  after the click (`InvalidStateError`). A registration from the window is
+  saved at once (no `commit-passkey`), as KeePassXC does; the entry's old
+  values stay in its history.
 
 **Agents: never click in the passkey window.** It is the person's approval.
 Pin first (below), then click the site's button: an armed pin always answers
@@ -67,16 +72,15 @@ its **Cancel** and pin. An agent desktop slot's browser shows the same window.
 
 - **Nothing signs without an approval.** A registration or sign-in needs a
   pin from `pin-passkey`, or the person's click in the passkey window. A pin
-  binds one tab's top document, its exact HTTPS origin, The pin binds one tab's top document, its exact HTTPS origin,
-  the mode (`create` or `get`) and the selected entry (fresh search handle and
+  binds one tab's top document, its exact HTTPS origin, the mode (`create` or `get`) and the selected entry (fresh search handle and
   exact metadata). For a pin, the page origin must be the entry's URL origin or one of its
   additional URLs. A sign-in pin also binds the relying party ID saved with the
   entry's passkey; a registration pin binds `--rp-id` when you pass it.
 - A pin answers **one** matching call in that document within **60
   seconds**. From fill extension 0.23.0 the extension wraps
   `navigator.credentials` in every top-level HTTPS document from its start;
-  a call with no pin goes to the passkey window or, with nothing to offer,
-  to the browser's own WebAuthn unchanged. Child frames and conditional
+  a call with no pin goes to the passkey window (vault unlocked) or to the
+  browser's own WebAuthn unchanged. Child frames and conditional
   (autofill) requests always go to the browser.
 - The broker builds `clientDataJSON` itself from the origin that the browser
   reports for the pinned document, never from the page. It checks the

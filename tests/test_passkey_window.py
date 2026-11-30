@@ -102,23 +102,35 @@ def test_a_site_with_no_login_entry_gets_a_new_entry(vault_broker):
     assert created.get_custom_property(RELYING_PARTY) == 'new.example.net' and TAG in created.tags
 
 
-def test_the_browser_answers_when_akdbx_has_nothing_to_offer(vault_broker, monkeypatch):
+def test_the_window_opens_whatever_the_vault_holds_and_only_the_page_sends_a_call_to_the_browser(vault_broker,
+                                                                                              monkeypatch):
     broker, _ = vault_broker
     rp = server()
+    # No passkey for the site: the window still opens (empty), so the page cannot tell from it what the vault holds.
     options, _ = rp.authenticate_begin([])
-    # No passkey for this site: the browser's own WebAuthn answers, with no window.
-    assert offer(broker, 'get', page_get(options)) == {'ok': True, 'fallback': True}
-    # A registration with private writes unavailable: the same.
+    offered = offer(broker, 'get', page_get(options))
+    assert offered['ok'] is True and offered['sealed']['values']['candidates'] == []
+    assert answer(broker, offered['request_id'], 'fallback') == {'ok': True, 'fallback': True}
+    # Private writes unavailable: the same for a registration.
     from akdbx.writes import WriteError
 
     def unavailable():
         raise WriteError('private writes unavailable')
     monkeypatch.setattr(broker.writes, '_require_available', unavailable)
     options, _ = rp.register_begin(USER)
-    assert offer(broker, 'create', page_create(options)) == {'ok': True, 'fallback': True}
-    # Not an HTTPS document.
+    offered = offer(broker, 'create', page_create(options))
+    assert offered['ok'] is True and offered['sealed']['values']['candidates'] == []
+    monkeypatch.undo()
+    # What the page itself sent decides the browser's answer: not an HTTPS document, an RP ID that only the
+    # browser can check (related origins), a short challenge, a registration for a roaming security key.
     assert offer(broker, 'get', page_get(rp.authenticate_begin([])[0]), url='http://example.com/') == \
         {'ok': True, 'fallback': True}
+    related = page_get(server('seznam.cz').authenticate_begin([])[0])
+    assert offer(broker, 'get', related) == {'ok': True, 'fallback': True}
+    short = dict(page_get(rp.authenticate_begin([])[0]), challenge={'$b64': 'AAAA'})
+    assert offer(broker, 'get', short) == {'ok': True, 'fallback': True}
+    options, _ = rp.register_begin(USER, authenticator_attachment='cross-platform')
+    assert offer(broker, 'create', page_create(options)) == {'ok': True, 'fallback': True}
 
 
 def test_cancel_fallback_a_newer_call_and_a_lock_sign_and_save_nothing(vault_broker):
@@ -143,14 +155,22 @@ def test_cancel_fallback_a_newer_call_and_a_lock_sign_and_save_nothing(vault_bro
     assert entry(path, SITE['title']).get_custom_property(PRIVATE_KEY) is None
 
 
-def test_a_passkey_the_site_excludes_refuses_like_any_authenticator(vault_broker):
-    broker, _ = vault_broker
+def test_an_excluded_passkey_is_checked_only_after_the_click_and_the_browser_stays_available(vault_broker):
+    broker, path = vault_broker
     rp = server()
     options, state = rp.register_begin(USER)
     offered = offer(broker, 'create', page_create(options))
     credential = rp.register_complete(state, answer(broker, offered['request_id'], 'use', 0)['sealed']['values'])
     options, _ = rp.register_begin(USER, credentials=[credential.credential_data])
-    assert offer(broker, 'create', page_create(options)) == {'ok': False, 'error': 'InvalidStateError'}
+    # The offer looks the same as without the passkey: the window opens with a new entry to save.
+    offered = offer(broker, 'create', page_create(options))
+    assert offered['ok'] is True and [c.get('new') for c in offered['sealed']['values']['candidates']] == [True]
+    # Choosing akdbx: InvalidStateError, as an authenticator gives it after consent; nothing new is saved.
+    assert answer(broker, offered['request_id'], 'use', 0) == {'ok': False, 'error': 'InvalidStateError'}
+    assert not PyKeePass(str(path), password=MASTER).find_entries(title='Synthetic RP')
+    # A security key or the browser's own passkeys can still be added.
+    offered = offer(broker, 'create', page_create(options))
+    assert answer(broker, offered['request_id'], 'fallback') == {'ok': True, 'fallback': True}
 
 
 def test_a_choice_needs_a_listed_index_and_the_windows_own_channel(vault_broker):

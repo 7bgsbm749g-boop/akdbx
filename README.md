@@ -1223,12 +1223,13 @@ entry's passkey, so KeePassXC and other KeePass apps can use it too.
 
 From 0.60.0 (fill extension 0.23.0) the person using the paired extension in
 their own browser approves the same passkeys without an agent: with no armed
-pin, a page's passkey call opens a small **akdbx passkey** window when the
-vault has a passkey for the site, or for a registration. The person picks the
-account, adds the new passkey to the site's login entry or saves it as a new
-entry, or chooses **Use another device or security key** (the browser's own
-WebAuthn) or **Cancel**. With nothing to offer, the browser answers and no
-window opens. Passkeys from both ways, and from KeePassXC, are the same
+pin and the vault unlocked, a page's passkey call opens a small **akdbx
+passkey** window (always, so a site cannot learn what the vault holds). The
+person picks the account, adds the new passkey to the site's login entry or
+saves it as a new entry, or chooses **Use another device or security key**
+(the browser's own WebAuthn) or **Cancel**. A locked vault, an unpaired
+extension and a registration that asks for a roaming security key go to the
+browser with no window. Passkeys from both ways, and from KeePassXC, are the same
 attributes. Status: `passkey_window_protocol: 1`.
 
 ## Encrypted vault merge (0.8.0)

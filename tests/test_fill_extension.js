@@ -1407,3 +1407,13 @@ test("only the passkey window's own page reads or answers its request", async ()
   assert.deepEqual(copy(await exports.passkeyWindowDecide({request_id: "r1", choice: "use"})),
     {ok: false, error: "invalid choice"});
 });
+
+test("an abort, a closed tab or a new top document ends the tab's passkey request, also before its window opens", () => {
+  const {exports} = loadBackground();
+  const call = {aborted: false};
+  exports.passkeyCalls.set(7, call);
+  exports.cancelPasskeyTab(8);
+  assert.equal(call.aborted, false);
+  exports.cancelPasskeyTab(7);
+  assert.equal(call.aborted, true);
+});

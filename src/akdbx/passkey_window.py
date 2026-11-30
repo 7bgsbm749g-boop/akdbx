@@ -9,16 +9,24 @@ password manager that keeps passkeys:
   (webauthn.js and webauthn-page.js, loaded at document start). An armed agent pin always answers
   first. Without one, the call comes here, sealed with the extension's capture
   key, together with the browser's facts for the document.
+* Options that akdbx cannot answer (an RP ID that only the browser can check,
+  as with related origins; a short challenge; no ES256) and a registration
+  that asks for a roaming security key go to the browser unchanged. That
+  depends only on what the page sent, never on the vault.
+* Otherwise the extension always opens its passkey window, whether or not the
+  vault has something for the site: the page cannot learn the vault's
+  contents from a window, its focus or its timing (WebAuthn's privacy rules).
 * Sign-in (``get``): the vault entries whose KeePassXC passkey has this relying
-  party ID (and is one the site allows) are candidates. With none, the browser
-  answers as if akdbx were not there.
-* Registration (``create``): the person can add the passkey to a login entry
-  for this site that has none yet, or save it as a new entry. With private
-  writes unavailable, the browser answers.
-* The extension opens its passkey window and the person chooses: an account
-  or entry, "Use another device or security key" (the browser's own WebAuthn,
-  unchanged), or Cancel (``NotAllowedError``). Nothing is signed or saved
-  before that click; no agent command can make it.
+  party ID (and is one the site allows) are listed; with none, the window says
+  so. Registration (``create``): a login entry for this site that has no
+  passkey yet, or a new entry; with private writes unavailable, the window
+  says akdbx cannot save now. A credential the site excluded is checked only
+  after the person chose akdbx (``InvalidStateError`` then, as an
+  authenticator gives it after consent).
+* The person chooses: an account or entry, "Use another device or security
+  key" (the browser's own WebAuthn, unchanged), or Cancel
+  (``NotAllowedError``). Nothing is signed or saved before that click; no
+  agent command can make it.
 
 The credential is the same as for a pin: ES256 for a new key, ``none``
 attestation, counter 0, KeePassXC's attributes and the ``Passkey`` tag. A
@@ -159,16 +167,21 @@ class PasskeyWindow:
             return dict(ok=True, fallback=True)
         if (not isinstance(request, dict) or set(request) != {'kind', 'options'} or request['kind'] != facts['kind']
                 or not isinstance(request['options'], dict)):
-            return dict(ok=False, error='TypeError')
-        kind, options = facts['kind'], request['options']
-        try:
-            with self.broker._vault_lock:
-                parsed, candidates, rp_name = (self._get(options, origin) if kind == 'get'
-                                               else self._create(options, origin))
-        except Refusal as exc:
-            return dict(ok=False, error=exc.name if exc.name in NAMES else 'NotAllowedError')
-        if not candidates:
             return dict(ok=True, fallback=True)
+        kind, options = facts['kind'], request['options']
+        # What the page itself asked decides whether akdbx can answer at all; the vault never does, before
+        # the person's click. Options akdbx cannot use (a related-origin RP ID, a short challenge, no
+        # ES256) and a request for a roaming security key go to the browser, which applies its own rules.
+        try:
+            parsed = parse_get(options, origin) if kind == 'get' else parse_create(options, origin)
+        except Refusal:
+            return dict(ok=True, fallback=True)
+        if kind == 'create' and parsed['attachment'] == 'cross-platform':
+            return dict(ok=True, fallback=True)
+        # From here the window opens whether or not the vault has something for this site, so the page cannot
+        # learn that from the window (focus, timing). An excluded credential is checked only after the click.
+        with self.broker._vault_lock:
+            candidates, rp_name = self._get(parsed) if kind == 'get' else self._create(options, parsed, origin)
         now = self.broker.clock()
         window = WindowRequest(secrets.token_hex(16), kind, origin, channel.id, facts['tab_id'], facts['document_id'],
                                parsed, now + REQUEST_TTL, rp_name=rp_name, candidates=candidates)
@@ -185,8 +198,7 @@ class PasskeyWindow:
             dict(values=window.summary(now), facts=dict(request_id=window.id, tab_id=window.tab_id)),
             'passkey-offer:' + window.id))
 
-    def _get(self, options, origin):
-        parsed = parse_get(options, origin)
+    def _get(self, parsed):
         candidates = []
         for entry in _entries(self.broker.vault):
             found = stored(entry) if _usable(entry) else None
@@ -204,29 +216,19 @@ class PasskeyWindow:
             candidates.append((label, entry.uuid, found.credential_id))
             if len(candidates) >= MAX_CANDIDATES:
                 break
-        return parsed, candidates, ''
+        return candidates, ''
 
-    def _create(self, options, origin):
+    def _create(self, options, parsed, origin):
         from .passkeys import PasskeyManager
         from .writes import WriteError, metadata
-        parsed = parse_create(options, origin)
         rp = options.get('rp') if isinstance(options.get('rp'), dict) else {}
         rp_name = rp.get('name') if isinstance(rp.get('name'), str) else ''
         try:
             self.broker.writes._require_available()
         except WriteError:
-            return parsed, [], rp_name
-        entries = list(_entries(self.broker.vault))
-        for entry in entries:
-            found = stored(entry)
-            if found is not None and found.rp_id == parsed['rp_id']:
-                try:
-                    if unb64url(found.credential_id) in parsed['exclude']:
-                        raise Refusal('the vault already holds a passkey that the site excluded', 'InvalidStateError')
-                except ValueError:
-                    pass
+            return [], rp_name[:256]  # The window says akdbx cannot save now and offers the browser.
         candidates = []
-        for entry in entries:
+        for entry in _entries(self.broker.vault):
             if (_usable(entry) and not configured(entry) and not pending(entry)
                     and not any(_present(entry, key) for key in (CREDENTIAL_ID, PRIVATE_KEY, GENERATED_USER_ID))
                     and PasskeyManager._on_origin(entry, origin)):
@@ -235,7 +237,7 @@ class PasskeyWindow:
                     break
         title = (rp_name.strip() or parsed['rp_id'])[:256]
         candidates.append((dict(title=title, username=parsed['username'][:256], new=True), None, None))
-        return parsed, candidates, rp_name[:256]
+        return candidates, rp_name[:256]
 
     # ----- decision (window -> broker) ------------------------------------------
     def decide(self, channel, request_id, sealed):
@@ -323,6 +325,17 @@ class PasskeyWindow:
         label, uuid, values = request.candidates[index]
         parsed, broker = request.parsed, self.broker
         broker.writes._require_available()
+        # After the person chose akdbx, as an authenticator checks it: the vault already holds a credential
+        # that the site excluded (the account has it), so this one is not made.
+        for entry in _entries(broker.vault):
+            found = stored(entry)
+            if found is not None and found.rp_id == parsed['rp_id']:
+                try:
+                    excluded = unb64url(found.credential_id) in parsed['exclude']
+                except ValueError:
+                    excluded = False
+                if excluded:
+                    raise Refusal('the vault already holds a passkey that the site excluded', 'InvalidStateError')
         response, credential_id, pem = registration(parsed['rp_id'], request.origin, parsed['challenge'],
                                                     attachment=parsed['attachment'], cred_props=parsed['cred_props'])
         written = {USERNAME: parsed['username'], CREDENTIAL_ID: credential_id, PRIVATE_KEY: pem,

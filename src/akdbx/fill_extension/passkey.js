@@ -83,8 +83,13 @@
       first = first || element;
     }
   }
-  if (first) first.focus();
+  if (!request.candidates.length) {
+    // The window opens for every call while akdbx is unlocked, so a site cannot tell what the vault holds.
+    status.textContent = kind === "get" ? "akdbx has no passkey for this site."
+      : "akdbx cannot save a passkey right now.";
+  }
   $("other").hidden = false;
+  (first || $("fallback")).focus();
   $("fallback").addEventListener("click", () => decide("fallback"));
   $("cancel").addEventListener("click", () => decide("cancel"));
   document.addEventListener("keydown", event => {

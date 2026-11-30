@@ -867,6 +867,7 @@ async function passkeyRequest(message, sender) {
 // leaves the call to the browser.
 const PASSKEY_WINDOW = "passkey.html";
 const passkeyWindows = new Map();  // request_id -> {summary, tabId, windowId}
+const passkeyCalls = new Map();    // tabId -> {aborted}: the tab's call from its start, also during the offer
 const BROWSER = {armed: false};
 
 function passkeyWindowUrl(id) {
@@ -891,6 +892,17 @@ async function passkeyWindow(request, kind, tabId, documentId, url) {
   if (!url || !url.startsWith("https://") || !state.connected || !state.paired || state.locked) return BROWSER;
   const session = await channelTrusted();
   if (!session) return BROWSER;
+  // A newer call in the tab replaces the older one; an abort marks this one, also before its window exists.
+  const call = {aborted: false};
+  passkeyCalls.set(tabId, call);
+  try {
+    return await passkeyWindowCall(request, kind, tabId, documentId, url, session, call);
+  } finally {
+    if (passkeyCalls.get(tabId) === call) passkeyCalls.delete(tabId);
+  }
+}
+
+async function passkeyWindowCall(request, kind, tabId, documentId, url, session, call) {
   let offered;
   try {
     const sealed = await sealCapture(request, {tab_id: tabId, document_id: documentId, kind, url}, "passkey-offer",
@@ -899,13 +911,9 @@ async function passkeyWindow(request, kind, tabId, documentId, url) {
   } catch {
     return BROWSER;
   }
-  if (!offered || typeof offered !== "object") return BROWSER;
-  if (offered.ok !== true) {
-    // A refusal that any authenticator gives (an excluded credential, invalid options); else the browser answers.
-    return offered.error === "InvalidStateError" || offered.error === "TypeError" || offered.error === "SecurityError"
-      ? {ok: false, error: offered.error} : BROWSER;
-  }
-  if (offered.fallback === true || typeof offered.request_id !== "string") return BROWSER;
+  // Anything akdbx cannot answer goes to the browser, which applies its own rules.
+  if (!offered || typeof offered !== "object" || offered.ok !== true || offered.fallback === true ||
+      typeof offered.request_id !== "string") return BROWSER;
   const id = offered.request_id;
   let summary;
   try {
@@ -920,6 +928,11 @@ async function passkeyWindow(request, kind, tabId, documentId, url) {
   const record = {summary, tabId, windowId: null};
   passkeyWindows.set(id, record);
   try {
+    if (call.aborted) {
+      // The page gave up while the broker prepared the request: no window.
+      await passkeyDecision(id, {choice: "cancel"}).catch(() => {});
+      return {ok: false, error: "NotAllowedError"};
+    }
     try {
       const created = await akdbxBrowser.windows.create({url: passkeyWindowUrl(id), type: "popup", width: 400,
         height: 480, focused: true});
@@ -946,13 +959,27 @@ async function passkeyWindow(request, kind, tabId, documentId, url) {
   }
 }
 
-// The page aborted its call (or its wrapper gave up): close that tab's window, if one is open.
+// End a tab's passkey request: the page aborted its call (or its wrapper gave up), the tab closed or
+// its top document changed. An open window then refuses the click; one not yet open does not open.
+function cancelPasskeyTab(tabId) {
+  const call = passkeyCalls.get(tabId);
+  if (call) call.aborted = true;
+  for (const [id, record] of passkeyWindows) {
+    if (record.tabId === tabId) passkeyDecision(id, {choice: "cancel"}).catch(() => {});
+  }
+}
+
 function passkeyWindowAbort(sender) {
   if (sender.id !== akdbxBrowser.runtime.id || !sender.tab || sender.frameId !== 0) return {ok: false};
-  for (const [id, record] of passkeyWindows) {
-    if (record.tabId === sender.tab.id) passkeyDecision(id, {choice: "cancel"}).catch(() => {});
-  }
+  cancelPasskeyTab(sender.tab.id);
   return {ok: true};
+}
+
+if (akdbxBrowser.tabs && akdbxBrowser.tabs.onRemoved) akdbxBrowser.tabs.onRemoved.addListener(cancelPasskeyTab);
+if (akdbxBrowser.webNavigation && akdbxBrowser.webNavigation.onCommitted) {
+  akdbxBrowser.webNavigation.onCommitted.addListener(details => {
+    if (details.frameId === 0) cancelPasskeyTab(details.tabId);
+  });
 }
 
 function passkeyWindowDetails(message) {
@@ -1450,5 +1477,5 @@ if (typeof module !== "undefined") {
   module.exports = {fromPopup, chainFor, sameChain, onHost, localCode, unseal, agreeKey, pairingKeys, fill, pin, release, read,
     sealCapture, holdOwners, channelTrusted, setCaptureKey: key => { captureKey = Promise.resolve(key); },
     setChannel: value => { channel = {sealKey, captureKey, ...value}; }, channel: () => channel,
-    popupState, popupReset, popupConfirm, popupForget, popupText, armPasskey, passkeyRequest, passkeyArms, passkeyWindow, passkeyWindows, passkeyWindowDecide, fromPasskeyWindow, trustIdle: () => trustQueue, setSealKey: key => { sealKey = Promise.resolve(key); }, state: () => state};
+    popupState, popupReset, popupConfirm, popupForget, popupText, armPasskey, passkeyRequest, passkeyArms, passkeyWindow, passkeyWindows, passkeyCalls, cancelPasskeyTab, passkeyWindowDecide, fromPasskeyWindow, trustIdle: () => trustQueue, setSealKey: key => { sealKey = Promise.resolve(key); }, state: () => state};
 }
