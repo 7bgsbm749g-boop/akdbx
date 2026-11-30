@@ -677,6 +677,24 @@ def test_the_unlocked_pairing_page_shows_the_open_vaults_challenge(tmp_path, bro
     assert re.search(r'data-hardware-challenge="([0-9a-f]+)"', page.sent[0][1]).group(1) == YUBIKEY_SEED.hex()
 
 
+def test_pairing_an_open_aes_kdf_vault_offers_no_hardware_key(tmp_path, broker_key):
+    from test_extension_route import PageHandler
+    from akdbx.extension_web import handle_pairing
+    from akdbx.web_unlock import UnlockState
+    from pykeepass.kdbx_parsing.kdbx4 import kdf_uuids
+    vault = create_database(io.BytesIO(), password=None, keyfile=key_material(b'synthetic key', None))
+    params = vault.kdbx.header.value.dynamic_header.kdf_parameters.data.dict
+    params['$UUID'].value = kdf_uuids['aeskdf']  # KDBX 4 with AES-KDF: it has an S, but no supported challenge
+    assert unlock_keys.vault_seed(vault) is None
+    broker, path = pairing(locked=False)
+    broker.vault = vault
+    state = UnlockState(broker, YUBIKEY_VAULT, None, lambda *_, **__: pytest.fail('the vault file was opened'))
+    page = PageHandler(path)
+    handle_pairing(page, state)
+    assert page.sent[0][0] == 200 and 'name="keyfile" type="file"' in page.sent[0][1]
+    assert 'name="hardware"' not in page.sent[0][1]
+
+
 def test_held_keys_match_reads_the_whole_configured_key_file(tmp_path):
     big = tmp_path / 'big.key'
     big.write_bytes(bytes(range(256)) * (5 * 1024))  # 1.25 MiB, more than the upload limit

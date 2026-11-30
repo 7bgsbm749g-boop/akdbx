@@ -73,11 +73,12 @@ class UnlockKeys:
                 f'broker_key={self.broker_key})')
 
 
-def vault_challenge(encrypted: bytes) -> bytes | None:
-    """The KDF seed that KeePassXC sends to the key, or None for an unsupported vault."""
-    from pykeepass.kdbx_parsing.kdbx import KDBX
+def header_challenge(header) -> bytes | None:
+    """The KDF seed that a hardware key gets for a parsed KDBX header, or None for an unsupported vault.
+
+    Only KDBX 4 with an Argon2 KDF: a KDBX 3 or AES-KDF vault mixes the response in another way.
+    """
     try:
-        header = KDBX.header.parse(encrypted).value
         if header.major_version < 4:
             return None
         parameters = header.dynamic_header.kdf_parameters.data.dict
@@ -87,6 +88,15 @@ def vault_challenge(encrypted: bytes) -> bytes | None:
     except Exception:
         return None
     return bytes(seed) if isinstance(seed, (bytes, bytearray)) and 0 < len(seed) <= CHALLENGE_BYTES else None
+
+
+def vault_challenge(encrypted: bytes) -> bytes | None:
+    """The challenge of an encrypted vault file, or None for an unsupported vault."""
+    from pykeepass.kdbx_parsing.kdbx import KDBX
+    try:
+        return header_challenge(KDBX.header.parse(encrypted).value)
+    except Exception:
+        return None
 
 
 def read_challenge(database: Path) -> bytes | None:
@@ -199,9 +209,9 @@ def uses_hardware_key(keyfile) -> bool:
 
 
 def vault_seed(vault) -> bytes | None:
-    """The hardware key challenge (KDF seed) of an open vault, or None."""
+    """The hardware key challenge of an open vault, or None when it cannot use a hardware key."""
     try:
-        return bytes(vault.kdbx.header.value.dynamic_header.kdf_parameters.data.dict['S'].value)
+        return header_challenge(vault.kdbx.header.value)
     except Exception:
         return None
 

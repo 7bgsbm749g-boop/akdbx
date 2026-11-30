@@ -61,7 +61,8 @@ def handle_pairing(handler, state):
     def held_seed():
         # The challenge of the vault in memory, which the pairing check uses; not the file's.
         from .unlock_keys import vault_seed
-        return vault_seed(broker.vault)
+        from .web_unlock import NO_CHALLENGE
+        return vault_seed(broker.vault) or NO_CHALLENGE
 
     def form(error='', keys_open=False, browsing_key=False):
         action = ROUTE + '?token=' + html.escape(token, quote=True)
