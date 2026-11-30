@@ -504,12 +504,28 @@ def test_git_setup_turns_signing_off_and_keeps_the_users_signers_file(agent, bro
                               text=True).stdout.strip()
 
     argv = ['git-setup', '--key', 'RSA plain', '--repo', str(repo), '--email', 'dev@example.test']
-    assert run_ssh_cli(broker, [*argv, '--no-sign-commits'], capsys)[0] == 0
+    code, out = run_ssh_cli(broker, [*argv, '--no-sign-commits'], capsys)
+    assert code == 0
     assert config('commit.gpgsign') == 'false'  # The inherited global "true" no longer applies here.
-    assert config('gpg.ssh.allowedSignersFile') == str(team)
+    # The user's own signers file and setting stay as they are; the output names the line to add.
+    result = json.loads(out.out)
     line = f'dev@example.test namespaces="git" {public(keys["rsa"])}'
-    assert team.read_text().splitlines() == ['mate@example.test ssh-ed25519 AAAAsynthetic', line]
+    assert result['allowed_signers'] is None and result['allowed_signers_kept'] == str(team)
+    assert result['note'].endswith(line) and 'gpg.ssh.allowedSignersFile' not in result['set']
+    assert config('gpg.ssh.allowedSignersFile') == str(team)
+    assert team.read_text() == 'mate@example.test ssh-ed25519 AAAAsynthetic'
+    assert not (tmp_path / 'c' / 'akdbx' / 'allowed_signers').exists()
     assert run_ssh_cli(broker, argv, capsys)[0] == 0
     assert config('commit.gpgsign') == 'true'
-    assert team.read_text().splitlines().count(line) == 1
-    assert not (tmp_path / 'c' / 'akdbx' / 'allowed_signers').exists()
+    # Global setup reads only the global setting, never a repository's own.
+    subprocess.run(['git', '-C', str(repo), 'config', '--local', 'gpg.ssh.allowedSignersFile', 'local_signers'],
+                   check=True)
+    subprocess.run(['git', 'config', '--global', '--unset', 'gpg.ssh.allowedSignersFile'], check=True)
+    monkeypatch.chdir(repo)
+    code, out = run_ssh_cli(broker, ['git-setup', '--key', 'RSA plain', '--global', '--email', 'dev@example.test'],
+                            capsys)
+    assert code == 0 and 'allowed_signers_kept' not in json.loads(out.out)
+    own = tmp_path / 'c' / 'akdbx' / 'allowed_signers'
+    assert own.read_text(encoding='utf-8') == line + '\n'
+    assert subprocess.run(['git', 'config', '--global', '--get', 'gpg.ssh.allowedSignersFile'], capture_output=True,
+                          text=True).stdout.strip() == str(own)

@@ -77,8 +77,9 @@ must offer that key. The command:
   script. It refuses to replace a file of that name that akdbx did not write;
 - appends `EMAIL namespaces="git" PUBLIC_KEY` to `allowed_signers` in the same
   folder, so `git log --show-signature` and `git verify-commit` work. If Git
-  already names another allowed-signers file, the line goes into that file and
-  the setting stays;
+  already names another allowed-signers file (in this repository, or globally
+  for `--global`), akdbx leaves that file and setting as they are and prints
+  the line to add (`note`);
 - sets `gpg.format ssh`, `user.signingkey key::PUBLIC_KEY`, `gpg.ssh.program`,
   `gpg.ssh.allowedSignersFile` (only for its own file) and `commit.gpgsign true`
   (`false` with `--no-sign-commits`; and `tag.gpgsign` with `--sign-tags`) in

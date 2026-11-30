@@ -185,16 +185,13 @@ def program_path(folder: Path, endpoint: str) -> Path:
     return folder / (PROGRAM_NAME + '-' + hashlib.sha256(endpoint.encode('utf-8')).hexdigest()[:12])
 
 
-def _configured_signers(args, folder: Path) -> Path | None:
-    """An allowed-signers file the user already set for Git, other than akdbx's own."""
-    found = _git(args, [], '--type=path', 'gpg.ssh.allowedSignersFile', check=False)
+def _configured_signers(args, scope_args, folder: Path) -> str | None:
+    """An allowed-signers file the user already set for Git in this scope, other than akdbx's own."""
+    found = _git(args, scope_args if scope_args == ['--global'] else [], '--get', 'gpg.ssh.allowedSignersFile',
+                 check=False)
     value = found.stdout.strip() if found.returncode == 0 else ''
-    if not value:
-        return None
-    path = Path(value)
-    if not path.is_absolute() and args.repo is not None:
-        path = args.repo / path
-    return None if path == folder / SIGNERS_NAME else path
+    own = str(folder / SIGNERS_NAME)
+    return value if value and value.replace('\\', '/') != own.replace('\\', '/') else None
 
 
 def git_setup(args, request) -> int:
@@ -238,22 +235,12 @@ def git_setup(args, request) -> int:
     if email is None:
         found = _git(args, [], 'user.email', check=False)
         email = found.stdout.strip() if found.returncode == 0 else ''
-    signers, own_signers = None, True
+    signers, kept, line = None, None, None
     if email:
         line = f'{email} namespaces="git" {key["public_key"]}'
-        # Keep a file the user already set (for example with teammates' keys); add this key to it.
-        configured = _configured_signers(args, folder)
-        if configured is not None:
-            signers, own_signers = configured, False
-            try:
-                existing = configured.read_text(encoding='utf-8').splitlines() if configured.exists() else []
-                if line not in existing:
-                    with open(configured, 'a', encoding='utf-8') as stream:
-                        stream.write(('\n' if existing and configured.read_bytes()[-1:] != b'\n' else '') + line + '\n')
-            except OSError:
-                _emit({'ok': False, 'error': f'could not add the key to the allowed-signers file {configured}'})
-                return 1
-        else:
+        # A file the user already set (for example with teammates' keys and their limits) stays as it is.
+        kept = _configured_signers(args, scope_args, folder)
+        if kept is None:
             signers = folder / SIGNERS_NAME
             existing = signers.read_text(encoding='utf-8').splitlines() if signers.exists() else []
             if line not in existing:
@@ -261,7 +248,7 @@ def git_setup(args, request) -> int:
     program_value = str(program).replace('\\', '/') if os.name == 'nt' else str(program)
     settings = [('gpg.format', 'ssh'), ('user.signingkey', 'key::' + key['public_key']),
                 ('gpg.ssh.program', program_value)]
-    if signers is not None and own_signers:
+    if signers is not None:
         settings.append(('gpg.ssh.allowedSignersFile', str(signers).replace('\\', '/') if os.name == 'nt' else str(signers)))
     settings.append(('commit.gpgsign', 'true' if args.sign_commits else 'false'))
     if args.sign_tags:
@@ -278,7 +265,10 @@ def git_setup(args, request) -> int:
            'fingerprint': key['fingerprint'], 'public_key': key['public_key'], 'program': str(program),
            'allowed_signers': str(signers) if signers is not None else None,
            'sign_commits': args.sign_commits, 'sign_tags': args.sign_tags,
-           'set': [name for name, _ in settings]})
+           'set': [name for name, _ in settings],
+           **({'allowed_signers_kept': kept,
+               'note': 'Git already uses that allowed-signers file; akdbx did not change it. Add this line to it '
+                       'so git verify-commit accepts the key: ' + line} if kept is not None else {})})
     return 0
 
 
