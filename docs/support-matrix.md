@@ -149,7 +149,7 @@ install from 0.49.0.
 | `capture-totp`, text key (top document) | ✅ 0.35.0 (ext 0.6.0 for grouped keys) · `linux-extension-browser` | ✅ 0.35.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
 | `capture-totp`, QR code (top document) | ✅ 0.50.1 (ext 0.14.0) · `linux-extension-browser` | ✅ 0.50.1 · `windows` | ✅ 0.50.1 · `macos-extension-browser` |
 | SMS code | ✅ 0.50.1 (ext 0.13.0) · `linux-extension-browser` | ✅ 0.50.1 · `windows` | ✅ 0.50.1 · `macos-extension-browser` |
-| Passkey and security key (`pin-passkey`, top document) | ✅ after 0.55.1 (ext 0.22.0) · `linux-extension-browser` (AJ) | ✅ after 0.55.1 · `windows` (Edge) (AJ) | ✅ after 0.55.1 · `macos-extension-browser` (AJ) |
+| Passkey and security key (`pin-passkey`, top document) | ✅ after 0.56.0 (ext 0.22.0) · `linux-extension-browser` (AJ) | ✅ after 0.56.0 · `windows` (Edge) (AJ) | ✅ after 0.56.0 · `macos-extension-browser` (AJ) |
 | Refuses a click-through cover over a field | ◼ (AG) | ◼ (AG) | ◼ (AG) |
 | Popup human click | ✅ login and card 0.21.0, TOTP 0.49.0 (ext 0.12.0); address with the identity pin's checks and texted (SMS) code from 0.52.0 (ext 0.15.0) · `linux-extension-browser` (R) | ✅ same · `windows` (S) | ✅ login and card 0.43.0, TOTP 0.49.0; address and texted code from 0.52.0 · `macos-extension-browser` (R) (S) |
 | Agent desktop slots | — (U) | — (U) | — (U) |
@@ -179,7 +179,7 @@ per-deployment build, is removed. See [Firefox setup](firefox.md).
 | `capture-totp`, text key | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
 | `capture-totp`, QR code (top document) | ✅ from 0.52.0 (ext 0.14.2) · `firefox-extension-browser` (V) | ✅ from 0.52.0 · `firefox-extension-browser` (V) | ✅ from 0.52.0 · `firefox-extension-browser` (V) |
 | SMS code | ✅ 0.50.1 (ext 0.13.0) · `firefox-extension-browser` | ✅ 0.50.1 · `firefox-extension-browser` | ✅ 0.50.1 · `firefox-extension-browser` |
-| Passkey and security key (`pin-passkey`, top document) | ✅ after 0.55.1 (ext 0.22.0) · `firefox-extension-browser` (AJ) | ✅ after 0.55.1 · `firefox-extension-browser` (AJ) | ✅ after 0.55.1 · `firefox-extension-browser` (AJ) |
+| Passkey and security key (`pin-passkey`, top document) | ✅ after 0.56.0 (ext 0.22.0) · `firefox-extension-browser` (AJ) | ✅ after 0.56.0 · `firefox-extension-browser` (AJ) | ✅ after 0.56.0 · `firefox-extension-browser` (AJ) |
 | Refuses a click-through cover over a field | ◼ (AG) | ◼ (AG) | ◼ (AG) |
 | Popup human click | ✅ login 0.47.0; address and texted (SMS) code from 0.52.0 (ext 0.15.0) · `firefox-extension-browser`; TOTP, card: no Firefox test (R) | ✅ login, address, texted code · `firefox-extension-browser` | ✅ login, address, texted code · `firefox-extension-browser` |
 | Agent desktop slots | — (U) | — (U) | — (U) |
