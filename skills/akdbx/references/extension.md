@@ -663,139 +663,44 @@ launcher; reinstall the other slots afterwards.
 
 ## Agent desktop slot without DevTools
 
-Use this **from the first load** of a page that has a
-[red-flag vendor](#red-flag-vendors) (see
-[Known bot-check sites](#known-bot-check-sites) and the probe below), and
-before **every** retry after a block. Seen: DataDome on SoundCloud and npm
-sign-ups, Cloudflare "Verifying…" that does not finish. A page that loads
-once in a Chrome with an open DevTools connection ("use of developer or
-inspection tools") flags the profile, and every later attempt starts as a
-known bot. Every route that needs that connection fails: the CDP route, the
-`browser_*` tools and `browser_prepare`. A home IP alone did not pass.
-
-### Red-flag vendors
-
-A red-flag vendor can refuse a sign-up at the first request, with no
-challenge to solve, and remembers the profile, the device and the IP. Use the
-whole procedure on this page from the first load.
-
-| Vendor | Signs in the probe | Process |
-| --- | --- | --- |
-| DataDome | `x-datadome` or `x-dd-b` header, `datadome` cookie, `captcha-delivery.com` or `datadome` in the body | **Red flag.** This whole procedure from the first load. |
-| Cloudflare challenge | `cf-mitigated: challenge`, `challenges.cloudflare.com` | Hides the page behind it. Check the table and search the web for a red-flag vendor on the site; doubt is a red flag. Through the home IP tunnel it hung on every setup; it passed at once on the direct IP. |
-| Others: HUMAN (PerimeterX), Akamai Bot Manager, Kasada, Imperva, Arkose, reCAPTCHA, hCaptcha, Turnstile | `_px`, `px-captcha`, `_abck`, `bm_sz`, `x-kpsdk`, `incap_ses`, `reese84`, `arkoselabs`, `hcaptcha`, `recaptcha`, `turnstile` | Not a red flag yet. Solve the check ([Website checks](../SKILL.md#website-checks-during-sign-in)). If one refuses with no challenge, add it here as a red flag and report it ([Report blockers](../SKILL.md#report-blockers-and-adversarial-sites-to-akdbx)). |
-
-### Known bot-check sites
-
-| Site | Check | Notes |
-| --- | --- | --- |
-| `npmjs.com` (sign-up, sign-in) | Cloudflare challenge, then GitHub's DataDome | Hard block, no challenge: "Access is temporarily restricted" with a GitHub logo. Refused on the datacenter IP (also with a new empty Firefox profile) and on the home IP after a first load in a DevTools Chrome. GitHub's DataDome keys sit under both `npmjs.com` and `github.com`. `npm adduser` cannot create accounts ("Account creation via legacy auth is unavailable"). |
-| `soundcloud.com` (sign-up) | DataDome | Slider challenge. Passed through the home IP proxy with this whole procedure. |
-
-Add each new site that you meet to this table in the same change as your
-task, and report it ([Report blockers](../SKILL.md#report-blockers-and-adversarial-sites-to-akdbx)).
-
-### Probe before the first load
-
-From the host, never from the slot browser:
-
-```bash
-UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36'
-curl -sL -D headers.txt -o body.html -A "$UA" https://SITE/SIGNUP-PAGE
-cat headers.txt body.html | tr 'A-Z' 'a-z' | grep -o -E 'x-datadome|x-dd-b|datadome|captcha-delivery|cf-mitigated: *challenge|challenges\.cloudflare\.com|turnstile|_px[a-z0-9]*|perimeterx|px-captcha|_abck|bm_sz|x-kpsdk|kasada|incap_ses|reese84|imperva|arkoselabs|funcaptcha|hcaptcha|recaptcha' | sort -u
-```
-
-Probe the sign-up page itself and the site's home page. A red-flag vendor, a
-Cloudflare challenge that hides the page, a site in the table, or doubt: use
-this whole procedure from the first load.
+This is the `no_devtools` layer of the
+[site-access database](site-access.md#3-after-a-refusal-add-one-layer-reset-first):
+use it when the site's lookup shows that it is needed, or after a refusal
+that the earlier layers did not fix. A page that loads in a Chrome with an
+open DevTools connection can be flagged ("use of developer or inspection
+tools"), and some checks remember the profile afterwards. Every route that
+needs that connection is off while it lasts: the CDP route, the `browser_*`
+tools and `browser_prepare`.
 
 ### Host parts
 
 Two parts depend on the host. Use the host's own tools for them; its agent
 guidance names them. Without such tools, use the user's everyday browser.
 
-- **Browser without DevTools (required):** restart only the slot's browser
-  without `--remote-debugging-port`, and keep it so until you finish.
-- **Home IP proxy (optional, recommended):** send only the slot's browser
-  traffic out through the user's home (residential) internet connection, for
-  example an SSH SOCKS tunnel (`ssh -N -D 127.0.0.1:PORT HOME_HOST`) and Chrome
+- **Browser without DevTools:** restart only the slot's browser without
+  `--remote-debugging-port`, and keep it so until you finish.
+- **Home IP route (the `residential_ip` layer, only when the database or a
+  refusal calls for it):** send only the slot's browser traffic out through
+  the user's home (residential) internet connection, for example an SSH
+  SOCKS tunnel (`ssh -N -D 127.0.0.1:PORT HOME_HOST`) and Chrome
   `--proxy-server=socks5://127.0.0.1:PORT` with
   `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`. Make it fail
   closed: if the tunnel stops, the browser must get no connection, never the
-  datacenter IP.
-- **Slow, hung or refused:** a home connection is often slow (seen: about
-  100 KB/s), so pages through the proxy can take 10-60 seconds. Measure it
-  before you judge a page. Content that still arrives is slow, not refused.
-  *Refused* means an explicit message ("blocked", "failed", "try again",
-  "Access is temporarily restricted", an error code): stop; it counts as an
-  attempt. *Hung* means a check that still shows "Verifying…" after 90
-  seconds with no message. Seen: Cloudflare hung through a home IP proxy in
-  every setup and passed at once on the direct IP, while DataDome passed
-  through the proxy.
-
-### Remove all traces
-
-Do this before the first attempt on a profile that ever loaded the site,
-and before **every** retry. "Most of the data" is not enough: one key that
-is left (seen: a DataDome key in storage partitioned under another site)
-marks the next attempt. Print only names, domains and counts, never values.
-
-What to remove:
-
-- **The blocked site, everything:** cookies (also partitioned ones and
-  cookies that other sites set while it was the top-level site), Local
-  Storage, Session Storage, IndexedDB, Cache Storage, service workers and
-  their caches, File System, Shared Storage, storage partitioned under the
-  site, client hints and other per-site content settings in `Preferences`,
-  network state (`Network Persistent State`, `Reporting and NEL`), DIPS
-  records, history and the HTTP cache.
-- **The bot-check vendor, everywhere in the profile:** its origins (for
-  DataDome: `captcha-delivery.com`, `datadome.co`, `datado.me`) under every
-  top-level site, cookies and storage keys whose name contains the vendor
-  (for example `datadome`, `ddSession_datadome`) on any site, and the same
-  check's data under other sites of the same owner (npm's DataDome is
-  GitHub's: remove its keys under `github.com` too). Keep the other data of
-  those other sites, for example a GitHub sign-in.
-
-How:
-
-1. Stop the browser that uses the profile and make sure that no process has
-   it open. Edit nothing while the browser runs: it writes its in-memory
-   state back on exit, and a copy taken while it runs can miss keys that it
-   has not written yet.
-2. SQLite stores (`Cookies`, `History`, `Reporting and NEL`, `DIPS`, `Shared
-   Dictionary/db`, `SharedStorage`): delete the matching rows.
-3. LevelDB stores (`Local Storage/leveldb`, `Session Storage`, `Service
-   Worker/Database`): delete the matching keys (for Session Storage also the
-   `map-ID-` entries of a removed `namespace-` key), then compact the whole
-   key range so that no old file keeps a value or a deleted-key marker.
-4. Folders named for a matching origin (`IndexedDB/https_SITE_0.*`, Cache
-   Storage folders whose index names the origin): delete them. Delete the
-   HTTP cache and code cache folders.
-5. JSON stores (`Preferences` content settings, `Network Persistent State`):
-   remove the matching entries.
-6. **Prove it:** scan every LevelDB store record by record, including
-   deleted records, and every other file in the profile by name and
-   content, for the site, the vendor and the vendor's key names. The scan
-   must find nothing. A cleanup that you have not proved complete is not
-   done: do not retry on it.
-7. Start the browser once and check that the stores open (same entry
-   counts, less the removed keys). Delete every backup that you made: the
-   backups hold the old data.
-
-Other slots seeded from the same master profile can hold the same data.
-Clean another slot only if it was part of the attempt and no other agent
-uses it.
+  datacenter IP. A home connection is slow: tell slow, hung and refused apart
+  ([site-access](site-access.md#3-after-a-refusal-add-one-layer-reset-first)).
 
 ### Steps
 
-1. **Remove all traces** (above), and prove it.
+1. **Reset** the profile and prove it when it holds data from a refused
+   attempt (`akdbx site-access reset`, browser stopped;
+   [Reset](site-access.md#reset-remove-all-traces)). Do not reset after a
+   pass: the passed check's cookie helps the next visit.
 2. **Restart the browser first, pair after.** Pairing lasts only until the
-   browser restarts, and both host changes restart the slot's browser.
+   browser restarts, and the host changes restart the slot's browser.
    Before you load or pair the extension, restart the slot's browser without
-   DevTools and, if available, with the home IP proxy. Check the exit IP
-   (for example `https://api.ipify.org`) with desktop input before the real
-   page.
+   DevTools (and with the home IP route if that layer is on). Check the exit
+   IP (for example `https://api.ipify.org`) with desktop input before the
+   real page.
 3. **Desktop input only.** From now on use only `vps_computer` desktop
    actions on the browser window (`list_windows` for the new pid and window
    id, `get_window_state`, `click`, `type_text`, `press_key`, `hotkey`,
@@ -830,26 +735,24 @@ uses it.
    akdbx ([repair thread](repair-thread.md)), then run the `install` command again. Give the user the `extension_pairing` link and
    the code from the popup, then wait for "paired"
    ([Pairing](#pairing)).
-6. **Do the page by hand.** Type names and emails with `type_text`. For a
-   slider check, drag it once like a person: a slow movement in several
-   uneven steps, then check the result. Fill the password only through the
-   extension: `list-password-frames`, `pin-password-target` and
-   `fill`/`fill-generated` with `--route extension`. Do not look at the field.
-   Dismiss the browser's own "Save password?" prompt; save the entry in akdbx.
-7. **If it is refused, change the method.** Remove all traces again and
-   prove it, then change one part and try again: the direct IP instead of
-   the home IP (or the reverse), Firefox (the extension supports Firefox
-   153+), a new empty profile for that browser, another slot. Record what
-   each attempt used and its result, and never repeat a refused
-   combination. Keep going until it passes or the site states a block on
-   this user or account on purpose.
-8. **Clean up.** Remove the home IP proxy, restart the slot's browser with
+6. **Do the page by hand**, with the behaviour the database shows passing
+   (for example the home page first, then a click to the form). Type names
+   and emails with `type_text`. For a slider check, drag it once like a
+   person: a slow movement in several uneven steps, then check the result.
+   Fill the password only through the extension: `list-password-frames`,
+   `pin-password-target` and `fill`/`fill-generated` with
+   `--route extension`. Do not look at the field. Dismiss the browser's own
+   "Save password?" prompt; save the entry in akdbx.
+7. **If it is refused,** reset again and add the next layer
+   ([site-access](site-access.md#3-after-a-refusal-add-one-layer-reset-first)).
+   Never repeat a refused setup. Keep going until it passes or the site
+   states a block on this user or account on purpose.
+8. **Record** each attempt
+   ([site-access](site-access.md#4-record-every-attempt)).
+9. **Clean up.** Remove the home IP route, restart the slot's browser with
    DevTools again (the pairing ends), delete any temporary profile you made,
-   then `end_session`.
-9. **Report.** For a new site, a new vendor or a refusal, ask the user, then
-   open an akdbx issue
-   ([Report blockers](../SKILL.md#report-blockers-and-adversarial-sites-to-akdbx)).
-   Do not hand the sign-up to the user while a method is left to try
+   then `end_session`. Do not hand the sign-up to the user while a layer is
+   left to try
    ([Automate first](../SKILL.md#automate-first-do-not-give-the-work-back-to-the-user)).
 
 ## Errors

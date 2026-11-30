@@ -1,0 +1,424 @@
+"""Profile reset: pure-Python LevelDB reader/writer and the site trace removal on synthetic profiles.
+
+No network and no browser. The classic-level cross-check runs only where Node
+and the classic-level module are available (AKDBX_CLASSIC_LEVEL names it).
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from akdbx import leveldb_raw as L
+from akdbx import profile_reset as R
+from akdbx.site_access import VENDORS
+
+CLASSIC_LEVEL = Path(os.environ.get(
+    'AKDBX_CLASSIC_LEVEL', '/home/ubuntu/projects/t3-resource-manager/slot-clear-deps/node_modules/classic-level'))
+
+
+# --- helpers --------------------------------------------------------------------
+
+def quiet(records):
+    return records.append
+
+
+def sqlite_file(path: Path, schema: str, table: str, rows: list[tuple]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    con.execute(schema)
+    con.executemany(f'INSERT INTO {table} VALUES ({",".join("?" * len(rows[0]))})', rows)
+    con.commit()
+    con.close()
+
+
+def sqlite_rows(path: Path, table: str) -> list[tuple]:
+    con = sqlite3.connect(path)
+    try:
+        return con.execute(f'SELECT * FROM {table}').fetchall()
+    finally:
+        con.close()
+
+
+def log_with(entries: list[tuple[int, bytes, bytes]], seq: int) -> bytes:
+    """A .log file holding one write batch of (type, key, value) entries."""
+    body = b''
+    for kind, key, value in entries:
+        body += bytes([kind]) + L._put_varint(len(key)) + key
+        if kind == L.TYPE_VALUE:
+            body += L._put_varint(len(value)) + value
+    return L._log_file([struct.pack('<QI', seq, len(entries)) + body])
+
+
+def lz4_literals(data: bytes) -> bytes:
+    """A minimal LZ4 block encoder: one literal-only sequence."""
+    if len(data) < 15:
+        return bytes([len(data) << 4]) + data
+    rest = len(data) - 15
+    return b'\xf0' + b'\xff' * (rest // 255) + bytes([rest % 255]) + data
+
+
+def mozlz4(data: bytes) -> bytes:
+    return b'mozLz40\0' + struct.pack('<I', len(data)) + lz4_literals(data)
+
+
+def snappy_literals(data: bytes) -> bytes:
+    out = L._put_varint(len(data))
+    for start in range(0, len(data), 60):
+        chunk = data[start:start + 60]
+        out += bytes([(len(chunk) - 1) << 2]) + chunk
+    return out
+
+
+def block(entries: list[tuple[bytes, bytes]]) -> bytes:
+    """A table block without prefix sharing and one restart point."""
+    out = b''
+    for key, value in entries:
+        out += L._put_varint(0) + L._put_varint(len(key)) + L._put_varint(len(value)) + key + value
+    return out + struct.pack('<II', 0, 1)
+
+
+def table_file(records: list[tuple[bytes, int, int, bytes]], snappy: bool = False) -> bytes:
+    """A minimal .ldb: one data block, an empty metaindex, an index block and the footer."""
+    internal = sorted(((key + struct.pack('<Q', seq << 8 | kind), value) for key, seq, kind, value in records),
+                      key=lambda kv: (kv[0][:-8], -int.from_bytes(kv[0][-8:], 'little')))
+    out = b''
+
+    def put(raw: bytes, compress: bool) -> bytes:
+        nonlocal out
+        payload = snappy_literals(raw) if compress else raw
+        handle = L._put_varint(len(out)) + L._put_varint(len(payload))
+        out += payload + bytes([1 if compress else 0]) + b'\0\0\0\0'
+        return handle
+
+    data_handle = put(block(internal), snappy)
+    meta_handle = put(block([]), False)
+    index_handle = put(block([(internal[-1][0], data_handle)]), False)
+    footer = (meta_handle + index_handle).ljust(40, b'\0') + struct.pack('<Q', L.TABLE_MAGIC)
+    return out + footer
+
+
+def manifest_with_table(number: int, log_number: int, last_seq: int) -> bytes:
+    name = L.BYTEWISE.encode()
+    edit = (L._put_varint(1) + L._put_varint(len(name)) + name + L._put_varint(2) + L._put_varint(log_number)
+            + L._put_varint(3) + L._put_varint(log_number + 1) + L._put_varint(4) + L._put_varint(last_seq)
+            + L._put_varint(7) + L._put_varint(0) + L._put_varint(number) + L._put_varint(100)
+            + L._put_varint(1) + b'a' + L._put_varint(1) + b'z')
+    return L._log_file([edit])
+
+
+def matching_records(folder: Path, matcher: R.Matcher) -> list[L.Record]:
+    return [r for r in L.iter_records(folder) if matcher.raw(r.user_key) or matcher.raw(r.value)]
+
+
+# --- leveldb_raw ----------------------------------------------------------------
+
+def test_crc32c_and_snappy_vectors():
+    assert L.crc32c(b'123456789') == 0xE3069283
+    assert L.crc32c(b'6789', L.crc32c(b'12345')) == 0xE3069283
+    # literal "abc", copy-1 (length 6, offset 3), literal "d"
+    assert L.snappy_decompress(b'\x0a\x08abc\x09\x03\x00d') == b'abcabcabcd'
+    # literal "xy", copy-2 (length 6, offset 2): an overlapping copy repeats the pattern
+    assert L.snappy_decompress(b'\x08\x04xy\x16\x02\x00') == b'xyxyxyxy'
+    long = bytes(range(100))
+    assert L.snappy_decompress(L._put_varint(100) + b'\xf0\x63' + long) == long
+    with pytest.raises(L.LevelDBError):
+        L.snappy_decompress(b'\x05\x08abc')
+
+
+def test_lz4_vector_and_mozlz4_round_trip():
+    assert R.lz4_block_decompress(b'\x32abc\x03\x00\x10d') == b'abcabcabcd'
+    data = json.dumps({'a': 'x' * 300}).encode()
+    assert R.mozlz4_decompress(mozlz4(data)) == data
+    assert R.mozlz4_decompress(R.mozlz4_compress(data)) == data
+
+
+def test_write_fresh_round_trip_with_values_across_log_blocks(tmp_path):
+    items = {b'k%04d' % i: os.urandom(i * 523 % 90_000) for i in range(120)}
+    items[b''] = b'empty key'
+    assert L.write_fresh(tmp_path / 'db', items, batch_bytes=200_000) == len(items)
+    assert sorted(p.name for p in (tmp_path / 'db').iterdir()) == ['000003.log', 'CURRENT', 'MANIFEST-000001']
+    assert L.read_manifest(tmp_path / 'db').comparator == L.BYTEWISE
+    assert L.live_items(tmp_path / 'db') == items
+    records = list(L.iter_records(tmp_path / 'db'))
+    assert len(records) == len(items) and all(r.live for r in records)
+    assert sorted(r.seq for r in records) == list(range(1, len(items) + 1))
+    with pytest.raises(L.LevelDBError):
+        L.write_fresh(tmp_path / 'db', {})
+
+
+def test_table_file_records_and_live_items(tmp_path):
+    for snappy in (False, True):
+        db = tmp_path / f'db{snappy}'
+        db.mkdir()
+        (db / '000005.ldb').write_bytes(table_file([
+            (b'gone', 3, L.TYPE_VALUE, b'old value'), (b'gone', 4, L.TYPE_DELETION, b''),
+            (b'keep', 2, L.TYPE_VALUE, b'kept'), (b'over', 1, L.TYPE_VALUE, b'before')], snappy=snappy))
+        (db / '000006.log').write_bytes(log_with([(L.TYPE_VALUE, b'over', b'after')], seq=10))
+        (db / '000002.log').write_bytes(log_with([(L.TYPE_VALUE, b'stale', b'obsolete log')], seq=20))
+        (db / 'MANIFEST-000007').write_bytes(manifest_with_table(5, log_number=6, last_seq=10))
+        (db / 'CURRENT').write_text('MANIFEST-000007\n')
+        records = list(L.iter_file(db / '000005.ldb'))
+        assert [(r.user_key, r.seq, r.live) for r in records] == [
+            (b'gone', 4, False), (b'gone', 3, True), (b'keep', 2, True), (b'over', 1, True)]
+        assert L.live_items(db) == {b'keep': b'kept', b'over': b'after'}
+        assert len(list(L.iter_records(db))) == 6  # The raw view keeps the obsolete log too.
+
+
+def test_unsupported_block_compression_raises(tmp_path):
+    data = bytearray(table_file([(b'k', 1, L.TYPE_VALUE, b'v')]))
+    data[len(block([(b'k' + struct.pack('<Q', 1 << 8 | 1), b'v')]))] = 2  # The data block's compression byte.
+    path = tmp_path / '000001.ldb'
+    path.write_bytes(bytes(data))
+    with pytest.raises(L.LevelDBError, match='compression type 2'):
+        list(L.iter_file(path))
+
+
+@pytest.mark.skipif(not shutil.which('node') or not CLASSIC_LEVEL.is_dir(), reason='Node with classic-level missing')
+def test_classic_level_opens_written_store_and_compacted_tables_read_back(tmp_path):
+    items = {b'key-%05d' % i: (b'value-%d-' % i) * (i % 50 + 1) for i in range(3000)}
+    items[b'big'] = os.urandom(70_000)
+    L.write_fresh(tmp_path / 'db', items)
+    script = tmp_path / 'check.mjs'
+    script.write_text(f"""
+import {{createRequire}} from 'node:module';
+const {{ClassicLevel}} = createRequire(import.meta.url)({json.dumps(str(CLASSIC_LEVEL))});
+const db = new ClassicLevel(process.argv[2], {{keyEncoding: 'buffer', valueEncoding: 'buffer', createIfMissing: false}});
+await db.open();
+let n = 0, size = 0;
+for await (const [k, v] of db.iterator()) {{ n++; size += k.length + v.length; }}
+await db.compactRange(Buffer.alloc(0), Buffer.from([255, 255, 255, 255, 255]));
+await db.close();
+console.log(JSON.stringify({{n, size}}));
+""")
+    out = subprocess.run(['node', str(script), str(tmp_path / 'db')], capture_output=True, text=True, check=True)
+    assert json.loads(out.stdout) == {'n': len(items), 'size': sum(len(k) + len(v) for k, v in items.items())}
+    assert any(p.suffix == '.ldb' for p in (tmp_path / 'db').iterdir())
+    assert L.live_items(tmp_path / 'db') == items
+
+
+# --- profile_reset: Chromium ------------------------------------------------------
+
+def chromium_profile(root: Path) -> Path:
+    ud = root / 'ud'
+    default = ud / 'Default'
+    default.mkdir(parents=True)
+    (ud / 'Local State').write_text(json.dumps({'profile': {'info_cache': {'Default': {'name': 'P'}}}}))
+    (ud / 'CaptchaProviders').mkdir()
+    (ud / 'CaptchaProviders' / 'list.txt').write_text('captcha-delivery.com\ndatadome.co\n')  # Shipped rules.
+    (default / 'Preferences').write_text(json.dumps({
+        'profile': {'content_settings': {'exceptions': {'cookies': {
+            'https://www.npmjs.com:443,*': {'setting': 1}, 'https://example.org:443,*': {'setting': 1}}}}},
+        'recent': ['https://www.npmjs.com/login', 'https://example.org/']}))
+    (default / 'Bookmarks').write_text(json.dumps({'roots': {'bar': {'url': 'https://example.org/'}}}))
+    sqlite_file(default / 'Network' / 'Cookies', 'CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT)',
+                'cookies', [('.npmjs.com', 'sid', 'a'), ('.github.com', 'datadome', 'b'), ('.example.org', 'theme', 'c')])
+    sqlite_file(default / 'History', 'CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT)', 'urls',
+                [(1, 'https://www.NPMJS.com/package/x', 'npm'), (2, 'https://example.org/', 'Example')])
+    local = default / 'Local Storage' / 'leveldb'
+    L.write_fresh(local, {
+        b'VERSION': b'1',
+        b'META:https://www.npmjs.com': b'\x08\x01',
+        b'_https://www.npmjs.com\x00\x01token': b'\x01secret',
+        b'_https://github.com\x00\x01ddSession_datadome': b'\x01x',
+        b'_https://github.com\x00\x01theme': b'\x01dark',
+        b'_https://example.org\x00\x01lang': b'\x01en',
+    })
+    (local / '000010.log').write_bytes(
+        log_with([(L.TYPE_DELETION, b'_https://www.npmjs.com\x00\x01old', b'')], seq=50))
+    (local / 'LOG').write_text('compacted _https://www.npmjs.com\n')
+    sync = default / 'Sync Data' / 'LevelDB'
+    L.write_fresh(sync, {b'model': b'unrelated'})
+    (sync / 'LOG').write_text('recovered key for www.npmjs.com\n')
+    L.write_fresh(default / 'Session Storage', {
+        b'VERSION': b'1', b'next-map-id': b'9',
+        b'namespace-0a1b-https://www.npmjs.com/': b'7', b'map-7-cart': b'two items',
+        b'namespace-0c2d-https://example.org/': b'8', b'map-8-tab': b'one'})
+    idb = default / 'IndexedDB'
+    L.write_fresh(idb / 'https_www.npmjs.com_0.indexeddb.leveldb', {b'\x00\x00': b'x'}, comparator='idb_cmp1')
+    L.write_fresh(idb / 'https_github.com_0.indexeddb.leveldb', {b'\x00\x01': b'from captcha-delivery.com'},
+                  comparator='idb_cmp1')
+    (idb / 'https_github.com_0.indexeddb.blob').mkdir()
+    (idb / 'https_github.com_0.indexeddb.blob' / '1').write_bytes(b'blob')
+    L.write_fresh(idb / 'https_example.org_0.indexeddb.leveldb', {b'\x00\x02': b'fine'}, comparator='idb_cmp1')
+    proto = default / 'shared_proto_db'
+    L.write_fresh(proto, {b'a': b'https://www.npmjs.com/', b'b': b'kept'})
+    L.write_fresh(proto / 'metadata', {b'm': b'nested store'})
+    L.write_fresh(idb / 'https_claude.ai_0.indexeddb.leveldb', {b'\x00\x03': b'fine'}, comparator='idb_cmp1')
+    (idb / 'https_claude.ai_0.indexeddb.blob' / '1').mkdir(parents=True)
+    (idb / 'https_claude.ai_0.indexeddb.blob' / '1' / '2').write_bytes(b'<a href="https://www.npmjs.com/">')
+    storage = default / 'Service Worker' / 'CacheStorage'
+    twilio = storage / '1f2e3d' / 'aa-bb'
+    twilio.mkdir(parents=True)
+    (storage / '1f2e3d' / 'index.txt').write_bytes(b'\x0a\x1bhttps://www.twilio.com/')
+    (twilio / '0123_0').write_bytes(b'// see https://www.npmjs.com/package/cross-fetch\nexport default 1;')
+    (storage / '9a8b7c').mkdir()
+    (storage / '9a8b7c' / 'index.txt').write_bytes(b'https://example.org/')
+    (default / 'Cache' / 'Cache_Data').mkdir(parents=True)
+    (default / 'Cache' / 'Cache_Data' / 'f_000001').write_bytes(b'https://www.npmjs.com/')
+    (default / 'Sessions').mkdir()
+    (default / 'Sessions' / 'Session_1').write_bytes(b'SNSS' + 'https://www.npmjs.com/'.encode('utf-16-le'))
+    (default / 'Sessions' / 'Tabs_1').write_bytes(b'SNSS https://example.org/')
+    return ud
+
+
+def test_chromium_reset_removes_every_trace_and_keeps_the_rest(tmp_path):
+    ud = chromium_profile(tmp_path)
+    matcher = R.Matcher(R.site_patterns(['npmjs.com']))
+    local = ud / 'Default' / 'Local Storage' / 'leveldb'
+    before = matching_records(local, matcher)
+    assert any(not r.live for r in before)  # The deletion marker is a trace too.
+    proof = R.scan_profile(ud, ['npmjs.com'], emit=quiet([]))
+    assert not proof['clean'] and proof['left'] >= 8
+
+    records = []
+    result = R.reset_profile(ud, ['NPMJS.com.'], emit=records.append)
+    left = [r for r in records if r.get('step') == 'left']
+    assert left == []
+    assert result == dict(ok=True, clean=True, left=0, patterns=matcher.patterns, browser='chromium',
+                          steps=result['steps'])
+    steps = {r['step'] for r in records if 'step' in r}
+    assert {'cache', 'cache-storage', 'by-name', 'leveldb', 'indexeddb', 'leveldb-log', 'session-file',
+            'sqlite', 'json'} <= steps
+    assert all('secret' not in json.dumps(r) and 'dark' not in json.dumps(r) for r in records)
+
+    default = ud / 'Default'
+    assert sqlite_rows(default / 'Network' / 'Cookies', 'cookies') == [('.example.org', 'theme', 'c')]
+    assert sqlite_rows(default / 'History', 'urls') == [(2, 'https://example.org/', 'Example')]
+    assert L.live_items(local) == {b'VERSION': b'1', b'_https://github.com\x00\x01theme': b'\x01dark',
+                                   b'_https://example.org\x00\x01lang': b'\x01en'}
+    assert matching_records(local, matcher) == []
+    assert not (local / '000010.log').exists() and not (local / 'LOG').exists()
+    assert not (default / 'Sync Data' / 'LevelDB' / 'LOG').exists()
+    assert L.live_items(default / 'Sync Data' / 'LevelDB') == {b'model': b'unrelated'}
+    assert L.live_items(default / 'shared_proto_db') == {b'b': b'kept'}
+    assert L.live_items(default / 'shared_proto_db' / 'metadata') == {b'm': b'nested store'}
+    assert L.live_items(default / 'Session Storage') == {
+        b'VERSION': b'1', b'next-map-id': b'9', b'namespace-0c2d-https://example.org/': b'8', b'map-8-tab': b'one'}
+    prefs = json.loads((default / 'Preferences').read_text())
+    assert prefs['recent'] == ['https://example.org/']
+    assert list(prefs['profile']['content_settings']['exceptions']['cookies']) == ['https://example.org:443,*']
+    idb = default / 'IndexedDB'
+    assert sorted(p.name for p in idb.iterdir()) == ['https_example.org_0.indexeddb.leveldb']
+    assert L.read_manifest(idb / 'https_example.org_0.indexeddb.leveldb').comparator == 'idb_cmp1'
+    storage = default / 'Service Worker' / 'CacheStorage'
+    assert [p.name for p in storage.iterdir()] == ['9a8b7c']
+    assert not (default / 'Cache').exists()
+    assert [p.name for p in (default / 'Sessions').iterdir()] == ['Tabs_1']
+    assert (ud / 'CaptchaProviders' / 'list.txt').exists()  # Component lists are not traces.
+    assert (default / 'Bookmarks').exists()
+    again = R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))
+    assert again['clean'] and again['steps'] == 0
+
+
+def test_dry_run_changes_nothing_and_is_never_clean(tmp_path):
+    ud = chromium_profile(tmp_path)
+    snapshot = {p: p.read_bytes() for p in ud.rglob('*') if p.is_file()}
+    result = R.reset_profile(ud, ['npmjs.com'], dry_run=True, emit=quiet([]))
+    assert not result['clean'] and not result['ok'] and result['left'] > 0 and result['steps'] > 0
+    assert {p: p.read_bytes() for p in ud.rglob('*') if p.is_file()} == snapshot
+
+
+def test_sites_only_and_other_vendors(tmp_path):
+    ud = chromium_profile(tmp_path)
+    R.reset_profile(ud, ['npmjs.com'], vendors=[], emit=quiet([]))
+    # Without the DataDome vendor its marker under github.com stays.
+    assert b'_https://github.com\x00\x01ddSession_datadome' in L.live_items(ud / 'Default' / 'Local Storage' / 'leveldb')
+    assert set(R.VENDOR_PATTERNS) == set(VENDORS)
+    assert '_abck' in R.site_patterns([], ['akamai'])
+    with pytest.raises(ValueError):
+        R.site_patterns(['com'])
+    with pytest.raises(ValueError):
+        R.site_patterns(['npmjs.com'], ['nope'])
+
+
+def test_leftover_old_store_is_put_back(tmp_path):
+    ud = chromium_profile(tmp_path)
+    local = ud / 'Default' / 'Local Storage' / 'leveldb'
+    local.rename(local.with_name('leveldb.akdbx-old'))
+    result = R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))
+    assert result['clean'] and b'_https://example.org\x00\x01lang' in L.live_items(local)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='symlink locks are POSIX')
+def test_running_browser_lock_is_refused(tmp_path):
+    ud = chromium_profile(tmp_path)
+    os.symlink(f'{socket.gethostname()}-{os.getpid()}', ud / 'SingletonLock')
+    result = R.reset_profile(ud, ['npmjs.com'], emit=quiet([]), force_unlocked=True)
+    assert not result['ok'] and 'running' in result['error']
+    assert (ud / 'Default' / 'Cache').exists()
+    (ud / 'SingletonLock').unlink()
+    finished = subprocess.run([sys.executable, '-c', 'import os; print(os.getpid())'], capture_output=True, text=True)
+    os.symlink(f'{socket.gethostname()}-{finished.stdout.strip()}', ud / 'SingletonLock')
+    assert R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))['clean']  # A stale lock is ignored.
+    os.unlink(ud / 'SingletonLock')
+    os.symlink('otherhost-1', ud / 'SingletonLock')
+    assert 'another host' in R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))['error']
+    assert R.reset_profile(ud, ['npmjs.com'], emit=quiet([]), force_unlocked=True)['ok']
+
+
+# --- profile_reset: Firefox -------------------------------------------------------
+
+def firefox_profile(root: Path) -> tuple[Path, Path]:
+    ff = root / 'ff'
+    ff.mkdir()
+    (ff / 'times.json').write_text('{"created": 1}')
+    (ff / 'prefs.js').write_text('user_pref("a.b", 1);\nuser_pref("browser.startup.homepage", "https://www.npmjs.com");\n')
+    (ff / 'SiteSecurityServiceState.txt').write_text('npmjs.com:HSTS\t0\t1\nexample.org:HSTS\t0\t1\n')
+    sqlite_file(ff / 'cookies.sqlite', 'CREATE TABLE moz_cookies (id INTEGER, host TEXT, name TEXT, value TEXT)',
+                'moz_cookies', [(1, '.npmjs.com', 'sid', 'a'), (2, '.github.com', '_pxhd', 'b'),
+                                (3, '.example.org', 'x', 'c')])
+    sqlite_file(ff / 'places.sqlite', 'CREATE TABLE moz_places (id INTEGER, url TEXT)', 'moz_places',
+                [(1, 'https://www.npmjs.com/'), (2, 'https://example.org/')])
+    site = ff / 'storage' / 'default' / 'https+++www.npmjs.com' / 'ls'
+    site.mkdir(parents=True)
+    (site / 'data.sqlite').write_bytes(b'')
+    other = ff / 'storage' / 'default' / 'https+++example.org' / 'ls'
+    other.mkdir(parents=True)
+    sqlite_file(other / 'data.sqlite', 'CREATE TABLE data (key TEXT, value TEXT)', 'data', [('k', 'v')])
+    idb = ff / 'storage' / 'default' / 'https+++github.com' / 'idb'
+    sqlite_file(idb / '1234abc.sqlite', 'CREATE TABLE object_data (key BLOB, data BLOB)', 'object_data',
+                [(b'k', b'perimeterx state')])
+    (idb / '1234abc.files').mkdir()
+    (ff / 'sessionstore-backups').mkdir()
+    session = json.dumps({'windows': [{'tabs': [{'url': 'https://www.npmjs.com/'}]}]}).encode()
+    (ff / 'sessionstore-backups' / 'recovery.jsonlz4').write_bytes(mozlz4(session))
+    search = json.dumps({'engines': [{'name': 'npm', 'url': 'https://www.npmjs.com/search'},
+                                     {'name': 'Example', 'url': 'https://example.org/?q='}]}).encode()
+    (ff / 'search.json.mozlz4').write_bytes(mozlz4(search))
+    (ff / 'addonStartup.json.lz4').write_bytes(mozlz4(b'{"app-system-defaults": {}}'))
+    (ff / 'xulstore.json').write_text(json.dumps({'https://www.npmjs.com/': {'w': 1}, 'chrome://browser': {'w': 2}}))
+    cache = root / 'cache' / 'ff'
+    (cache / 'cache2' / 'entries').mkdir(parents=True)
+    (cache / 'cache2' / 'entries' / 'ABCDEF').write_bytes(b':https://www.npmjs.com/')
+    return ff, cache
+
+
+def test_firefox_reset(tmp_path):
+    ff, cache = firefox_profile(tmp_path)
+    vendors = ['datadome', 'cloudflare', 'human']
+    assert not R.scan_profile(ff, ['npmjs.com'], vendors, extra_dirs=[cache], emit=quiet([]))['clean']
+    records = []
+    result = R.reset_profile(ff, ['npmjs.com'], vendors, extra_dirs=[cache], emit=records.append)
+    assert [r for r in records if r.get('step') == 'left'] == []
+    assert result['clean'] and result['browser'] == 'firefox'
+    assert (ff / 'prefs.js').read_text() == 'user_pref("a.b", 1);\n'
+    assert (ff / 'SiteSecurityServiceState.txt').read_text() == 'example.org:HSTS\t0\t1\n'
+    assert sqlite_rows(ff / 'cookies.sqlite', 'moz_cookies') == [(3, '.example.org', 'x', 'c')]
+    assert sqlite_rows(ff / 'places.sqlite', 'moz_places') == [(2, 'https://example.org/')]
+    assert sorted(p.name for p in (ff / 'storage' / 'default').iterdir()) == ['https+++example.org', 'https+++github.com']
+    assert list((ff / 'storage' / 'default' / 'https+++github.com' / 'idb').iterdir()) == []
+    assert not (ff / 'sessionstore-backups' / 'recovery.jsonlz4').exists()
+    search = json.loads(R.mozlz4_decompress((ff / 'search.json.mozlz4').read_bytes()))
+    assert search == {'engines': [{'name': 'Example', 'url': 'https://example.org/?q='}]}
+    assert (ff / 'addonStartup.json.lz4').exists()
+    assert json.loads((ff / 'xulstore.json').read_text()) == {'chrome://browser': {'w': 2}}
+    assert not cache.exists()
