@@ -703,7 +703,7 @@ Never reset or replace a site's 2FA just to finish a login. Push approvals and d
 checks on the user's own phone can still need the user. Details: [TOTP](references/totp.md) and
 [private key import](references/private-import.md).
 
-**Security keys and passkeys** ([passkeys](references/passkeys.md)). akdbx
+**Security keys and passkeys** (0.57.0+, [passkeys](references/passkeys.md)). akdbx
 can be the account's security key or passkey (WebAuthn), saved in the entry in
 KeePassXC's passkey format, so do not give a security-key step back to the
 user. Require `passkey_protocol: 1` and a paired extension 0.22.0 or newer

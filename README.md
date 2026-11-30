@@ -1179,7 +1179,7 @@ canvas that drew one, no code or two codes, a code
 that is not an `otpauth://totp/` URI, and a change after the pin refuse with
 nothing saved. `capture-secret` never takes a QR pin.
 
-## Passkeys and security keys (fill extension 0.22.0)
+## Passkeys and security keys (0.57.0, fill extension 0.22.0)
 
 akdbx can be the security key or passkey of the user's own website accounts,
 through the paired browser extension in the Chromium family or Firefox 153+

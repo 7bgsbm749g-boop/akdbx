@@ -1,4 +1,4 @@
-# Passkeys and security keys (passkey protocol 1, fill extension 0.22.0)
+# Passkeys and security keys (0.57.0, fill extension 0.22.0)
 
 akdbx can be the security key or passkey of the user's own website
 accounts. An agent can add **security-key two-factor sign-in** (or a passkey)
