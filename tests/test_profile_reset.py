@@ -584,7 +584,9 @@ def test_settings_extensions_and_downloads_stay(tmp_path):
     assert sqlite_rows(history, 'urls') == [('https://example.org/',)]
     assert sqlite_rows(history, 'downloads') == [(1, 'https://outlook.com/mail', '/home/jo/report.pdf')]
     assert sqlite_rows(history, 'downloads_url_chains') == [(1, 'https://attachments.outlook.com/x')]
-    assert not (sw / 'ScriptCache').exists() and not (sw / 'Database').exists()
+    # Service workers: only the site's registration keys go; other registrations and the scripts stay.
+    assert (sw / 'ScriptCache' / 'abc_0').exists()
+    assert L.live_items(sw / 'Database') == {b'REG:https://example.org/': b'2'}
 
 
 def test_firefox_user_records_stay(tmp_path):
@@ -606,3 +608,38 @@ def test_a_site_after_a_percent_escape_matches():
     assert matcher.text('https+++www.recaptcha.net^partitionKey=%28https%2Cnpmjs.com%29')
     assert matcher.text('https%3A%2F%2Fnpmjs.com%2Flogin')
     assert not matcher.text('https%3A%2F%2Fmynpmjs.com%2Flogin')
+
+
+def test_sqlite_dom_storage_keeps_other_origins_values(tmp_path):
+    """Chrome for Testing keeps Local Storage in SQLite (maps + map_entries)."""
+    ud = tmp_path / 'ud'
+    (ud / 'Default').mkdir(parents=True)
+    (ud / 'Local State').write_text('{}')
+    db = ud / 'Default' / 'LocalStorage'
+    con = sqlite3.connect(db)
+    con.execute('CREATE TABLE maps (map_id INTEGER PRIMARY KEY, storage_key TEXT)')
+    con.execute('CREATE TABLE map_entries (map_id INTEGER, key BLOB, value BLOB)')
+    con.executemany('INSERT INTO maps VALUES (?, ?)', [(1, 'https://www.wikipedia.org/'), (2, 'http://notes.localhost/')])
+    con.executemany('INSERT INTO map_entries VALUES (?, ?, ?)', [
+        (1, b'k', b'v'), (2, b'draft', b'read https://www.wikipedia.org/wiki/LevelDB'), (2, b'plain', b'buy milk'),
+        (2, b'ddSession_datadome', b'x')])
+    con.commit()
+    con.close()
+    result = R.reset_profile(ud, ['wikipedia.org'], emit=quiet([]))
+    assert result['clean'] and result['kept'] == 1, result
+    assert sqlite_rows(db, 'maps') == [(2, 'http://notes.localhost/')]
+    assert sqlite_rows(db, 'map_entries') == [(2, b'draft', b'read https://www.wikipedia.org/wiki/LevelDB'),
+                                              (2, b'plain', b'buy milk')]
+
+
+def test_firefox_service_worker_records_and_bin_state(tmp_path):
+    ff, _cache = firefox_profile(tmp_path)
+    record = lambda site: (f'^userContextId=0\nhttps://www.{site}/\nhttps://www.{site}/sw.js\ntrue\n'
+                           '{uuid}\n0\n#\n')
+    (ff / 'serviceworker.txt').write_text('12\n' + record('npmjs.com') + record('example.org'))
+    (ff / 'SiteSecurityServiceState.bin').write_bytes(b'\x00\x01' + b'npmjs.com:HSTS'.ljust(256, b'\x00'))
+    (ff / 'AlternateServices.bin').write_bytes(b'\x00\x01' + b'example.org:h3'.ljust(256, b'\x00'))
+    result = R.reset_profile(ff, ['npmjs.com'], [], emit=quiet([]))
+    assert result['clean'], result
+    assert (ff / 'serviceworker.txt').read_text() == '12\n' + record('example.org')
+    assert not (ff / 'SiteSecurityServiceState.bin').exists() and (ff / 'AlternateServices.bin').exists()

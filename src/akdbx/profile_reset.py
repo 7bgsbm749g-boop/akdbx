@@ -96,7 +96,13 @@ KEPT_TABLES = {'History': {'downloads', 'downloads_url_chains', 'downloads_slice
 # JSON stores of site data that the reset may change, and in Preferences only these subtrees.
 JSON_STORES = {'Network Persistent State', 'TransportSecurity', 'Preferences'}
 PREFERENCES_SITE_DATA = (('profile', 'content_settings', 'exceptions'),)
-ORIGIN_KEYED = ('Local Storage', 'Session Storage')
+ORIGIN_KEYED = ('Local Storage', 'Session Storage', 'Service Worker')
+# The same DOM storage kept in SQLite (newer Chromium, Chrome for Testing): maps(map_id, storage_key) and
+# map_entries(map_id, key, value). Handled like the LevelDB stores.
+DOM_SQLITE = ('LocalStorage', 'SessionStorage')
+# Firefox site-security and alt-svc state in fixed slots (the host in clear text): removed whole when it
+# matches; Firefox learns it again. The older .txt forms are cleaned line by line.
+FIREFOX_BIN_STATE = ('SiteSecurityServiceState.bin', 'AlternateServices.bin')
 MOZLZ4_MAGIC = b'mozLz40\0'
 TEMP = '.akdbx-reset'
 LEFTOVERS = (TEMP, '.akdbx-new', '.akdbx-old')  # From a run that was cut short.
@@ -378,7 +384,9 @@ def origin_owned(rel: Path, browser: str) -> bool:
         return len(parts) > 2 and parts[0] == 'storage'
     if 'File System' in parts and 'Origins' in parts:
         return False  # The index of the sandboxed file systems: cleaned by key.
-    return any(p in ('IndexedDB', 'WebStorage', 'File System', 'blob_storage') for p in parts) \
+    # ScriptCache holds the worker scripts of every origin and extension: a site's own script is useless
+    # once its registration key is gone (the LevelDB step), and others only mention it.
+    return any(p in ('IndexedDB', 'WebStorage', 'File System', 'blob_storage', 'ScriptCache') for p in parts) \
         and not rel.name.startswith('QuotaManager')
 
 
@@ -501,6 +509,86 @@ def sqlite_matches(path: Path, matcher: Matcher) -> tuple[int, int] | None:
         return traces, kept
     except sqlite3.Error:
         return None
+    finally:
+        con.close()
+
+
+def _dom_tables(con):
+    tables = {name: columns for name, _quoted, columns in _sqlite_tables(con)}
+    keyed = [n for n, cols in tables.items() if 'storage_key' in cols]
+    entries = [n for n, cols in tables.items() if 'map_id' in cols and 'key' in cols]
+    return tables, keyed, entries
+
+
+def _q(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _dom_plan(con, matcher: Matcher):
+    """(rows to delete per table as SQL conditions, counts): the site's own maps and their entries,
+    and entries whose key names a match; another origin's value that only mentions one stays."""
+    _match_function(con, matcher)
+    tables, keyed, entries = _dom_tables(con)
+    doomed_maps = set()
+    plan, counts = [], {}
+    for name in keyed:
+        where = 'akdbx_match("storage_key")'
+        if 'map_id' in tables[name]:
+            doomed_maps.update(r[0] for r in con.execute(f'SELECT map_id FROM {_q(name)} WHERE {where}'))
+        count = con.execute(f'SELECT count(*) FROM {_q(name)} WHERE {where}').fetchone()[0]
+        if count:
+            plan.append((name, where, ()))
+            counts[name] = count
+    ids = sorted(doomed_maps)
+    for name in entries:
+        where = 'akdbx_match("key")' + (f' OR map_id IN ({",".join("?" * len(ids))})' if ids else '')
+        count = con.execute(f'SELECT count(*) FROM {_q(name)} WHERE {where}', ids).fetchone()[0]
+        if count:
+            plan.append((name, where, ids))
+            counts[name] = count
+    return plan, counts, entries
+
+
+def dom_sqlite_matches(path: Path, matcher: Matcher) -> tuple[int, int] | None:
+    """(rows the reset deletes, other origins' values that only mention a match), or None if unreadable."""
+    try:
+        con = sqlite3.connect(f'file:{path.as_posix()}?mode=ro', uri=True, timeout=5)
+    except sqlite3.Error:
+        return None
+    try:
+        plan, counts, entries = _dom_plan(con, matcher)
+        doomed = {name: (where, params) for name, where, params in plan}
+        tables = _dom_tables(con)[0]
+        kept = 0
+        for name in entries:
+            if 'value' not in tables[name]:
+                continue
+            where, params = doomed.get(name, ('0', ()))
+            kept += con.execute(f'SELECT count(*) FROM {_q(name)} WHERE akdbx_match("value") AND NOT ({where})',
+                                params).fetchone()[0]
+        return sum(counts.values()), kept
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+
+
+def clean_dom_sqlite(path: Path, matcher: Matcher, dry_run: bool) -> tuple[dict, list[str]]:
+    """SQLite DOM storage: delete the site's own maps with their entries, and entries whose key matches."""
+    try:
+        con = sqlite3.connect(f'file:{path.as_posix()}?mode={"ro" if dry_run else "rw"}', uri=True, timeout=5)
+    except sqlite3.Error as error:
+        return {}, [type(error).__name__]
+    try:
+        plan, counts, _entries = _dom_plan(con, matcher)
+        if not dry_run and plan:
+            for name, where, params in plan:
+                con.execute(f'DELETE FROM {_q(name)} WHERE {where}', params)
+            con.commit()
+            con.execute('VACUUM')
+        return counts, []
+    except sqlite3.Error as error:
+        return {}, [type(error).__name__]
     finally:
         con.close()
 
@@ -659,9 +747,8 @@ class _Reset:
                     if not self.dry_run:
                         os.replace(Path(current) / name, base)
 
-    # Service worker caches. Cache Storage: an origin folder that holds a match goes whole (third-party
-    # cached scripts can merely mention a site's URL). Script cache: the stored worker scripts and their
-    # registrations go together when a script matches; the workers register again on the next visit.
+    # Cache Storage is a cache: an origin folder that holds a match goes whole (third-party cached scripts
+    # can merely mention a site's URL). Service worker registrations go by key in the LevelDB step.
     def service_workers(self) -> None:
         for current, dirs, _files in self.walk():
             here = Path(current)
@@ -671,12 +758,6 @@ class _Reset:
                     if self.matcher.text(name) or _tree_matches(folder, self.matcher):
                         self.drop('cache-storage', folder)
                         dirs.remove(name)
-            elif here.name == 'Service Worker' and 'ScriptCache' in dirs \
-                    and _tree_matches(here / 'ScriptCache', self.matcher):
-                self.drop('service-worker-scripts', here / 'ScriptCache')
-                if (here / 'Database').exists():
-                    self.drop('service-worker-scripts', here / 'Database')
-                dirs[:] = [d for d in dirs if d not in ('ScriptCache', 'Database')]
 
     # Folders and files whose name matches (IndexedDB https_SITE_0.*, Firefox storage/default/https+++SITE,
     # storage partitioned under the site, ...), and Chrome's stray temporary store copies
@@ -799,10 +880,16 @@ class _Reset:
                 except OSError:
                     continue
                 if head.startswith(b'SQLite format 3'):
-                    removed, errors = clean_sqlite(path, self.matcher, self.dry_run)
+                    clean = clean_dom_sqlite if name in DOM_SQLITE else clean_sqlite
+                    removed, errors = clean(path, self.matcher, self.dry_run)
                     if removed or errors:
                         self.say(step='sqlite', path=self.rel(path), rows=removed,
                                  **({'errors': errors} if errors else {}))
+                elif self.browser == 'firefox' and here == self.profile and name == 'serviceworker.txt':
+                    self.firefox_workers(path)
+                elif self.browser == 'firefox' and here == self.profile and name in FIREFOX_BIN_STATE:
+                    if self.matcher.file(path):
+                        self.drop('state-file', path)
                 elif self.browser == 'firefox' and here == self.profile and name.endswith('.txt'):
                     self.text_lines(path)
                 elif self.browser == 'chromium' and name in JSON_STORES:
@@ -818,6 +905,28 @@ class _Reset:
             self.say(step='json', path=self.rel(path), entries=removed)
             if not self.dry_run:
                 _replace_bytes(path, json.dumps(new, separators=(',', ':')).encode('utf8'))
+
+    def firefox_workers(self, path: Path) -> None:
+        """serviceworker.txt: a version line, then one record of many lines per registration, each ending
+        with a '#' line. A record that names the site goes whole; a partial record would make Firefox drop
+        every registration."""
+        lines = path.read_bytes().splitlines(keepends=True)
+        if not lines:
+            return
+        out, record, removed = [lines[0]], [], 0
+        for line in lines[1:]:
+            record.append(line)
+            if line.strip() == b'#':
+                if any(self.matcher.raw(item) for item in record):
+                    removed += 1
+                else:
+                    out += record
+                record = []
+        out += record  # An unfinished record is left as it was.
+        if removed:
+            self.say(step='service-worker-records', path=self.rel(path), records=removed)
+            if not self.dry_run:
+                _replace_bytes(path, b''.join(out))
 
     def text_lines(self, path: Path) -> None:
         lines = path.read_bytes().splitlines(keepends=True)
@@ -877,9 +986,10 @@ class _Reset:
         with open(path, 'rb') as handle:
             head = handle.read(16)
         if head.startswith(b'SQLite format 3'):
-            counts = sqlite_matches(path, self.matcher)
+            counts = (dom_sqlite_matches if path.name in DOM_SQLITE else sqlite_matches)(path, self.matcher)
             if counts and not counts[0] and counts[1]:
-                kept.append(dict(path=self.rel(path), rows=counts[1], reason='the user\'s own records'))
+                kept.append(dict(path=self.rel(path), rows=counts[1],
+                                 reason=mention if path.name in DOM_SQLITE else 'the user\'s own records'))
                 return
             hits.append(dict(path=self.rel(path), **({'rows': counts[0]} if counts and counts[0] else {'raw': True})))
             return

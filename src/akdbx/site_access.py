@@ -25,6 +25,8 @@ import base64
 import datetime as _dt
 import functools
 import hashlib
+
+import idna
 import json
 import re
 from importlib import resources
@@ -247,7 +249,6 @@ def normalize_site(value):
     text = text.split('/', 1)[0].split('?', 1)[0].split('#', 1)[0]
     text = text.rsplit('@', 1)[-1].split(':', 1)[0].rstrip('.')
     try:
-        import idna
         text = idna.encode(text, uts46=True).decode('ascii')
     except Exception as error:  # noqa: BLE001 - any codec failure is a bad site
         raise RecordError('site must be a domain such as example.com') from error
@@ -271,7 +272,14 @@ def _private_suffixes():
         elif '===END PRIVATE DOMAINS===' in line:
             private = False
         elif private and line.strip() and not line.startswith('//'):
-            rules.add(line.split()[0].lower())  # Keeps a wildcard as '*.name' and an exception as '!name'.
+            rule = line.split()[0].lower()  # Keeps a wildcard as '*.name' and an exception as '!name'.
+            marker = '!' if rule.startswith('!') else ''
+            labels = rule.lstrip('!').split('.')
+            try:  # The ASCII (punycode) spelling, as normalize_site gives it.
+                rules.add(marker + '.'.join(label if label == '*' else idna.encode(label, uts46=True).decode('ascii')
+                                            for label in labels))
+            except idna.IDNAError:
+                continue
     return frozenset(rules)
 
 
@@ -308,6 +316,8 @@ def public_site(value):
         raise RecordError(f'{site} is an account-scoped name under a shared suffix; it can name a person, so '
                           'it is not recorded. Record the sign-in provider\'s own site instead.')
     label, suffix = site.split('.', 1)
+    if suffix.split('.')[-1] == 'name':
+        raise RecordError(f'{site}: the .name domain is for personal names, so it is not recorded')
     if not _known_suffix(suffix):
         raise RecordError(f'{site} has no known public suffix')
     if not _SITE_LABEL.fullmatch(label) or (label.count('-') > 3 and not label.startswith('xn--')):
@@ -482,8 +492,7 @@ def compare(setup, default):
         if value == base and value != 'unknown':
             continue
         if value == 'unknown' or base is None or base == 'unknown':
-            if not (value == 'unknown' and base in (None, 'unknown')):
-                unknown.append('.'.join(field))
+            unknown.append('.'.join(field))  # Not known on one side or both: never counts as equal.
             continue
         changed.append({'field': '.'.join(field), 'default': base, 'setup': value})
     return changed, unknown

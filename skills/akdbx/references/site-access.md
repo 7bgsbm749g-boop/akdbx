@@ -75,8 +75,10 @@ working:
    make a change that lowers the browser's own security (`lowers_security`
    lists it, for example `no_sandbox`; such a setup is never recommended).
 2. Nothing works yet, and your default setup was refused before
-   (`default_refused` is not empty, or a refused setup has no
-   `changes_from_default`): do not repeat it. Start with the first
+   (`default_refused` is not empty, or a refused setup has empty
+   `changes_from_default` and empty `not_compared`): do not repeat it.
+   `default_maybe_refused` lists refused setups that differ from your default
+   only in fields one side does not know: compare those fields yourself. Start with the first
    [layer](#3-after-a-refusal-add-one-layer-reset-first) that no refused setup
    already had.
 3. Nothing is recorded: start from your default setup.

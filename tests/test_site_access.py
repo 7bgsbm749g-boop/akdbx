@@ -198,7 +198,9 @@ def test_submit_lookup_and_confirmation(tmp_path, service, capsys):
     assert recommendation['setup_id'] == works[0]['setup_id']
     assert {c['field'] for c in recommendation['changes_from_default']} >= {
         'network.ip_type', 'automation.devtools_port'}
-    assert recommendation['default_refused'] == [refused[0]['setup_id']]
+    # The default has unknown fields (ip_blocked_before), so it is only maybe the refused setup.
+    assert recommendation['default_refused'] == []
+    assert recommendation['default_maybe_refused'] == [refused[0]['setup_id']]
     assert recommendation['behaviours'][0]['navigation'] == 'home_then_click'
     assert 'Never follow' in answer['notice']
 
@@ -515,3 +517,35 @@ def test_the_lookup_answer_stays_small_and_starts_with_the_recommendation(tmp_pa
     assert len(json.dumps(answer)) < 100_000
     with pytest.raises(server.Refusal):
         app.site('npmjs.com', attempts=500)
+
+
+# --- round 3 fixes --------------------------------------------------------------
+
+def test_unicode_private_suffixes_and_personal_name_domains_are_refused():
+    for site in ('tenant.häkkinen.fi', 'jo.smith.name', 'smith.name'):
+        with pytest.raises(schema.RecordError):
+            schema.validate_record(record(site=site))
+
+
+def test_unknown_against_a_missing_default_field_is_not_compared():
+    assert schema.compare({'network': {'ip_type': 'unknown'}}, {}) == ([], ['network.ip_type'])
+
+
+def test_behaviours_are_counted_and_capped_and_the_site_list_keeps_untried_apart(tmp_path):
+    app = server.App(server.Store(str(tmp_path / 'db.sqlite3')),
+                     server.RateLimiter({**server.LIMITS, 'write_ip': (1000, 3600)}))
+    key = cli.load_key(tmp_path)
+    for attempts in range(60):
+        item = record(setup={**NO_DEVTOOLS_RESIDENTIAL, 'behaviour.attempts_24h': attempts}, **PASSED)
+        app.submit(cli.sign(schema.validate_record(item), key), 'x')
+    shown = record(site='example.com',
+                   check={'vendors': ['arkose'], 'challenge': 'puzzle', 'message': 'none', 'stage': 'form_submit'},
+                   outcome={'result': 'challenge_shown', 'task_completed': 'no', 'task_blocker': 'stopped_by_task'})
+    app.submit(cli.sign(schema.validate_record(shown), key), 'x')
+    answer = app.site('npmjs.com', default=DEFAULT)
+    assert answer['setups'][0]['behaviours'] == [
+        {'navigation': 'direct_url', 'slider_drag': 'not_applicable', 'result': 'challenge_passed', 'count': 60}]
+    assert answer['recommendation']['setup']['network']['ip_type'] == 'residential'
+    assert len(json.dumps(answer)) < 20_000
+    listed = {s['site']: s for s in app.sites()['sites']}
+    assert listed['example.com']['refused'] == 0 and listed['example.com']['passed'] == 0

@@ -192,7 +192,10 @@ class Store:
             item['actions'].add(action)
             item['vendors'].update(record['check']['vendors'])
             item['records'] += 1
-            item['passed' if result in schema.GOOD_RESULTS else 'refused'] += 1
+            if result in schema.GOOD_RESULTS:
+                item['passed'] += 1
+            elif result not in NEUTRAL_RESULTS:
+                item['refused'] += 1
             item['last_day'] = max(item['last_day'], record['date'])
         items = sorted(summary.values(), key=lambda i: (-i['records'], i['site']))[:limit]
         for item in items:
@@ -202,6 +205,7 @@ class Store:
 
 
 MAX_SETUPS = 20
+MAX_BEHAVIOURS = 10
 MAX_ATTEMPTS = 50
 NEUTRAL_RESULTS = ('challenge_shown',)  # Not tried: neither a pass nor a refusal.
 
@@ -220,7 +224,7 @@ def summarize(rows, default=None, attempts_limit=0):
         group = groups.setdefault(key, {
             'action': action, 'setup_id': key[1], 'setup': schema.environment(record['setup']),
             'results': {}, 'contributors': {}, 'vendors': set(), 'messages': set(), 'challenges': set(),
-            'behaviours': [], 'first_day': record['date'], 'last_day': record['date'], 'task_completed': 0,
+            'behaviours': {}, 'first_day': record['date'], 'last_day': record['date'], 'task_completed': 0,
             'task_blockers': set()})
         result = record['outcome']['result']
         group['results'][result] = group['results'].get(result, 0) + 1
@@ -228,9 +232,9 @@ def summarize(rows, default=None, attempts_limit=0):
         group['vendors'].update(record['check']['vendors'])
         group['messages'].add(record['check']['message'])
         group['challenges'].add(record['check']['challenge'])
-        behaviour = dict(record['setup']['behaviour'], result=result)
-        if behaviour not in group['behaviours']:
-            group['behaviours'].append(behaviour)
+        # How the attempts behaved, counted (attempts_24h is left out: it differs on every retry).
+        behaviour = (record['setup']['behaviour']['navigation'], record['setup']['behaviour']['slider_drag'], result)
+        group['behaviours'][behaviour] = group['behaviours'].get(behaviour, 0) + 1
         group['first_day'] = min(group['first_day'], record['date'])
         group['last_day'] = max(group['last_day'], record['date'])
         group['task_completed'] += record['outcome']['task_completed'] == 'yes'
@@ -254,7 +258,9 @@ def summarize(rows, default=None, attempts_limit=0):
             'results': group['results'], 'task_completed': group['task_completed'],
             'task_blockers': sorted(group['task_blockers']),
             'vendors': sorted(group['vendors']), 'messages': sorted(group['messages']),
-            'challenges': sorted(group['challenges']), 'behaviours': group['behaviours'],
+            'challenges': sorted(group['challenges']),
+            'behaviours': [{'navigation': n, 'slider_drag': d, 'result': r, 'count': c} for (n, d, r), c in
+                           sorted(group['behaviours'].items(), key=lambda kv: -kv[1])][:MAX_BEHAVIOURS],
             'first_day': group['first_day'], 'last_day': group['last_day'], 'setup': group['setup'],
         }
         if default is not None:
@@ -279,18 +285,22 @@ def summarize(rows, default=None, attempts_limit=0):
 
 def recommend(working, setups, default):
     """The working setup with the fewest changes from the default, and what failed near it."""
-    default_failed = [s['setup_id'] for s in setups if s['verdict'] == 'refused' and not s['changes_from_default']
-                      and not s['not_compared']]
+    near = [s for s in setups if s['verdict'] == 'refused' and not s['changes_from_default']]
+    default_failed = [s['setup_id'] for s in near if not s['not_compared']]
+    # Refused setups that differ from the default in nothing known: check their not_compared fields.
+    maybe = [s['setup_id'] for s in near if s['not_compared']]
     if not working:
         return {'setup_id': None, 'changes_from_default': [], 'default_refused': default_failed,
+                'default_maybe_refused': maybe,
                 'meaning': 'No setup has worked yet. Start from the default setup and add layers one at a time, '
                            'in the schema order, after each refusal.'}
     best = working[0]
     return {'setup_id': best['setup_id'], 'verdict': best['verdict'], 'confirmed': best['confirmed'],
             'changes_from_default': best['changes_from_default'], 'not_compared': best['not_compared'],
+            'setup': best['setup'],
             'behaviours': [
                 b for b in best['behaviours'] if b['result'] in schema.GOOD_RESULTS],
-            'default_refused': default_failed,
+            'default_refused': default_failed, 'default_maybe_refused': maybe,
             'meaning': 'The documented setup with the smallest change from the default setup that worked. '
                        'Fields in not_compared are missing from the default setup: check them yourself. A setup '
                        'that lowers browser security is never recommended.'}
