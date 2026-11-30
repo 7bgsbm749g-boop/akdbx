@@ -15,7 +15,7 @@ or `GET /v1/schema` lists every allowed value):
 | Field | Values |
 | --- | --- |
 | `schema` | `1` |
-| `site` | a registrable domain (the server normalizes a host or URL with the Public Suffix List) |
+| `site` | a registrable domain (the server normalizes a host or URL with the Public Suffix List). A name under a shared private suffix (`someone.github.io`) is refused: its first label can name a person |
 | `action` | `sign_up`, `sign_in`, `checkout` |
 | `date` | `YYYY-MM-DD`, the day only |
 | `check` | `vendors` (list of vendor codes), `challenge`, `message` (a code; never the page's own words), `stage` |
@@ -24,7 +24,7 @@ or `GET /v1/schema` lists every allowed value):
 | `setup.browser` | family, channel, major version, current or not, profile state, akdbx extension, launch flags |
 | `setup.automation` | DevTools port, CDP-driven, input methods, `navigator.webdriver` |
 | `setup.display` | display server, resolution, colour depth, window manager, panel, GPU/WebGL class, audio output, font class, renderer accessibility |
-| `setup.locale` | IANA time zone, language tag |
+| `setup.locale` | IANA time zone (from a packaged list, `site_access_zones.txt`), language tag |
 | `setup.behaviour` | navigation, slider drag, attempts on the site in the last 24 hours |
 | `client` | `{"akdbx": "X.Y.Z"}` |
 
@@ -42,12 +42,13 @@ same verdict for it.
 | Request | Answer |
 | --- | --- |
 | `GET /v1/sites/SITE?action=sign_up` | setups (verdict, confirmed, counts, vendors, messages, behaviours) and up to 200 attempts |
-| `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default` per setup and a `recommendation` |
+| `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default` and `not_compared` (fields the default does not give) per setup, and a `recommendation`. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`) is never recommended |
 | `GET /v1/sites?vendor=datadome&limit=200` | sites with counts |
 | `GET /v1/schema`, `GET /v1/stats`, `GET /healthz` | schema; record, site and install counts; health |
 | `POST /mcp` | MCP over streamable HTTP (JSON responses, no session): `lookup_site`, `list_sites`, `get_schema`, `get_stats` |
 
-Reads are limited to 240 a minute per client.
+Reads are limited to 240 a minute per client. The server answers one request per connection
+(HTTP/1.0, `Connection: close`) and refuses `Transfer-Encoding`.
 
 ## Write API (signed)
 

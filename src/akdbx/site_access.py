@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import base64
 import datetime as _dt
+import functools
 import hashlib
 import json
 import re
+from importlib import resources
 
 from .public_suffix import registrable_domain
 
@@ -72,9 +74,7 @@ GOOD_RESULTS = ('passed', 'challenge_passed')
 # Why the task did not finish when the bot check was not the cause (or "none").
 TASK_BLOCKERS = {
     'none': 'Nothing blocked the task, or it is not known yet.',
-    'email_relay_unreachable': 'The verification email never arrived: an app-scoped relay address (for example a '
-                               '"Sign in with Apple" address made for another service) accepts only that app\'s mail.',
-    'email_code_not_received': 'The verification email never arrived for another reason.',
+    'email_code_not_received': 'The verification email never arrived.',
     'sms_code_not_received': 'The verification text never arrived.',
     'two_factor_pending': 'A second factor on the user\'s device was not approved in time.',
     'wrong_credentials': 'The site refused the saved username or password.',
@@ -105,7 +105,23 @@ LAUNCH_FLAGS = (
 # a callable checks a value that is not an enum.
 _RESOLUTION = re.compile(r'[1-9][0-9]{2,4}x[1-9][0-9]{2,4}')
 _LANGUAGE = re.compile(r'[a-z]{2,3}(-[A-Z]{2}|-[0-9]{3}|-[A-Z][a-z]{3})?')
-_TIMEZONE = re.compile(r'UTC|[A-Z][A-Za-z_+-]{1,30}(/[A-Z0-9][A-Za-z0-9_+-]{0,30}){1,2}')
+
+
+@functools.lru_cache(maxsize=1)
+def time_zones():
+    """The IANA time zone names a record may hold (a packaged list, so every platform agrees)."""
+    text = resources.files('akdbx').joinpath('site_access_zones.txt').read_text(encoding='utf-8')
+    zones = frozenset(line.strip() for line in text.splitlines() if line.strip() and not line.startswith('#'))
+    if len(zones) < 300:
+        raise RuntimeError('time zone list missing or truncated')
+    return zones
+
+
+def _time_zone(value):
+    return isinstance(value, str) and value in time_zones()
+
+
+_time_zone.describe = 'an IANA time zone name, for example Europe/London'
 
 
 def _int_range(low, high):
@@ -175,7 +191,7 @@ SETUP_FIELDS = {
         'renderer_accessibility': TRISTATE,
     },
     'locale': {
-        'timezone': _pattern(_TIMEZONE, 'an IANA time zone name, for example Europe/London'),
+        'timezone': _time_zone,
         'language': _pattern(_LANGUAGE, 'a language tag, for example en-GB'),
     },
     'behaviour': {
@@ -238,12 +254,37 @@ def normalize_site(value):
     return site
 
 
+@functools.lru_cache(maxsize=1)
+def _private_suffixes():
+    """Suffixes from the Public Suffix List's private section (github.io, herokuapp.com, ...): under them
+    the first label is often an account or person's name."""
+    text = resources.files('akdbx').joinpath('public_suffix_assets/public_suffix_list.dat').read_text(encoding='utf-8')
+    rules, private = set(), False
+    for line in text.splitlines():
+        if '===BEGIN PRIVATE DOMAINS===' in line:
+            private = True
+        elif private and line.strip() and not line.startswith('//'):
+            rules.add(line.strip().lstrip('!*.').lower())
+    return frozenset(rules)
+
+
+def public_site(value):
+    """normalize_site for a public record: a site under a shared private suffix (an account's own
+    github.io page) is refused, because its first label can name a person or an account."""
+    site = normalize_site(value)
+    if site.split('.', 1)[1] in _private_suffixes():
+        raise RecordError(f'{site} is an account-scoped name under a shared suffix; it can name a person, so '
+                          'it is not recorded. Record the sign-in provider\'s own site instead.')
+    return site
+
+
 def _check_value(group, name, value, rule):
     if (group, name) in LIST_FIELDS:
         if not isinstance(value, list) or (not value and (group, name) not in EMPTY_ALLOWED) \
-                or len(value) > len(rule) or len(set(value)) != len(value):
+                or len(value) > len(rule) or not all(isinstance(item, str) for item in value) \
+                or len(set(value)) != len(value):
             raise RecordError(f'setup.{group}.{name} must be a list of distinct values from {list(rule)}')
-        bad = [item for item in value if item not in rule]
+        bad = [item for item in value if not isinstance(item, str) or item not in rule]
         if bad:
             raise RecordError(f'setup.{group}.{name} has unknown values; allowed: {list(rule)}')
         return sorted(value)
@@ -251,9 +292,19 @@ def _check_value(group, name, value, rule):
         if not rule(value):
             raise RecordError(f'setup.{group}.{name} must be {rule.describe}')
         return value
-    if isinstance(value, bool) or value not in rule:
+    if not _is_enum_value(value) or value not in rule:
         raise RecordError(f'setup.{group}.{name} must be one of {list(rule)}')
     return value
+
+
+def _is_enum_value(value):
+    """A string or a real integer: never a list, object, float or bool (those compare or hash badly)."""
+    return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
+
+
+def _one_of(value, allowed, name):
+    if not _is_enum_value(value) or value not in allowed:
+        raise RecordError(f'{name} must be one of {list(allowed)}')
 
 
 def validate_setup(setup, *, partial=False):
@@ -308,36 +359,29 @@ def validate_record(record, *, today=None):
     missing = [key for key in RECORD_KEYS if key not in record]
     if missing:
         raise RecordError(f'record is missing {missing}')
-    if record['schema'] != SCHEMA_VERSION:
+    if not isinstance(record['schema'], int) or isinstance(record['schema'], bool) or record['schema'] != SCHEMA_VERSION:
         raise RecordError(f'schema must be {SCHEMA_VERSION}')
-    if record['action'] not in ACTIONS:
-        raise RecordError(f'action must be one of {list(ACTIONS)}')
+    _one_of(record['action'], ACTIONS, 'action')
     check = record['check']
     if not isinstance(check, dict) or set(check) != set(CHECK_KEYS):
         raise RecordError(f'check must have exactly {list(CHECK_KEYS)}')
     vendors = check['vendors']
-    if not isinstance(vendors, list) or len(vendors) > 4 or len(set(vendors)) != len(vendors) \
-            or any(v not in VENDORS for v in vendors):
+    if not isinstance(vendors, list) or len(vendors) > 4 or not all(isinstance(v, str) for v in vendors) \
+            or len(set(vendors)) != len(vendors) or any(v not in VENDORS for v in vendors):
         raise RecordError(f'check.vendors must be a list (empty when no check was seen) of {list(VENDORS)}')
-    if check['challenge'] not in CHALLENGES:
-        raise RecordError(f'check.challenge must be one of {list(CHALLENGES)}')
-    if check['message'] not in MESSAGES:
-        raise RecordError(f'check.message must be one of {list(MESSAGES)}')
-    if check['stage'] not in STAGES:
-        raise RecordError(f'check.stage must be one of {list(STAGES)}')
+    _one_of(check['challenge'], CHALLENGES, 'check.challenge')
+    _one_of(check['message'], MESSAGES, 'check.message')
+    _one_of(check['stage'], STAGES, 'check.stage')
     outcome = record['outcome']
     if not isinstance(outcome, dict) or set(outcome) != set(OUTCOME_KEYS):
         raise RecordError(f'outcome must have exactly {list(OUTCOME_KEYS)}')
-    if outcome['result'] not in RESULTS:
-        raise RecordError(f'outcome.result must be one of {list(RESULTS)}')
-    if outcome['task_completed'] not in TRISTATE:
-        raise RecordError(f'outcome.task_completed must be one of {list(TRISTATE)}')
+    _one_of(outcome['result'], RESULTS, 'outcome.result')
+    _one_of(outcome['task_completed'], TRISTATE, 'outcome.task_completed')
+    _one_of(outcome['task_blocker'], TASK_BLOCKERS, 'outcome.task_blocker')
     if outcome['result'] in ('challenge_passed', 'challenge_failed', 'challenge_shown') and check['challenge'] == 'none':
         raise RecordError('a challenge result needs check.challenge')
     if outcome['result'] == 'passed' and check['challenge'] != 'none':
         raise RecordError('result "passed" means no challenge; use "challenge_passed"')
-    if outcome['task_blocker'] not in TASK_BLOCKERS:
-        raise RecordError(f'outcome.task_blocker must be one of {list(TASK_BLOCKERS)}')
     if outcome['task_completed'] == 'yes' and outcome['result'] not in GOOD_RESULTS:
         raise RecordError('task_completed "yes" needs result passed or challenge_passed')
     if outcome['task_completed'] == 'yes' and outcome['task_blocker'] != 'none':
@@ -348,7 +392,7 @@ def validate_record(record, *, today=None):
         raise RecordError('client must be {"akdbx": "X.Y.Z"}')
     return {
         'schema': SCHEMA_VERSION,
-        'site': normalize_site(record['site']),
+        'site': public_site(record['site']),
         'action': record['action'],
         'date': _check_date(record['date'], today),
         'check': {'vendors': sorted(vendors), 'challenge': check['challenge'], 'message': check['message'],
@@ -381,15 +425,44 @@ def flatten(setup):
 
 
 def differences(setup, default):
-    """The fields where `setup` differs from `default`, ignoring "unknown" on either side."""
+    """The fields where `setup` differs from `default`, ignoring "unknown" on either side.
+
+    A field the default does not give (or gives as "unknown") cannot be compared; `not_compared`
+    lists it, so a partial default never makes a setup look equal to it.
+    """
+    return compare(setup, default)[0]
+
+
+def compare(setup, default):
+    """(changes, not_compared) between a setup and a (maybe partial) default setup."""
     ours, theirs = flatten(default), flatten(setup)
-    changed = []
+    changed, unknown = [], []
     for field, value in theirs.items():
         base = ours.get(field)
-        if base is None or value in ('unknown',) or base in ('unknown',) or value == base:
+        if value == 'unknown' or value == base:
+            continue
+        if base is None or base == 'unknown':
+            unknown.append('.'.join(field))
             continue
         changed.append({'field': '.'.join(field), 'default': base, 'setup': value})
-    return changed
+    return changed, unknown
+
+
+# Changes that lower the browser's own protection for everything it loads. A setup that needs one is
+# never recommended, whatever the records say.
+SECURITY_REDUCING = {('browser', 'launch_flags'): {'no_sandbox', 'enable_unsafe_swiftshader'}}
+
+
+def lowers_security(setup, default):
+    """The security-reducing values `setup` adds to `default` (an empty list when none)."""
+    found = []
+    for (group, name), bad in SECURITY_REDUCING.items():
+        value = setup.get(group, {}).get(name)
+        base = default.get(group, {}).get(name) if default else None
+        values = set(value) if isinstance(value, list) else {value}
+        bases = set(base) if isinstance(base, list) else {base}
+        found += sorted((values & bad) - bases)
+    return found
 
 
 def b64(data):

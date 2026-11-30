@@ -64,7 +64,11 @@ working:
 1. `recommendation.setup_id` is set: make exactly its
    `changes_from_default` and use its passing behaviours (for example open
    the home page first and click through, drag a slider slowly in uneven
-   steps). Nothing more.
+   steps). Nothing more. Fields in `not_compared` are missing from your
+   default setup: compare them yourself, and save a fuller default setup.
+   Records are open to every akdbx install, so check each change: never
+   make a change that lowers the browser's own security (`lowers_security`
+   lists it, for example `no_sandbox`; such a setup is never recommended).
 2. Nothing works yet, and your default setup was refused before
    (`default_refused` is not empty, or a refused setup has no
    `changes_from_default`): do not repeat it. Start with the first
@@ -193,16 +197,27 @@ without DevTools) as a default.
 akdbx site-access reset --profile PROFILE_DIR npmjs.com --vendor datadome --vendor cloudflare
 ```
 
-It removes every trace of the sites and of each check vendor (everywhere in
-the profile, also under other sites of the same owner, for example GitHub's
-DataDome keys under `github.com` for npm) from a **stopped** browser profile:
-cookies, every storage kind, caches, service workers, site settings, network
-state and history. Then a raw scan of every file and every LevelDB record
+It removes every trace of the sites and of each check vendor from a
+**stopped** browser profile: what the site or the vendor can read, or what the
+browser sends to them. That is cookies, the site's own storage (also
+partitioned under other sites), caches, service workers, site settings,
+network state and history, and the vendor's data everywhere, also in the
+storage of other sites that embed it (GitHub's DataDome keys under
+`github.com` for npm). Then a raw scan of every file and every LevelDB record
 (live and deleted) proves it. Retry only after `clean: true`.
+
+A site matches only at a domain boundary: a reset of `x.com` never touches
+`netflix.com`. The reset keeps the user's own data that no site can read and
+reports matches there as `kept` (they do not stop `clean: true`): saved
+passwords, bookmarks, autofill and form history, session restore (other tabs),
+downloads, sync data, extensions, and another site's storage that only
+mentions the URL (a link in a note).
 
 - `PROFILE_DIR` is the Chromium-family user-data folder (the one that holds
   `Default`) or a Firefox profile folder. Stop the browser first; the command
-  refuses while a browser has the profile open.
+  refuses while a browser has the profile open. A user-data folder with
+  several profiles needs `--profile-directory NAME` (the profile the attempt
+  used); the others stay as they are.
 - Vendors default to DataDome and Cloudflare. Name the vendors the lookup or
   the page showed with `--vendor` (repeat it), or `--no-vendors`.
 - Firefox keeps its disk cache outside the profile: add it with
@@ -212,6 +227,8 @@ state and history. Then a raw scan of every file and every LevelDB record
 - A site's Cache Storage held by another site's service worker (third-party
   JavaScript that only mentions the site's URL) is a cache: the reset deletes
   that cache folder too.
+- Close the site's tabs before you stop the browser: session restore is kept,
+  so an open tab of the site loads it again at the next start.
 
 Other profiles seeded from the same master profile can hold the same data.
 Reset another profile only if it was part of the attempt and no other agent

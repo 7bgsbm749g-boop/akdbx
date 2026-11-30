@@ -237,6 +237,9 @@ def add_parser(commands):
                     'LevelDB record (live and deleted) finds nothing.')
     reset.add_argument('sites', nargs='+', metavar='SITE')
     reset.add_argument('--profile', required=True, type=Path, help='the browser user-data folder or Firefox profile')
+    reset.add_argument('--profile-directory', metavar='NAME',
+                       help='the Chromium profile folder the attempt used (Default, Profile 1, ...); required when '
+                            'the user-data folder holds several, so the others are not changed')
     reset.add_argument('--vendor', action='append', choices=[v for v in schema.VENDORS], dest='vendors',
                        help='a check vendor whose traces go everywhere in the profile (repeat; default: datadome '
                             'and cloudflare)')
@@ -349,7 +352,8 @@ def _reset(args):
     try:
         result = profile_reset.reset_profile(args.profile, sites, vendors, dry_run=args.dry_run,
                                              extra_dirs=args.extra_dir, emit=emit,
-                                             force_unlocked=args.force_unlocked)
+                                             force_unlocked=args.force_unlocked,
+                                             profile_directory=args.profile_directory)
     except ValueError as error:
         return _fail(str(error), 2)
     return 0 if result.get('ok') else 1

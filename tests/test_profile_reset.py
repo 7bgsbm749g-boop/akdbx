@@ -283,11 +283,14 @@ def test_chromium_reset_removes_every_trace_and_keeps_the_rest(tmp_path):
     result = R.reset_profile(ud, ['NPMJS.com.'], emit=records.append)
     left = [r for r in records if r.get('step') == 'left']
     assert left == []
-    assert result == dict(ok=True, clean=True, left=0, patterns=matcher.patterns, browser='chromium',
-                          steps=result['steps'])
+    assert result == dict(ok=True, clean=True, left=0, kept=result['kept'], patterns=matcher.patterns,
+                          browser='chromium', steps=result['steps'])
+    kept = {r['path'] for r in records if r.get('step') == 'kept'}
+    # The user's own data and another site's mention of the URL stay, and are reported.
+    assert {'Default/Sessions/Session_1', 'Default/Sync Data/LevelDB/LOG',
+            'Default/IndexedDB/https_claude.ai_0.indexeddb.blob/1/2'} <= kept
     steps = {r['step'] for r in records if 'step' in r}
-    assert {'cache', 'cache-storage', 'by-name', 'leveldb', 'indexeddb', 'leveldb-log', 'session-file',
-            'sqlite', 'json'} <= steps
+    assert {'cache', 'cache-storage', 'by-name', 'leveldb', 'indexeddb', 'leveldb-log', 'sqlite', 'json'} <= steps
     assert all('secret' not in json.dumps(r) and 'dark' not in json.dumps(r) for r in records)
 
     default = ud / 'Default'
@@ -297,7 +300,7 @@ def test_chromium_reset_removes_every_trace_and_keeps_the_rest(tmp_path):
                                    b'_https://example.org\x00\x01lang': b'\x01en'}
     assert matching_records(local, matcher) == []
     assert not (local / '000010.log').exists() and not (local / 'LOG').exists()
-    assert not (default / 'Sync Data' / 'LevelDB' / 'LOG').exists()
+    assert (default / 'Sync Data' / 'LevelDB' / 'LOG').exists()  # Sync data is the user's, no site reads it.
     assert L.live_items(default / 'Sync Data' / 'LevelDB') == {b'model': b'unrelated'}
     assert L.live_items(default / 'shared_proto_db') == {b'b': b'kept'}
     assert L.live_items(default / 'shared_proto_db' / 'metadata') == {b'm': b'nested store'}
@@ -307,12 +310,16 @@ def test_chromium_reset_removes_every_trace_and_keeps_the_rest(tmp_path):
     assert prefs['recent'] == ['https://example.org/']
     assert list(prefs['profile']['content_settings']['exceptions']['cookies']) == ['https://example.org:443,*']
     idb = default / 'IndexedDB'
-    assert sorted(p.name for p in idb.iterdir()) == ['https_example.org_0.indexeddb.leveldb']
+    # npmjs.com's own database and github.com's database with DataDome data go; claude.ai's, which only
+    # holds a link to npm, stays whole.
+    assert sorted(p.name for p in idb.iterdir()) == ['https_claude.ai_0.indexeddb.blob',
+                                                     'https_claude.ai_0.indexeddb.leveldb',
+                                                     'https_example.org_0.indexeddb.leveldb']
     assert L.read_manifest(idb / 'https_example.org_0.indexeddb.leveldb').comparator == 'idb_cmp1'
     storage = default / 'Service Worker' / 'CacheStorage'
     assert [p.name for p in storage.iterdir()] == ['9a8b7c']
     assert not (default / 'Cache').exists()
-    assert [p.name for p in (default / 'Sessions').iterdir()] == ['Tabs_1']
+    assert sorted(p.name for p in (default / 'Sessions').iterdir()) == ['Session_1', 'Tabs_1']
     assert (ud / 'CaptchaProviders' / 'list.txt').exists()  # Component lists are not traces.
     assert (default / 'Bookmarks').exists()
     again = R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))
@@ -413,12 +420,122 @@ def test_firefox_reset(tmp_path):
     assert (ff / 'prefs.js').read_text() == 'user_pref("a.b", 1);\n'
     assert (ff / 'SiteSecurityServiceState.txt').read_text() == 'example.org:HSTS\t0\t1\n'
     assert sqlite_rows(ff / 'cookies.sqlite', 'moz_cookies') == [(3, '.example.org', 'x', 'c')]
-    assert sqlite_rows(ff / 'places.sqlite', 'moz_places') == [(2, 'https://example.org/')]
+    # Bookmarks and history (places.sqlite) are the user's: kept.
+    assert sqlite_rows(ff / 'places.sqlite', 'moz_places') == [(1, 'https://www.npmjs.com/'), (2, 'https://example.org/')]
     assert sorted(p.name for p in (ff / 'storage' / 'default').iterdir()) == ['https+++example.org', 'https+++github.com']
     assert list((ff / 'storage' / 'default' / 'https+++github.com' / 'idb').iterdir()) == []
-    assert not (ff / 'sessionstore-backups' / 'recovery.jsonlz4').exists()
+    assert (ff / 'sessionstore-backups' / 'recovery.jsonlz4').exists()  # Other tabs and windows live there too.
     search = json.loads(R.mozlz4_decompress((ff / 'search.json.mozlz4').read_bytes()))
     assert search == {'engines': [{'name': 'Example', 'url': 'https://example.org/?q='}]}
     assert (ff / 'addonStartup.json.lz4').exists()
     assert json.loads((ff / 'xulstore.json').read_text()) == {'chrome://browser': {'w': 2}}
     assert not cache.exists()
+
+
+# --- review fixes: what the reset must never touch --------------------------------
+
+def test_a_site_matches_only_at_a_domain_boundary(tmp_path):
+    matcher = R.Matcher(R.site_patterns(['x.com', 'box.com'], []))
+    for text in ('x.com', 'www.x.com', '.x.com', 'https_x.com_0.indexeddb.leveldb', 'https+++www.x.com',
+                 'https://BOX.com/login', '_https://box.com\x00\x01k'):
+        assert matcher.text(text) and matcher.raw(text.encode('latin1')), text
+        assert matcher.raw(text.encode('utf-16-le')), text
+    for text in ('netflix.com', 'dropbox.com', 'https_www.dropbox.com_0.indexeddb.leveldb', 'xbox.com',
+                 'my-box.com', 'x.com.example.org', 'https://fedex.com/'):
+        assert not matcher.text(text) and not matcher.raw(text.encode('latin1')), text
+        assert not matcher.raw(text.encode('utf-16-le')), text
+    assert R.Matcher(R.site_patterns([], ['datadome'])).text('ddSession_datadome')  # Markers match anywhere.
+
+    ud = tmp_path / 'ud'
+    (ud / 'Default').mkdir(parents=True)
+    (ud / 'Local State').write_text('{}')
+    sqlite_file(ud / 'Default' / 'Cookies', 'CREATE TABLE cookies (host_key TEXT, name TEXT)', 'cookies',
+                [('.x.com', 'a'), ('.netflix.com', 'b'), ('.dropbox.com', 'c')])
+    idb = ud / 'Default' / 'IndexedDB'
+    L.write_fresh(idb / 'https_www.dropbox.com_0.indexeddb.leveldb', {b'\x00': b'files'}, comparator='idb_cmp1')
+    assert R.reset_profile(ud, ['x.com', 'box.com'], [], emit=quiet([]))['clean']
+    assert sqlite_rows(ud / 'Default' / 'Cookies', 'cookies') == [('.netflix.com', 'b'), ('.dropbox.com', 'c')]
+    assert (idb / 'https_www.dropbox.com_0.indexeddb.leveldb').is_dir()
+
+
+def test_saved_passwords_bookmarks_autofill_and_extensions_are_kept(tmp_path):
+    ud = tmp_path / 'ud'
+    default = ud / 'Default'
+    default.mkdir(parents=True)
+    (ud / 'Local State').write_text('{}')
+    sqlite_file(default / 'Login Data', 'CREATE TABLE logins (origin_url TEXT, username_value TEXT)', 'logins',
+                [('https://github.com/', 'jo@outlook.com'), ('https://outlook.com/', 'jo')])
+    sqlite_file(default / 'Web Data', 'CREATE TABLE autofill (name TEXT, value TEXT)', 'autofill',
+                [('email', 'jo@outlook.com')])
+    bookmarks = {'roots': {'bar': {'name': 'outlook.com things', 'children': [
+        {'url': 'https://outlook.com/'}, {'url': 'https://example.org/'}]}}}
+    (default / 'Bookmarks').write_text(json.dumps(bookmarks))
+    ext = default / 'Extensions' / 'abc' / '1.0'
+    ext.mkdir(parents=True)
+    (ext / 'manifest.json').write_text(json.dumps({'content_scripts': [{'matches': ['https://outlook.com/*']}]}))
+    sqlite_file(default / 'Cookies', 'CREATE TABLE cookies (host_key TEXT, name TEXT)', 'cookies',
+                [('.outlook.com', 'a'), ('.example.org', 'b')])
+    records = []
+    result = R.reset_profile(ud, ['outlook.com'], [], emit=records.append)
+    assert result['clean'] and result['kept'] >= 4
+    assert sqlite_rows(default / 'Login Data', 'logins') == [('https://github.com/', 'jo@outlook.com'),
+                                                              ('https://outlook.com/', 'jo')]
+    assert sqlite_rows(default / 'Web Data', 'autofill') == [('email', 'jo@outlook.com')]
+    assert json.loads((default / 'Bookmarks').read_text()) == bookmarks
+    assert 'outlook.com' in (ext / 'manifest.json').read_text()
+    assert sqlite_rows(default / 'Cookies', 'cookies') == [('.example.org', 'b')]
+
+
+def test_another_origins_local_storage_value_that_mentions_the_site_is_kept(tmp_path):
+    ud = tmp_path / 'ud'
+    (ud / 'Default').mkdir(parents=True)
+    (ud / 'Local State').write_text('{}')
+    local = ud / 'Default' / 'Local Storage' / 'leveldb'
+    L.write_fresh(local, {b'_https://www.npmjs.com\x00\x01k': b'\x01a',
+                          b'_https://notes.example\x00\x01draft': b'\x01see https://www.npmjs.com/package/x',
+                          b'_https://notes.example\x00\x01dd': b'\x01captcha-delivery.com token'})
+    result = R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))
+    assert result['clean'] and result['kept'] == 1
+    assert L.live_items(local) == {b'_https://notes.example\x00\x01draft': b'\x01see https://www.npmjs.com/package/x'}
+
+
+def test_several_chromium_profiles_need_the_one_the_attempt_used(tmp_path):
+    ud = tmp_path / 'ud'
+    for name in ('Default', 'Profile 1'):
+        (ud / name).mkdir(parents=True)
+        sqlite_file(ud / name / 'Cookies', 'CREATE TABLE cookies (host_key TEXT)', 'cookies', [('.npmjs.com',)])
+    (ud / 'Local State').write_text('{}')
+    with pytest.raises(ValueError, match='several profiles'):
+        R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))
+    with pytest.raises(ValueError, match='no profile folder'):
+        R.reset_profile(ud, ['npmjs.com'], emit=quiet([]), profile_directory='Profile 9')
+    assert R.reset_profile(ud, ['npmjs.com'], emit=quiet([]), profile_directory='Profile 1')['clean']
+    assert sqlite_rows(ud / 'Profile 1' / 'Cookies', 'cookies') == []
+    assert sqlite_rows(ud / 'Default' / 'Cookies', 'cookies') == [('.npmjs.com',)]
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='symlink locks are POSIX')
+def test_a_profile_subfolder_checks_its_user_data_folders_lock(tmp_path):
+    ud = chromium_profile(tmp_path)
+    os.symlink(f'{socket.gethostname()}-{os.getpid()}', ud / 'SingletonLock')
+    result = R.reset_profile(ud / 'Default', ['npmjs.com'], emit=quiet([]))
+    assert not result['ok'] and 'running' in result['error']
+
+
+def test_an_interrupted_rebuild_keeps_the_nested_store(tmp_path, monkeypatch):
+    ud = chromium_profile(tmp_path)
+    proto = ud / 'Default' / 'shared_proto_db'
+    real_replace = os.replace
+    calls = []
+
+    def cut_short(src, dst):
+        calls.append((Path(src).name, Path(dst).name))
+        if Path(dst).name == 'shared_proto_db' and Path(src).name.endswith('.akdbx-new'):
+            raise OSError('power cut')
+        return real_replace(src, dst)
+    monkeypatch.setattr(R.os, 'replace', cut_short)
+    R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))
+    monkeypatch.setattr(R.os, 'replace', real_replace)
+    assert not proto.exists() and (ud / 'Default' / 'shared_proto_db.akdbx-old' / 'metadata').is_dir()
+    assert R.reset_profile(ud, ['npmjs.com'], emit=quiet([]))['clean']
+    assert L.live_items(proto / 'metadata') == {b'm': b'nested store'}

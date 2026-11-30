@@ -16,7 +16,18 @@ Two profile kinds are handled:
     keeps its disk cache outside the profile; pass that folder in `extra_dirs`.
 
 The browser must be stopped. Matching is case-insensitive in Latin-1 and
-UTF-16LE. Reports carry names, relative paths and counts only, never values.
+UTF-16LE. A site matches only at a domain boundary (a reset of x.com never
+touches netflix.com); a vendor marker without a dot (`datadome`) matches
+anywhere. Reports carry names, relative paths and counts only, never values.
+
+What it removes is what a site or its check vendor can read or that the
+browser sends to them: cookies, storage of the site's own origins (also
+partitioned under other sites), caches, service workers, site settings,
+network state and history. What it keeps is the user's own data that no site
+can read: saved passwords, bookmarks, autofill and form history, session
+restore, downloads and extensions (`KEPT_*`), and another site's storage that
+only mentions the URL. Matches there are reported as `kept`, not as `left`,
+and do not stop `clean: true`.
 """
 from __future__ import annotations
 
@@ -58,6 +69,24 @@ CHROMIUM_CACHE_DIRS = ('Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', '
 FIREFOX_CACHE_DIRS = ('cache2', 'startupCache', 'thumbnails')
 PROFILE_DIR = re.compile(r'^(Default|Profile \d+|Guest Profile|System Profile)$')
 SESSION_NAMES = ('Current Session', 'Current Tabs', 'Last Session', 'Last Tabs')
+# The user's own data, which no site can read: never changed, never counted against `clean`.
+KEPT_FILES = {
+    'chromium': {'Login Data', 'Login Data For Account', 'Web Data', 'Account Web Data', 'Bookmarks',
+                 'Bookmarks.bak', 'DownloadMetadata', *SESSION_NAMES},
+    'firefox': {'logins.json', 'logins-backup.json', 'key4.db', 'cert9.db', 'places.sqlite', 'formhistory.sqlite',
+                'extensions.json', 'addonStartup.json.lz4', 'handlers.json'},
+}
+KEPT_DIRS = {
+    'chromium': {'Sessions', 'Extensions', 'Local Extension Settings', 'Sync Extension Settings',
+                 'Managed Extension Settings', 'Extension State', 'Extension Rules', 'Extension Scripts',
+                 'Sync Data', 'Sync App Settings'},
+    'firefox': {'bookmarkbackups', 'sessionstore-backups', 'extensions', 'browser-extension-data'},
+}
+KEPT_PREFIXES = {'chromium': ('Login Data', 'Web Data', 'Bookmarks'),
+                 'firefox': ('logins', 'places.sqlite', 'formhistory.sqlite', 'key4.db', 'sessionstore')}
+# LevelDB stores keyed by origin: a key is deleted when its key names a match; a value that only
+# mentions a match belongs to another origin and is kept.
+ORIGIN_KEYED = ('Local Storage', 'Session Storage')
 FIREFOX_STATE_FILES = ('SiteSecurityServiceState', 'AlternateServices', 'ClientAuthRememberList')
 MOZLZ4_MAGIC = b'mozLz40\0'
 TEMP = '.akdbx-reset'
@@ -90,18 +119,34 @@ def site_patterns(sites: Iterable[str], vendors: Iterable[str] | None = None) ->
     return sorted(patterns)
 
 
+def _bytes_pattern(pattern: str, wide: bool) -> bytes:
+    """A regex for one pattern; a domain (it has a dot) only at a domain boundary."""
+    zero = b'\x00' if wide else b''
+    body = b''.join(re.escape(ch.encode('latin1')) + zero for ch in pattern)
+    if '.' not in pattern:
+        return body
+    label = b'[a-zA-Z0-9-]' + zero
+    return (b'(?<!' + label + b')' + body + b'(?!' + label + b'|\\.' + zero + b'[a-zA-Z0-9]' + zero + b')')
+
+
 class Matcher:
-    """Case-insensitive search for the patterns in text and in raw bytes (Latin-1 and UTF-16LE)."""
+    """Case-insensitive search for the patterns in text and in raw bytes (Latin-1 and UTF-16LE).
+
+    A domain pattern matches only at a domain boundary: `x.com` matches `x.com`,
+    `www.x.com` and `https_x.com_0`, never `netflix.com` or `x.com.example`.
+    """
 
     def __init__(self, patterns: Iterable[str]):
         self.patterns = sorted({p.lower() for p in patterns})
-        alternatives = [re.escape(p.encode('latin1')) for p in self.patterns]
-        alternatives += [re.escape(p.encode('utf-16-le')) for p in self.patterns]
+        alternatives = [_bytes_pattern(p, False) for p in self.patterns]
+        alternatives += [_bytes_pattern(p, True) for p in self.patterns]
         self.regex = re.compile(b'|'.join(alternatives), re.IGNORECASE)
-        self.overlap = 2 * max(len(p) for p in self.patterns)
+        self.text_regex = re.compile('|'.join(_bytes_pattern(p, False).decode('latin1') for p in self.patterns),
+                                     re.IGNORECASE)
+        self.overlap = 4 * max(len(p) for p in self.patterns) + 8
 
     def text(self, value) -> bool:
-        return value is not None and any(p in str(value).lower() for p in self.patterns)
+        return value is not None and self.text_regex.search(str(value)) is not None
 
     def raw(self, data) -> bool:
         return bool(self.regex.search(data))
@@ -296,28 +341,68 @@ def profile_in_use(profile: Path) -> tuple[bool, str] | None:
 
 # --- Walking ------------------------------------------------------------------
 
-def _profile_dirs(profile: Path, browser: str) -> list[Path]:
+def chromium_profiles(profile: Path) -> list[Path]:
+    """The profile folders (Default, Profile N, ...) of a Chromium user-data folder."""
+    return [p for p in sorted(profile.iterdir()) if PROFILE_DIR.match(p.name) and p.is_dir()]
+
+
+def kept_reason(rel: Path, browser: str) -> str | None:
+    """Why a path (relative to the profile) is the user's own data that the reset keeps, or None."""
+    for part in rel.parts:
+        if part in KEPT_DIRS[browser]:
+            return f'{part}: user data no site can read'
+    name = rel.name
+    if name and (name in KEPT_FILES[browser] or name.startswith(KEPT_PREFIXES[browser])):
+        return f'{name}: user data no site can read'
+    return None
+
+
+def origin_owned(rel: Path, browser: str) -> bool:
+    """Storage that belongs to one origin. Its folder goes when its name or index names a match; a
+    match only in its content is another site mentioning the URL, which no check can read: kept."""
+    parts = rel.parts
     if browser == 'firefox':
-        return [profile]
-    dirs = [p for p in sorted(profile.iterdir()) if PROFILE_DIR.match(p.name) and p.is_dir()]
-    return dirs or [profile]
+        return len(parts) > 2 and parts[0] == 'storage'
+    if 'File System' in parts and 'Origins' in parts:
+        return False  # The index of the sandboxed file systems: cleaned by key.
+    return any(p in ('IndexedDB', 'WebStorage', 'File System', 'blob_storage') for p in parts) \
+        and not rel.name.startswith('QuotaManager')
 
 
-def walk(profile: Path, browser: str) -> Iterator[tuple[str, list[str], list[str]]]:
-    """os.walk over what may hold traces: a Chromium user-data folder's profiles and root files."""
-    dirs = _profile_dirs(profile, browser)
-    if dirs == [profile]:
-        yield from os.walk(profile)
+def _without_kept(walker, base: Path, browser: str):
+    for current, dirs, files in walker:
+        here = Path(current)
+        rel = here.relative_to(base)
+        dirs[:] = [d for d in dirs if not kept_reason(rel / d, browser)]
+        if kept_reason(rel, browser):
+            continue
+        yield current, dirs, [f for f in files if not kept_reason(rel / f, browser)]
+
+
+def walk(profile: Path, browser: str, dirs: list[Path] | None = None) -> Iterator[tuple[str, list[str], list[str]]]:
+    """os.walk over what may hold traces, without the kept user data.
+
+    A Chromium user-data folder: its root files and the chosen profile folders
+    (`dirs`), never its other root folders (shipped component lists name
+    vendor domains as rules). Anything else: the whole folder.
+    """
+    if not dirs or dirs == [profile]:
+        yield from _without_kept(os.walk(profile), profile, browser)
         return
     names = sorted(os.listdir(profile))
-    yield str(profile), [d.name for d in dirs], [f for f in names if (profile / f).is_file()]
+    yield str(profile), [d.name for d in dirs], [f for f in names if (profile / f).is_file()
+                                                 and not kept_reason(Path(f), browser)]
     for folder in dirs:
-        yield from os.walk(folder)
+        yield from _without_kept(os.walk(folder), profile, browser)
 
 
-def _leveldb_dirs(profile: Path, browser: str) -> list[Path]:
-    return sorted(Path(current) for current, _dirs, files in walk(profile, browser)
+def _leveldb_dirs(profile: Path, browser: str, dirs: list[Path] | None = None) -> list[Path]:
+    return sorted(Path(current) for current, _dirs, files in walk(profile, browser, dirs)
                   if 'CURRENT' in files and any(f.startswith('MANIFEST-') for f in files))
+
+
+def _origin_keyed(db: Path) -> bool:
+    return any(part in ORIGIN_KEYED for part in db.parts)
 
 
 def _store_file(name: str) -> bool:
@@ -330,8 +415,11 @@ def _is_indexeddb(path: Path) -> bool:
     return 'IndexedDB' in path.parts or path.name.endswith('.indexeddb.leveldb')
 
 
-def _leveldb_hits(folder: Path, matcher: Matcher) -> int:
-    return sum(1 for r in leveldb_raw.iter_records(folder) if matcher.raw(r.user_key) or matcher.raw(r.value))
+def _leveldb_hits(folder: Path, matcher: Matcher | None, values: Matcher | None = None) -> int:
+    """Records whose key matches `matcher` or whose value matches `values` (default: the same)."""
+    values = matcher if values is None else values
+    return sum(1 for r in leveldb_raw.iter_records(folder)
+               if (matcher is not None and matcher.raw(r.user_key)) or (values is not None and values.raw(r.value)))
 
 
 def _remove(path: Path) -> None:
@@ -365,6 +453,8 @@ def clean_sqlite(path: Path, matcher: Matcher, dry_run: bool) -> tuple[dict, lis
         con = sqlite3.connect(f'file:{path.as_posix()}?mode={"ro" if dry_run else "rw"}', uri=True, timeout=5)
     except sqlite3.Error as error:
         return removed, [type(error).__name__]
+    con.create_function('akdbx_match', 1, lambda value: int(value is not None and (
+        matcher.raw(value) if isinstance(value, bytes) else matcher.text(value))), deterministic=True)
     try:
         tables = con.execute("SELECT name, sql FROM sqlite_master WHERE type='table'").fetchall()
         virtual = [n for n, sql in tables if (sql or '').upper().startswith('CREATE VIRTUAL')]
@@ -375,10 +465,8 @@ def clean_sqlite(path: Path, matcher: Matcher, dry_run: bool) -> tuple[dict, lis
             columns = [row[1] for row in con.execute(f'PRAGMA table_info({quoted})')]
             if not columns:
                 continue
-            terms = [(c, p) for c in columns for p in matcher.patterns]
-            where = ' OR '.join('instr(lower(CAST("{}" AS TEXT)), ?) > 0'.format(c.replace('"', '""'))
-                                for c, _ in terms)
-            params = [p for _, p in terms]
+            where = ' OR '.join('akdbx_match("{}")'.format(c.replace('"', '""')) for c in columns)
+            params = []
             try:
                 count = con.execute(f'SELECT count(*) FROM {quoted} WHERE {where}', params).fetchone()[0]
                 if count:
@@ -437,9 +525,14 @@ def _names_match(item, matcher: Matcher) -> bool:
 
 class _Reset:
     def __init__(self, profile: Path, matcher: Matcher, browser: str, dry_run: bool,
-                 extra_dirs: list[Path], emit: Emit):
+                 extra_dirs: list[Path], emit: Emit, dirs: list[Path] | None = None,
+                 vendor: Matcher | None = None):
         self.profile, self.matcher, self.browser = profile, matcher, browser
+        # The vendors' own markers: their script runs inside the pages that embed it, so a vendor
+        # marker in another origin's storage is a trace; a mention of the site's URL there is not.
+        self.vendor = vendor
         self.dry_run, self.extra_dirs, self._emit = dry_run, extra_dirs, emit
+        self.dirs = dirs
         self.steps = 0
 
     def rel(self, path: Path) -> str:
@@ -447,6 +540,12 @@ class _Reset:
             return Path(path).relative_to(self.profile).as_posix()
         except ValueError:
             return str(path)
+
+    def relpath(self, path: Path) -> Path:
+        try:
+            return Path(path).relative_to(self.profile)
+        except ValueError:
+            return Path(path.name)
 
     def say(self, **record) -> None:
         if 'step' in record:
@@ -459,12 +558,18 @@ class _Reset:
             _remove(path)
 
     def walk(self):
-        return walk(self.profile, self.browser)
+        return walk(self.profile, self.browser, self.dirs)
+
+    def leveldb_dirs(self) -> list[Path]:
+        return _leveldb_dirs(self.profile, self.browser, self.dirs)
+
+    def owned(self, path: Path) -> bool:
+        return origin_owned(self.relpath(path), self.browser)
 
     # Caches go whole: Chromium's always, Firefox's and extra folders when they hold a match.
     def caches(self) -> None:
         if self.browser == 'chromium':
-            for base in sorted({self.profile, *_profile_dirs(self.profile, self.browser)}):
+            for base in sorted({self.profile, *(self.dirs or [])}):
                 for name in CHROMIUM_CACHE_DIRS:
                     if (base / name).exists():
                         self.drop('cache', base / name)
@@ -476,7 +581,8 @@ class _Reset:
             if folder.is_dir() and _tree_matches(folder, self.matcher):
                 self.drop('cache', folder)
 
-    # A run cut short between the two renames of a rebuild leaves STORE.akdbx-old without STORE: put it back.
+    # A run cut short between the two renames of a rebuild leaves STORE.akdbx-old without STORE: put it
+    # back (it is still complete). A STORE.akdbx-new next to its STORE is an unused copy: by_name drops it.
     def recover(self) -> None:
         for current, dirs, _files in self.walk():
             for name in dirs:
@@ -498,8 +604,9 @@ class _Reset:
                     self.drop('cache-storage', folder)
                     dirs.remove(name)
 
-    # Folders and files whose name matches (IndexedDB, Firefox storage/default/https+++site, ...),
-    # and Chrome's stray temporary store copies (.com.google.Chrome.*), which can hold old data.
+    # Folders and files whose name matches (IndexedDB https_SITE_0.*, Firefox storage/default/https+++SITE,
+    # partitioned storage named for the site, ...), and Chrome's stray temporary store copies
+    # (.com.google.Chrome.*), which can hold old data.
     def by_name(self) -> None:
         for current, dirs, files in self.walk():
             for name in list(dirs) + files:
@@ -531,7 +638,7 @@ class _Reset:
                     folder = quota.parent / str(row[id_column])
                     if folder.exists():
                         self.drop('bucket', folder)
-        for db in _leveldb_dirs(self.profile, self.browser):
+        for db in self.leveldb_dirs():
             if db.name != 'Origins' or db.parent.name != 'File System':
                 continue
             try:
@@ -546,22 +653,22 @@ class _Reset:
                     self.drop('file-system', db.parent / name)
 
     def leveldbs(self) -> None:
-        for db in _leveldb_dirs(self.profile, self.browser):
+        for db in self.leveldb_dirs():
             rel = self.rel(db)
             # Info logs are plain text that can name removed keys.
             for name in ('LOG', 'LOG.old'):
                 if (db / name).is_file() and self.matcher.file(db / name):
                     self.drop('leveldb-log', db / name)
-            if _is_indexeddb(db):
+            if self.owned(db) or _is_indexeddb(db):
+                # Another origin's database (its name did not match): vendor data in it is a trace, and
+                # its records depend on each other, so it goes whole; a mention of the site is kept.
                 try:
-                    hits = _leveldb_hits(db, self.matcher)
+                    hits = _leveldb_hits(db, self.vendor)
                 except (leveldb_raw.LevelDBError, OSError) as error:
                     self.say(step='indexeddb', path=rel, error=type(error).__name__)
                     continue
-                # A blob (a stored file or large value) that matches condemns its database too.
                 blob = db.with_name(db.name.replace('.leveldb', '.blob'))
-                blob_hit = blob.is_dir() and _tree_matches(blob, self.matcher)
-                if hits or blob_hit:
+                if hits or (blob.is_dir() and self.vendor and _tree_matches(blob, self.vendor)):
                     self.drop('indexeddb', db, records=hits)
                     if blob.exists():
                         self.drop('indexeddb', blob)
@@ -572,14 +679,20 @@ class _Reset:
                 self.say(step='leveldb', path=rel, error=type(error).__name__)
 
     def rebuild(self, db: Path) -> None:
-        """Delete matching keys (and the Session Storage maps of a matching namespace) by rebuilding the store."""
-        records = _leveldb_hits(db, self.matcher)
+        """Delete matching keys (and the Session Storage maps of a matching namespace) by rebuilding the store.
+
+        In stores keyed by origin (Local Storage, Session Storage) a value of another origin goes only
+        when it holds vendor data: one that only mentions the site is that origin's own data.
+        """
+        keyed = _origin_keyed(db)
+        values = self.vendor if keyed else self.matcher
+        records = _leveldb_hits(db, self.matcher, values)
         manifest_hit = any(self.matcher.file(f) for f in db.iterdir() if f.name.startswith('MANIFEST-'))
         if not records and not manifest_hit:
             return
         manifest = leveldb_raw.read_manifest(db)
         items = leveldb_raw.live_items(db)
-        doomed = {k for k, v in items.items() if self.matcher.raw(k) or self.matcher.raw(v)}
+        doomed = {k for k, v in items.items() if self.matcher.raw(k) or (values is not None and values.raw(v))}
         maps = tuple(b'map-' + items[k] + b'-' for k in doomed
                      if k.startswith(b'namespace-') and items[k].isdigit())
         if maps:
@@ -596,21 +709,18 @@ class _Reset:
         if leveldb_raw.live_items(fresh) != keep:
             _remove(fresh)
             raise leveldb_raw.LevelDBError('rebuilt store does not read back')
-        # Keep what is not this store's own (Chromium nests stores: shared_proto_db/metadata).
+        # Copy what is not this store's own (Chromium nests stores: shared_proto_db/metadata). Copy,
+        # not move: the old store stays complete until the new one is in place, so a run cut short
+        # loses nothing (recover() puts the old one back).
         for entry in db.iterdir():
             if not _store_file(entry.name):
-                os.replace(entry, fresh / entry.name)
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.copytree(entry, fresh / entry.name, symlinks=True)
+                else:
+                    shutil.copy2(entry, fresh / entry.name, follow_symlinks=False)
         os.replace(db, old)
         os.replace(fresh, db)
         shutil.rmtree(old)
-
-    # Session restore files that name a match: delete.
-    def sessions(self) -> None:
-        for current, _dirs, files in self.walk():
-            here = Path(current)
-            for name in files:
-                if (here.name == 'Sessions' or name in SESSION_NAMES) and self.matcher.file(here / name):
-                    self.drop('session-file', here / name)
 
     def stores(self) -> None:
         """SQLite rows, JSON entries and, for Firefox, text lines, state files and mozLz4 files."""
@@ -619,6 +729,9 @@ class _Reset:
             for name in files:
                 path = here / name
                 if path.is_symlink() or not path.is_file() or name.endswith(('-journal', '-wal', '-shm', TEMP)):
+                    continue
+                if self.owned(path):
+                    self.owned_file(path)
                     continue
                 try:
                     with open(path, 'rb') as handle:
@@ -638,19 +751,26 @@ class _Reset:
                 elif head.lstrip()[:1] in (b'{', b'[') and path.stat().st_size < 50_000_000:
                     self.json_file(path)
 
-    def sqlite(self, path: Path) -> None:
-        # Firefox IndexedDB (storage/*/ORIGIN/idb/*.sqlite): rows depend on each other; delete the database.
-        if self.browser == 'firefox' and path.parent.name == 'idb':
-            removed, errors = clean_sqlite(path, self.matcher, True)
-            if removed or self.matcher.file(path) or self.matcher.file(Path(str(path) + '-wal')):
-                self.drop('indexeddb', path)
-                for suffix in ('-wal', '-shm', '-journal'):
-                    if Path(str(path) + suffix).exists():
-                        self.drop('indexeddb', Path(str(path) + suffix))
-                files = path.with_suffix('.files')
-                if files.exists():
-                    self.drop('indexeddb', files)
+    def owned_file(self, path: Path) -> None:
+        """A file of another origin's storage: only vendor data goes (a site mention is kept)."""
+        if self.vendor is None or not self.matcher.file(path) or not self.vendor.file(path):
             return
+        if self.browser == 'firefox' and path.parent.name == 'idb' and path.suffix == '.sqlite':
+            # Firefox IndexedDB: rows depend on each other; the database goes whole.
+            self.drop('indexeddb', path)
+            for extra in (Path(str(path) + '-wal'), Path(str(path) + '-shm'), Path(str(path) + '-journal'),
+                          path.with_suffix('.files')):
+                if extra.exists():
+                    self.drop('indexeddb', extra)
+            return
+        with open(path, 'rb') as handle:
+            head = handle.read(16)
+        if head.startswith(b'SQLite format 3'):
+            removed, errors = clean_sqlite(path, self.vendor, self.dry_run)
+            if removed or errors:
+                self.say(step='sqlite', path=self.rel(path), rows=removed, **({'errors': errors} if errors else {}))
+
+    def sqlite(self, path: Path) -> None:
         removed, errors = clean_sqlite(path, self.matcher, self.dry_run)
         if removed or errors:
             self.say(step='sqlite', path=self.rel(path), rows=removed, **({'errors': errors} if errors else {}))
@@ -675,36 +795,42 @@ class _Reset:
                 _replace_bytes(path, b''.join(keep))
 
     def mozlz4(self, path: Path) -> None:
-        """A matching session file goes; another mozLz4 JSON file is pruned and rewritten."""
+        """A mozLz4 JSON file that matches is pruned and rewritten (session files are kept data)."""
         if not self.matcher.file(path):
             return
-        session = 'sessionstore' in self.rel(path) or path.name.startswith(('recovery.', 'previous.', 'upgrade.'))
-        if not session:
-            try:
-                data = json.loads(mozlz4_decompress(path.read_bytes()))
-                new, removed = prune_json(data, self.matcher)
-                encoded = json.dumps(new, separators=(',', ':')).encode('utf8')
-                if not self.matcher.raw(encoded):
-                    self.say(step='mozlz4', path=self.rel(path), entries=removed)
-                    if not self.dry_run:
-                        _replace_bytes(path, mozlz4_compress(encoded))
-                    return
-            except (OSError, ValueError, UnicodeDecodeError):
-                pass
-        self.drop('session-file' if session else 'mozlz4', path)
+        try:
+            data = json.loads(mozlz4_decompress(path.read_bytes()))
+        except (OSError, ValueError, UnicodeDecodeError):
+            return  # Left for the proof to report.
+        new, removed = prune_json(data, self.matcher)
+        encoded = json.dumps(new, separators=(',', ':')).encode('utf8')
+        if removed and not self.matcher.raw(encoded):
+            self.say(step='mozlz4', path=self.rel(path), entries=removed)
+            if not self.dry_run:
+                _replace_bytes(path, mozlz4_compress(encoded))
 
-    # The proof: every file raw, every LevelDB store record by record (live and deleted).
-    def scan(self) -> list[dict]:
-        hits = []
-        stores = set(_leveldb_dirs(self.profile, self.browser))
+    # The proof: every file raw, every LevelDB store record by record (live and deleted). A match in
+    # another origin's storage (only a mention) or in kept user data is reported as `kept`.
+    def scan(self) -> tuple[list[dict], list[dict]]:
+        hits, kept = [], []
+        stores = set(self.leveldb_dirs())
+        mention = 'another origin\'s data that only mentions the site'
         for db in sorted(stores):
             try:
                 count = _leveldb_hits(db, self.matcher)
+                if self.owned(db) or _is_indexeddb(db):
+                    traces = _leveldb_hits(db, self.vendor)
+                elif _origin_keyed(db):
+                    traces = _leveldb_hits(db, self.matcher, self.vendor)
+                else:
+                    traces = count
             except (leveldb_raw.LevelDBError, OSError) as error:
                 hits.append(dict(path=self.rel(db), leveldb_error=type(error).__name__))
                 continue
-            if count:
-                hits.append(dict(path=self.rel(db), leveldb_records=count))
+            if traces:
+                hits.append(dict(path=self.rel(db), leveldb_records=traces))
+            if count - traces:
+                kept.append(dict(path=self.rel(db), leveldb_records=count - traces, reason=mention))
         walks = [self.walk()] + [os.walk(d) for d in self.extra_dirs if d.is_dir()]
         for walker in walks:
             for current, dirs, files in walker:
@@ -718,63 +844,116 @@ class _Reset:
                         hits.append(dict(path=self.rel(path), name=True))
                     elif here in stores and leveldb_raw.DATA_FILE.match(name) and not name.endswith('.log'):
                         continue  # Compressed table blocks: the record scan above is the proof.
+                    elif here in stores and (self.owned(here) or _is_indexeddb(here) or _origin_keyed(here)):
+                        continue  # Counted by the record scan above.
                     elif not path.is_symlink() and path.is_file() and self.matcher.file(path):
-                        hits.append(dict(path=self.rel(path), raw=True))
-        return hits
+                        if self.owned(path) and not (self.vendor and self.vendor.file(path)):
+                            kept.append(dict(path=self.rel(path), reason=mention))
+                        else:
+                            hits.append(dict(path=self.rel(path), raw=True))
+        for root in ([self.profile] if not self.dirs or self.dirs == [self.profile] else self.dirs):
+            for current, dirs, files in os.walk(root):
+                here = Path(current)
+                rel = self.relpath(here)
+                for name in files:
+                    reason = kept_reason(rel / name, self.browser)
+                    if reason and self.matcher.file(here / name):
+                        kept.append(dict(path=self.rel(here / name), reason=reason))
+        return hits, kept
 
 
-def _prepare(profile, sites, vendors, extra_dirs, dry_run, emit) -> _Reset:
+def _choose_dirs(profile: Path, browser: str, profile_directory: str | None) -> list[Path] | None:
+    """The Chromium profile folders to reset: exactly one, never a sibling by surprise."""
+    if browser != 'chromium':
+        if profile_directory:
+            raise ValueError('--profile-directory is only for a Chromium user-data folder')
+        return None
+    profiles = chromium_profiles(profile)
+    if not profiles:
+        if profile_directory:
+            raise ValueError(f'{profile} holds no profile folders')
+        return None  # One profile folder itself (it holds Preferences).
+    if profile_directory:
+        chosen = profile / profile_directory
+        if chosen not in profiles:
+            raise ValueError(f'no profile folder {profile_directory!r}; this user-data folder holds '
+                             f'{[p.name for p in profiles]}')
+        return [chosen]
+    if len(profiles) > 1:
+        raise ValueError(f'this user-data folder holds several profiles {[p.name for p in profiles]}: name the one '
+                         'the attempt used with --profile-directory, so the others are not changed')
+    return profiles
+
+
+def _prepare(profile, sites, vendors, extra_dirs, dry_run, emit, profile_directory=None) -> _Reset:
     profile = Path(profile).expanduser().resolve()
     if not profile.is_dir():
         raise ValueError(f'{profile} is not a folder')
     matcher = Matcher(site_patterns(sites, vendors))
+    vendor_patterns = site_patterns([], vendors) if vendors is None or any(VENDOR_PATTERNS[v] for v in vendors) else []
+    vendor = Matcher(vendor_patterns) if vendor_patterns else None
     browser = detect_browser(profile)
     extras = [Path(d).expanduser().resolve() for d in extra_dirs]
     if any(d == profile or profile.is_relative_to(d) for d in extras):
         raise ValueError('an extra folder must not hold the profile')
-    return _Reset(profile, matcher, browser, dry_run, extras, emit)
+    dirs = _choose_dirs(profile, browser, profile_directory)
+    return _Reset(profile, matcher, browser, dry_run, extras, emit, dirs, vendor)
 
 
 def _finish(run: _Reset, dry_run: bool) -> dict:
-    hits = run.scan()
-    steps = run.steps  # Actions only; the 'left' lines below are the proof's findings.
+    hits, kept = run.scan()
+    steps = run.steps  # Actions only; the 'left' and 'kept' lines below are the proof's findings.
     for hit in hits:
         run.say(step='left', **hit)
-    result = dict(ok=not hits, clean=not hits and not dry_run, left=len(hits), patterns=run.matcher.patterns,
-                  browser=run.browser, steps=steps)
-    run.say(ok=result['ok'], clean=result['clean'], left=result['left'])
+    for item in kept:
+        run.say(step='kept', **item)
+    result = dict(ok=not hits, clean=not hits and not dry_run, left=len(hits), kept=len(kept),
+                  patterns=run.matcher.patterns, browser=run.browser, steps=steps)
+    run.say(ok=result['ok'], clean=result['clean'], left=result['left'], kept=result['kept'])
     return result
 
 
 def scan_profile(profile: Path, sites: list[str], vendors: list[str] | None = None, *,
-                 extra_dirs: Iterable[Path] = (), emit: Emit = print_json_line) -> dict:
+                 extra_dirs: Iterable[Path] = (), emit: Emit = print_json_line,
+                 profile_directory: str | None = None) -> dict:
     """Only the proof: report what still matches, change nothing. `clean` is true when nothing does."""
-    run = _prepare(profile, sites, vendors, extra_dirs, True, emit)
+    run = _prepare(profile, sites, vendors, extra_dirs, True, emit, profile_directory)
     run.say(profile=str(run.profile), browser=run.browser, patterns=run.matcher.patterns, scan_only=True)
-    result = _finish(run, False)
-    return result
+    return _finish(run, False)
+
+
+def profile_lock_owner(profile: Path) -> Path:
+    """The folder whose lock and process show a running browser: a Chromium profile folder's parent
+    user-data folder holds them."""
+    if (profile / 'Preferences').is_file() and not (profile / 'Local State').is_file() \
+            and (profile.parent / 'Local State').is_file():
+        return profile.parent
+    return profile
 
 
 def reset_profile(profile: Path, sites: list[str], vendors: list[str] | None = None, *, dry_run: bool = False,
                   extra_dirs: Iterable[Path] = (), emit: Emit = print_json_line,
-                  force_unlocked: bool = False) -> dict:
+                  force_unlocked: bool = False, profile_directory: str | None = None) -> dict:
     """Remove every trace of the sites and vendors from a stopped browser's profile, then prove it.
 
-    vendors=None means DEFAULT_VENDORS; [] means the sites only. A profile that a
-    running browser holds is refused; one whose lock cannot be checked is refused
-    unless force_unlocked. Returns {'ok', 'clean', 'left', 'patterns', 'browser',
-    'steps'} (plus 'error' when refused); `clean` is true only when the final scan
-    finds nothing and this was not a dry run.
+    vendors=None means DEFAULT_VENDORS; [] means the sites only. A Chromium
+    user-data folder with several profiles needs `profile_directory`. A profile
+    that a running browser holds is refused; one whose lock cannot be checked is
+    refused unless force_unlocked. Returns {'ok', 'clean', 'left', 'kept',
+    'patterns', 'browser', 'steps'} (plus 'error' when refused); `clean` is true
+    only when the final scan finds nothing outside kept data and this was not a dry run.
     """
-    run = _prepare(profile, sites, vendors, extra_dirs, dry_run, emit)
-    in_use = profile_in_use(run.profile)
+    run = _prepare(profile, sites, vendors, extra_dirs, dry_run, emit, profile_directory)
+    owner = profile_lock_owner(run.profile)
+    in_use = profile_in_use(owner) or (profile_in_use(run.profile) if owner != run.profile else None)
     if in_use and (in_use[0] or not force_unlocked):
         certain, reason = in_use
         error = reason + ('; stop the browser first' if certain else '; stop the browser, or force if it is stopped')
         run.say(ok=False, error=error)
-        return dict(ok=False, clean=False, left=0, patterns=run.matcher.patterns, browser=run.browser,
+        return dict(ok=False, clean=False, left=0, kept=0, patterns=run.matcher.patterns, browser=run.browser,
                     steps=0, error=error)
-    run.say(profile=str(run.profile), browser=run.browser, patterns=run.matcher.patterns, dry_run=dry_run)
+    run.say(profile=str(run.profile), browser=run.browser, patterns=run.matcher.patterns, dry_run=dry_run,
+            **({'profile_directory': run.dirs[0].name} if run.dirs and run.dirs != [run.profile] else {}))
     run.recover()
     run.caches()
     run.cache_storage()
@@ -782,7 +961,5 @@ def reset_profile(profile: Path, sites: list[str], vendors: list[str] | None = N
     if run.browser == 'chromium':
         run.indexed_folders()
         run.leveldbs()
-        run.sessions()
     run.stores()
     return _finish(run, dry_run)
-
