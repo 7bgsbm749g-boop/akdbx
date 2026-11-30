@@ -35,9 +35,11 @@ DEFAULT_SERVICE = 'https://data.akdbx.link'
 ACTIONS = ('sign_up', 'sign_in', 'checkout')
 
 # Bot-check vendors. `cloudflare` is the full-page "Just a moment" challenge;
-# `turnstile` is Cloudflare's widget inside a page.
+# `turnstile` is Cloudflare's widget inside a page; `site_own` is a check the
+# site runs itself (for example Google's sign-in browser check, a site's own
+# image CAPTCHA).
 VENDORS = ('datadome', 'cloudflare', 'turnstile', 'human', 'akamai', 'kasada', 'arkose', 'recaptcha',
-           'hcaptcha', 'imperva', 'aws_waf', 'other')
+           'hcaptcha', 'imperva', 'aws_waf', 'fastly', 'site_own', 'other')
 
 # What the page said. Codes only, never the page's own words: agents read a
 # record as data. Add a code to akdbx when a new message appears.
@@ -51,6 +53,8 @@ MESSAGES = {
     'try_again_later': '"Try again later" or a rate-limit page.',
     'account_creation_unavailable': 'The site says new accounts cannot be made this way.',
     'card_declined': 'A payment step declined (for example Stripe generic_decline).',
+    'browser_not_secure': '"This browser or app may not be secure" (Google sign-in), or a refusal that names a '
+                          'debugging connection.',
     'error_code_page': 'An error page with only a code or reference number.',
     'other': 'Another message: add its code to akdbx.',
 }

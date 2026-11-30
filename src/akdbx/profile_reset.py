@@ -45,6 +45,10 @@ VENDOR_PATTERNS: dict[str, list[str]] = {
     'hcaptcha': ['hcaptcha.com'],
     'imperva': ['incap_ses', 'visid_incap', 'reese84'],
     'aws_waf': ['aws-waf-token'],
+    # Fastly's image challenge and a site's own check leave nothing outside the
+    # site's own data, which the site pattern already removes.
+    'fastly': [],
+    'site_own': [],
     'other': [],
 }
 DEFAULT_VENDORS = ('datadome', 'cloudflare')
