@@ -509,7 +509,8 @@ def test_the_extensions_refusal_reason_reaches_the_pin_refusal(vault_broker, mon
     # Any other word or shape is named as the broker's own check; the extension's text never reaches the agent.
     for reply, reason in ((dict(ok=False, reason='<script>'), 'reply'), (dict(ok=False, reason='tab-url', extra=1), 'reply'),
                           (dict(ok=False), 'refused'), (dict(ok=False, reason='visit-evil-example'), 'reply'),
-                          (dict(ok=True, pin_id='x'), 'reply')):
+                          (dict(ok=True, pin_id='x'), 'reply'), (dict(ok=False, reason=['tab-url']), 'reply'),
+                          (dict(ok=False, reason={'a': 1}), 'reply')):
         replies.append(reply)
         error = pin_request(broker)['error']
         assert error.startswith(f'passkey pin refused ({reason}): '), error

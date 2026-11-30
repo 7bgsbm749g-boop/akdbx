@@ -1297,7 +1297,7 @@ class ExtensionHub:
                               frame_url=frame_url, kind=kind, spec=spec)
         if result.get('ok') is False and set(result) == {'ok', 'reason'}:
             reason = result.get('reason')  # From the relay: only a code the extension itself can send.
-            raise ExtensionRefusal(reason if reason in EXTENSION_REASONS else 'reply')
+            raise ExtensionRefusal(reason if isinstance(reason, str) and reason in EXTENSION_REASONS else 'reply')
         created = self.clock()
         pin_id = result.get('pin_id')
         try:
