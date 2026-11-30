@@ -223,6 +223,8 @@ broker takes attached devices only (after 0.50.1).
 | Secret sinks (`deliver-secret`) | ✅ 0.20.0 files; root helper for other accounts | ✅ 0.48.0 private named pipe | ✅ same-user files · no CI; ◼ no root helper (needs systemd and Linux peer credentials) |
 | Private authenticator QR importer | ✅ 0.12.0 Chromium, 0.48.0 Firefox · `linux-extension-browser`, `firefox-extension-browser` | ✅ 0.22.0 Chromium, 0.48.0 Firefox · `windows` (registration and pipe) | ✅ 0.48.0 · `macos-broker` (registration and socket) |
 | Merge and snapshot admission | ✅ 0.8.0 | ✅ 0.17.0 | ✅ 0.46.0 |
+| SSH agent for vault keys, `ssh-add -L` and `ssh-keygen -Y sign` (`serve --ssh-agent`, AK) | ✅ 0.59.0 · `linux` | ✅ 0.59.0, named pipe with the Windows OpenSSH client · `windows` | ✅ 0.59.0 · `macos-broker` |
+| Git commit signing (`ssh git-setup`, AK) | ✅ 0.59.0 · `linux` | ✅ 0.59.0, Git for Windows with the Windows OpenSSH client · `windows` | ✅ 0.59.0 · `macos-broker` |
 
 ## Tests that CI skips
 
@@ -465,3 +467,12 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   Not supported: the CDP route, child frames, native apps, Android, Safari.
   ✗ not built: a virtual USB security key (CTAP2 over `/dev/uhid`) for apps
   outside the browser.
+- **AK** Keys in KeeAgent format (`KeeAgent.settings` and a key attachment;
+  an encrypted key opens with the entry password). The agent refuses keys with
+  confirmation or destination constraints and RSA under 2048 bits, and adding
+  or removing keys through the agent. `tests/test_ssh_agent.py` runs the real
+  `ssh-add` and `ssh-keygen -Y sign/verify`, a real `git commit` signed
+  through `git-setup` and checked with `git verify-commit`, and a commit on a
+  locked vault that fails at once with the akdbx hint (Windows' `ssh-keygen`
+  would otherwise wait for a passphrase on the console). See
+  [SSH keys and Git signing](../skills/akdbx/references/ssh.md).

@@ -1231,3 +1231,16 @@ def test_setup_reads_the_origin_again_when_the_broker_moved_during_its_status_ch
     builds = [argv for argv in runner.commands() if 'extension' in argv and 'build' in argv]
     assert builds and result['broker']['running'] is True, result
     assert any('Confirm only https://k3x7q2mbn5vd.akdbx.link,' in step for step in result['user_steps'])
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='the systemd user unit')
+def test_ssh_agent_flag_adds_the_agent_to_the_login_service_and_is_kept(home, vault, pair, capsys):
+    unit = home / '.config/systemd/user/akdbx.service'
+    code, result, _ = setup(*base(vault, pair, '--start-at-login', '--ssh-agent'), capsys=capsys)
+    assert code == 0 and result['ok'], result
+    assert '"--no-print-unlock-link" "--ssh-agent"' in unit.read_text()
+    # A later run without the flag keeps the saved answer; --no-ssh-agent removes it.
+    code, result, _ = setup(*base(vault, pair, '--start-at-login'), capsys=capsys)
+    assert code == 0 and '"--ssh-agent"' in unit.read_text()
+    code, result, _ = setup(*base(vault, pair, '--start-at-login', '--no-ssh-agent'), capsys=capsys)
+    assert code == 0 and '"--ssh-agent"' not in unit.read_text()
