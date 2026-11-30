@@ -21,8 +21,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pykeepass import PyKeePass, create_database
 
 from akdbx.broker import Broker
-from akdbx.quick_unlock import (MAX_RECORDS, BadAssertion, Full, Mismatch, QuickUnlock, QuickUnlockError, b64u,
-                                vault_id)
+from akdbx.quick_unlock import (MAX_RECORDS, MAX_STORED, BadAssertion, Full, Mismatch, QuickUnlock, QuickUnlockError,
+                                b64u, vault_id)
 from akdbx.web_unlock import start_unlock_server
 from test_broker import RecordingTyper
 from test_web_unlock import call, route
@@ -134,17 +134,27 @@ def test_setups_belong_to_one_vault():
     assert vault_id('/a/vault.kdbx') != vault_id('/b/vault.kdbx')
 
 
-def test_a_full_broker_refuses_a_new_key_and_keeps_the_others():
-    quick = QuickUnlock(MemoryStore(), 'vault-a')
+def test_the_limits_refuse_a_new_key_and_keep_the_others():
+    store = MemoryStore()
+    quick = QuickUnlock(store, 'vault-a')
     key = Key()
     for number in range(MAX_RECORDS):
         quick.enroll(RP, b'credential-%d' % number, SECRET, b's' * 32, key.public, -7, MASTER, None)
-    assert quick.full()
+    assert quick.full(RP)
     with pytest.raises(Full):
         quick.enroll(RP, b'credential-new', SECRET, b's' * 32, key.public, -7, MASTER, None)
     # The same credential again replaces its own setup.
     quick.enroll(RP, b'credential-0', SECRET, b't' * 32, key.public, -7, MASTER, None)
     assert quick.count(RP) == MAX_RECORDS
+    # Another address (a renamed relay) has its own limit.
+    assert not quick.full('new.example')
+    quick.enroll('new.example', b'credential-0', SECRET, b's' * 32, key.public, -7, MASTER, None)
+    # The whole broker has a larger limit; clearing it removes every setup.
+    for number in range(MAX_STORED - quick.stored()):
+        QuickUnlock(store, f'vault-{number}').enroll(RP, b'c', SECRET, b's' * 32, key.public, -7, MASTER, None)
+    with pytest.raises(Full):
+        quick.enroll('third.example', b'credential-0', SECRET, b's' * 32, key.public, -7, MASTER, None)
+    assert quick.forget_all() == MAX_STORED and quick.stored() == 0
 
 
 def test_an_unreadable_setup_file_is_never_overwritten():
@@ -156,8 +166,20 @@ def test_an_unreadable_setup_file_is_never_overwritten():
         quick.enroll(RP, b'another', SECRET, b's' * 32, key.public, -7, MASTER, None)
     with pytest.raises(OSError):
         quick.forget(RP)
+    with pytest.raises(OSError):
+        quick.forget_all()
     store.broken = False
     assert store.records == before
+    # A readable file with one damaged setup: setup and removal change nothing, so it is never lost.
+    store.records = before + [{'v': 2, 'rp_id': RP, 'damaged': True}]
+    damaged = json.dumps(store.records)
+    with pytest.raises(OSError):
+        quick.enroll(RP, b'another', SECRET, b's' * 32, key.public, -7, MASTER, None)
+    with pytest.raises(OSError):
+        quick.forget(RP)
+    assert json.dumps(store.records) == damaged and quick.count(RP) == 1
+    # Clearing every setup is the user's own choice and removes the damaged one too.
+    assert quick.forget_all() == 2 and store.records == []
 
 
 def test_setup_refuses_a_wrong_public_key():
@@ -395,6 +417,32 @@ def test_a_vault_with_the_brokers_key_file_unlocks_with_the_security_key(tmp_pat
         page = call(socket_path, 'GET', link)[2]
         status, _, page = post(socket_path, link, quick_fields(page, key))
         assert status == 200 and b'Vault unlocked' in page and not broker.locked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_full_broker_offers_to_remove_setups_of_other_addresses(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    key = Key()
+    try:
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        # Setups for an old relay name fill the broker.
+        mine = QuickUnlock(broker.unlock_notifications, vault_id(database))
+        for number in range(MAX_RECORDS):
+            mine.enroll('old.akdbx.link', b'c%d' % number, SECRET, b's' * 32, key.public, -7, MASTER, None)
+        for number in range(MAX_STORED - MAX_RECORDS):
+            QuickUnlock(broker.unlock_notifications, f'v{number}').enroll(
+                'old.akdbx.link', b'c', SECRET, b's' * 32, key.public, -7, MASTER, None)
+        token, _, _ = setup_button(page)
+        status, _, page = post(socket_path, '/quick-unlock', {'action': 'forget', 'token': token})
+        assert status == 200 and b'Removed 0 security keys.' in page
+        assert b'data-quick-setup ' not in page and b'its limit' in page
+        token = re.search(rb'data-quick-forget="all" data-token="([^"]+)"', page).group(1).decode()
+        status, _, page = post(socket_path, '/quick-unlock', {'action': 'forget-all', 'token': token})
+        assert status == 200 and f'Removed {MAX_STORED} security keys.'.encode() in page
+        assert set_up(socket_path, page, key)[0] == 200
     finally:
         server.shutdown()
         server.server_close()

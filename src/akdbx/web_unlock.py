@@ -24,7 +24,7 @@ from .extension_route import EXTENSION_ORIGIN
 from .portal import content_security_policy, field, render
 from .writes import expiry_text, group_paths
 from .quick_unlock import (ALGORITHMS, MAX_CREDENTIAL_ID, MAX_RECORDS, PRF_BYTES, BadAssertion, QuickUnlock,
-                           QuickUnlockError, Stale, b64u, unb64u, vault_id)
+                           MAX_STORED, QuickUnlockError, Stale, b64u, unb64u, vault_id)
 from .unlock_keys import (
     CHALLENGE_BYTES, KEYFILE_LIMIT, MAX_RESPONSES, RESPONSE_BYTES, ChallengeChanged, UnlockKeys, parse_hex,
     read_challenge,
@@ -251,11 +251,20 @@ def quick_setup_section(state, message: str = '', error: bool = False) -> str:
             f'<p class="quick-done" role="status">{html.escape(message)}</p>') if message else ''
     forget = (f'<button type="button" class="quick-forget" data-quick-forget{common}>Remove the '
               f'{"security key" if count == 1 else f"{count} security keys"} set up here</button>' if count else '')
-    full = state.quick.full()
-    intro = (f'This broker has {MAX_RECORDS} security keys set up, its limit. Remove them to set up another.' if full
-             else 'Add a backup key, or a passkey on this device, in case you lose the first one.' if count else
+    full, stored = state.quick.full(rp), state.quick.stored()
+    store_full = stored >= MAX_STORED
+    if store_full and stored > count:
+        # Setups for other vaults or old addresses (a renamed relay) fill the broker: clear them here.
+        forget += (f'<button type="button" class="quick-forget" data-quick-forget="all"{common}>Remove all '
+                   f'{stored} security keys of this broker</button>')
+    intro = (f'{MAX_RECORDS} security keys are set up for this vault here, the limit. Remove them to set up '
+             'another.' if full else
+             f'This broker keeps {MAX_STORED} security key setups, its limit, for this and other vaults or '
+             'addresses. Remove them to set up another.' if store_full else
+             'Add a backup key, or a passkey on this device, in case you lose the first one.' if count else
              'Next time, unlock with a touch of a security key or with a passkey on this device, instead of the '
              'master password. The vault file does not change.')
+    full = full or store_full
     label = 'Set up another security key' if count else 'Set up a security key'
     setup = '' if full else (
         f'<button type="button" class="portal-submit quick-setup-submit" data-quick-setup{common}'
@@ -1297,7 +1306,7 @@ def handler_for(state: UnlockState):
                         or any(len(item) != 1 for item in values.values())):
                     raise ValueError
                 action, token = values['action'][0], values['token'][0]
-                if action not in ('setup', 'forget'):
+                if action not in ('setup', 'forget', 'forget-all'):
                     raise ValueError
             except Exception:
                 self._send(HTTPStatus.BAD_REQUEST, rejected)
@@ -1319,8 +1328,8 @@ def handler_for(state: UnlockState):
                 # A failed setup answers with the unlocked page again, which has a new token.
                 status, error = HTTPStatus.OK, False
                 try:
-                    if action == 'forget':
-                        removed = state.quick.forget(rp)
+                    if action in ('forget', 'forget-all'):
+                        removed = state.quick.forget(rp) if action == 'forget' else state.quick.forget_all()
                         message = f'Removed {removed} security key{"" if removed == 1 else "s"}.'
                     else:
                         credential = unb64u(values['credential'][0], limit=MAX_CREDENTIAL_ID)
@@ -1456,7 +1465,7 @@ def handler_for(state: UnlockState):
                     state.broker.unlock(vault)
                     state.record_success(attempt)  # invalidate the submitted URL
                     # Pages from before this unlock are old: their security-key challenges end here.
-                    state.quick.challenges.clear()
+                    state.quick.end_challenges()
                     self._send(HTTPStatus.OK, unlocked_page(state))
             finally:
                 state.cancel_attempt(attempt)

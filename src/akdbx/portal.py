@@ -797,7 +797,7 @@ SCRIPT = r""""use strict";
     button.disabled = true;
     try {
       if (button.matches("[data-quick-forget]")) {
-        fields.set("action", "forget");
+        fields.set("action", button.getAttribute("data-quick-forget") === "all" ? "forget-all" : "forget");
       } else {
         if (!PUBLIC_KEY) throw new Error("This browser cannot set up a security key.");
         fields.set("action", "setup");

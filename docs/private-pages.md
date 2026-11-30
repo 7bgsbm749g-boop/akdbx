@@ -681,17 +681,22 @@ the attempt does not count:
   10 minutes or from before the last unlock (reload the page);
 - a valid signature with a secret that does not open the setup: the browser
   computed the PRF secret differently from the browser that set the key up
-  (Safari 26.4 did so for external security keys, WebKit bug 311099). Use the
-  browser you set the key up with, or unlock with the password;
+  (Safari 26.4 did so for external security keys, WebKit bug 311099), or the
+  key asked for its PIN at one time and not the other (a key gives another
+  secret with its PIN, for example after a PIN was set). Unlock with the
+  password and set the key up again;
 - a setup whose keys no longer open the vault: its password or keys changed,
   or, for a vault with a hardware key, another app saved it with a new
   challenge. The broker removes that setup; unlock with the password and set
   the key up again.
 
 **Set up another security key** adds a backup key or a passkey on another
-device. A broker keeps up to 8 setups; when it has 8, the page says so and
+device, up to 8 for one vault at one address; then the page says so and
 offers no setup until you remove them. **Remove the security key set up
-here** removes all of them for this address and vault. A setup belongs to one
+here** removes all of them for this address and vault. A broker keeps up to
+64 setups in all; when setups for other vaults or old addresses (for example
+before a relay name change) fill them, the page offers **Remove all security
+keys of this broker**. A setup belongs to one
 vault file: a broker started with another vault does not offer it, and keeps
 it for the first vault.
 

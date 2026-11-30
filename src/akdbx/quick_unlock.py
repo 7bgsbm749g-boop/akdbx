@@ -31,13 +31,15 @@ import hashlib
 import json
 import os
 import secrets
+import threading
 import time
 from urllib.parse import urlsplit
 
 INFO = b'akdbx quick unlock v1'
 SALT_BYTES = 32
 PRF_BYTES = 32
-MAX_RECORDS = 8
+MAX_RECORDS = 8  # for one vault at one address
+MAX_STORED = 64  # for the whole broker
 MAX_CREDENTIAL_ID = 1023  # the WebAuthn limit
 CHALLENGE_BYTES = 32
 MAX_PENDING = 64
@@ -61,14 +63,16 @@ class Stale(QuickUnlockError):
 
 
 class Full(QuickUnlockError):
-    def __init__(self):
-        super().__init__(f'{MAX_RECORDS} security keys are already set up for this broker; remove them first')
+    def __init__(self, stored=False):
+        super().__init__(f'this broker keeps {MAX_STORED} security key setups, its limit; remove them first' if stored
+                         else f'{MAX_RECORDS} security keys are already set up for this vault here; remove them first')
 
 
 class Mismatch(QuickUnlockError):
     def __init__(self):
-        super().__init__('the security key answered, but this browser gave a different secret than the browser '
-                         'that set it up. Unlock with the password, or use the browser you set the key up with')
+        super().__init__('the security key answered, but gave a different secret than at setup: another browser '
+                         'computed it differently, or the key asked for its PIN at one time and not the other (for '
+                         'example, a PIN set after setup). Unlock with the password, then set the key up again')
 
 
 def b64u(data: bytes) -> str:
@@ -146,6 +150,8 @@ class QuickUnlock:
         self.store, self.vault, self.clock = store, vault, clock
         self.pending: dict[str, tuple[str, bytes, float]] = {}  # setup token -> (rp_id, salt, expiry)
         self.challenges: dict[str, tuple[str, float]] = {}  # unlock challenge -> (rp_id, expiry)
+        # Page loads run on several threads: tokens and challenges change only under this lock.
+        self.lock = threading.Lock()
 
     def available(self) -> bool:
         """True when this broker has a private state folder to keep setups in."""
@@ -162,7 +168,11 @@ class QuickUnlock:
             if strict:
                 raise OSError('the saved security key setups could not be read') from None
             return []
-        return [record for record in records if _valid(record)]
+        valid = [record for record in records if _valid(record)]
+        if strict and len(valid) != len(records):
+            # A write would drop the damaged setup: change nothing.
+            raise OSError('a saved security key setup is damaged')
+        return valid
 
     def _mine(self, record, rp_id: str) -> bool:
         return record['rp_id'] == rp_id and record['vault'] == self.vault
@@ -178,35 +188,48 @@ class QuickUnlock:
     def count(self, rp_id: str) -> int:
         return len(self.credentials(rp_id))
 
-    def full(self) -> bool:
-        return len(self._all(strict=False)) >= MAX_RECORDS
+    def full(self, rp_id: str) -> bool:
+        """True when this vault at this address has its most setups."""
+        return self.count(rp_id) >= MAX_RECORDS
+
+    def stored(self) -> int:
+        """All setups of this broker, for every vault and address."""
+        return len(self._all(strict=False))
 
     def new_setup(self, rp_id: str, lifetime: float = 600.0) -> tuple[str, bytes]:
         """A one-time token and a fresh salt for one setup, given only to the page that just unlocked."""
-        now = self.clock()
-        self.pending = {k: v for k, v in self.pending.items() if v[2] > now}
         token, salt = secrets.token_urlsafe(32), os.urandom(SALT_BYTES)
-        self.pending[token] = (rp_id, salt, now + lifetime)
-        while len(self.pending) > MAX_PENDING:
-            del self.pending[next(iter(self.pending))]
+        with self.lock:
+            now = self.clock()
+            self.pending = {k: v for k, v in self.pending.items() if v[2] > now}
+            self.pending[token] = (rp_id, salt, now + lifetime)
+            while len(self.pending) > MAX_PENDING:
+                del self.pending[next(iter(self.pending))]
         return token, salt
 
     def take_setup(self, token: str, rp_id: str) -> bytes | None:
         """The salt of a valid setup token for this address; the token works once."""
-        item = self.pending.pop(token, None) if isinstance(token, str) else None
+        with self.lock:
+            item = self.pending.pop(token, None) if isinstance(token, str) else None
         if item is None or item[0] != rp_id or item[2] <= self.clock():
             return None
         return item[1]
 
     def new_challenge(self, rp_id: str, lifetime: float = 600.0) -> bytes:
         """A one-time WebAuthn challenge for one unlock page."""
-        now = self.clock()
-        self.challenges = {k: v for k, v in self.challenges.items() if v[1] > now}
         challenge = os.urandom(CHALLENGE_BYTES)
-        self.challenges[b64u(challenge)] = (rp_id, now + lifetime)
-        while len(self.challenges) > MAX_PENDING:
-            del self.challenges[next(iter(self.challenges))]
+        with self.lock:
+            now = self.clock()
+            self.challenges = {k: v for k, v in self.challenges.items() if v[1] > now}
+            self.challenges[b64u(challenge)] = (rp_id, now + lifetime)
+            while len(self.challenges) > MAX_PENDING:
+                del self.challenges[next(iter(self.challenges))]
         return challenge
+
+    def end_challenges(self) -> None:
+        """After an unlock, older pages are old: their challenges end."""
+        with self.lock:
+            self.challenges.clear()
 
     def enroll(self, rp_id: str, credential: bytes, prf: bytes, salt: bytes, key: bytes, alg: int,
                password, material) -> None:
@@ -222,8 +245,10 @@ class QuickUnlock:
             raise ValueError('no unlock keys to save')
         name = b64u(credential)
         records = [r for r in self._all(strict=True) if not (self._mine(r, rp_id) and r['credential'] == name)]
-        if len(records) >= MAX_RECORDS:
+        if sum(self._mine(r, rp_id) for r in records) >= MAX_RECORDS:
             raise Full()
+        if len(records) >= MAX_STORED:
+            raise Full(stored=True)
         secret = json.dumps({'password': password, 'material': b64u(material) if material else None}).encode()
         nonce = os.urandom(12)
         ciphertext = _cipher(prf, salt, rp_id, credential).encrypt(nonce, secret, self._bound(rp_id, credential))
@@ -254,7 +279,8 @@ class QuickUnlock:
             challenge = data['challenge'] if isinstance(data, dict) else None
         except (ValueError, KeyError, UnicodeDecodeError):
             raise BadAssertion() from None
-        item = self.challenges.pop(challenge, None) if isinstance(challenge, str) else None
+        with self.lock:
+            item = self.challenges.pop(challenge, None) if isinstance(challenge, str) else None
         if item is None or item[0] != rp_id or item[1] <= self.clock():
             raise QuickUnlockError('this unlock page expired; reload it and try again')
         if (data.get('type') != 'webauthn.get' or not isinstance(data.get('origin'), str)
@@ -308,3 +334,16 @@ class QuickUnlock:
         if len(keep) != len(records):
             self.store.save_quick_unlock(keep)
         return len(records) - len(keep)
+
+    def forget_all(self) -> int:
+        """Remove every setup of this broker (all vaults and addresses); return how many were removed.
+
+        Raise OSError when the saved setups cannot be read or saved.
+        """
+        try:
+            records = self.store.load_quick_unlock()  # damaged setups too: the user asked to clear them
+        except (ValueError, OSError):
+            raise OSError('the saved security key setups could not be read') from None
+        if records:
+            self.store.save_quick_unlock([])
+        return len(records)
