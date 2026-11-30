@@ -762,8 +762,10 @@ def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromi
     state.mkdir(mode=0o700)
     broker = Broker(None, RecordingTyper(), notification_state_path=state / 'notifications.json')
     socket = tmp_path / 'private' / 'portal.sock'
-    server, url = start_unlock_server(broker, vault_file(tmp_path), None, socket, 'http://localhost')
+    # The bridge connects per request, so it can start first: the page's origin must be exact.
     bridge, worker = start_bridge(socket)
+    server, url = start_unlock_server(broker, vault_file(tmp_path), None, socket,
+                                      f'http://localhost:{bridge.server_port}')
     try:
         cdp.call('WebAuthn.enable', {'enableUI': False}, session)
         authenticator = cdp.call('WebAuthn.addVirtualAuthenticator', {'options': {

@@ -23,7 +23,8 @@ from . import cards
 from .extension_route import EXTENSION_ORIGIN
 from .portal import content_security_policy, field, render
 from .writes import expiry_text, group_paths
-from .quick_unlock import MAX_CREDENTIAL_ID, PRF_BYTES, QuickUnlock, QuickUnlockError, Stale, WrongKey, b64u, unb64u
+from .quick_unlock import (ALGORITHMS, MAX_CREDENTIAL_ID, MAX_RECORDS, PRF_BYTES, BadAssertion, QuickUnlock,
+                           QuickUnlockError, Stale, b64u, unb64u, vault_id)
 from .unlock_keys import (
     CHALLENGE_BYTES, KEYFILE_LIMIT, MAX_RESPONSES, RESPONSE_BYTES, ChallengeChanged, UnlockKeys, parse_hex,
     read_challenge,
@@ -54,12 +55,16 @@ _DISPOSITION = re.compile(r'form-data; name="([^"\r\n]*)"(?:; filename="([^"\r\n
 _BOUNDARY = re.compile(r"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 # The page's key file and hardware key fields.
 KEY_FIELDS = frozenset({'keyfile', 'challenge', 'response', 'hardware', 'hardware_route'})
-# A security-key quick unlock (quick_unlock): the credential ID and the key's PRF secret.
-QUICK_FIELDS = frozenset({'quick_credential', 'quick_prf'})
+# A security-key quick unlock (quick_unlock): the credential ID, the key's PRF secret
+# and its signed assertion (client data, authenticator data, signature).
+QUICK_FIELDS = frozenset({'quick_credential', 'quick_prf', 'quick_client', 'quick_auth', 'quick_signature'})
 
 
 def quick_credentials(values: dict[str, list]):
-    """(credential ID, PRF secret) of a quick unlock form, or None; raise ValueError when malformed."""
+    """(credential, PRF secret, client data, authenticator data, signature) of a quick unlock form, or None.
+
+    Raise ValueError when malformed.
+    """
     if not QUICK_FIELDS & set(values):
         return None
     if set(values) - QUICK_FIELDS - {'password'} or values.get('password', ['']) != [''] or any(
@@ -69,7 +74,8 @@ def quick_credentials(values: dict[str, list]):
     prf = unb64u(values['quick_prf'][0], limit=PRF_BYTES)
     if len(prf) != PRF_BYTES:
         raise ValueError('invalid quick unlock secret')
-    return credential, prf
+    return (credential, prf, unb64u(values['quick_client'][0], limit=4096),
+            unb64u(values['quick_auth'][0], limit=4096), unb64u(values['quick_signature'][0], limit=1024))
 
 
 def is_multipart(headers) -> bool:
@@ -220,17 +226,19 @@ def quick_unlock_form(state, action: str) -> str:
     saved = state.quick.credentials(rp) if rp else []
     if not saved:
         return ''
+    challenge = b64u(state.quick.new_challenge(rp))
+    hidden = ''.join(f'<input type="hidden" name="{name}">' for name in sorted(QUICK_FIELDS))
     return ('<form data-unlock-form data-quick-form method="post" action="' + action + '" autocomplete="off">'
-            '<input type="hidden" name="quick_credential"><input type="hidden" name="quick_prf">'
-            '<button type="submit" class="portal-submit unlock-submit"'
+            + hidden + '<button type="submit" class="portal-submit unlock-submit"'
             f' data-quick-credentials="{html.escape(_compact(saved), quote=True)}" data-rp="{html.escape(rp, quote=True)}"'
+            f' data-challenge="{challenge}"'
             ' data-idle-label="Unlock with a security key" data-busy-label="Waiting for the security key\u2026">'
             '<span class="button-label">Unlock with a security key</span>'
             '<span class="portal-progress unlock-progress" role="progressbar" aria-label="Waiting for the security key"'
             ' hidden></span></button></form><p class="setup-note quick-or">Or unlock with the master password:</p>')
 
 
-def quick_setup_section(state, message: str = '') -> str:
+def quick_setup_section(state, message: str = '', error: bool = False) -> str:
     """After an unlock: set up a security key or passkey for the next unlocks, with a one-time token."""
     rp = state.rp_id
     if not rp or not state.quick.available():
@@ -239,23 +247,27 @@ def quick_setup_section(state, message: str = '') -> str:
     count = state.quick.count(rp)
     name = html.escape(f'akdbx on {computer_name()}', quote=True)
     common = f' data-token="{html.escape(token, quote=True)}" data-rp="{html.escape(rp, quote=True)}"'
-    note = f'<p class="quick-done" role="status">{html.escape(message)}</p>' if message else ''
+    note = (f'<p class="error" role="alert">{html.escape(message)}</p>' if error else
+            f'<p class="quick-done" role="status">{html.escape(message)}</p>') if message else ''
     forget = (f'<button type="button" class="quick-forget" data-quick-forget{common}>Remove the '
               f'{"security key" if count == 1 else f"{count} security keys"} set up here</button>' if count else '')
-    intro = ('Add a backup key, or a passkey on this device, in case you lose the first one.' if count else
+    full = state.quick.full()
+    intro = (f'This broker has {MAX_RECORDS} security keys set up, its limit. Remove them to set up another.' if full
+             else 'Add a backup key, or a passkey on this device, in case you lose the first one.' if count else
              'Next time, unlock with a touch of a security key or with a passkey on this device, instead of the '
              'master password. The vault file does not change.')
     label = 'Set up another security key' if count else 'Set up a security key'
-    return (f'<div class="quick-setup">{note}<p class="setup-note">{intro}</p>'
-            f'<button type="button" class="portal-submit quick-setup-submit" data-quick-setup{common}'
-            f' data-salt="{b64u(salt)}" data-name="{name}"><span class="button-label">{label}</span></button>'
+    setup = '' if full else (
+        f'<button type="button" class="portal-submit quick-setup-submit" data-quick-setup{common}'
+        f' data-salt="{b64u(salt)}" data-name="{name}"><span class="button-label">{label}</span></button>')
+    return (f'<div class="quick-setup">{note}<p class="setup-note">{intro}</p>{setup}'
             f'{forget}<p id="quick-status" class="portal-status" role="status" aria-live="polite"></p></div>')
 
 
-def unlocked_page(state, message: str = '') -> bytes:
+def unlocked_page(state, message: str = '', error: bool = False) -> bytes:
     """The page after this request unlocked the vault (never the page for an old link)."""
     return _page("Vault unlocked", "<p>The AKDBX broker is ready. You may close this page.</p>"
-                 + quick_setup_section(state, message))
+                 + quick_setup_section(state, message, error))
 
 
 def _compact(value) -> str:
@@ -594,7 +606,7 @@ class UnlockState:
         self.lock = threading.Lock()
         self.unlock_lock = threading.Lock()
         # Security-key quick unlock setups, kept next to the unlock-link block.
-        self.quick = QuickUnlock(broker.unlock_notifications)
+        self.quick = QuickUnlock(broker.unlock_notifications, vault_id(database))
         # Restore a block from before a restart before the page serves.
         if self._saved_block():
             self.blocked = True
@@ -1247,16 +1259,22 @@ def handler_for(state: UnlockState):
         def _quick_open(self, quick):
             """Open the vault with the keys that a security key's secret decrypts."""
             from pykeepass.exceptions import CredentialsError
-            credential, prf = quick
+            credential, prf, client, authenticator, signature = quick
             try:
-                password, material = state.quick.open(state.rp_id, credential, prf)
-            except WrongKey:
-                raise CredentialsError('the security key secret does not match') from None
+                # The key's signature for this page's challenge and origin comes first: a
+                # touch on another page, even on the same host name, opens nothing.
+                state.quick.verify(state.rp_id, state.origin, credential, client, authenticator, signature)
+            except BadAssertion:
+                raise CredentialsError('the security key answer is not valid for this page') from None
+            password, material = state.quick.open(state.rp_id, credential, prf)
             try:
                 return call_opener(state, password, UnlockKeys(material=material) if material is not None else None)
             except CredentialsError:
                 # The vault's password or keys changed: this setup can never open it again.
-                state.quick.forget(state.rp_id, credential)
+                try:
+                    state.quick.forget(state.rp_id, credential)
+                except OSError:
+                    pass
                 raise Stale() from None
 
         def _quick_route(self) -> bool:
@@ -1275,7 +1293,7 @@ def handler_for(state: UnlockState):
                 if len(raw) != length:
                     raise ValueError
                 values = parse_form(raw)
-                if (not {'action', 'token'} <= set(values) <= {'action', 'token', 'credential', 'prf'}
+                if (not {'action', 'token'} <= set(values) <= {'action', 'token', 'credential', 'prf', 'public_key', 'alg'}
                         or any(len(item) != 1 for item in values.values())):
                     raise ValueError
                 action, token = values['action'][0], values['token'][0]
@@ -1285,35 +1303,43 @@ def handler_for(state: UnlockState):
                 self._send(HTTPStatus.BAD_REQUEST, rejected)
                 return True
             rp, broker = state.rp_id, state.broker
-            if rp is None or broker.locked:
-                self._send(HTTPStatus.CONFLICT, _page('Security key', '<p>AKDBX is locked. Unlock it first, then '
-                                                       'set up the security key on the page that unlocked it.</p>'))
-                return True
-            salt = state.quick.take_setup(token, rp)
-            if salt is None:
-                self._send(HTTPStatus.FORBIDDEN, _page('Security key', '<p>This setup link was used or has expired. '
-                                                        'Unlock AKDBX again to set up a security key.</p>'))
-                return True
-            try:
-                if action == 'forget':
-                    removed = state.quick.forget(rp)
-                    message = f'Removed {removed} security key{"" if removed == 1 else "s"}.'
-                else:
-                    credential = unb64u(values['credential'][0], limit=MAX_CREDENTIAL_ID)
-                    prf = unb64u(values['prf'][0], limit=PRF_BYTES)
-                    vault = broker.vault
-                    holder = getattr(vault, 'keyfile', None)
-                    state.quick.enroll(rp, credential, prf, salt, getattr(vault, 'password', None),
-                                       holder.getvalue() if holder is not None else None)
-                    message = 'Security key set up. Next time, unlock with it.'
-            except (KeyError, ValueError):
-                self._send(HTTPStatus.BAD_REQUEST, rejected)
-                return True
-            except OSError:
-                self._send(HTTPStatus.SERVICE_UNAVAILABLE, _page('Security key', '<p>AKDBX could not save the '
-                                                                  'security key setup.</p>'))
-                return True
-            self._send(HTTPStatus.OK, unlocked_page(state, message))
+            locked = _page('Security key', '<p>AKDBX is locked. Unlock it first, then set up the security key '
+                                           'on the page that unlocked it.</p>')
+            # Broker.lock takes this lock too: the vault cannot close between the check and the read.
+            with state.unlock_lock:
+                vault = broker.vault
+                if rp is None or vault is None or broker.locked:
+                    self._send(HTTPStatus.CONFLICT, locked)
+                    return True
+                salt = state.quick.take_setup(token, rp)
+                if salt is None:
+                    self._send(HTTPStatus.FORBIDDEN, _page('Security key', '<p>This setup link was used or has '
+                                                            'expired. Unlock AKDBX again to set up a security key.</p>'))
+                    return True
+                # A failed setup answers with the unlocked page again, which has a new token.
+                status, error = HTTPStatus.OK, False
+                try:
+                    if action == 'forget':
+                        removed = state.quick.forget(rp)
+                        message = f'Removed {removed} security key{"" if removed == 1 else "s"}.'
+                    else:
+                        credential = unb64u(values['credential'][0], limit=MAX_CREDENTIAL_ID)
+                        prf = unb64u(values['prf'][0], limit=PRF_BYTES)
+                        key = unb64u(values['public_key'][0], limit=4096)
+                        alg = int(values['alg'][0]) if values['alg'][0] in {str(a) for a in ALGORITHMS} else 0
+                        holder = getattr(vault, 'keyfile', None)
+                        state.quick.enroll(rp, credential, prf, salt, key, alg, getattr(vault, 'password', None),
+                                           holder.getvalue() if holder is not None else None)
+                        message = 'Security key set up. Next time, unlock with it.'
+                except QuickUnlockError as exc:
+                    status, error, message = HTTPStatus.CONFLICT, True, str(exc)[:1].upper() + str(exc)[1:] + '.'
+                except (KeyError, ValueError):
+                    status, error = HTTPStatus.BAD_REQUEST, True
+                    message = 'The security key gave an answer that AKDBX cannot use. Try again.'
+                except OSError:
+                    status, error = HTTPStatus.SERVICE_UNAVAILABLE, True
+                    message = 'AKDBX could not save the security key setup. Try again.'
+                self._send(status, unlocked_page(state, message, error))
             return True
 
         def do_POST(self) -> None:
@@ -1429,6 +1455,8 @@ def handler_for(state: UnlockState):
 
                     state.broker.unlock(vault)
                     state.record_success(attempt)  # invalidate the submitted URL
+                    # Pages from before this unlock are old: their security-key challenges end here.
+                    state.quick.challenges.clear()
                     self._send(HTTPStatus.OK, unlocked_page(state))
             finally:
                 state.cancel_attempt(attempt)

@@ -655,27 +655,45 @@ change, so other KeePass apps still open it with its own keys.
 2. The **Vault unlocked** page shows **Set up a security key**. Select it and
    touch the key, or confirm the passkey. The browser creates a credential
    for this page's address and gives the page the key's PRF secret for a
-   random salt. The page sends the secret to the broker in one HTTPS request,
-   with a one-time token that only this page has (valid for 10 minutes).
+   random salt. The page sends the secret and the credential's public key to
+   the broker in one HTTPS request, with a one-time token that only this page
+   has (valid for 10 minutes).
 3. The broker encrypts the open vault's unlock keys (the master password and
    the key material, including a hardware key response) with AES-256-GCM,
    under a key derived with HKDF-SHA256 from that secret, and saves only the
-   ciphertext, the credential ID and the salt.
+   ciphertext, the credential ID, the salt and the public key.
 4. The next unlock page for that address shows **Unlock with a security
-   key** above the password field. Touch the key: the page sends the secret
-   again, and the broker decrypts the keys and opens the vault.
+   key** above the password field. Touch the key: it signs a one-time
+   challenge from the broker and gives the secret again. The broker checks
+   the signature with the saved public key, and that the key signed for this
+   exact page origin (scheme, host name and port) with a touch. Only then does
+   it decrypt the keys and open the vault. A touch on another page, even one
+   on the same host name such as another `localhost` port, opens nothing.
 
 The secret is like the password: it travels only inside the page's HTTPS
 request (on the relay route, TLS ends at the broker) and is never saved.
 Without the key, the saved file is useless; without the file, the key
-unlocks nothing. A wrong secret counts as a failed attempt of the link, like
-a wrong password. A key that is not set up here gets a `409` page and the
-attempt does not count. If the vault's password or keys changed since the
-setup, the broker removes that setup, the page says so with a `409`, and the
-attempt does not count: unlock with the password and set the key up again.
+unlocks nothing. A signature that is not valid for this page counts as a
+failed attempt of the link, like a wrong password. These get a `409` page and
+the attempt does not count:
+
+- a key that is not set up for this vault here, or an unlock page older than
+  10 minutes or from before the last unlock (reload the page);
+- a valid signature with a secret that does not open the setup: the browser
+  computed the PRF secret differently from the browser that set the key up
+  (Safari 26.4 did so for external security keys, WebKit bug 311099). Use the
+  browser you set the key up with, or unlock with the password;
+- a setup whose keys no longer open the vault: its password or keys changed,
+  or, for a vault with a hardware key, another app saved it with a new
+  challenge. The broker removes that setup; unlock with the password and set
+  the key up again.
+
 **Set up another security key** adds a backup key or a passkey on another
-device (up to 8), and **Remove the security key set up here** removes all
-of them for this address.
+device. A broker keeps up to 8 setups; when it has 8, the page says so and
+offers no setup until you remove them. **Remove the security key set up
+here** removes all of them for this address and vault. A setup belongs to one
+vault file: a broker started with another vault does not offer it, and keeps
+it for the first vault.
 
 A WebAuthn credential belongs to a host name, so the setup works only on a
 page with a host name: the relay (`<id>.akdbx.link`), a Tailscale name or

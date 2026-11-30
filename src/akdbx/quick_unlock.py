@@ -8,43 +8,67 @@ random salt. The broker then encrypts the open vault's unlock keys (the master
 password and the key material) with a key derived from that secret, and keeps
 only the ciphertext, the credential ID and the salt.
 
-A later unlock page asks the key for the same secret, and the broker decrypts
-the keys and opens the vault as usual. The vault file never changes, so other
-KeePass apps still open it with the password. The secret travels like the
-password: inside the page's HTTPS request, never stored. A wrong secret is a
-failed attempt of the unlock link; a setup whose keys no longer open the vault
-(the password changed) is removed and costs no attempt.
+A later unlock page asks the key for a signed assertion over a one-time
+challenge from the broker, together with the same secret. The broker checks the
+signature with the public key saved at setup, and the exact page origin, the
+relying party and user presence in it, so a touch on another page (even one on
+the same host name, such as another localhost port) unlocks nothing. Then it
+decrypts the keys and opens the vault as usual. The vault file never changes,
+so other KeePass apps still open it with the password. The secret travels like
+the password: inside the page's HTTPS request, never stored.
+
+A bad assertion is a failed attempt of the unlock link. A valid assertion with
+a secret that does not decrypt the setup (a browser that computes PRF wrongly)
+and a setup whose keys no longer open the vault cost no attempt.
 
 The records sit in the broker's private state folder, next to the unlock-link
-block, with the same file checks.
+block, with the same file checks, and belong to one vault file.
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import secrets
 import time
+from urllib.parse import urlsplit
 
 INFO = b'akdbx quick unlock v1'
 SALT_BYTES = 32
 PRF_BYTES = 32
 MAX_RECORDS = 8
 MAX_CREDENTIAL_ID = 1023  # the WebAuthn limit
+CHALLENGE_BYTES = 32
+MAX_PENDING = 64
+# COSE algorithms the page asks for: ES256, EdDSA, RS256.
+ALGORITHMS = (-7, -8, -257)
 
 
 class QuickUnlockError(Exception):
     """A fixed, secret-free reason; never a failed attempt."""
 
 
-class WrongKey(Exception):
-    """The secret does not decrypt the setup: a failed attempt."""
+class BadAssertion(Exception):
+    """The key's signed answer is not valid for this page: a failed attempt."""
 
 
 class Stale(QuickUnlockError):
     def __init__(self):
-        super().__init__('the security key setup no longer opens the vault: its password or keys changed. '
+        super().__init__('the security key setup no longer opens the vault: its password or keys changed (for '
+                         'a vault with a hardware key, also when another app saved it with a new challenge). '
                          'Unlock with the password, then set the key up again')
+
+
+class Full(QuickUnlockError):
+    def __init__(self):
+        super().__init__(f'{MAX_RECORDS} security keys are already set up for this broker; remove them first')
+
+
+class Mismatch(QuickUnlockError):
+    def __init__(self):
+        super().__init__('the security key answered, but this browser gave a different secret than the browser '
+                         'that set it up. Unlock with the password, or use the browser you set the key up with')
 
 
 def b64u(data: bytes) -> str:
@@ -70,21 +94,56 @@ def _cipher(prf: bytes, salt: bytes, rp_id: str, credential: bytes):
     return AESGCM(key)
 
 
-def _bound(rp_id: str, credential: bytes) -> bytes:
-    return json.dumps({'rp_id': rp_id, 'credential': b64u(credential)}, sort_keys=True).encode('ascii')
-
-
 def _valid(record) -> bool:
-    return (isinstance(record, dict) and record.get('v') == 1
-            and all(isinstance(record.get(k), str) for k in ('rp_id', 'credential', 'salt', 'nonce', 'ciphertext')))
+    return (isinstance(record, dict) and record.get('v') == 2 and record.get('alg') in ALGORITHMS
+            and all(isinstance(record.get(k), str) for k in ('rp_id', 'vault', 'credential', 'salt', 'nonce',
+                                                              'ciphertext', 'public_key')))
+
+
+def vault_id(database) -> str:
+    """A non-secret name for one vault file, so a setup never applies to another vault."""
+    return hashlib.sha256(os.path.realpath(os.fspath(database)).encode('utf-8', 'surrogatepass')).hexdigest()[:32]
+
+
+def _origin(url: str):
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    port = parts.port or {'https': 443, 'http': 80}.get(scheme)
+    return scheme, (parts.hostname or '').lower(), port
+
+
+def public_key(der: bytes, alg: int):
+    """The credential's public key from the page (SubjectPublicKeyInfo DER), checked against its algorithm."""
+    from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+    from cryptography.hazmat.primitives.serialization import load_der_public_key
+    key = load_der_public_key(der)
+    if alg == -7 and isinstance(key, ec.EllipticCurvePublicKey) and isinstance(key.curve, ec.SECP256R1):
+        return key
+    if alg == -8 and isinstance(key, ed25519.Ed25519PublicKey):
+        return key
+    if alg == -257 and isinstance(key, rsa.RSAPublicKey) and key.key_size >= 2048:
+        return key
+    raise ValueError('unsupported security key algorithm')
+
+
+def _verify(key, alg: int, signature: bytes, data: bytes) -> None:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, padding
+    if alg == -7:
+        key.verify(signature, data, ec.ECDSA(hashes.SHA256()))
+    elif alg == -8:
+        key.verify(signature, data)
+    else:
+        key.verify(signature, data, padding.PKCS1v15(), hashes.SHA256())
 
 
 class QuickUnlock:
-    """The security-key setups of one broker, kept by its unlock-notification store."""
+    """The security-key setups of one broker and vault, kept by its unlock-notification store."""
 
-    def __init__(self, store, clock=time.time):
-        self.store, self.clock = store, clock
+    def __init__(self, store, vault: str = '', clock=time.time):
+        self.store, self.vault, self.clock = store, vault, clock
         self.pending: dict[str, tuple[str, bytes, float]] = {}  # setup token -> (rp_id, salt, expiry)
+        self.challenges: dict[str, tuple[str, float]] = {}  # unlock challenge -> (rp_id, expiry)
 
     def available(self) -> bool:
         """True when this broker has a private state folder to keep setups in."""
@@ -93,18 +152,32 @@ class QuickUnlock:
         except Exception:
             return False
 
-    def _records(self):
+    def _all(self, *, strict: bool):
+        """Every saved record. ``strict`` (before a change) raises OSError when the file cannot be trusted."""
         try:
-            return [record for record in self.store.load_quick_unlock() if _valid(record)]
+            records = self.store.load_quick_unlock()
         except (ValueError, OSError):
+            if strict:
+                raise OSError('the saved security key setups could not be read') from None
             return []
+        return [record for record in records if _valid(record)]
+
+    def _mine(self, record, rp_id: str) -> bool:
+        return record['rp_id'] == rp_id and record['vault'] == self.vault
+
+    def _record(self, rp_id: str, credential: bytes):
+        name = b64u(credential)
+        return next((r for r in self._all(strict=False) if self._mine(r, rp_id) and r['credential'] == name), None)
 
     def credentials(self, rp_id: str) -> list[dict]:
         """The non-secret facts the unlock page gives the browser: credential IDs and salts."""
-        return [{'id': r['credential'], 'salt': r['salt']} for r in self._records() if r['rp_id'] == rp_id]
+        return [{'id': r['credential'], 'salt': r['salt']} for r in self._all(strict=False) if self._mine(r, rp_id)]
 
     def count(self, rp_id: str) -> int:
         return len(self.credentials(rp_id))
+
+    def full(self) -> bool:
+        return len(self._all(strict=False)) >= MAX_RECORDS
 
     def new_setup(self, rp_id: str, lifetime: float = 600.0) -> tuple[str, bytes]:
         """A one-time token and a fresh salt for one setup, given only to the page that just unlocked."""
@@ -112,6 +185,8 @@ class QuickUnlock:
         self.pending = {k: v for k, v in self.pending.items() if v[2] > now}
         token, salt = secrets.token_urlsafe(32), os.urandom(SALT_BYTES)
         self.pending[token] = (rp_id, salt, now + lifetime)
+        while len(self.pending) > MAX_PENDING:
+            del self.pending[next(iter(self.pending))]
         return token, salt
 
     def take_setup(self, token: str, rp_id: str) -> bytes | None:
@@ -121,40 +196,99 @@ class QuickUnlock:
             return None
         return item[1]
 
-    def enroll(self, rp_id: str, credential: bytes, prf: bytes, salt: bytes, password, material) -> None:
-        """Encrypt the open vault's unlock keys for this credential and save them."""
-        if len(prf) != PRF_BYTES or not 0 < len(credential) <= MAX_CREDENTIAL_ID:
+    def new_challenge(self, rp_id: str, lifetime: float = 600.0) -> bytes:
+        """A one-time WebAuthn challenge for one unlock page."""
+        now = self.clock()
+        self.challenges = {k: v for k, v in self.challenges.items() if v[1] > now}
+        challenge = os.urandom(CHALLENGE_BYTES)
+        self.challenges[b64u(challenge)] = (rp_id, now + lifetime)
+        while len(self.challenges) > MAX_PENDING:
+            del self.challenges[next(iter(self.challenges))]
+        return challenge
+
+    def enroll(self, rp_id: str, credential: bytes, prf: bytes, salt: bytes, key: bytes, alg: int,
+               password, material) -> None:
+        """Encrypt the open vault's unlock keys for this credential and save them.
+
+        Raise ValueError for an invalid answer, Full when the broker has no room,
+        and OSError when the saved setups cannot be read or saved.
+        """
+        if len(prf) != PRF_BYTES or not 0 < len(credential) <= MAX_CREDENTIAL_ID or alg not in ALGORITHMS:
             raise ValueError('invalid security key answer')
+        public_key(key, alg)
+        if password is None and material is None:
+            raise ValueError('no unlock keys to save')
+        name = b64u(credential)
+        records = [r for r in self._all(strict=True) if not (self._mine(r, rp_id) and r['credential'] == name)]
+        if len(records) >= MAX_RECORDS:
+            raise Full()
         secret = json.dumps({'password': password, 'material': b64u(material) if material else None}).encode()
         nonce = os.urandom(12)
-        ciphertext = _cipher(prf, salt, rp_id, credential).encrypt(nonce, secret, _bound(rp_id, credential))
-        record = {'v': 1, 'rp_id': rp_id, 'credential': b64u(credential), 'salt': b64u(salt), 'nonce': b64u(nonce),
-                  'ciphertext': b64u(ciphertext), 'created': int(self.clock())}
-        records = [r for r in self._records() if not (r['rp_id'] == rp_id and r['credential'] == record['credential'])]
-        records.append(record)
-        self.store.save_quick_unlock(records[-MAX_RECORDS:])
+        ciphertext = _cipher(prf, salt, rp_id, credential).encrypt(nonce, secret, self._bound(rp_id, credential))
+        records.append({'v': 2, 'rp_id': rp_id, 'vault': self.vault, 'credential': name, 'salt': b64u(salt),
+                        'nonce': b64u(nonce), 'ciphertext': b64u(ciphertext), 'public_key': b64u(key),
+                        'alg': alg, 'created': int(self.clock())})
+        self.store.save_quick_unlock(records)
+
+    def _bound(self, rp_id: str, credential: bytes) -> bytes:
+        return json.dumps({'rp_id': rp_id, 'vault': self.vault, 'credential': b64u(credential)},
+                          sort_keys=True).encode('ascii')
+
+    def verify(self, rp_id: str, origin: str, credential: bytes, client_data: bytes, authenticator_data: bytes,
+               signature: bytes) -> None:
+        """Check the key's signed answer for this page.
+
+        Raise QuickUnlockError (no attempt) when no setup exists for the key or the
+        page's challenge expired, and BadAssertion (a failed attempt) when the answer
+        is not a valid signature by that key for this origin.
+        """
+        from cryptography.exceptions import InvalidSignature
+        record = self._record(rp_id, credential)
+        if record is None:
+            raise QuickUnlockError('this security key is not set up for this vault here; unlock with the '
+                                   'password, then set it up')
+        try:
+            data = json.loads(client_data)
+            challenge = data['challenge'] if isinstance(data, dict) else None
+        except (ValueError, KeyError, UnicodeDecodeError):
+            raise BadAssertion() from None
+        item = self.challenges.pop(challenge, None) if isinstance(challenge, str) else None
+        if item is None or item[0] != rp_id or item[1] <= self.clock():
+            raise QuickUnlockError('this unlock page expired; reload it and try again')
+        if (data.get('type') != 'webauthn.get' or not isinstance(data.get('origin'), str)
+                or _origin(data['origin']) != _origin(origin) or data.get('crossOrigin') is True
+                or len(authenticator_data) < 37
+                or authenticator_data[:32] != hashlib.sha256(rp_id.encode('ascii')).digest()
+                or not authenticator_data[32] & 0x01):
+            raise BadAssertion()
+        try:
+            key = public_key(unb64u(record['public_key'], limit=4096), record['alg'])
+            _verify(key, record['alg'], signature, authenticator_data + hashlib.sha256(client_data).digest())
+        except InvalidSignature:
+            raise BadAssertion() from None
+        except ValueError:
+            raise QuickUnlockError('the security key setup is damaged; set it up again') from None
 
     def open(self, rp_id: str, credential: bytes, prf: bytes):
-        """The saved (password, key material) for this credential's secret.
+        """The saved (password, key material) for this credential's secret, after ``verify``.
 
-        Raise QuickUnlockError when no setup exists for it here, WrongKey when the
-        secret does not decrypt it.
+        Raise QuickUnlockError when no setup exists for it here, and Mismatch when
+        the secret does not decrypt it: the key signed, so the browser gave a wrong secret.
         """
         from cryptography.exceptions import InvalidTag
-        name = b64u(credential)
-        record = next((r for r in self._records() if r['rp_id'] == rp_id and r['credential'] == name), None)
+        record = self._record(rp_id, credential)
         if record is None:
-            raise QuickUnlockError('this security key is not set up for this broker; unlock with the password, '
-                                   'then set it up')
+            raise QuickUnlockError('this security key is not set up for this vault here; unlock with the '
+                                   'password, then set it up')
         if len(prf) != PRF_BYTES:
-            raise WrongKey()
+            raise Mismatch()
         try:
             salt = unb64u(record['salt'], limit=SALT_BYTES)
             plain = _cipher(prf, salt, rp_id, credential).decrypt(
                 unb64u(record['nonce'], limit=12), unb64u(record['ciphertext'], limit=1 << 20),
-                _bound(rp_id, credential))
+                self._bound(rp_id, credential))
         except InvalidTag:
-            raise WrongKey() from None
+            raise Mismatch() from None
         except ValueError:
             raise QuickUnlockError('the security key setup is damaged; set it up again') from None
         data = json.loads(plain)
@@ -162,10 +296,13 @@ class QuickUnlock:
         return data.get('password'), unb64u(material, limit=1 << 21) if material else None
 
     def forget(self, rp_id: str, credential: bytes | None = None) -> int:
-        """Remove this address's setups (or one credential's); return how many were removed."""
-        records = self._records()
+        """Remove this address's setups for this vault (or one credential's); return how many were removed.
+
+        Raise OSError when the saved setups cannot be read or saved.
+        """
+        records = self._all(strict=True)
         name = b64u(credential) if credential is not None else None
-        keep = [r for r in records if r['rp_id'] != rp_id or (name is not None and r['credential'] != name)]
+        keep = [r for r in records if not self._mine(r, rp_id) or (name is not None and r['credential'] != name)]
         if len(keep) != len(records):
             self.store.save_quick_unlock(keep)
         return len(records) - len(keep)

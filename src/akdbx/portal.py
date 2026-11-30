@@ -741,15 +741,18 @@ SCRIPT = r""""use strict";
     .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const fromB64u = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
   const PUBLIC_KEY = window.PublicKeyCredential && navigator.credentials;
-  async function prfSecret(rp, saved) {
+  // The broker's one-time challenge makes the key sign for this exact page; the broker checks it.
+  async function prfSecret(rp, saved, challenge) {
     const evalByCredential = {};
     for (const item of saved) evalByCredential[item.id] = {first: fromB64u(item.salt)};
     const assertion = await navigator.credentials.get({publicKey: {
-      challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: rp, timeout: 120000,
-      allowCredentials: saved.map(item => ({type: "public-key", id: fromB64u(item.id)})),
+      challenge: challenge ? fromB64u(challenge) : crypto.getRandomValues(new Uint8Array(32)), rpId: rp,
+      timeout: 120000, allowCredentials: saved.map(item => ({type: "public-key", id: fromB64u(item.id)})),
       userVerification: "preferred", extensions: {prf: {evalByCredential}}}});
     const first = assertion && assertion.getClientExtensionResults().prf?.results?.first;
-    return first ? {credential: toB64u(assertion.rawId), secret: toB64u(first)} : null;
+    return first ? {credential: toB64u(assertion.rawId), secret: toB64u(first),
+      client: toB64u(assertion.response.clientDataJSON), auth: toB64u(assertion.response.authenticatorData),
+      signature: toB64u(assertion.response.signature)} : null;
   }
   async function quickAssertion(form, status) {
     const button = form.querySelector("[data-quick-credentials]");
@@ -760,7 +763,8 @@ SCRIPT = r""""use strict";
     setStatus(status, "Touch your security key, or confirm the passkey.", "");
     let answer = null;
     try {
-      answer = await prfSecret(button.getAttribute("data-rp"), JSON.parse(button.getAttribute("data-quick-credentials")));
+      answer = await prfSecret(button.getAttribute("data-rp"), JSON.parse(button.getAttribute("data-quick-credentials")),
+        button.getAttribute("data-challenge"));
     } catch {
       setStatus(status, "The security key did not answer. Try again, or unlock with the master password.", "is-error");
       return false;
@@ -771,6 +775,9 @@ SCRIPT = r""""use strict";
     }
     form.querySelector("[name=quick_credential]").defaultValue = answer.credential;
     form.querySelector("[name=quick_prf]").defaultValue = answer.secret;
+    form.querySelector("[name=quick_client]").defaultValue = answer.client;
+    form.querySelector("[name=quick_auth]").defaultValue = answer.auth;
+    form.querySelector("[name=quick_signature]").defaultValue = answer.signature;
     setStatus(status, "Unlocking AKDBX. Please wait.", "");
     return true;
   }
@@ -814,8 +821,13 @@ SCRIPT = r""""use strict";
           answer = await prfSecret(rp, [{id: toB64u(created.rawId), salt}]).catch(() => null);
         }
         if (!answer) throw new Error("The security key gave no secret. Try again.");
+        // The broker checks each later unlock's signature with this public key.
+        const key = created.response.getPublicKey?.(), alg = created.response.getPublicKeyAlgorithm?.();
+        if (!key) throw new Error("This browser cannot set up a security key here (no public key).");
         fields.set("credential", answer.credential);
         fields.set("prf", answer.secret);
+        fields.set("public_key", toB64u(key));
+        fields.set("alg", String(alg));
       }
       await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, credentials: "same-origin",
         cache: "no-store", redirect: "error"}));
@@ -853,7 +865,7 @@ SCRIPT = r""""use strict";
     } finally {
       form.querySelectorAll("[data-hardware-response]").forEach(input => input.remove());
       // The security key's secret never stays in the page.
-      form.querySelectorAll("[name=quick_credential], [name=quick_prf]").forEach(input => { input.defaultValue = ""; });
+      form.querySelectorAll("[name^=quick_]").forEach(input => { input.defaultValue = ""; });
       if (!keep) form.reset();
       setBusy(form, false);
     }

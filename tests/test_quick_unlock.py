@@ -1,22 +1,28 @@
-"""Security-key quick unlock (WebAuthn PRF): setup, unlock, wrong secret, stale setup, forget.
+"""Security-key quick unlock (WebAuthn PRF): setup, signed unlock, wrong answers, stale setups, forget.
 
-Synthetic vaults and secrets only. A real browser with a virtual WebAuthn
-authenticator drives the page in tests/test_portal_browser.py; here the PRF
-secret is a fixed synthetic value, as the key would give it for its salt.
+Synthetic vaults, keys and secrets only. A real browser with a virtual WebAuthn
+authenticator drives the page in tests/test_portal_browser.py; here a P-256 key
+in the test signs the assertions, and the PRF secret is a fixed synthetic value,
+as the key would give it for its salt.
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import io
 import json
 import re
+import struct
 from urllib.parse import urlencode
 
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from pykeepass import PyKeePass, create_database
 
 from akdbx.broker import Broker
-from akdbx.quick_unlock import QuickUnlock, QuickUnlockError, WrongKey, b64u
+from akdbx.quick_unlock import (MAX_RECORDS, BadAssertion, Full, Mismatch, QuickUnlock, QuickUnlockError, b64u,
+                                vault_id)
 from akdbx.web_unlock import start_unlock_server
 from test_broker import RecordingTyper
 from test_web_unlock import call, route
@@ -24,13 +30,32 @@ from test_web_unlock import call, route
 MASTER = 'synthetic master'
 CREDENTIAL = b'synthetic-credential-id-0001'
 SECRET = bytes(range(32))
+ORIGIN = 'https://node.example:9443'
+RP = 'node.example'
+
+
+class Key:
+    """A synthetic WebAuthn credential key that signs assertions like an authenticator."""
+
+    def __init__(self):
+        self.private = ec.generate_private_key(ec.SECP256R1())
+        self.public = self.private.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    def assertion(self, challenge: str, *, origin=ORIGIN, rp=RP, flags=0x05, kind='webauthn.get'):
+        client = json.dumps({'type': kind, 'challenge': challenge, 'origin': origin, 'crossOrigin': False}).encode()
+        auth = hashlib.sha256(rp.encode()).digest() + bytes([flags]) + struct.pack('>I', 7)
+        signature = self.private.sign(auth + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+        return client, auth, signature
 
 
 class MemoryStore:
     def __init__(self):
-        self.records = []
+        self.records, self.broken = [], False
 
     def load_quick_unlock(self):
+        if self.broken:
+            raise ValueError('invalid quick unlock state')
         return json.loads(json.dumps(self.records))
 
     def save_quick_unlock(self, records):
@@ -40,38 +65,112 @@ class MemoryStore:
         return True
 
 
-def test_records_open_only_with_the_keys_secret_and_bind_the_address():
-    quick = QuickUnlock(MemoryStore(), clock=lambda: 1000.0)
-    token, salt = quick.new_setup('node.example')
-    assert quick.take_setup(token, 'other.example') is None  # another address
-    token, salt = quick.new_setup('node.example')
-    assert quick.take_setup(token, 'node.example') == salt and quick.take_setup(token, 'node.example') is None
-    quick.enroll('node.example', CREDENTIAL, SECRET, salt, MASTER, b'<KeyFile>material</KeyFile>')
-    assert quick.credentials('node.example') == [{'id': b64u(CREDENTIAL), 'salt': b64u(salt)}]
+def enrolled(store=None, key=None, vault='vault-a'):
+    quick = QuickUnlock(store or MemoryStore(), vault, clock=lambda: 1000.0)
+    key = key or Key()
+    token, salt = quick.new_setup(RP)
+    assert quick.take_setup(token, RP) == salt and quick.take_setup(token, RP) is None
+    quick.enroll(RP, CREDENTIAL, SECRET, salt, key.public, -7, MASTER, b'<KeyFile>material</KeyFile>')
+    return quick, key, salt
+
+
+def test_a_setup_opens_only_after_a_valid_signature_for_this_page():
+    quick, key, salt = enrolled()
+    assert quick.credentials(RP) == [{'id': b64u(CREDENTIAL), 'salt': b64u(salt)}]
     assert quick.credentials('other.example') == []
-    assert quick.open('node.example', CREDENTIAL, SECRET) == (MASTER, b'<KeyFile>material</KeyFile>')
-    with pytest.raises(WrongKey):
-        quick.open('node.example', CREDENTIAL, bytes(32))
+    challenge = b64u(quick.new_challenge(RP))
+    quick.verify(RP, ORIGIN, CREDENTIAL, *key.assertion(challenge))
+    assert quick.open(RP, CREDENTIAL, SECRET) == (MASTER, b'<KeyFile>material</KeyFile>')
+    # The challenge works once.
     with pytest.raises(QuickUnlockError):
-        quick.open('node.example', b'another credential', SECRET)
+        quick.verify(RP, ORIGIN, CREDENTIAL, *key.assertion(challenge))
+    # A touch on another page of the same host name, or another key, opens nothing.
+    for assertion in (key.assertion(b64u(quick.new_challenge(RP)), origin='http://node.example:8080'),
+                      key.assertion(b64u(quick.new_challenge(RP)), origin='https://evil.example'),
+                      key.assertion(b64u(quick.new_challenge(RP)), rp='evil.example'),
+                      key.assertion(b64u(quick.new_challenge(RP)), flags=0x04),  # no user presence
+                      key.assertion(b64u(quick.new_challenge(RP)), kind='webauthn.create'),
+                      Key().assertion(b64u(quick.new_challenge(RP)))):
+        with pytest.raises(BadAssertion):
+            quick.verify(RP, ORIGIN, CREDENTIAL, *assertion)
+    # An unknown challenge (an old page) is not an attempt.
     with pytest.raises(QuickUnlockError):
-        quick.open('other.example', CREDENTIAL, SECRET)
-    # Nothing secret is stored in clear.
+        quick.verify(RP, ORIGIN, CREDENTIAL, *key.assertion(b64u(b'\0' * 32)))
+    with pytest.raises(QuickUnlockError):
+        quick.verify(RP, ORIGIN, b'another credential', *key.assertion(b64u(quick.new_challenge(RP))))
+    # A wrong secret from the right key: a browser that computes PRF differently.
+    with pytest.raises(Mismatch):
+        quick.open(RP, CREDENTIAL, bytes(32))
     saved = json.dumps(quick.store.records)
     assert MASTER not in saved and 'material' not in saved and b64u(SECRET) not in saved
-    assert quick.forget('node.example') == 1 and quick.credentials('node.example') == []
+    assert quick.forget(RP) == 1 and quick.credentials(RP) == []
 
 
-def test_a_setup_token_expires():
+def test_tokens_and_challenges_expire_and_bind_the_address():
     clock = [0.0]
-    quick = QuickUnlock(MemoryStore(), clock=lambda: clock[0])
-    token, _ = quick.new_setup('node.example', lifetime=60)
+    quick = QuickUnlock(MemoryStore(), 'vault-a', clock=lambda: clock[0])
+    key = Key()
+    token, _ = quick.new_setup(RP, lifetime=60)
+    assert quick.take_setup(quick.new_setup(RP)[0], 'other.example') is None
+    quick.enroll(RP, CREDENTIAL, SECRET, b's' * 32, key.public, -7, MASTER, None)
+    challenge = b64u(quick.new_challenge(RP, lifetime=60))
+    other = b64u(quick.new_challenge('other.example'))
     clock[0] = 61
-    assert quick.take_setup(token, 'node.example') is None
+    assert quick.take_setup(token, RP) is None
+    with pytest.raises(QuickUnlockError):
+        quick.verify(RP, ORIGIN, CREDENTIAL, *key.assertion(challenge))
+    with pytest.raises(QuickUnlockError):
+        quick.verify(RP, ORIGIN, CREDENTIAL, *key.assertion(other))
 
 
-def vault_file(tmp_path, password=MASTER):
-    folder = tmp_path / 'vault'
+def test_setups_belong_to_one_vault():
+    store = MemoryStore()
+    quick, key, _ = enrolled(store)
+    other = QuickUnlock(store, 'vault-b')
+    assert other.credentials(RP) == [] and other.forget(RP) == 0
+    with pytest.raises(QuickUnlockError):
+        other.verify(RP, ORIGIN, CREDENTIAL, *key.assertion(b64u(other.new_challenge(RP))))
+    assert quick.count(RP) == 1
+    assert vault_id('/a/vault.kdbx') != vault_id('/b/vault.kdbx')
+
+
+def test_a_full_broker_refuses_a_new_key_and_keeps_the_others():
+    quick = QuickUnlock(MemoryStore(), 'vault-a')
+    key = Key()
+    for number in range(MAX_RECORDS):
+        quick.enroll(RP, b'credential-%d' % number, SECRET, b's' * 32, key.public, -7, MASTER, None)
+    assert quick.full()
+    with pytest.raises(Full):
+        quick.enroll(RP, b'credential-new', SECRET, b's' * 32, key.public, -7, MASTER, None)
+    # The same credential again replaces its own setup.
+    quick.enroll(RP, b'credential-0', SECRET, b't' * 32, key.public, -7, MASTER, None)
+    assert quick.count(RP) == MAX_RECORDS
+
+
+def test_an_unreadable_setup_file_is_never_overwritten():
+    store = MemoryStore()
+    quick, key, _ = enrolled(store)
+    before = list(store.records)
+    store.broken = True
+    with pytest.raises(OSError):
+        quick.enroll(RP, b'another', SECRET, b's' * 32, key.public, -7, MASTER, None)
+    with pytest.raises(OSError):
+        quick.forget(RP)
+    store.broken = False
+    assert store.records == before
+
+
+def test_setup_refuses_a_wrong_public_key():
+    quick = QuickUnlock(MemoryStore(), 'vault-a')
+    for public, alg in ((Key().public, -257), (b'not a key', -7), (Key().public, -99)):
+        with pytest.raises(ValueError):
+            quick.enroll(RP, CREDENTIAL, SECRET, b's' * 32, public, alg, MASTER, None)
+    with pytest.raises(ValueError):
+        quick.enroll(RP, CREDENTIAL, SECRET, b's' * 32, Key().public, -7, None, None)
+
+
+def vault_file(tmp_path, password=MASTER, name='vault'):
+    folder = tmp_path / name
     folder.mkdir(mode=0o700, exist_ok=True)
     path = folder / 'vault.kdbx'
     vault = create_database(io.BytesIO(), password=password)
@@ -83,11 +182,11 @@ def vault_file(tmp_path, password=MASTER):
     return path
 
 
-def serve(tmp_path, database, origin='https://node.example:9443'):
+def serve(tmp_path, database, origin=ORIGIN, keyfile=None):
     state = tmp_path / 'state'
     state.mkdir(mode=0o700, exist_ok=True)
     broker = Broker(None, RecordingTyper(), notification_state_path=state / 'notifications.json')
-    server, url = start_unlock_server(broker, database, None, tmp_path / 'private' / 'unlock.sock', origin)
+    server, url = start_unlock_server(broker, database, keyfile, tmp_path / 'private' / 'unlock.sock', origin)
     return broker, server, tmp_path / 'private' / 'unlock.sock'
 
 
@@ -100,38 +199,64 @@ def setup_button(page):
     return match.group(1).decode(), match.group(2).decode(), match.group(3).decode()
 
 
+def set_up(socket_path, page, key, credential=CREDENTIAL):
+    token, _, _ = setup_button(page)
+    return post(socket_path, '/quick-unlock', {'action': 'setup', 'token': token, 'credential': b64u(credential),
+                                               'prf': b64u(SECRET), 'public_key': b64u(key.public), 'alg': '-7'})
+
+
+def challenge_of(page):
+    return re.search(rb'data-challenge="([^"]+)"', page).group(1).decode()
+
+
+def quick_fields(page, key, secret=SECRET, credential=CREDENTIAL, **options):
+    client, auth, signature = key.assertion(challenge_of(page), **options)
+    return {'quick_credential': b64u(credential), 'quick_prf': b64u(secret), 'quick_client': b64u(client),
+            'quick_auth': b64u(auth), 'quick_signature': b64u(signature)}
+
+
 def test_set_up_a_security_key_then_unlock_with_it(tmp_path):
     database = vault_file(tmp_path)
     broker, server, socket_path = serve(tmp_path, database)
+    key = Key()
     try:
         status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
         assert status == 200 and b'Set up a security key' in page and not broker.locked
         token, rp, salt = setup_button(page)
-        assert rp == 'node.example'
-        # The token works once, only for this address, only with a valid answer.
-        status, _, page = post(socket_path, '/quick-unlock', {'action': 'setup', 'token': token,
-                                                             'credential': b64u(CREDENTIAL), 'prf': b64u(SECRET)})
-        assert status == 200 and b'Security key set up' in page
+        assert rp == RP
+        status, _, page = set_up(socket_path, page, key)
+        assert status == 200 and b'Security key set up' in page and b'Set up another security key' in page
         saved = tmp_path / 'state' / 'notifications.json.quick-unlock'
         assert saved.stat().st_mode & 0o777 == 0o600 and saved.parent.stat().st_mode & 0o777 == 0o700
         assert MASTER.encode() not in saved.read_bytes()
         status, _, _ = post(socket_path, '/quick-unlock', {'action': 'setup', 'token': token,
-                                                          'credential': b64u(CREDENTIAL), 'prf': b64u(SECRET)})
-        assert status == 403
+                                                          'credential': b64u(CREDENTIAL), 'prf': b64u(SECRET),
+                                                          'public_key': b64u(key.public), 'alg': '-7'})
+        assert status == 403  # the token worked once
         broker.lock()
-        assert broker.locked
         link = route(broker.unlock_url)
         status, _, page = call(socket_path, 'GET', link)
         assert status == 200 and b'Unlock with a security key' in page
-        saved = json.loads(html.unescape(re.search(rb'data-quick-credentials="([^"]+)"', page).group(1).decode()))
-        assert saved == [{'id': b64u(CREDENTIAL), 'salt': salt}]
-        # A wrong secret is a failed attempt; the right one unlocks with no password.
-        status, _, page = post(socket_path, link, {'quick_credential': b64u(CREDENTIAL), 'quick_prf': b64u(bytes(32))})
+        listed = json.loads(html.unescape(re.search(rb'data-quick-credentials="([^"]+)"', page).group(1).decode()))
+        assert listed == [{'id': b64u(CREDENTIAL), 'salt': salt}]
+        stale = quick_fields(page, key)
+        # A touch on another page of the same host name is a failed attempt.
+        status, _, page = post(socket_path, link, quick_fields(page, key, origin='https://node.example:9999'))
         assert status == 401 and b'The security key did not unlock AKDBX' in page
         assert broker.unlock_link.remaining() == 2 and broker.locked
-        status, _, page = post(socket_path, link, {'quick_credential': b64u(CREDENTIAL), 'quick_prf': b64u(SECRET)})
+        # So is another key's signature.
+        status, _, page = post(socket_path, link, quick_fields(page, Key()))
+        assert status == 401 and broker.unlock_link.remaining() == 1
+        # The right key with a wrong secret (a browser bug) costs no attempt.
+        status, _, page = post(socket_path, link, quick_fields(page, key, secret=bytes(32)))
+        assert status == 409 and b'different secret' in page and broker.unlock_link.remaining() == 1
+        status, _, page = post(socket_path, link, quick_fields(page, key))
         assert status == 200 and b'Vault unlocked' in page and not broker.locked
         assert broker.vault.find_entries(title='Synthetic site', first=True) is not None
+        # An old page's challenge (from a page that was never used) costs no attempt.
+        broker.lock()
+        status, _, page = post(socket_path, route(broker.unlock_url), stale)
+        assert status == 409 and b'expired' in page and broker.unlock_link.remaining() == 3
     finally:
         server.shutdown()
         server.server_close()
@@ -140,18 +265,18 @@ def test_set_up_a_security_key_then_unlock_with_it(tmp_path):
 def test_a_stale_setup_is_removed_and_costs_no_attempt(tmp_path):
     database = vault_file(tmp_path)
     broker, server, socket_path = serve(tmp_path, database)
+    key = Key()
     try:
         status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
-        token, _, _ = setup_button(page)
-        assert post(socket_path, '/quick-unlock', {'action': 'setup', 'token': token, 'credential': b64u(CREDENTIAL),
-                                                    'prf': b64u(SECRET)})[0] == 200
+        assert set_up(socket_path, page, key)[0] == 200
         broker.lock()
         # Another app changed the master password.
         changed = PyKeePass(str(database), password=MASTER)
         changed.password = 'another synthetic master'
         changed.save()
         link = route(broker.unlock_url)
-        status, _, page = post(socket_path, link, {'quick_credential': b64u(CREDENTIAL), 'quick_prf': b64u(SECRET)})
+        page = call(socket_path, 'GET', link)[2]
+        status, _, page = post(socket_path, link, quick_fields(page, key))
         assert status == 409 and b'no longer opens the vault' in page and b'did not count' in page
         assert broker.unlock_link.remaining() == 3 and broker.locked
         assert b'Unlock with a security key' not in page  # the stale setup is gone
@@ -160,31 +285,63 @@ def test_a_stale_setup_is_removed_and_costs_no_attempt(tmp_path):
         server.server_close()
 
 
+def test_another_vault_on_the_same_broker_keeps_the_first_vaults_setup(tmp_path):
+    first, second = vault_file(tmp_path, name='first'), vault_file(tmp_path, 'second synthetic master', 'second')
+    key = Key()
+    broker, server, socket_path = serve(tmp_path, first)
+    try:
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert set_up(socket_path, page, key)[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+    broker, server, socket_path = serve(tmp_path, second)
+    try:
+        assert b'Unlock with a security key' not in call(socket_path, 'GET', route(broker.unlock_url))[2]
+    finally:
+        server.shutdown()
+        server.server_close()
+    broker, server, socket_path = serve(tmp_path, first)
+    try:
+        link = route(broker.unlock_url)
+        page = call(socket_path, 'GET', link)[2]
+        assert b'Unlock with a security key' in page
+        assert post(socket_path, link, quick_fields(page, key))[0] == 200 and not broker.locked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_quick_unlock_forms_are_strict_and_forgetting_needs_the_unlock_token(tmp_path):
     database = vault_file(tmp_path)
     broker, server, socket_path = serve(tmp_path, database)
+    key = Key()
     try:
         link = route(broker.unlock_url)
+        good = {'quick_credential': b64u(CREDENTIAL), 'quick_prf': b64u(SECRET), 'quick_client': 'e30',
+                'quick_auth': 'AA', 'quick_signature': 'AA'}
         for fields in ({'quick_credential': b64u(CREDENTIAL)},
-                       {'quick_credential': b64u(CREDENTIAL), 'quick_prf': b64u(bytes(16))},
-                       {'quick_credential': '!!', 'quick_prf': b64u(SECRET)},
-                       {'quick_credential': b64u(CREDENTIAL), 'quick_prf': b64u(SECRET), 'password': MASTER}):
+                       {**good, 'quick_prf': b64u(bytes(16))},
+                       {**good, 'quick_credential': '!!'},
+                       {**good, 'password': MASTER}):
             assert post(socket_path, link, fields)[0] == 400
         # No setup for this key here: a retry, not an attempt.
-        status, _, page = post(socket_path, link, {'quick_credential': b64u(CREDENTIAL), 'quick_prf': b64u(SECRET)})
+        status, _, page = post(socket_path, link, good)
         assert status == 409 and broker.unlock_link.remaining() == 3
         # Setup and forget need the one-time token from the page that unlocked.
         assert post(socket_path, '/quick-unlock', {'action': 'forget', 'token': 'guess'})[0] == 409  # locked
         status, _, page = post(socket_path, link, {'password': MASTER})
         token, _, _ = setup_button(page)
         assert post(socket_path, '/quick-unlock', {'action': 'forget', 'token': 'guess'})[0] == 403
+        # A setup the broker cannot use answers with the unlocked page and a new token.
         status, _, page = post(socket_path, '/quick-unlock', {'action': 'setup', 'token': token,
-                                                             'credential': b64u(CREDENTIAL), 'prf': b64u(SECRET)})
+                                                             'credential': b64u(CREDENTIAL), 'prf': b64u(SECRET),
+                                                             'public_key': b64u(b'not a key'), 'alg': '-7'})
+        assert status == 400 and b'cannot use' in page and setup_button(page)[0] != token
+        status, _, page = set_up(socket_path, page, key)
         assert status == 200 and b'Remove the security key set up here' in page
-        assert post(socket_path, '/quick-unlock', {'action': 'forget', 'token': token})[0] == 403  # spent
-        assert post(socket_path, '/quick-unlock', {'action': 'drop', 'token': token})[0] == 400
+        assert post(socket_path, '/quick-unlock', {'action': 'drop', 'token': setup_button(page)[0]})[0] == 400
         assert call(socket_path, 'GET', '/quick-unlock')[0] == 404
-        # The answer page gives a new token: remove the key with it.
         token, _, _ = setup_button(page)
         status, _, page = post(socket_path, '/quick-unlock', {'action': 'forget', 'token': token})
         assert status == 200 and b'Removed 1 security key.' in page and b'Remove the security key' not in page
@@ -198,8 +355,7 @@ def test_quick_unlock_forms_are_strict_and_forgetting_needs_the_unlock_token(tmp
 def test_no_setup_offer_without_a_state_folder_or_for_an_ip_address(tmp_path):
     database = vault_file(tmp_path)
     broker = Broker(None, RecordingTyper())
-    server, url = start_unlock_server(broker, database, None, tmp_path / 'private' / 'unlock.sock',
-                                      'https://node.example:9443')
+    server, url = start_unlock_server(broker, database, None, tmp_path / 'private' / 'unlock.sock', ORIGIN)
     try:
         status, _, page = post(tmp_path / 'private' / 'unlock.sock', route(url), {'password': MASTER})
         assert status == 200 and b'Set up a security key' not in page
@@ -229,20 +385,15 @@ def test_a_vault_with_the_brokers_key_file_unlocks_with_the_security_key(tmp_pat
     params['I'].value, params['M'].value = 1, 1024 * 1024
     vault.save(str(database))
     database.chmod(0o600)
-    state = tmp_path / 'state'
-    state.mkdir(mode=0o700)
-    broker = Broker(None, RecordingTyper(), notification_state_path=state / 'notifications.json')
-    socket_path = tmp_path / 'private' / 'unlock.sock'
-    server, _ = start_unlock_server(broker, database, keyfile, socket_path, 'https://node.example:9443')
+    broker, server, socket_path = serve(tmp_path, database, keyfile=keyfile)
+    key = Key()
     try:
         status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
-        assert status == 200
-        token, _, _ = setup_button(page)
-        assert post(socket_path, '/quick-unlock', {'action': 'setup', 'token': token, 'credential': b64u(CREDENTIAL),
-                                                    'prf': b64u(SECRET)})[0] == 200
+        assert status == 200 and set_up(socket_path, page, key)[0] == 200
         broker.lock()
-        status, _, page = post(socket_path, route(broker.unlock_url),
-                               {'quick_credential': b64u(CREDENTIAL), 'quick_prf': b64u(SECRET)})
+        link = route(broker.unlock_url)
+        page = call(socket_path, 'GET', link)[2]
+        status, _, page = post(socket_path, link, quick_fields(page, key))
         assert status == 200 and b'Vault unlocked' in page and not broker.locked
     finally:
         server.shutdown()
