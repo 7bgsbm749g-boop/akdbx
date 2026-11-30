@@ -208,8 +208,9 @@ enrollment on the site because of a lost receipt.
 Enrollment pages often show recovery codes next. They are secrets: do not read,
 copy, screenshot or put them in notes. Leave that step to the user, or use the
 site's own download button only when the task authorizes it, and tell the user
-the file's location without opening it. Push approvals, SMS, passkeys and
-device checks are separate and can still need the user.
+the file's location without opening it. Push approvals, SMS and device checks
+are separate. A security key or passkey step is not: enroll and use it with
+[passkeys](passkeys.md).
 
 ## Report
 

@@ -54,6 +54,15 @@ pairing link. The existing `password_fill_delivery`, `card_delivery`,
 `identity_delivery` and `code_delivery` values still describe the CDP route;
 receipts of this route carry `"extension-dom-v1"` in the same keys.
 
+## Passkeys and security keys (extension 0.22.0+)
+
+The extension also answers WebAuthn (`navigator.credentials.create` and
+`get`) for one `pin-passkey` pin in one top document, so an agent can add and
+use a security key or passkey for the user's own account. Require
+`passkey_protocol: 1` and a browser at `extension_passkey_min_version` or
+newer. Nothing changes in any page without such a pin. See
+[passkeys](passkeys.md).
+
 ## Hardware key on the browsing computer (extension 0.21.0+)
 
 An unlock page for a vault with a hardware key asks the extension on the

@@ -47,4 +47,4 @@ akdbx = ["import_assets/*", "browser_extension/*", "fill_extension/*", "public_s
 testpaths = ["tests"]
 
 [project.optional-dependencies]
-test = ["pytest>=8,<10", "cryptography>=43,<47"]
+test = ["pytest>=8,<10", "cryptography>=43,<47", "fido2>=2.0,<3"]

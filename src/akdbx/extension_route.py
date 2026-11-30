@@ -841,10 +841,11 @@ class ExtensionHub:
 
     # ----- user-click popup requests ------------------------------------
     def popup(self, channel, message):
-        """Extension-initiated requests: state, match (metadata only) and release (values).
+        """Extension-initiated requests: state, match (metadata only), release (values) and passkey.
 
         Only the popup's own user-gesture path sends match and release; the
-        extension refuses them from any other context.
+        extension refuses them from any other context. ``passkey`` answers a
+        page's WebAuthn call only for an agent's armed passkey pin (passkeys.py).
         """
         op = message.get('op')
         try:
@@ -860,6 +861,12 @@ class ExtensionHub:
                 return dict(ok=False, error='vault locked', **({'unlock_url': self.broker.unlock_url}
                                                              if self.broker.unlock_url and not self.broker.unlock_blocked
                                                              else {}))
+            if op == 'passkey':
+                # Not a popup request: the page's WebAuthn call for an agent's passkey pin, sealed by the extension.
+                def answer():
+                    with self.broker._vault_lock:
+                        return self.broker.passkeys.answer(channel, message)
+                return self.broker.session.run(answer, self.broker._locked_response)
             if op in {'match', 'release', 'restore'}:
                 handler = {'match': self._match, 'release': self._release, 'restore': self._restore}[op]
 
