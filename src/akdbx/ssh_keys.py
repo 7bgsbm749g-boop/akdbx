@@ -100,6 +100,9 @@ def parse_settings(data: bytes) -> dict:
         'allow': _flag(root, 'AllowUseOfSshKey'),
         'confirm': _flag(root, 'UseConfirmConstraintWhenAdding'),
         'destination': _flag(root, 'UseDestinationConstraintWhenAdding'),
+        'lifetime': _flag(root, 'UseLifetimeConstraintWhenAdding'),
+        # KeeAgent's default is on; KeePassXC writes the value explicitly.
+        'at_open': _flag(root, 'AddAtDatabaseOpen', default=True),
         'location': (_text(location, 'SelectedType') if location is not None else '') or 'attachment',
         'attachment': _text(location, 'AttachmentName') if location is not None else '',
     }
@@ -286,8 +289,31 @@ def _read_entry(entry, pool) -> VaultKey:
         reason = 'the key asks for a confirmation on each use, which the broker cannot show'
     elif settings['destination']:
         reason = 'the key has destination constraints, which the broker does not enforce'
+    elif settings['lifetime']:
+        reason = 'the key has a lifetime limit in the agent, which the broker does not enforce'
+    elif not settings['at_open']:
+        reason = ('the key is added to the agent only by hand; turn on "Add key to agent when database is '
+                  'opened" to use it through akdbx')
     return VaultKey(**base, offered=not reason, reason=reason, blob=blob, public_key=line,
                     private=private if not reason else None)
+
+
+def _recycle_bin_uuid(vault):
+    """The vault's recycle bin group UUID, or None."""
+    try:
+        group = vault.recyclebin_group
+    except Exception:
+        return None
+    return group.uuid if group is not None and not group.is_root_group else None
+
+
+def _in_group(entry, uuid) -> bool:
+    group = getattr(entry, 'group', None)
+    while uuid is not None and group is not None:
+        if group.uuid == uuid:
+            return True
+        group = getattr(group, 'parentgroup', None)
+    return False
 
 
 class SshKeys:
@@ -313,10 +339,12 @@ class SshKeys:
             if self._vault is vault:
                 return self._keys
         pool = binary_pool(vault)
+        # Deleted entries stay in the recycle bin; KeePassXC 2.7.8+ offers none of them either.
+        recycle_bin = _recycle_bin_uuid(vault)
         found = []
         for entry in active_entries(vault):
             try:
-                if not is_ssh_key(entry):
+                if not is_ssh_key(entry) or _in_group(entry, recycle_bin):
                     continue
                 found.append(_read_entry(entry, pool))
             except Exception:
@@ -387,6 +415,8 @@ class SshKeys:
             writes._require_available()
         except WriteError as exc:
             return {'ok': False, 'error': str(exc)}
+        if len(self.keys()) >= MAX_KEYS:
+            return {'ok': False, 'error': f'the vault already has {MAX_KEYS} SSH-key entries, the most akdbx reads'}
         vault = self.broker.vault
         attachment = DEFAULT_ATTACHMENT[kind]
 

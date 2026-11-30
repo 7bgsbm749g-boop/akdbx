@@ -437,7 +437,7 @@ class Broker:
             delivery_ready = lambda: not self.session.closing and connected()
         return self.session.run(lambda: self._dispatch_operation(request, delivery_ready),
                                 self._locked_response, activity=action not in {
-                                    'write-status', 'sms-wait', 'sms-subscription-status', 'passkey-result'})
+                                    'write-status', 'sms-wait', 'sms-subscription-status', 'passkey-result', 'ssh-list'})
 
     def _dispatch_operation(self, request, delivery_ready):
         action = request.get('action')

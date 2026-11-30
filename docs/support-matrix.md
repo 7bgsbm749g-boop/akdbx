@@ -469,7 +469,8 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   outside the browser.
 - **AK** Keys in KeeAgent format (`KeeAgent.settings` and a key attachment;
   an encrypted key opens with the entry password). The agent refuses keys with
-  confirmation or destination constraints and RSA under 2048 bits, and adding
+  confirmation, destination or lifetime constraints, keys not added at
+  database open, recycle-bin entries and RSA under 2048 bits, and adding
   or removing keys through the agent. `tests/test_ssh_agent.py` runs the real
   `ssh-add` and `ssh-keygen -Y sign/verify`, a real `git commit` signed
   through `git-setup` and checked with `git verify-commit`, and a commit on a

@@ -18,10 +18,14 @@ A key is an entry in the format that KeePassXC and KeeAgent use: a
 (OpenSSH or PEM). An encrypted key opens with the entry's password, as in
 KeePassXC. The agent offers a key only when:
 
-- "Allow use of the SSH key" (`AllowUseOfSshKey`) is on;
+- "Allow use of the SSH key" (`AllowUseOfSshKey`) is on, and so is "Add key
+  to agent when database is opened" (`AddAtDatabaseOpen`): akdbx has no
+  manual "add to agent" step;
+- the entry is not in the recycle bin;
 - the key is an attachment, not an external file;
-- it has no confirmation and no destination constraint (the broker cannot show
-  a confirmation or enforce destinations, so it does not offer such keys);
+- it has no confirmation, destination or lifetime constraint (the broker cannot
+  show a confirmation or enforce destinations or lifetimes, so it does not
+  offer such keys);
 - it is Ed25519, ECDSA (P-256, P-384, P-521) or RSA of 2048 bits or more.
 
 `akdbx ssh list` shows every key entry with `agent: true|false`, the public key,
@@ -66,15 +70,19 @@ akdbx ssh git-setup --key SHA256:FINGERPRINT [--repo PATH | --global] [--no-sign
 `--key` takes the fingerprint or the exact title from `ssh list`; the agent
 must offer that key. The command:
 
-- writes `git-ssh-sign` in the private akdbx folder (`~/.config/akdbx`, or
+- writes `git-ssh-sign-ID` in the private akdbx folder (`~/.config/akdbx`, or
   `%LOCALAPPDATA%\akdbx` on Windows): a small script that runs `ssh-keygen`
-  with `SSH_AUTH_SOCK` set to the broker's agent. It refuses to replace a file
-  of that name that akdbx did not write;
+  with `SSH_AUTH_SOCK` set to the broker's agent. `ID` comes from the agent
+  endpoint, so repositories set up for different brokers keep their own
+  script. It refuses to replace a file of that name that akdbx did not write;
 - appends `EMAIL namespaces="git" PUBLIC_KEY` to `allowed_signers` in the same
-  folder, so `git log --show-signature` and `git verify-commit` work;
+  folder, so `git log --show-signature` and `git verify-commit` work. If Git
+  already names another allowed-signers file, the line goes into that file and
+  the setting stays;
 - sets `gpg.format ssh`, `user.signingkey key::PUBLIC_KEY`, `gpg.ssh.program`,
-  `gpg.ssh.allowedSignersFile` and `commit.gpgsign true` (and `tag.gpgsign` with
-  `--sign-tags`) in the repository (default: the current one) or globally.
+  `gpg.ssh.allowedSignersFile` (only for its own file) and `commit.gpgsign true`
+  (`false` with `--no-sign-commits`; and `tag.gpgsign` with `--sign-tags`) in
+  the repository (default: the current one) or globally.
 
 It changes only those Git settings and files. Your own `SSH_AUTH_SOCK` stays as
 it is. When the vault is locked, a commit fails with a hint to run

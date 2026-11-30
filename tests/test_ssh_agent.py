@@ -75,9 +75,14 @@ def pem_key(key, password=None):
 def settings(name, **flags):
     allow = 'true' if flags.get('allow', True) else 'false'
     confirm = 'true' if flags.get('confirm') else 'false'
+    lifetime = 'true' if flags.get('lifetime') else 'false'
+    # KeePassXC writes every field; KeeAgent may leave AddAtDatabaseOpen out (default on).
+    at_open = '' if 'at_open' not in flags else f'<AddAtDatabaseOpen>{str(flags["at_open"]).lower()}</AddAtDatabaseOpen>'
     text = ('<?xml version="1.0" encoding="UTF-16"?>\n<EntrySettings>'
-            f'<AllowUseOfSshKey>{allow}</AllowUseOfSshKey>'
+            f'<AllowUseOfSshKey>{allow}</AllowUseOfSshKey>{at_open}'
             f'<UseConfirmConstraintWhenAdding>{confirm}</UseConfirmConstraintWhenAdding>'
+            f'<UseLifetimeConstraintWhenAdding>{lifetime}</UseLifetimeConstraintWhenAdding>'
+            '<LifetimeConstraintDuration>600</LifetimeConstraintDuration>'
             f'<Location><SelectedType>{flags.get("location", "attachment")}</SelectedType>'
             f'<AttachmentName>{name}</AttachmentName></Location></EntrySettings>')
     return text.encode('utf-16') if flags.get('utf16', True) else text.replace('UTF-16', 'UTF-8').encode()
@@ -95,7 +100,9 @@ def keys():
     return {'ed': ed25519.Ed25519PrivateKey.generate(), 'ec': ec.generate_private_key(ec.SECP256R1()),
             'rsa': rsa.generate_private_key(public_exponent=65537, key_size=2048),
             'weak': rsa.generate_private_key(public_exponent=65537, key_size=1024),
-            'off': ed25519.Ed25519PrivateKey.generate(), 'confirm': ed25519.Ed25519PrivateKey.generate()}
+            'off': ed25519.Ed25519PrivateKey.generate(), 'confirm': ed25519.Ed25519PrivateKey.generate(),
+            'lifetime': ed25519.Ed25519PrivateKey.generate(), 'manual': ed25519.Ed25519PrivateKey.generate(),
+            'deleted': ed25519.Ed25519PrivateKey.generate()}
 
 
 @pytest.fixture
@@ -109,12 +116,16 @@ def vault_path(tmp_path, keys):
     vault.add_group(vault.root_group, 'Web')
     add_key(vault, group, 'Ed25519 encrypted', openssh_key(keys['ed'], PASSPHRASE), 'id_ed25519', password=PASSPHRASE)
     add_key(vault, group, 'ECDSA PEM', pem_key(keys['ec'], PASSPHRASE), 'id_ecdsa', password=PASSPHRASE, utf16=False)
-    add_key(vault, group, 'RSA plain', openssh_key(keys['rsa']), 'id_rsa')
+    add_key(vault, group, 'RSA plain', openssh_key(keys['rsa']), 'id_rsa', at_open=True)
     add_key(vault, group, 'RSA weak', openssh_key(keys['weak']), 'id_rsa')
     add_key(vault, group, 'Agent off', openssh_key(keys['off']), 'id_ed25519', allow=False)
     add_key(vault, group, 'Confirm', openssh_key(keys['confirm']), 'id_ed25519', confirm=True)
     add_key(vault, group, 'Wrong password', openssh_key(keys['ed'], PASSPHRASE), 'id_ed25519', password='nope')
     add_key(vault, group, 'External file', openssh_key(keys['ed']), 'id_ed25519', location='file')
+    add_key(vault, group, 'Lifetime', openssh_key(keys['lifetime']), 'id_ed25519', lifetime=True)
+    add_key(vault, group, 'Manual', openssh_key(keys['manual']), 'id_ed25519', at_open=False)
+    # A deleted key stays in the recycle bin with its settings; it must not be offered.
+    vault.trash_entry(add_key(vault, group, 'Deleted', openssh_key(keys['deleted']), 'id_ed25519'))
     vault.add_entry(group, 'Not a key', 'someone', 'synthetic-login-only', url='https://example.test')
     buffer = io.BytesIO()
     vault.save(buffer)
@@ -140,7 +151,7 @@ def listed(broker):
 def test_list_reports_public_data_and_reasons_only(broker, keys):
     found = listed(broker)
     assert set(found) == {'Ed25519 encrypted', 'ECDSA PEM', 'RSA plain', 'RSA weak', 'Agent off', 'Confirm',
-                          'Wrong password', 'External file'}
+                          'Wrong password', 'External file', 'Lifetime', 'Manual'}
     assert found['Ed25519 encrypted']['agent'] is True
     assert found['Ed25519 encrypted']['public_key'] == public(keys['ed'])
     assert found['Ed25519 encrypted']['fingerprint'] == ssh_keys.fingerprint(ssh_keys.public_blob(keys['ed']))
@@ -153,6 +164,8 @@ def test_list_reports_public_data_and_reasons_only(broker, keys):
     assert 'confirmation' in found['Confirm']['reason']
     assert found['Wrong password']['reason'] == 'private key could not be opened with the entry password'
     assert 'outside the vault' in found['External file']['reason']
+    assert found['Lifetime']['agent'] is False and 'lifetime' in found['Lifetime']['reason']
+    assert found['Manual']['agent'] is False and 'Add key to agent' in found['Manual']['reason']
     text = json.dumps(broker.dispatch({'action': 'ssh-list'}))
     assert PASSPHRASE not in text and 'PRIVATE KEY' not in text and 'synthetic-login-only' not in text
     assert broker.dispatch({'action': 'ssh-list', 'extra': 1})['ok'] is False
@@ -202,7 +215,7 @@ def test_agent_offers_only_usable_keys_and_signs(broker, keys):
         else:
             assert algorithm == b'ecdsa-sha2-nistp256'
     # Known but refused keys, and unknown keys, get the plain failure.
-    for name in ('off', 'confirm', 'weak'):
+    for name in ('off', 'confirm', 'weak', 'lifetime', 'manual', 'deleted'):
         blob = ssh_keys.public_blob(keys[name])
         assert ssh_agent.answer(broker, sign_request(blob, b'x'))[4] == ssh_agent.FAILURE
     # Adding, removing and locking through the agent are refused.
@@ -228,6 +241,8 @@ def test_signing_counts_as_vault_activity(broker, keys):
     broker.session.deadline = soon
     assert identities(broker)
     assert broker.session.deadline == soon  # Listing keys is not activity.
+    assert broker.dispatch({'action': 'ssh-list'})['ok'] is True
+    assert broker.session.deadline == soon  # Neither through the CLI.
     assert ssh_agent.answer(broker, sign_request(blob, b'x'))[4] == ssh_agent.SIGN_RESPONSE
     assert broker.session.deadline > soon + 60
 
@@ -242,8 +257,8 @@ def test_settings_parser_refuses_entities_and_bad_flags():
     with pytest.raises(ssh_keys.SshKeyError):
         ssh_keys.parse_settings(b'x' * (ssh_keys.MAX_SETTINGS_BYTES + 1))
     parsed = ssh_keys.parse_settings(ssh_keys.settings_xml('id_ed25519'))
-    assert parsed == {'allow': True, 'confirm': False, 'destination': False, 'location': 'attachment',
-                      'attachment': 'id_ed25519'}
+    assert parsed == {'allow': True, 'confirm': False, 'destination': False, 'lifetime': False, 'at_open': True,
+                      'location': 'attachment', 'attachment': 'id_ed25519'}
 
 
 @pytest.fixture
@@ -286,6 +301,14 @@ def test_generate_refuses_bad_requests(writable):
     assert broker.dispatch({**base, 'title': ' K'})['error'] == 'invalid title'
     assert broker.dispatch({**base, 'group': 'Missing'})['error'] == 'destination group is missing or ambiguous'
     assert broker.dispatch({**base, 'private_key': 'x'})['ok'] is False
+
+
+def test_generate_refuses_a_key_that_ssh_list_would_not_show(writable, monkeypatch):
+    broker, _ = writable
+    monkeypatch.setattr(ssh_keys, 'MAX_KEYS', len(broker.ssh.keys()))
+    response = broker.dispatch({'action': 'ssh-generate', 'ssh_key_protocol': 1, 'title': 'One more', 'group': 'SSH',
+                                'key_type': 'ed25519'})
+    assert response['ok'] is False and 'SSH-key entries' in response['error']
 
 
 def test_generate_needs_private_writes(broker):
@@ -406,7 +429,8 @@ def test_git_setup_signs_and_verifies_commits(agent, broker, keys, tmp_path, mon
     assert code == 0, out
     result = json.loads(out.out)
     assert result['ok'] is True and result['scope'] == 'repository' and result['fingerprint'] == fingerprint
-    program = home / '.config' / 'akdbx' / 'git-ssh-sign'
+    program = ssh_cli.program_path(home / '.config' / 'akdbx', str(agent))
+    assert Path(result['program']) == program
     assert program.is_file() and (os.name == 'nt' or stat.S_IMODE(program.stat().st_mode) == 0o700)
     signers = home / '.config' / 'akdbx' / 'allowed_signers'
     assert signers.read_text(encoding='utf-8') == f'dev@example.test namespaces="git" {public(keys["ed"])}\n'
@@ -440,10 +464,52 @@ def test_git_setup_keeps_a_foreign_program(agent, broker, keys, capsys, tmp_path
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'c'))
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'c'))
     subprocess.run(['git', 'init', '-q', str(tmp_path / 'repo')], check=True)
-    foreign = ssh_cli.private_dir() / 'git-ssh-sign'
-    assert foreign == tmp_path / 'c' / 'akdbx' / 'git-ssh-sign'
+    foreign = ssh_cli.program_path(ssh_cli.private_dir(), str(agent))
+    assert foreign.parent == tmp_path / 'c' / 'akdbx'
     foreign.parent.mkdir(parents=True)
     foreign.write_text('#!/bin/sh\necho mine\n')
     code, out = run_ssh_cli(broker, ['git-setup', '--key', 'RSA plain', '--repo', str(tmp_path / 'repo')], capsys)
     assert code == 1 and 'was not written by akdbx' in json.loads(out.out)['error']
     assert foreign.read_text() == '#!/bin/sh\necho mine\n'
+
+
+def test_each_agent_endpoint_gets_its_own_signing_program(tmp_path):
+    one, two = ssh_cli.program_path(tmp_path, '/run/a/akdbx-ssh.sock'), ssh_cli.program_path(tmp_path, '/run/b/akdbx-ssh.sock')
+    assert one != two and one.parent == two.parent == tmp_path
+    assert one == ssh_cli.program_path(tmp_path, '/run/a/akdbx-ssh.sock')
+
+
+def test_select_takes_one_key_held_by_two_entries():
+    key = {'fingerprint': 'SHA256:same', 'title': 'a', 'agent': True, 'public_key': 'ssh-ed25519 AAAA'}
+    copy = {**key, 'title': 'b', 'agent': False, 'reason': 'agent use is off in the KeeAgent settings'}
+    assert ssh_cli._select([copy, key], 'SHA256:same') == (key, None)
+
+
+@pytest.mark.skipif(shutil.which('git') is None, reason='git is not installed')
+def test_git_setup_turns_signing_off_and_keeps_the_users_signers_file(agent, broker, keys, tmp_path, monkeypatch,
+                                                                     capsys):
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'c'))
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'c'))
+    monkeypatch.setenv('GIT_CONFIG_GLOBAL', str(tmp_path / 'gitconfig'))
+    monkeypatch.setenv('GIT_CONFIG_NOSYSTEM', '1')
+    repo = tmp_path / 'repo'
+    subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+    team = tmp_path / 'team_signers'
+    team.write_text('mate@example.test ssh-ed25519 AAAAsynthetic')  # No final newline.
+    subprocess.run(['git', 'config', '--global', 'gpg.ssh.allowedSignersFile', str(team)], check=True)
+    subprocess.run(['git', 'config', '--global', 'commit.gpgsign', 'true'], check=True)
+
+    def config(name):
+        return subprocess.run(['git', '-C', str(repo), 'config', '--get', name], capture_output=True,
+                              text=True).stdout.strip()
+
+    argv = ['git-setup', '--key', 'RSA plain', '--repo', str(repo), '--email', 'dev@example.test']
+    assert run_ssh_cli(broker, [*argv, '--no-sign-commits'], capsys)[0] == 0
+    assert config('commit.gpgsign') == 'false'  # The inherited global "true" no longer applies here.
+    assert config('gpg.ssh.allowedSignersFile') == str(team)
+    line = f'dev@example.test namespaces="git" {public(keys["rsa"])}'
+    assert team.read_text().splitlines() == ['mate@example.test ssh-ed25519 AAAAsynthetic', line]
+    assert run_ssh_cli(broker, argv, capsys)[0] == 0
+    assert config('commit.gpgsign') == 'true'
+    assert team.read_text().splitlines().count(line) == 1
+    assert not (tmp_path / 'c' / 'akdbx' / 'allowed_signers').exists()

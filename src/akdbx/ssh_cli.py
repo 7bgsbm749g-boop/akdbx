@@ -6,6 +6,7 @@ endpoint (`akdbx serve --ssh-agent`).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -166,9 +167,10 @@ def _git(args, scope_args, *items, check=True):
 
 
 def _select(keys, wanted):
-    matches = [key for key in keys if key.get('fingerprint') == wanted]
-    if not matches:
-        matches = [key for key in keys if key.get('title') == wanted]
+    by_fingerprint = [key for key in keys if key.get('fingerprint') == wanted]
+    # The same key in several entries is one key; prefer an entry the agent offers.
+    by_fingerprint.sort(key=lambda key: key.get('agent') is not True)
+    matches = by_fingerprint[:1] or [key for key in keys if key.get('title') == wanted]
     if len(matches) != 1:
         return None, ('no key has that fingerprint or title' if not matches
                       else 'several keys have that title; use the fingerprint')
@@ -176,6 +178,23 @@ def _select(keys, wanted):
     if key.get('agent') is not True:
         return None, 'the agent does not offer this key: ' + str(key.get('reason', 'unknown reason'))
     return key, None
+
+
+def program_path(folder: Path, endpoint: str) -> Path:
+    """One wrapper per agent endpoint, so repositories set up for different brokers keep their own."""
+    return folder / (PROGRAM_NAME + '-' + hashlib.sha256(endpoint.encode('utf-8')).hexdigest()[:12])
+
+
+def _configured_signers(args, folder: Path) -> Path | None:
+    """An allowed-signers file the user already set for Git, other than akdbx's own."""
+    found = _git(args, [], '--type=path', 'gpg.ssh.allowedSignersFile', check=False)
+    value = found.stdout.strip() if found.returncode == 0 else ''
+    if not value:
+        return None
+    path = Path(value)
+    if not path.is_absolute() and args.repo is not None:
+        path = args.repo / path
+    return None if path == folder / SIGNERS_NAME else path
 
 
 def git_setup(args, request) -> int:
@@ -210,7 +229,7 @@ def git_setup(args, request) -> int:
             _emit({'ok': False, 'error': 'not a Git repository; use --repo PATH or --global'})
             return 1
     folder = private_dir()
-    program = folder / PROGRAM_NAME
+    program = program_path(folder, caps['ssh_auth_sock'])
     if program.exists() and PROGRAM_MARKER not in program.read_text(encoding='utf-8', errors='replace'):
         _emit({'ok': False, 'error': f'{program} exists and was not written by akdbx; move it and run again'})
         return 1
@@ -219,20 +238,32 @@ def git_setup(args, request) -> int:
     if email is None:
         found = _git(args, [], 'user.email', check=False)
         email = found.stdout.strip() if found.returncode == 0 else ''
-    signers = None
+    signers, own_signers = None, True
     if email:
-        signers = folder / SIGNERS_NAME
         line = f'{email} namespaces="git" {key["public_key"]}'
-        existing = signers.read_text(encoding='utf-8').splitlines() if signers.exists() else []
-        if line not in existing:
-            _write_private(signers, '\n'.join([*existing, line]) + '\n', 0o600)
+        # Keep a file the user already set (for example with teammates' keys); add this key to it.
+        configured = _configured_signers(args, folder)
+        if configured is not None:
+            signers, own_signers = configured, False
+            try:
+                existing = configured.read_text(encoding='utf-8').splitlines() if configured.exists() else []
+                if line not in existing:
+                    with open(configured, 'a', encoding='utf-8') as stream:
+                        stream.write(('\n' if existing and configured.read_bytes()[-1:] != b'\n' else '') + line + '\n')
+            except OSError:
+                _emit({'ok': False, 'error': f'could not add the key to the allowed-signers file {configured}'})
+                return 1
+        else:
+            signers = folder / SIGNERS_NAME
+            existing = signers.read_text(encoding='utf-8').splitlines() if signers.exists() else []
+            if line not in existing:
+                _write_private(signers, '\n'.join([*existing, line]) + '\n', 0o600)
     program_value = str(program).replace('\\', '/') if os.name == 'nt' else str(program)
     settings = [('gpg.format', 'ssh'), ('user.signingkey', 'key::' + key['public_key']),
                 ('gpg.ssh.program', program_value)]
-    if signers is not None:
+    if signers is not None and own_signers:
         settings.append(('gpg.ssh.allowedSignersFile', str(signers).replace('\\', '/') if os.name == 'nt' else str(signers)))
-    if args.sign_commits:
-        settings.append(('commit.gpgsign', 'true'))
+    settings.append(('commit.gpgsign', 'true' if args.sign_commits else 'false'))
     if args.sign_tags:
         settings.append(('tag.gpgsign', 'true'))
     done = []
