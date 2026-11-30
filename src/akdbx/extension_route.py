@@ -107,6 +107,10 @@ QR_VERSION = (0, 14, 0)
 FIREFOX_QR_VERSION = (0, 14, 2)
 # Identity pins with an explicit field purpose (pin-identity-target --field-purpose).
 FIELD_PURPOSE_VERSION = (0, 7, 0)
+# Phone-digit identity pins (pin-identity-target --phone-digit N --of-last M).
+PHONE_DIGIT_VERSION = (0, 20, 0)
+# Card pins with an explicit field purpose, and ARIA expiry dropdowns (pin-card-target --field-purpose).
+CARD_PURPOSE_VERSION = (0, 18, 0)
 # The toolbar popup offers the inbox's texted codes for a focused one-time-code field.
 POPUP_SMS_VERSION = (0, 15, 0)
 MAX_POPUP_TEXTS = 8
@@ -149,9 +153,11 @@ NO_EXTENSION = 'extension route unavailable: no paired akdbx browser extension i
 # Bump it whenever the built extension changes: tests/fill_extension_fingerprint.json
 # records each version's contents, and test_extension_route.py checks the record.
 # A build adds a fourth part from its contents (extension_host.built_version), and
-# a loaded extension reports that four-part version.
+# a loaded extension reports that four-part version. The release signs that same
+# generic Firefox build on AMO, so a signed add-on reports it too. Add-ons that
+# the removed `akdbx extension sign` (0.53.0 to 0.54.x) signed have nine digits there.
 EXTENSION_VERSION_FORMAT = re.compile(r'(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})')
-REPORTED_VERSION_FORMAT = re.compile(EXTENSION_VERSION_FORMAT.pattern + r'(\.(0|[1-9][0-9]{0,4}))?')
+REPORTED_VERSION_FORMAT = re.compile(EXTENSION_VERSION_FORMAT.pattern + r'(\.(0|[1-9][0-9]{0,8}))?')
 EXTENSION_VERSION = json.loads(files('akdbx').joinpath('fill_extension', 'manifest.json')
                                .read_text(encoding='utf-8'))['version']
 if not EXTENSION_VERSION_FORMAT.fullmatch(EXTENSION_VERSION):
@@ -160,9 +166,10 @@ STALE = ('extension route unavailable: the browser runs an older akdbx extension
          'extension files on disk (stale build); restart the browser, or reload akdbx on chrome://extensions, '
          'then pair it again')
 MISMATCH = ('extension route unavailable: the browser runs akdbx extension {loaded}, another build than this '
-            "broker's {expected}; rebuild the folder the browser loads with this akdbx and the broker's private-page "
-            'origin (the origin of its unlock link): `akdbx --unlock-origin ORIGIN extension build --output FOLDER`, '
-            'or restart the broker if akdbx was updated; then reload akdbx on chrome://extensions and pair it again')
+            "broker's {expected}; rebuild the folder the browser loads with this akdbx "
+            '(`akdbx extension build --output FOLDER`), or restart the broker if akdbx was updated; then reload akdbx '
+            'on chrome://extensions and pair it again. A signed Firefox add-on: install the signed XPI from the '
+            "release of this broker's akdbx version")
 
 
 def valid_extension_version(value):
@@ -183,7 +190,8 @@ def version_status(version, stale=False):
     and could not reload into it, so a browser restart or reload fixes it. ``mismatch``: the
     same MAJOR.MINOR.PATCH as this broker's build with another (or no) fourth part, so the
     browser loads other contents than this akdbx builds; a rebuild with this akdbx (or a
-    broker restart after an update) fixes it.
+    broker restart after an update) fixes it. The release's AMO-signed Firefox add-on is the
+    same generic build, with the same version.
     """
     if version is None:
         return 'outdated'
@@ -1379,6 +1387,14 @@ class ExtensionHub:
         except CardTargetError:
             raise ExtensionError() from None
         allowed |= set(request) & {'field_purpose', 'allow_autocomplete_off'}
+        digit = None
+        if kind == 'identity':
+            from .browser_identity import digit_spec
+            try:
+                digit = digit_spec(request)
+            except CardTargetError:
+                raise ExtensionError() from None
+            allowed |= set(request) & {'phone_digit', 'of_last'}
         if (set(request) != allowed or request.get('route') != 'extension'
                 or type(request.get(protocol)) is not int or request[protocol] != 1
                 or request.get('field') not in fields or not _text(request.get('selector'))
@@ -1392,10 +1408,17 @@ class ExtensionHub:
         _secure(request['top_url'])
         spec = dict(selector=request['selector'], field=request['field'], processor=processor)
         if purpose is not False:
-            # Fill extension 0.7.0 and newer apply the field purpose; an older one ignores it.
+            # Fill extension 0.7.0 (identities) and 0.18.0 (cards) and newer apply the
+            # field purpose; an older one ignores it, and so refuses the field.
             spec.update(field_purpose=purpose, allow_autocomplete_off=allow_off)
         # An extension older than 0.13.0 has no code pin; it is never asked for one.
-        needs = CODE_VERSION if kind == 'code' else FIELD_PURPOSE_VERSION if purpose is not False else None
+        needs = (CODE_VERSION if kind == 'code' else None if purpose is False else
+                 CARD_PURPOSE_VERSION if kind == 'card' else FIELD_PURPOSE_VERSION)
+        if digit is not None:
+            # Fill extension 0.20.0 and newer pin one box of a split phone-digit challenge;
+            # an older one is never asked for one.
+            spec.update(phone_digit=request['phone_digit'], of_last=request['of_last'])
+            needs = PHONE_DIGIT_VERSION
         channel, tab_id, pin_id, chain, created = self._pin(kind, request, spec, request.get('frame_url'), hardened=False,
                                                             needs=needs)
         try:

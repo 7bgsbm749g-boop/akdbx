@@ -55,7 +55,9 @@ and can be skipped (`--skip STAGE`):
    `akdbx serve --no-print-unlock-link`, so the journal or task output never
    keeps the unlock link: run `akdbx status` to get it.
 6. **Fill route**: the browser extension (`akdbx extension install` and
-   `build`) and/or the CDP route (Linux and Windows; on macOS, setup refuses
+   `build`; the build is the same generic extension for every user, and the
+   popup asks you once to confirm the broker address that setup prints)
+   and/or the CDP route (Linux and Windows; on macOS, setup refuses
    `--cdp-profile` and CDP is set up by hand).
 7. **Optional features**: the authenticator capture host, unlock notifications
    and merge.
@@ -132,7 +134,7 @@ DOM hit test on both routes. See [Visibility checks](#visibility-checks-what-the
 
 Fill extension 0.5.0 to 0.15.x (akdbx 0.34.0 to 0.52.0) had an experimental,
 opt-in **Enhanced security** setting: a pixel check with tab screenshots for
-covers over card, address, code and read targets. After 0.52.0 (fill extension
+covers over card, address, code and read targets. From 0.53.0 (fill extension
 0.16.0) that setting, its settings page and its `<all_urls>` permission request
 are removed. A page could beat the check, and the page that gets a value can read
 it anyway. Fills and reads work as with the setting off; a stored setting is
@@ -287,8 +289,8 @@ field that the agent chose, and that field must be one the user can see.
 | --- | --- | --- | --- |
 | DOM checks. Every pin: `display: none`, `visibility`, `opacity: 0`, zero size, off-screen, `inert`; focus (every pin except card pins); visible owners of child frames. Card, address and code pins: the style guard (filter, mask, clip, blend; only an ancestor `clip-path: inset()` that holds the whole field) and the `elementFromPoint` hit test at the field centre, through each parent frame. Read pins: the hit test at the start, centre and end of each line of the secret's text (of the box for a text input), or a 5 x 5 grid over a QR code. | CDP and extension | Hidden, transparent, zero-size, off-screen and inert targets; for card, address and code fields also clipped fields and an opaque cover that takes pointer events; a hidden login frame | Yes: a cover with a hole at the tested points. On the extension route, also a click-through cover. |
 | CDP native hit test (`DOM.getNodeForLocation`, which ignores `pointer-events: none`) for card, address and code fields, at the pin and before and after the write | CDP | A click-through cover at the field centre: `pointer-events: none`, `inert`, a popover `::backdrop` | Yes: a cover with a hole at the tested point. |
-| `IntersectionObserver` v2 occlusion test (removed after 0.52.0) | Extension, Chromium, with Enhanced security | Any box over the element | It refused ordinary pages (5 of 9 test pages: a floating label, a copy button, a cookie banner elsewhere), Firefox has no such test, and it ran only beside the pixel check. |
-| Pixel check with tab screenshots (removed after 0.52.0) | Extension, with Enhanced security (opt-in) | A cover over the sampled points | Yes: a page can read the check's colour from its own style and remove its cover while the check runs, or cover the text between the sampled points. It needed the `<all_urls>` permission. |
+| `IntersectionObserver` v2 occlusion test (removed in 0.53.0) | Extension, Chromium, with Enhanced security | Any box over the element | It refused ordinary pages (5 of 9 test pages: a floating label, a copy button, a cookie banner elsewhere), Firefox has no such test, and it ran only beside the pixel check. |
+| Pixel check with tab screenshots (removed in 0.53.0) | Extension, with Enhanced security (opt-in) | A cover over the sampled points | Yes: a page can read the check's colour from its own style and remove its cover while the check runs, or cover the text between the sampled points. It needed the `<all_urls>` permission. |
 
 Password pins have no style guard and no hit test, on both routes: a cover
 over a visible, focused password field does not stop its fill. Read pins
@@ -325,16 +327,35 @@ the akdbx version; the popup shows it in its footer. After an akdbx update,
 card in `chrome://extensions`. An extension built by akdbx 0.21.2 or earlier
 reports no version; it still works and shows as outdated.
 
+From fill extension 0.19.0 (akdbx 0.55.0) the extension is one generic
+build, the same for everyone who downloads akdbx, like any browser extension:
+it holds no broker address and no per-user ID. `akdbx extension build` writes
+those same files, and every GitHub release attaches them: a Chrome ZIP
+(`akdbx-extension-chrome-VERSION.zip`, unzip it and load it unpacked), an
+unsigned Firefox ZIP and, when the release could sign it, the same Firefox
+build signed by Mozilla (`akdbx-extension-firefox-VERSION.xpi`, a permanent
+install), all in `SHA256SUMS` with build-provenance attestations. On first
+use the popup shows the broker address that the native host names and opens
+no pairing or unlock page until you confirm it; see
+[Browser extension trust](docs/private-pages.md#browser-extension-trust).
+The Chrome Web Store listing is a follow-up.
+
 ```bash
 akdbx extension install --browser helium   # chrome, edge, helium, chromium, brave or firefox on all three desktops
 akdbx extension refresh                    # 0.31.1+: after an update moves akdbx to another folder
-akdbx --unlock-origin "$AKDBX_UNLOCK_ORIGIN" extension build --output /path/to/akdbx-extension   # then Load unpacked
+akdbx extension build --output /path/to/akdbx-extension   # then Load unpacked; or unzip the release's Chrome ZIP
+akdbx extension pack --browser firefox --output akdbx-firefox.zip   # the release's ZIP format (Snap/Flatpak Firefox)
 ```
 
 Firefox 153+ uses `extension install --browser firefox` and a separate build
-with `extension build --browser firefox --output FOLDER` (0.47.0+).
-See [Firefox setup](docs/firefox.md) for temporary add-on loading, the signed
-XPI requirement for permanent installation, and native host locations.
+with `extension build --browser firefox --output FOLDER` (0.47.0+). For a
+permanent install, use the release's Mozilla-signed XPI: the Release workflow
+signs the generic Firefox build once per release on addons.mozilla.org
+(unlisted channel), with the owner's AMO API key in GitHub Actions secrets.
+`akdbx extension sign` (0.53.0 to 0.54.x), which had each broker sign its own
+per-deployment build, is removed. See [Firefox setup](docs/firefox.md) for
+temporary add-on loading, the signed XPI and updates, and native host
+locations.
 
 The extension pairs its ECDH public key with the broker once per browser
 session: the popup shows a code computed from that key, and the broker's
@@ -364,14 +385,30 @@ an idle service worker or a host reconnect.
 From extension 0.3.0 (akdbx 0.29.0), an origin change needs no rebuild, no
 reload and no approval. The broker keeps a persistent identity key and signs
 its current origin with a sequence number at each start. The extension learns
-the key at its first pairing from the broker's HTTPS page on the built origin
+the key from the broker's HTTPS page on the trusted origin
 (`/.well-known/akdbx-identity`), never from the native host alone, then follows only
 origin changes that key signed with a higher sequence number. A changed broker
 key is refused until the user clicks **Reset broker trust…** in the popup; the
 reset keeps the trusted origin, and the new key must again come from that
-origin's HTTPS page. There is no trust on first use: only a local
-`akdbx extension build` sets the first origin. See
-[Browser extension trust](docs/private-pages.md#browser-extension-trust).
+origin's HTTPS page.
+
+**First use (fill extension 0.19.0).** The generic build trusts no origin
+until you confirm one. The popup shows the exact origin that the native host
+names and asks **Trust this address**; check it against `akdbx status`
+(`extension_trust.origin`) or what `akdbx setup` printed. Nothing opens before
+that click, and after it the key is bound through that origin's HTTPS page as
+above. What changes in the threat model: earlier builds took the first origin
+from a local `akdbx extension build`, so the native host never chose it. Now a
+native host that a same-user attacker replaced *before* your first
+confirmation can propose its own origin, and your check of the shown origin is
+the guard. After the first confirmation nothing changes: a replaced host still
+cannot move the origin or change the key by itself. A broker that names
+another origin without a signature by the trusted key gets **Forget this
+broker…** (two clicks), after which the popup asks for a confirmation again.
+After an update from an earlier per-deployment build, the popup asks for this
+confirmation once: the generic build cannot tell whether that build's saved
+trust was still current.
+See [Browser extension trust](docs/private-pages.md#browser-extension-trust).
 
 ## CDP route: install and run
 
@@ -607,11 +644,17 @@ the page, and the stored fields, to the listed fields; without it the page
 shows all fields. `update-identity HANDLE --title --group --fields` (0.28.3)
 adds or changes the chosen fields of one existing identity, selected with a
 fresh `search-identities` handle; its page never shows the saved values, and
-the previous version stays in the entry history. From 0.51.0, both commands
+the previous version stays in the entry history. From 0.52.1, the user may
+rename the identity on either page (same title rules and duplicate check as
+`--title`), and a saved `write-status` reports the saved `title` and `group`.
+From 0.51.0, both commands
 take `--valid-minutes N` (1 to 30, and not longer than the vault lock
 timeout; default 5) for a page that stays valid longer, and report
 `expires_in` and `expires_at` (UTC); the page shows the expiry time. A vault
-lock still ends the page. `search-identities LABEL` returns
+lock still ends the page. From 0.53.0, `subscribe-write WRITE_HANDLE` sends one
+event when the page is saved, fails, is cancelled or expires
+([write-result notifications](#write-result-notifications-0530)), so an agent
+does not poll `write-status`. `search-identities LABEL` returns
 only labels, group paths and single-use handles. Login search excludes these
 records. `pin-identity-target` and `fill-identity` deliver one field to a
 verified and focused DOM element (CDP, or the extension in a Chromium browser
@@ -638,7 +681,14 @@ slots it into a shadow tree or puts it in an SVG viewport: a side drawer
 whose negative inset only trims its shadow. Every other clip
 shape, `clip`, masks, filters and `backdrop-filter` still refuse. The CDP
 route still refuses every `clip-path`, because its page script cannot inspect closed shadow
-roots. See
+roots. From 0.55.0, `pin-identity-target --field tel --phone-digit N
+--of-last M` pins one single-character box (`maxlength` 1) of a split "enter
+the missing digits from the last four digits of your number" challenge that
+has one box for each of the last M digits, the known ones included; the
+fill writes only digit N of the last M digits of the saved number, and refuses
+when a disabled box of the group shows a digit that differs from the saved one
+(`identity_phone_digit_protocol: 1`, fill extension 0.20.0 on the extension
+route). See
 [identity workflows](skills/akdbx/references/identities.md) for
 supported fields, target discovery and example commands.
 
@@ -654,8 +704,8 @@ akdbx conventions; other clients can display them as custom fields.
 workflow. Enter card values only on the returned private HTTPS page. Never
 put them in command arguments, agent messages or notes. `update-card HANDLE
 --title EXACT_TITLE --group EXACT_GROUP` prepares an update. Updates preserve
-the previous entry in KDBX History. `write-status` and `cancel-write` apply to
-these saves. Persistence reopens and verifies every protected field before
+the previous entry in KDBX History. `write-status`, `cancel-write` and
+`subscribe-write` (0.53.0) apply to these saves. Persistence reopens and verifies every protected field before
 replacing the encrypted vault. A private page expires after five minutes.
 From 0.51.0, `--valid-minutes N` (1 to 30, and not longer than the vault
 lock timeout) keeps it valid for N minutes. The receipt reports `expires_in`
@@ -670,8 +720,9 @@ detected Visa, Mastercard or American Express brand), the expiry (month 01 to
 12, not in the past) and the security-code length for the brand. It shows the
 detected brand and an error under each wrong field. The broker repeats the
 same checks, so a request that bypasses the page is refused; a refused form
-stays open for correction. The save button shows a busy state, then `Saved`,
-or `Page expired`, `Vault changed`, `Cancelled` or `Not confirmed`. A saved
+stays open for correction. The save button shows a busy state; a save then
+ends on a small `Success` screen (0.52.1), and a final error shows `Page
+expired`, `Vault changed`, `Cancelled` or `Not confirmed` on the button. A saved
 `write-status` includes the final non-secret `title` and `group`.
 
 `search-cards QUERY` returns only title, group, brand, last four digits and a
@@ -732,6 +783,14 @@ search handle and pin for each field. Supported types are `cc-name`, `cc-number`
 `cc-exp-month`, `cc-exp-year`, `cc-exp` and `cc-csc`. Combined expiry requires
 `--format MM/YY` or `MM/YYYY`; expiry year requires `--format YY` or `YYYY`.
 Month/year selects are supported when the value matches an unambiguous option.
+From 0.54.0, `pin-card-target --field-purpose FIELD` (with
+`--allow-autocomplete-off` for `off`) pins a main-frame or same-origin card
+field with no autocomplete token after the agent verified its purpose; a token
+for another detail still refuses. With `cc-exp-month` or `cc-exp-year` it also
+pins an ARIA dropdown button that owns one listbox (`aria-controls` or
+`aria-owns`): the broker opens it and chooses the one option that names the
+saved month or year, or refuses and leaves the selection as it was
+(`card_field_purpose_protocol: 1`, fill extension 0.18.0 on the extension route).
 Main frames and same-origin iframes are supported. Version 0.14.0 adds the
 explicit `--processor adyen` pin option, gated by integer
 `card_processor_frames_protocol: 1` and `adyen` in `card_processors`.
@@ -776,7 +835,41 @@ the card values. A malicious page, compromised browser or process with the same
 OS-user privileges remains outside this boundary. Do not read filled card values
 back through browser tools or capture unmasked fields in screenshots.
 
+## Write-result notifications (0.53.0)
+
+Every private save page can resume the agent task through a one-shot HTTPS
+webhook: the password page of `create-entry` and `update-password`, the
+authenticator page of `setup-totp` (with its QR, export and browser-capture
+import), the identity page of `create-identity` and `update-identity`, and the
+card page of `create-card` and `update-card`. Register before sharing the
+page; the agent ends its turn and does not poll `write-status`:
+
+```bash
+.venv/bin/akdbx subscribe-write WRITE_HANDLE --webhook-url-file /private/url-file
+.venv/bin/akdbx write-subscription-status SUBSCRIPTION_ID
+.venv/bin/akdbx unsubscribe-write SUBSCRIPTION_ID
+```
+
+The callback URL is read only from a private mode-0600 file and never printed.
+Require `write_notifications_supported: true`, `write_notifications_protocol:
+1` and `write_notifications_until_result: true` from the running broker;
+`write_notification_kinds` lists the page kinds. Waits have no subscription
+TTL. The event is `{"event": "akdbx.write-result", "state": "saved", ...}`
+with only the result state (`saved`, `failed`, `cancelled`, `expired` or
+`interrupted`) and opaque subscription and event IDs: no values, metadata,
+page URL or write handle. The page deadline sends `expired`; a cancel, a
+stale page (another vault change) and a failed save send their results; a
+correctable mistake on the page sends nothing. Waits survive a restart in the
+notification-state file plus `.writes`, which holds only a hash of the write
+handle; a page that was still open reports `interrupted`. Delivery makes at
+most three attempts. Generated passwords have no page and take no
+subscription. See the
+[write-result notification workflow](skills/akdbx/references/write-notifications.md).
+
 ## Card-save notifications
+
+From 0.53.0, `subscribe-write` also covers card pages. The card-save commands
+below keep working unchanged.
 
 Private card forms can resume the same agent task through a one-shot HTTPS
 webhook, with the same bounded sender and private persistent storage used by
@@ -906,7 +999,12 @@ the broker posts `akdbx.sms-received` with only the source and the message id
 when the next text with a code arrives, so an agent can end its turn and
 resume on the text. The setup page also ends with a live test: it waits for a
 test text and shows **Code received** when the code arrives, or why AKDBX dropped
-the text.
+the text. From 0.53.0, `subscribe-sms --source NAME --any-text` wakes on the
+next text that source forwards, with or without a code, so an agent can
+resume when the user finishes a setup or test page
+(`sms_notifications_any_text: true`). Its event adds the text's `result`
+(`code`, `no-code-word`, `no-code`, `several-codes` or `empty`) and has a
+message id only when a code was kept.
 
 Each source has its own random 256-bit token in its webhook URL
 (`/sms/in/TOKEN`). The broker saves only its SHA-256 hash, in a private mode
@@ -973,7 +1071,9 @@ This returns a private `/totp?token=...` page. The user enters the site's setup
 key or otpauth URI there and confirms the displayed account. Never put keys,
 URIs or generated codes in CLI arguments, environment variables, chat, logs,
 screenshots or notes. The page uses the existing Tailscale private-write
-transport; it accepts no secrets through agent RPC. Check
+transport; it accepts no secrets through agent RPC. Register
+`subscribe-write WRITE_HANDLE` before sharing the page and resume on its
+`akdbx.write-result` event (0.53.0), then check
 `write-status -- WRITE_HANDLE` for `state: saved`. A cancelled, expired or stale request cannot
 save; an existing OTP field requires explicit `setup-totp ... --replace`.
 Private imports save to KeePass only: they do not enable or change site 2FA.
@@ -1215,6 +1315,7 @@ Password fills also require integer `password_fill_protocol: 1`,
 - `commit-password --site-accepted -- WRITE_HANDLE`
 - `write-status -- WRITE_HANDLE`
 - `cancel-write -- WRITE_HANDLE`
+- `subscribe-write WRITE_HANDLE --webhook-url-file FILE` (0.53.0): one event when a private page has a result
 
 Put options before `--` and the returned handle after it. This also accepts
 opaque handles from older running brokers that start with `-`.

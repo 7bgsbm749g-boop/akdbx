@@ -39,9 +39,9 @@ CI jobs (all in `.github/workflows/`):
 | `linux` | `tests.yml` | Unit and contract suites on Ubuntu, including Android with a simulated device, the X11 key-event transport, and window-pin SMS code fills to real windows of an isolated Xvfb display |
 | `linux-native-fields` | `tests.yml` | Real GTK and Qt apps on X11, XWayland and native Wayland (Weston), including window-pin usernames and SMS codes to a GTK entry |
 | `native-merge` | `tests.yml` | Merge, admission, recovery and key-file suites with full Git history and a pinned KeePassXC 2.7.10 as the independent reference, with no skips; the full-cost admission deadlines |
-| `linux-extension-browser` | `tests.yml` | Chrome for Testing 153 with the built extension: fills, TOTP, QR capture, hidden-field and cover refusals |
+| `linux-extension-browser` | `tests.yml` | Chrome for Testing 153 with the built extension: fills, TOTP, QR capture, hidden-field and cover refusals; the generic build's first-use origin confirmation (a real popup click), Forget, one confirmation after the update from a per-deployment build, two brokers on one build |
 | `macos-extension-browser` | `tests.yml` | Chrome for Testing 153 (arm64) with the built extension on macOS 15: the extension suite, TOTP, and QR capture on the CDP and extension routes |
-| `firefox-extension-browser` | `tests.yml` | Firefox 161 on Ubuntu, Windows and macOS 15, and Firefox 153 on Ubuntu, with the built extension: fills, TOTP, secret reads, QR capture (also with `<all_urls>`), SMS codes |
+| `firefox-extension-browser` | `tests.yml` | Firefox 161 on Ubuntu, Windows and macOS 15, and Firefox 153 on Ubuntu, with the built extension: fills, TOTP, secret reads, QR capture (also with `<all_urls>`), SMS codes, the generic build's first-use origin confirmation (a real popup click in every session), two brokers on one archive, the release archive that AMO signs; on Ubuntu with Firefox 161, Mozilla's `addons-linter` checks that archive |
 | `windows` | `tests.yml` | Named pipe, real Win32, WinForms and WPF apps, Chrome and Edge CDP, the extension in Edge, QR capture |
 | `macos-broker` | `tests.yml` | macOS 15: AppKit fields, Darwin IPC and TLS, Chrome CDP (logins, identities, SMS codes, cards on the page and in Adyen, Computop and Stripe frames) with a foreign-user listener, key-file and hardware-key unlock, guided setup and LaunchAgent, Android attach host checks with a simulated device |
 | `card-safety` | `card-safety.yml` | Real Chrome CDP: cards, processor frames, identities, SMS codes, agent desktop slots |
@@ -118,6 +118,7 @@ connection before the WebSocket handshake.
 | Identity | ✅ 0.18.2 · `card-safety` | ✅ 0.18.2 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | Child-frame login | ✅ 0.16.0 · `synthetic-password-fields` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | notify-page (identity) | ✅ 0.41.0 · `card-safety` | ✅ 0.41.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
+| Identity phone digit in a split box (`--phone-digit`) | ✅ 0.55.0 · `card-safety` | ✅ 0.55.0 · no CI | ✅ 0.55.0 · no CI |
 | Secret read (`capture-secret`), also in child frames | ✅ 0.20.0 · `synthetic-password-fields` | ✅ 0.20.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | `capture-totp`, text key | ✅ 0.35.0 · `synthetic-password-fields` | ✅ 0.35.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | `capture-totp`, QR code | ✅ 0.50.1 · `synthetic-password-fields` | ✅ 0.50.1 · `windows` | ✅ 0.50.1 · `macos-extension-browser` (Chrome for Testing) |
@@ -142,6 +143,7 @@ install from 0.49.0.
 | Identity | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
 | Child-frame login | ✅ 0.32.0 (ext 0.4.0) · `linux-extension-browser` | ✅ 0.32.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
 | notify-page (identity) | ✅ 0.41.0 (ext 0.9.0) · `linux-extension-browser` | ✅ 0.41.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
+| Identity phone digit in a split box (`--phone-digit`) | ✅ 0.55.0 (ext 0.20.0) · `linux-extension-browser` | ✅ 0.55.0 · `windows` | ✅ 0.55.0 · `macos-extension-browser` |
 | Secret read, top document | ✅ 0.32.0 (ext 0.4.0) · `linux-extension-browser` | ✅ 0.32.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
 | Secret read, child frame | ⛔ (O) | ⛔ (O) | ⛔ (O) |
 | `capture-totp`, text key (top document) | ✅ 0.35.0 (ext 0.6.0 for grouped keys) · `linux-extension-browser` | ✅ 0.35.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
@@ -150,11 +152,16 @@ install from 0.49.0.
 | Refuses a click-through cover over a field | ◼ (AG) | ◼ (AG) | ◼ (AG) |
 | Popup human click | ✅ login and card 0.21.0, TOTP 0.49.0 (ext 0.12.0); address with the identity pin's checks and texted (SMS) code from 0.52.0 (ext 0.15.0) · `linux-extension-browser` (R) | ✅ same · `windows` (S) | ✅ login and card 0.43.0, TOTP 0.49.0; address and texted code from 0.52.0 · `macos-extension-browser` (R) (S) |
 | Agent desktop slots | — (U) | — (U) | — (U) |
+| First use: the user confirms the broker origin; nothing opens before (generic build, AI) | ✅ 0.55.0 (ext 0.19.0) · `linux-extension-browser` | ✅ 0.55.0 · `windows` (Edge) | ✅ 0.55.0 · `macos-extension-browser` |
+| Release assets: generic Chrome ZIP, `SHA256SUMS`, attestation | ✅ 0.55.0 · Release workflow `extension` job; Chrome Web Store: ✗ not built (follow-up) | same | same |
 
 ## Extension route, Firefox
 
 Firefox 153 or newer, with its own host and build (`--browser firefox`). It
-runs as a temporary add-on; see [Firefox setup](firefox.md).
+runs as a temporary add-on, or as a permanently installed XPI that Mozilla
+signed: from fill extension 0.19.0 (0.55.0) the release's one generic
+build (AH). `akdbx extension sign` (0.53.0 to 0.54.x), which signed a
+per-deployment build, is removed. See [Firefox setup](firefox.md).
 
 | Operation | Linux (Firefox 153 and 161) | Windows (Firefox 161) | macOS (Firefox 161) |
 | --- | --- | --- | --- |
@@ -164,6 +171,7 @@ runs as a temporary add-on; see [Firefox setup](firefox.md).
 | Card (clipped drawers: ext 0.11.1) | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
 | Card processor iframes (Adyen, Computop, Stripe, Stripe Card Element) | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
 | Identity, notify-page | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
+| Identity phone digit in a split box (`--phone-digit`) | ✅ 0.55.0 (ext 0.20.0) · no CI | ✅ 0.55.0 (ext 0.20.0) · no CI | ✅ 0.55.0 (ext 0.20.0) · no CI |
 | Child-frame login | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
 | Secret read, top document | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
 | Secret read, child frame | ⛔ (O) | ⛔ (O) | ⛔ (O) |
@@ -173,6 +181,8 @@ runs as a temporary add-on; see [Firefox setup](firefox.md).
 | Refuses a click-through cover over a field | ◼ (AG) | ◼ (AG) | ◼ (AG) |
 | Popup human click | ✅ login 0.47.0; address and texted (SMS) code from 0.52.0 (ext 0.15.0) · `firefox-extension-browser`; TOTP, card: no Firefox test (R) | ✅ login, address, texted code · `firefox-extension-browser` | ✅ login, address, texted code · `firefox-extension-browser` |
 | Agent desktop slots | — (U) | — (U) | — (U) |
+| First use: the user confirms the broker origin; nothing opens before (generic build, AI) | ✅ 0.55.0 (ext 0.19.0) · `firefox-extension-browser` | ✅ 0.55.0 · `firefox-extension-browser` | ✅ 0.55.0 · `firefox-extension-browser` |
+| Permanent install: the release's AMO-signed XPI | ✅ 0.55.1 · Release workflow `extension` job; contract test (`linux`) against a fake AMO; `firefox-extension-browser` loads and fills through the release archive (AH) | ✅ 0.55.0 · contract test (`windows`); `firefox-extension-browser` (AH) | ✅ 0.55.0 · contract test (`macos-broker`); `firefox-extension-browser` (AH) |
 
 ## Android route (`akdbx android`)
 
@@ -331,9 +341,7 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   stays origin-clean. A canvas
   tainted after the pin refuses even with identical pixels.
 - **W** Safari needs a containing Apple app, a Safari native-messaging adapter
-  and Apple signing. A permanently installed (signed) Firefox add-on also
-  needs the owner's Mozilla AMO credentials; until then Firefox uses a
-  temporary add-on.
+  and Apple signing.
 - **X** CI checks the Android route with a simulated device. From 0.52.0,
   `tests/test_android_emulator.py` also proves every Chrome-page operation
   on a real Android 15 Google Play emulator (Chrome 124) through the real
@@ -372,7 +380,7 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   KDBX 4 vault with an Argon2 KDF, over USB (YubiKey, OnlyKey) or a smart card
   or NFC reader (YubiKey, Nitrokey 3, Fidesmo, VivoKey Apex, FlexSecure),
   written in-house with the OS libraries. The broker asks a key on its own
-  computer, or the akdbx extension (0.17.0+) asks one on the browsing
+  computer, or the akdbx extension (0.21.0+) asks one on the browsing
   computer. CI has no physical key: the `linux` job creates a virtual USB key
   through `/dev/uhid`, and `linux-extension-browser` unlocks with it through
   the real extension and native host. The smart card transport and the
@@ -405,7 +413,38 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   address and code fields; `card-safety` tests all three kinds of cover on a
   card field and `pointer-events: none` on a code field. An extension has no
   browser-native hit test, so the extension route cannot see one. Fill
-  extension 0.5.0 to 0.15.x had an opt-in pixel check for covers; after 0.52.0
+  extension 0.5.0 to 0.15.x had an opt-in pixel check for covers; from 0.53.0
   it is removed, because a page could beat it and the page gets the value
   anyway. A read pin uses the DOM hit test on both routes. See
   [Visibility checks](../README.md#visibility-checks-what-they-stop).
+- **AH** From fill extension 0.19.0 the Release workflow signs the one
+  generic Firefox build per release (`python -m akdbx.firefox_signing`, with
+  the GitHub Actions secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`) and
+  attaches the XPI. `tests/test_firefox_signing.py` runs that step against a
+  fake AMO over loopback TLS in the `linux`, `windows` and `macos-broker`
+  jobs: the real signing child process, AMO's documented token checks, status
+  codes and messages (another account's add-on ID, validation errors,
+  rejection, a deleted version, a review that outlasts the step and a re-run
+  of the same tag that resumes it without a second upload, a missing source
+  archive, network errors and 5xx retries, a tampered or unsigned download, a
+  redirect that must get no token, no secrets: exit 3). It also rebuilds the
+  upload byte for byte from the source archive. No CI job calls Mozilla. The
+  `firefox-extension-browser` job loads the release archive into real
+  Firefox and fills through it, and Mozilla's `addons-linter` 10.16.0 must
+  find no error in it. The first real signature of the generic build happens
+  in the first release after the owner sets the two secrets; until then a
+  release says that it has no signed add-on. Firefox's check of Mozilla's
+  signature itself is not tested in CI. The add-on ID is fixed
+  (`akdbx@akdbx.org`), so only the AMO account that owns it can sign (✗ not
+  built: a fork signing under its own add-on ID).
+- **AI** Fill extension 0.19.0 is one generic build with no broker address.
+  On first use the popup shows the origin that the native host names and
+  saves it only after the user's real click, while the host still names it;
+  then the key is bound through that origin's HTTPS page as before. Tests:
+  `tests/test_fill_extension.js` (decisions, the click, Forget, a
+  per-deployment build's saved trust replaced by one confirmation, two
+  brokers), and real-browser tests on a
+  broker at a fresh loopback origin in Chrome for Testing (Linux, macOS),
+  Edge (Windows) and Firefox 153 and 161. A native host replaced before the
+  first confirmation can propose its own origin; the user's check is the
+  guard ([Browser extension trust](private-pages.md#browser-extension-trust)).

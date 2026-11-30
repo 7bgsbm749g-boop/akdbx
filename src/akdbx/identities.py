@@ -43,6 +43,12 @@ FIELD_PURPOSE_PROTOCOL = 1
 # number (digits only, no calling code or trunk prefix); ``international`` gives
 # ``+`` and the calling code before it.
 TEL_FORMATS = ('national', 'international')
+# pin-identity-target ``phone_digit`` and ``of_last`` (0.55.0): one single-character
+# box of a split "last digits of your number" challenge. The fill writes only digit
+# ``phone_digit`` of the saved number's last ``of_last`` digits.
+PHONE_DIGIT_PROTOCOL = 1
+# The lowest and highest ``of_last``: the number of boxes in the challenge.
+PHONE_DIGIT_BOXES = (2, 8)
 # Two-digit country calling codes (ITU-T E.164). Codes that start with 1 or 7
 # have one digit; every other code has three. The set of codes is prefix-free,
 # so these rules split any international number without a full table.
@@ -84,7 +90,7 @@ TRUNK_ZERO = {
 def capabilities():
     return dict(identity_fields_protocol=FIELDS_PROTOCOL, identity_update_protocol=UPDATE_PROTOCOL,
                 identity_field_purpose_protocol=FIELD_PURPOSE_PROTOCOL, identity_tel_formats=list(TEL_FORMATS),
-                identity_notify_page=True)
+                identity_notify_page=True, identity_phone_digit_protocol=PHONE_DIGIT_PROTOCOL)
 
 
 def calling_code(digits):
@@ -154,6 +160,38 @@ def international_number(value, expected_code=None):
     return '+' + code + national
 
 
+def last_digits(value, count):
+    """The last ``count`` digits of a saved phone number, for a phone-digit pin.
+
+    Only ASCII digits count. Spaces (any Unicode space separator), one leading
+    ``+``, hyphens, dots, slashes and brackets are dropped; anything else (an
+    extension, letters, other digits) refuses, so the digits are never taken
+    from the wrong part of the value. A number with fewer than ``count``
+    digits refuses. Errors never include the value.
+    """
+    text = ''.join(' ' if unicodedata.category(c) == 'Zs' else c for c in value).strip()
+    if text.startswith('+'):
+        text = text[1:]
+    if not re.fullmatch(r'[0-9 ().\-/]+', text, re.ASCII):
+        raise WriteError()
+    digits = re.sub(r'[^0-9]', '', text)
+    if not 1 <= count <= len(digits):
+        raise WriteError()
+    return digits[-count:]
+
+
+def pin_digit_boxes(pin):
+    """``of_last`` of a phone-digit pin (CDP or extension route), or None for any other pin."""
+    from .extension_route import ExtensionPin
+    request = pin.spec if isinstance(pin, ExtensionPin) else pin.get('request') if isinstance(pin, dict) else None
+    if isinstance(request, dict) and 'phone_digit' in request:
+        count = request.get('of_last')
+        if type(count) is not int or not PHONE_DIGIT_BOXES[0] <= count <= PHONE_DIGIT_BOXES[1]:
+            raise WriteError()
+        return count
+    return None
+
+
 def formatted(value, field, formatting, expected_code):
     if formatting is None:
         if expected_code is not None:
@@ -187,6 +225,20 @@ def _selected(vault, uuid, title, group):
     if len(same) != 1 or same[0].uuid != uuid or same[0].get_custom_property(MARKER) != 'v1':
         raise WriteError()
     return same[0]
+
+
+def _title_ok(title):
+    """The create-identity and update-identity title rules."""
+    return _text(title, 4096) and len(title.encode()) <= 4096 and bool(title.strip())
+
+
+def _taken(vault, title, group, uuid):
+    """Another active identity already has this title in this group path."""
+    return any(is_identity(e) and e.uuid != uuid and _label(e) == (title, group) for e in active_entries(vault))
+
+
+TITLE_INVALID = 'Enter a title without line breaks or control characters, up to 4096 bytes.'
+TITLE_TAKEN = 'An identity with this title already exists in this group. Choose another title.'
 
 
 def is_identity(entry):
@@ -260,8 +312,15 @@ class IdentityManager:
                             or not self.broker.clock() < deadline <= self.broker.clock() + 4
                             or request['field'] != pin['field'] or not ready()):
                         return failure(kind='identity')
-                    value = formatted(_value_for(entry, request['field']), request['field'],
-                                      request.get('format'), expected_code)
+                    boxes = pin_digit_boxes(pin)
+                    if boxes is None:
+                        value = formatted(_value_for(entry, request['field']), request['field'],
+                                          request.get('format'), expected_code)
+                    elif request['field'] != 'tel' or {'format', 'calling_code'} & set(request):
+                        return failure(kind='identity')
+                    else:
+                        # The pinned box's script writes only its own digit of these.
+                        value = last_digits(_value_for(entry, 'tel'), boxes)
                     return targets.fill(pin, value, request['field'],
                                         lambda: ready() and self.broker.clock() < deadline, deadline,
                                         notify_page=request.get('notify_page', False))
@@ -342,7 +401,7 @@ class IdentityManager:
                 (not base <= keys or keys - (base | {'fields'})))
                 or not isinstance(values, dict) or set(values) != {'title', 'group'}
                 or any(not _text(v, 4096) or len(v.encode()) > 4096 for v in values.values())
-                or not values['title'].strip()):
+                or not _title_ok(values['title'])):
             raise WriteError()
         fields = requested_fields(request)
         page_lifetime(request, self.broker.session.timeout)
@@ -358,7 +417,12 @@ class IdentityManager:
         return prepared_page(self.broker, 'identity', request, values,
                              fields=fields, uuid=entry.uuid if update else None)
 
-    def submit(self, op, values, confirmed):
+    def submit(self, op, values, confirmed, title=None):
+        """Save the page's fields, and the title the user chose on the page.
+
+        An empty or missing ``title`` keeps the prepared title. A new title
+        goes into the same single write as the fields.
+        """
         if (not confirmed or op.kind != 'identity' or op.state != 'pending'
                 or op.revision != self.broker.writes.revision or op.expires <= self.broker.clock()
                 or not op.fields or set(values) != set(op.fields) or any(not _text(v, FIELD_LIMIT, allow_joiners=True) for v in values.values())):
@@ -369,6 +433,12 @@ class IdentityManager:
             return dict(ok=False, error='enter at least one field and use a two-letter country code if provided')
         if 'country' in values:
             values['country'] = country.upper()
+        old = op.values['title']
+        title = old if title is None or not title.strip() else title
+        if not _title_ok(title):
+            return dict(ok=False, error=TITLE_INVALID)
+        if _taken(self.broker.vault, title, op.values['group'], op.uuid):
+            return dict(ok=False, error=TITLE_TAKEN)
 
         update = op.uuid is not None
         if update:
@@ -378,20 +448,23 @@ class IdentityManager:
         def matches(candidate):
             group = group_for(candidate, op.values['group'])
             return group, [entry for entry in active_entries(candidate)
-                           if is_identity(entry) and entry.title == op.values['title'] and entry.group == group]
+                           if is_identity(entry) and entry.title == title and entry.group == group]
 
         def mutate(candidate):
             from pykeepass.entry import Entry
 
             if update:
-                entry = _selected(candidate, op.uuid, op.values['title'], op.values['group'])
+                entry = _selected(candidate, op.uuid, old, op.values['group'])
+                if _taken(candidate, title, op.values['group'], op.uuid):
+                    raise WriteError()
                 changed_at = _entry_changed_at(entry, self.broker.wall_clock)
                 entry.save_history()
+                entry.title = title
             else:
                 group, duplicates = matches(candidate)
                 if duplicates:
                     raise WriteError()
-                entry = Entry(title=op.values['title'], username='', password='', kp=candidate)
+                entry = Entry(title=title, username='', password='', kp=candidate)
                 group.append(entry)
                 entry.set_custom_property(MARKER, 'v1')
             for field, value in values.items():
@@ -402,7 +475,7 @@ class IdentityManager:
 
         def verify(candidate):
             if update:
-                entry = _selected(candidate, op.uuid, op.values['title'], op.values['group'])
+                entry = _selected(candidate, op.uuid, title, op.values['group'])
             else:
                 _, entries = matches(candidate)
                 if len(entries) != 1 or entries[0].get_custom_property(MARKER) != 'v1':
@@ -420,10 +493,14 @@ class IdentityManager:
         except Exception:
             op.state = 'failed'
             op.error = 'identity save failed; vault update not confirmed'
+            self.broker.writes.notify_result(op)
             return dict(ok=False, error=op.error)
         op.state = 'saved'
+        # write-status reports the title that was saved.
+        op.values = dict(op.values, title=title)
         self.broker.writes.invalidate_revision(op)
-        return dict(ok=True, state='saved')
+        self.broker.writes.notify_result(op)
+        return dict(ok=True, state='saved', **op.values)
 
 
 def label_matches(title, query, exact):

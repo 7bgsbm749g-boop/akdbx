@@ -19,12 +19,14 @@ session.
 | --- | --- |
 | Log in to a website | This file, then [password field delivery](references/target-fill.md) |
 | Fill through the browser extension | [Extension route](references/extension.md), [pairing notifications](references/pairing-notifications.md) |
-| Fill or save a payment card | [Cards](references/cards.md), [card-save notifications](references/card-save-notifications.md) |
-| Fill or save an address or contact | [Identities](references/identities.md) |
+| Install the Firefox extension permanently (a Mozilla-signed XPI) | [Signed Firefox add-on](references/extension.md#signed-firefox-add-on-fill-extension-0190) |
+| Fill or save a payment card | [Cards](references/cards.md), [write-result notifications](references/write-notifications.md) |
+| Fill or save an address or contact | [Identities](references/identities.md), [write-result notifications](references/write-notifications.md) |
 | Authenticator (TOTP) code | [TOTP](references/totp.md), [private key import](references/private-import.md) |
-| Phone (SMS) verification code, or set up a phone number for codes | [SMS](references/sms.md) |
+| Phone (SMS) verification code, or set up a phone number for codes | [SMS](references/sms.md), [SMS notifications](references/sms-notifications.md) |
+| Wait for the user on a private page (save page, SMS setup, pairing, unlock) | [Resume on a private page result](#resume-on-a-private-page-result) |
 | Add an authenticator app to a website account (enrollment, such as GitHub 2FA) | [Automatic authenticator enrollment](references/totp-enrollment.md) |
-| Create or change a password, save SSO/email-code accounts, add an origin, edit, move or delete an entry, create a group, store a key file | [Password writes](references/password-writes.md) |
+| Create or change a password, save SSO/email-code accounts, add an origin, edit, move or delete an entry, create a group, store a key file | [Password writes](references/password-writes.md), [write-result notifications](references/write-notifications.md) |
 | Capture a secret a site shows once | [Secret capture](references/secret-capture.md) |
 | Vault locked: wait for unlock | [Unlock notifications](references/unlock-notifications.md) |
 | Unlock link blocked (`unlock_blocked: true` or `akdbx.unlock-blocked`) | [Blocked unlock link](#blocked-unlock-link) |
@@ -280,6 +282,27 @@ never restart the broker to get around a block: a restart or a reboot keeps
 the block, and `serve` then prints no unlock link.
 Keep the existing unlock subscription and its one-shot trigger: they still
 deliver the later unlock.
+
+## Resume on a private page result
+
+When the user must act on an akdbx private page, never poll `write-status`,
+`sms-sources`, `status` or a page for the result. Register the page's one-shot
+webhook (in T3: a `schedule_task` webhook bound to the current thread), give
+the user the link, and end the turn. Every subscription reads its URL from an
+owned mode-0600 file and never prints it, and its event carries only ids and
+a state.
+
+| Private page | Event to register |
+| --- | --- |
+| Save page: `create-entry`, `update-password`, `setup-totp` (and its private import), `create-identity`, `update-identity`, `create-card`, `update-card` | `subscribe-write WRITE_HANDLE` (0.53.0+, `write_notifications_protocol: 1`): [write-result notifications](references/write-notifications.md) |
+| SMS setup or test page: `sms-add-source`, `sms-test-page` | `subscribe-sms --source NAME --any-text` (0.53.0+, `sms_notifications_any_text: true`): [SMS notifications](references/sms-notifications.md#setup-and-test-pages-0530) |
+| Extension pairing page | `subscribe-pairing`: [pairing notifications](references/pairing-notifications.md) |
+| Unlock link | `subscribe-unlock`: [unlock notifications](references/unlock-notifications.md) |
+
+On the event, remove the host trigger first, then check the result with the
+matching status command (`write-status`, `sms-sources`, `status`) and resume.
+A generated password (`generate-password`, `generate-entry`) has no page: you
+commit it yourself.
 
 ## The akdbx relay
 
@@ -665,7 +688,8 @@ Require `browser_totp_protocol: 1`; extension also needs
 `extension_totp_protocol: 1` and fill extension 0.10.0+. Only one whole-code
 input is supported; no split fields or keyboard fallback. The exact challenge
 URL must match the pinned field document and entry origin. Codes and keys never appear in output. If the key is missing, the user
-imports it once through `setup-totp`'s private page. When the task authorizes
+imports it once through `setup-totp`'s private page (register
+`subscribe-write` for its write handle and resume on the event). When the task authorizes
 adding an authenticator app to the account, enroll it yourself with
 `capture-totp` (0.35.0+): the broker reads the setup key from the site's
 enrollment page through a CDP or extension read pin. A native read pin cannot
@@ -691,8 +715,9 @@ real phone number, forwarded by an iOS Shortcuts automation (`--kind
 shortcut`), is the recommended source: Google, many banks, WhatsApp and some
 other sites reject VoIP numbers, so a virtual number (`--kind twilio`) does not
 always work. If `sms_sources_configured` is 0, add a source once with
-`sms-add-source` and give the user its private setup link. Codes, webhook URLs
-and setup links never appear in output. To resume when the text arrives
+`sms-add-source` and give the user its private setup link; register
+`subscribe-sms --source NAME --any-text` first to resume on the user's test
+text. Codes, webhook URLs and setup links never appear in output. To resume when the text arrives
 instead of waiting, register `subscribe-sms --source NAME --recent 120` with a
 webhook task bound to the current thread and end the turn; the
 `akdbx.sms-received` event carries only the source and message id. Details:
@@ -722,11 +747,21 @@ group, brand and last four. Pin each card field with `pin-card-target` (fields
 `cc-name`, `cc-number`, `cc-exp`, `cc-exp-month`, `cc-exp-year`, `cc-csc`) and
 fill with `fill-card`, using a fresh handle and pin per field. Combined expiry
 needs `--format MM/YY` or `MM/YYYY`. Processor iframes need `--processor
-adyen|computop|stripe` and the exact supported inputs. Card values go only to a
+adyen|computop|stripe` and the exact supported inputs. A main-frame card field
+with no autocomplete hint (or only `on`) needs `--field-purpose FIELD` after
+you verify its purpose on the page (`autocomplete="off"` also needs
+`--allow-autocomplete-off`); a hint for another detail still refuses. An expiry
+month or year that is an ARIA dropdown button (`aria-haspopup="listbox"` or
+`role="combobox"`, with `aria-controls` or `aria-owns`) pins the same way: the
+broker opens it and chooses the one matching option itself, or refuses and
+leaves it as it was (0.54.0+, `card_field_purpose_protocol: 1`;
+[cards](references/cards.md#field-without-an-autocomplete-hint-0540)).
+Card values go only to a
 verified DOM element: no keyboard, Tab or clipboard, and never the login fill
 commands. Save a new card with `create-card` (the user types the card on a
-private page; register a [card-save notification](references/card-save-notifications.md)
-first), and change one with `update-card`. For a user who needs more time,
+private page; register a [write-result notification](references/write-notifications.md)
+first, or a [card-save notification](references/card-save-notifications.md) on
+a broker before 0.53.0), and change one with `update-card`. For a user who needs more time,
 add `--valid-minutes N` (1 to 30, default 5; 0.51.0) to any card or identity
 save command, and give the `expires_at` time with the link.
 
@@ -734,7 +769,9 @@ save command, and give the `expires_at` time with the link.
 Before saving, run `search-identities` for the user's existing identities. If
 exactly one fits, add the missing field to it with `update-identity` instead
 of creating a duplicate; if none fits, use `create-identity`; if several fit,
-ask the user which one to use. Both give the user a private save page. Ask
+ask the user which one to use. Both give the user a private save page:
+register `subscribe-write WRITE_HANDLE` before you share it and resume on its
+event. Ask
 only for the fields the task needs: pass them with `--fields` (for example
 `--fields tel` for a phone number) so the page shows only those fields.
 `search-identities`,
@@ -747,6 +784,17 @@ input next to a separate country picker takes `fill-identity --format national
 `--format international --calling-code CODE` (`+` code and number). A saved
 `07...` number needs `--calling-code`; some countries refuse it
 ([identities](references/identities.md#phone-number-next-to-a-country-picker)).
+A page that asks for the missing digits of the phone number in split
+one-digit boxes ("Enter the missing digits from the last four digits of your
+number") takes one pin per editable box, from 0.55.0:
+`pin-identity-target --field tel --phone-digit N --of-last M` (box N of the
+M boxes for the last M digits that the page names, counted from 1; only when
+the page has a box for every one of those digits), then `fill-identity --field tel --notify-page`. The broker
+fills only that digit of the saved number's last M digits, and refuses when a
+disabled box shows a known digit that differs from the saved number
+(`identity_phone_digit_protocol: 1`; fill extension 0.20.0 on the extension
+route). Never read or type the digits yourself
+([split phone digits](references/identities.md#missing-digits-of-the-phone-number-in-split-boxes-0550)).
 From 0.36.3 (fill extension 0.7.2), a field in a side drawer or modal whose
 `clip-path: inset(...)` only trims its shadow pins with `--route extension` (Firefox requires fill extension 0.11.1+);
 the CDP route and other clip shapes refuse
@@ -765,6 +813,20 @@ selector from page structure only. After the secret is visible, do not
 screenshot, snapshot, read, select or copy that page. Both routes from 0.32.0
 (`--route extension` needs `extension_capture_protocol: 1` and fill extension 0.4.0).
 
+**Generic extension, first use** (fill extension 0.19.0, 0.55.0). The
+extension is one build for every user: `akdbx extension build` and the
+release assets (Chrome ZIP, Firefox ZIP, Mozilla-signed Firefox XPI) hold no
+broker address. On first use the popup shows the origin that the native host
+names, with **Trust this address**, and opens no pairing or unlock page until
+a real click confirms it. Compare it with `extension_trust.origin` in
+`akdbx status` first; confirm only an exact match (the user, or you in your
+own slot browser), and on a mismatch confirm nothing and report both
+origins. After the update from an older per-deployment build, each browser asks once.
+`akdbx extension sign` is removed; for a permanent Firefox install use the
+release's signed XPI
+([origin trust](references/extension.md#origin-trust),
+[signed Firefox add-on](references/extension.md#signed-firefox-add-on-fill-extension-0190)).
+
 ## Save or change credentials
 
 Read [password writes](references/password-writes.md) for exact commands,
@@ -782,7 +844,8 @@ capability checks and recovery. In short:
   The field's origin must be the entry's main URL origin or one of its
   `additional_urls` (needs `generated_additional_urls: true`, 0.31.2+).
 - **User-chosen password:** `create-entry` or `update-password` return a private
-  page where the user types it.
+  page where the user types it. Register `subscribe-write WRITE_HANDLE` before
+  you share it and resume on the `akdbx.write-result` event.
 - **SSO account (Google/GitHub):** `create-sso-entry` saves the metadata with an
   empty password. **Email-code account:** `create-passwordless-entry
   --auth-method email_code`. Never invent a password, copy a provider password,
@@ -842,7 +905,8 @@ retained encrypted originals.
 | Pin refused | Read the reason. Fix the target (focus, selector, frame, origin); never edit the page or the entry to force it. |
 | `frame list unavailable` / `target unavailable` on the extension route | Browser closed, extension not loaded, or not paired (`extension_paired: false`). Give the user the pairing link. |
 | `extension route unavailable: the browser runs an older akdbx extension service worker …` (pins and frame lists), or `version_status: "stale"` | The browser kept an old service worker after `akdbx extension build` rewrote the folder (0.35.2+ detects it). Before 0.35.2 the pin worked and every later `fill` failed with `target unavailable, changed or unsupported; pin again`. Restart the browser, or reload akdbx on `chrome://extensions`, then pair again (`extension_paired: false` until then). A worker that sees a newer build on disk reloads itself once, so it may only need the pairing ([stale worker](references/extension.md#stale-service-worker-0352)). |
-| `extension route unavailable: the browser runs akdbx extension … another build than this broker's …`, or `version_status: "mismatch"` | The loaded folder holds another build than the broker's. Run `akdbx --unlock-origin ORIGIN extension build --output FOLDER` with the broker's akdbx, where ORIGIN is the origin of the broker's unlock link (or restart the broker if akdbx was updated in place), reload akdbx on `chrome://extensions`, then pair again. |
+| `extension route unavailable: the browser runs akdbx extension … another build than this broker's …`, or `version_status: "mismatch"` | The loaded folder holds another build than the broker's. Run `akdbx extension build --output FOLDER` with the broker's akdbx (or restart the broker if akdbx was updated in place), reload akdbx on `chrome://extensions`, then pair again; the saved broker trust stays. A Mozilla-signed Firefox add-on cannot be rebuilt in place: install the signed XPI of the broker's release. |
+| Extension popup: "This extension does not trust a broker address yet" | First use of the generic build (0.19.0). Confirm the shown origin only if it equals `extension_trust.origin` in `akdbx status`; otherwise confirm nothing and report both origins ([origin trust](references/extension.md#origin-trust)). |
 | Extension popup: broker not reachable while the broker runs (`extension_connected: false`) | Run `akdbx extension info`. If a browser shows `launcher_state: "stale"`, run `akdbx extension refresh` (0.31.1+), then reopen the popup ([host launcher](references/extension.md#host-launcher-0311)). |
 | Site check or card decline that looks like a false positive on CDP | Stop retrying. Use the extension route ([Choose the fill route](#choose-the-fill-route)). |
 | `fill denied` or a terminal approval prompt | The running broker is very old. Do not approve the prompt. Its owner must restart it on a current version (private web unlock). |

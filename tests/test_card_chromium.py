@@ -26,6 +26,7 @@ from akdbx import cli
 from test_cards import CARD
 from test_writes import deployed, template
 from test_target import isolated_x11
+from card_form_fixtures import HINTLESS
 
 HTML = b'''<!doctype html><title>Synthetic card destination test</title>
 <style>input,select{display:block;width:230px;height:25px;margin:5px}</style>
@@ -120,7 +121,9 @@ def chrome(tmp_path, request):
         def do_GET(self):
             requests.append(self.path)
             body = HTML
-            if self.path == '/framed':
+            if self.path == '/hintless':
+                body = HINTLESS.encode()
+            elif self.path == '/framed':
                 body = b'<!doctype html><iframe src="/frame" style="width:600px;height:600px"></iframe>'
             elif self.path == '/computop':
                 body = b'<!doctype html><iframe id=merchant src=/computop-merchant style="width:650px;height:500px"></iframe>'
@@ -821,4 +824,246 @@ def test_private_identity_save_and_cli_fill_on_real_loopback_https(chrome, deplo
         evaluate(chrome, 'other.focus()')
         assert purpose_pin('#other', '--allow-autocomplete-off', code=1)['delivery'] == 'not-started'
         assert evaluate(chrome, "other.value === '' && submitAttempts === 0 && identityKeyEvents === 0")
+    assert broker.typer.events == []
+
+
+def hintless(chrome):
+    url = chrome.url.replace('/payment', '/hintless')
+    evaluate(chrome, f'location.href = {json.dumps(url)}')
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            if evaluate(chrome, "location.pathname === '/hintless' && document.readyState === 'complete' && "
+                                "!!document.getElementById('two-lists')"):
+                break
+        except AssertionError:
+            pass
+        time.sleep(.05)
+    frame = chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']['frame']['id']
+    return SimpleNamespace(url=url, frame=frame)
+
+
+def hintless_pin(chrome, page, selector, field, **changes):
+    return pin(chrome, field, selector, top_url=page.url, frame_url=page.url, frame_id=page.frame, **changes)
+
+
+@pytest.mark.parametrize('field,selector,expected', [
+    ('cc-number', '#pidlInput_accountToken', CARD['number']), ('cc-csc', '#pidlInput_cvvToken', CARD['csc']),
+    ('cc-number', '#hint-on', CARD['number'])])
+def test_a_card_field_without_a_hint_fills_only_with_its_purpose(chrome, field, selector, expected):
+    page = hintless(chrome)
+    assert hintless_pin(chrome, page, selector, field) == failure()
+    target = hintless_pin(chrome, page, selector, field, field_purpose=field)
+    assert target['ok'], target
+    assert fill(chrome, target, field) == dict(ok=True, filled=field, card_delivery='cdp-card-element-v1')
+    assert evaluate(chrome, f'document.querySelector({json.dumps(selector)}).value') == expected
+    assert evaluate(chrome, 'events') == ['input:' + selector[1:]]
+    assert chrome.broker.typer.events == []
+
+
+def test_a_card_purpose_never_overrides_another_hint_off_or_a_processor(chrome):
+    page = hintless(chrome)
+    # A hint for another detail, or with a section the card grammar refuses, still refuses.
+    assert hintless_pin(chrome, page, '#conflict', 'cc-number', field_purpose='cc-number') == failure()
+    assert hintless_pin(chrome, page, '#sub-hint', 'cc-number', field_purpose='cc-number') == failure()
+    # A purpose for another field, or a field without its own purpose, refuses.
+    assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-number', field_purpose='cc-csc') == failure()
+    assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-exp', field_purpose='cc-exp') == failure()
+    # autocomplete=off needs its own flag, which needs the purpose.
+    assert hintless_pin(chrome, page, '#hint-off', 'cc-number', field_purpose='cc-number') == failure()
+    assert hintless_pin(chrome, page, '#hint-off', 'cc-number', allow_autocomplete_off=True) == failure()
+    target = hintless_pin(chrome, page, '#hint-off', 'cc-number', field_purpose='cc-number', allow_autocomplete_off=True)
+    assert target['ok'], target
+    assert fill(chrome, target) == dict(ok=True, filled='cc-number', card_delivery='cdp-card-element-v1')
+    assert evaluate(chrome, "events") == ['input:hint-off']
+    # A hint added after the pin refuses the fill.
+    target = hintless_pin(chrome, page, '#pidlInput_cvvToken', 'cc-csc', field_purpose='cc-csc')
+    evaluate(chrome, "pidlInput_cvvToken.setAttribute('autocomplete', 'cc-number')")
+    assert fill(chrome, target, 'cc-csc') == failure()
+    assert evaluate(chrome, "pidlInput_cvvToken.value") == ''
+
+
+def dropdown_state(chrome, selector):
+    return evaluate(chrome, f"""(() => {{ const b = document.querySelector({json.dumps(selector)});
+        return [b.firstElementChild.textContent, b.getAttribute('aria-expanded'),
+                document.querySelectorAll('[role=listbox]').length]; }})()""")
+
+
+@pytest.mark.parametrize('field,selector,formatting,shown', [
+    ('cc-exp-month', '#pidlInput_expiryMonth', None, '09'),
+    ('cc-exp-year', '#pidlInput_expiryYear', 'YYYY', '2031'),
+    ('cc-exp-year', '#pidlInput_expiryYear', 'YY', '2031'),
+    ('cc-exp-year', '#short-year', 'YYYY', '31'),
+    ('cc-exp-month', '#combo-month', None, '9'),
+    # Microsoft's card form: a combobox button with aria-haspopup="true".
+    ('cc-exp-month', '#ms-month', None, '09'),
+    # A value attribute counts when the text is that month's name.
+    ('cc-exp-month', '#one-based-names', None, 'September')])
+def test_an_aria_expiry_dropdown_chooses_the_one_matching_option(chrome, field, selector, formatting, shown):
+    page = hintless(chrome)
+    # Without the purpose, a dropdown button is not a card field.
+    assert hintless_pin(chrome, page, selector, field) == failure()
+    target = hintless_pin(chrome, page, selector, field, field_purpose=field)
+    assert target['ok'], target
+    result = fill(chrome, target, field, **({'format': formatting} if formatting else {}))
+    assert result == dict(ok=True, filled=field, card_delivery='cdp-card-element-v1')
+    assert dropdown_state(chrome, selector) == [shown, 'false', 0]
+    assert evaluate(chrome, 'events') == ['open:' + selector[1:], 'choose:' + selector[1:] + '=' + shown]
+    assert chrome.broker.typer.events == []
+
+
+# '#zero-based-names': names counted from 0, so data-value 9 is October: never chosen.
+# '#ms-late-menu': an aria-haspopup="true" combobox whose owned list renders as a menu after the click.
+@pytest.mark.parametrize('selector', ['#ambiguous', '#no-match', '#disabled-match', '#never-opens',
+                                      '#zero-based-names', '#ms-late-menu'])
+def test_an_aria_dropdown_with_no_single_match_refuses_and_keeps_the_selection(chrome, selector):
+    page = hintless(chrome)
+    target = hintless_pin(chrome, page, selector, 'cc-exp-month', field_purpose='cc-exp-month')
+    assert target['ok'], target
+    assert fill(chrome, target, 'cc-exp-month') == failure()
+    # It closed what it opened, and chose nothing.
+    assert dropdown_state(chrome, selector) == ['Month', 'false', 0]
+    assert evaluate(chrome, 'events') == ['open:' + selector[1:], 'close:' + selector[1:]]
+
+
+@pytest.mark.parametrize('selector', ['#plain-button', '#submit-dropdown', '#menu-dropdown', '#two-lists',
+                                      '#ms-menu'])
+def test_a_button_that_is_not_an_aria_listbox_dropdown_refuses(chrome, selector):
+    page = hintless(chrome)
+    assert hintless_pin(chrome, page, selector, 'cc-exp-month', field_purpose='cc-exp-month') == failure()
+    # A card number never goes to a dropdown, even a well-formed one.
+    assert hintless_pin(chrome, page, '#pidlInput_expiryMonth', 'cc-number', field_purpose='cc-number') == failure()
+    assert evaluate(chrome, 'events') == []
+
+
+def test_an_aria_dropdown_whose_list_changes_owner_refuses(chrome):
+    page = hintless(chrome)
+    target = hintless_pin(chrome, page, '#pidlInput_expiryMonth', 'cc-exp-month', field_purpose='cc-exp-month')
+    assert target['ok'], target
+    evaluate(chrome, "pidlInput_expiryMonth.setAttribute('aria-controls', 'year-list')")
+    assert fill(chrome, target, 'cc-exp-month') == failure()
+    assert evaluate(chrome, 'events') == []
+
+
+# '#stale-label' shows 8, the data-value of option 9 (values counted from 0); '#stale-value' carries
+# value=9 (October, counted from 0), which equals option 9's text. Both pages ignore the click.
+@pytest.mark.parametrize('selector,label', [('#stale-label', '8'), ('#stale-value', 'October')])
+def test_an_ignored_dropdown_click_is_uncertain_whatever_the_stale_label_or_value(chrome, selector, label):
+    page = hintless(chrome)
+    target = hintless_pin(chrome, page, selector, 'cc-exp-month', field_purpose='cc-exp-month')
+    assert target['ok'], target
+    assert fill(chrome, target, 'cc-exp-month') == failure(True)
+    assert evaluate(chrome, f"document.querySelector('{selector}').firstElementChild.textContent") == label
+
+
+# A split "Enter the missing digits from the last four digits of your number" challenge, modelled
+# on a real sign-up page: two editable one-digit boxes, then two disabled boxes that show the known
+# digits. Synthetic numbers only; the masked hint copies the page's own form.
+PHONE_DIGITS = '''<form id="phone-digits"><p id="masked">We'll send a code to *********28.</p>
+  <div id="boxes" style="display:flex">
+  <input type="text" maxlength="1" id="codeEntry-0" aria-label="Enter code digit 1" inputmode="numeric" style="width:30px">
+  <input type="text" maxlength="1" id="codeEntry-1" aria-label="Enter code digit 2" inputmode="numeric" style="width:30px">
+  <input type="text" maxlength="1" id="codeEntry-2" aria-label="Enter code digit 3" inputmode="numeric" style="width:30px" disabled value="2">
+  <input type="text" maxlength="1" id="codeEntry-3" aria-label="Enter code digit 4" inputmode="numeric" style="width:30px" disabled value="8">
+  </div>
+  <div id="wide" style="display:flex">
+  <input type="tel" maxlength="2" id="wide-0" style="width:30px"><input type="tel" maxlength="2" id="wide-1" style="width:30px">
+  </div></form>'''
+PHONES = {'Synthetic phone': '+1 (555) 010-0128', 'Other phone': '+1 555 010 4799', 'Short phone': '+1 28'}
+
+
+class PhoneEntry(Entry):
+    def get_custom_property(self, key):
+        from akdbx.identities import MARKER as IDENTITY_MARKER, property_key
+        return {IDENTITY_MARKER: 'v1', property_key('tel'): PHONES[self.title]}.get(key)
+
+
+def test_phone_digit_pins_fill_only_their_own_digit_of_the_saved_number(chrome, tmp_path, capsys):
+    """CDP route: each editable box gets its digit of the last four; nothing else reaches the page or the output."""
+    broker = Broker(Vault([PhoneEntry(uuid=title, title=title, path=('Root', 'Web', title)) for title in PHONES]),
+                    RecordingTyper(), card_browser_profile=chrome.profile, default_fill_route='cdp')
+    rpc = tmp_path / 'private' / 'phone-digit-rpc.sock'
+    secrets = [*PHONES.values(), '15550100128', '15550104799', '*********28']
+
+    def command(*args, code=0):
+        assert cli.main(['--socket', str(rpc), '--unlock-origin', 'https://node.example:9443', *args]) == code
+        captured = capsys.readouterr()
+        for value in secrets:
+            assert value not in captured.out + captured.err
+        return json.loads(captured.out)
+
+    def box(n):
+        return f'document.getElementById("codeEntry-{n}")'
+
+    def pin(selector, digit, of_last='4', code=0):
+        return command('pin-identity-target', '--route', 'cdp', '--page-id', chrome.page, '--frame-id', chrome.frame,
+                       '--top-url', chrome.url, '--frame-url', chrome.url, '--selector', selector, '--field', 'tel',
+                       '--phone-digit', digit, '--of-last', of_last, code=code)
+
+    def fill(target, title='Synthetic phone', *extra, code=0):
+        handle = command('search-identities', title, '--exact')['entries'][0]['handle']
+        return command('fill-identity', '--field', 'tel', *extra, '--target', target, '--', handle, code=code)
+
+    with running_broker(rpc, broker):
+        evaluate(chrome, f'''document.body.insertAdjacentHTML("beforeend", {json.dumps(PHONE_DIGITS)});
+          window.digitKeys = 0;
+          for (const event of ["keydown", "keypress", "keyup"]) document.addEventListener(event, () => digitKeys++, true);
+          // The page moves the focus to the next box after a digit, as split-code pages do.
+          for (const n of [0, 1]) document.getElementById("codeEntry-" + n).addEventListener("input",
+            () => document.getElementById("codeEntry-" + (n + 1)).focus());''')
+        state = f'[0, 1, 2, 3].map(n => document.getElementById("codeEntry-" + n).value).join()'
+        evaluate(chrome, f'{box(0)}.focus()')
+        # A box at another place, a wrong box count, or the whole number refuses.
+        assert pin('#codeEntry-0', '2', code=1)['delivery'] == 'not-started'
+        assert pin('#codeEntry-0', '1', of_last='6', code=1)['delivery'] == 'not-started'
+        # Digit 1, with the page's own events: the focus then moves on to digit 2's box.
+        target = pin('#codeEntry-0', '1')
+        assert target == dict(ok=True, field='tel', target=target['target'], expires_in=TTL,
+                              identity_delivery='cdp-identity-element-v1')
+        assert fill(target['target'], 'Synthetic phone', '--notify-page') == dict(
+            ok=True, filled='tel', identity_delivery='cdp-identity-element-v1')
+        assert evaluate(chrome, f'{state} === "0,,2,8" && document.activeElement === {box(1)}')
+        # Digit 2, silently.
+        target = pin('#codeEntry-1', '2')
+        assert fill(target['target'])['ok']
+        assert evaluate(chrome, f'{state} === "0,1,2,8"')
+
+        evaluate(chrome, f'{box(0)}.value = ""; {box(1)}.value = ""; {box(0)}.focus()')
+        # The disabled boxes show 2 and 8: a saved number that ends otherwise is another number.
+        target = pin('#codeEntry-0', '1')
+        assert fill(target['target'], 'Other phone', code=1)['delivery'] == 'not-started'
+        # Only that check refused it: without the known digits, the same number fills its digit.
+        evaluate(chrome, f'{box(2)}.value = ""; {box(3)}.value = ""; {box(0)}.focus()')
+        assert fill(pin('#codeEntry-0', '1')['target'], 'Other phone')['ok']
+        assert evaluate(chrome, f'{state} === "4,,,"')
+        evaluate(chrome, f'{box(0)}.value = ""; {box(2)}.value = "2"; {box(3)}.value = "8"; {box(0)}.focus()')
+        # A saved number with fewer digits than boxes refuses.
+        target = pin('#codeEntry-0', '1')
+        assert fill(target['target'], 'Short phone', code=1)['delivery'] == 'not-started'
+        # A format never applies to a digit pin.
+        target = pin('#codeEntry-0', '1')
+        assert fill(target['target'], 'Synthetic phone', '--format', 'national', code=1)['delivery'] == 'not-started'
+        assert evaluate(chrome, f'{state} === ",,2,8"')
+        # A box that the page disables after the pin refuses the fill.
+        target = pin('#codeEntry-0', '1')
+        evaluate(chrome, f'{box(0)}.disabled = true')
+        assert fill(target['target'], code=1)['delivery'] == 'not-started'
+        evaluate(chrome, f'{box(0)}.disabled = false; {box(0)}.focus()')
+        # A box that turns into a wider one after the pin refuses the fill.
+        target = pin('#codeEntry-0', '1')
+        evaluate(chrome, f'{box(0)}.maxLength = 2')
+        assert fill(target['target'], code=1)['delivery'] == 'not-started'
+        evaluate(chrome, f'{box(0)}.maxLength = 1; {box(0)}.focus()')
+        assert evaluate(chrome, f'{state} === ",,2,8"')
+        # A disabled box, even one that holds the focus no longer, never pins; nor does a read-only one.
+        assert pin('#codeEntry-2', '3', code=1)['delivery'] == 'not-started'
+        evaluate(chrome, f'{box(1)}.readOnly = true; {box(1)}.focus()')
+        assert pin('#codeEntry-1', '2', code=1)['delivery'] == 'not-started'
+        # A box that takes more than one character refuses.
+        evaluate(chrome, 'document.getElementById("wide-0").focus()')
+        assert pin('#wide-0', '1', of_last='2', code=1)['delivery'] == 'not-started'
+        # An unfocused box refuses.
+        evaluate(chrome, f'{box(1)}.readOnly = false; {box(0)}.blur()')
+        assert pin('#codeEntry-0', '1', code=1)['delivery'] == 'not-started'
+        assert evaluate(chrome, f'{state} === ",,2,8" && document.getElementById("wide-0").value === "" && digitKeys === 0')
     assert broker.typer.events == []

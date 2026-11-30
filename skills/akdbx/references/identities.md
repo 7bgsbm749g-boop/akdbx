@@ -33,9 +33,15 @@ which title to use; do not create another one.
 
 ```bash
 akdbx create-identity --title 'Home shipping' --group 'Personal' --fields tel
-akdbx write-status -- WRITE_HANDLE
+akdbx subscribe-write WRITE_HANDLE --webhook-url-file /private/temporary/url-file
+akdbx write-status -- WRITE_HANDLE   # after the event
 akdbx cancel-write -- WRITE_HANDLE
 ```
+
+Before you give the user the page, register a one-shot write-result webhook
+for its `write_handle` (0.53.0+, `write_notifications_protocol: 1`) and end
+the turn: see [resume after a private save page](write-notifications.md). Do
+not poll `write-status` while the user works on the page.
 
 Ask only for the fields the task needs. Pass them with `--fields`, a
 comma-separated list of the field keys in the fill table below (for example
@@ -51,20 +57,34 @@ details out of labels, arguments, notes and agent responses. Give the user the
 returned `private_url` within the private task. The user enters and confirms
 the details on that page. The form accepts trimmed, single-line values and
 requires at least one value. Country code uses two letters (for example `DE`).
-The save button shows a busy bar while saving, then `Saved` or an error state
-(`Page expired`, `Not confirmed`); a correctable form error keeps the page
-open with the message under the button. The page expires after five minutes
-unless you ask for a longer lifetime (below).
-Only `state: "saved"` from `write-status` confirms persistence.
-Use `cancel-write` to cancel a pending page. The broker refuses a duplicate
+The save button shows a busy bar while saving. A save then ends on a small
+`Success` screen (`Identity saved to vault`, and the title and group it was
+saved as), the same as a card page; an error keeps the form with an error
+state on the button (`Page expired`, `Not confirmed`). A correctable form
+error keeps the page open with the message under the button. The page expires
+after five minutes unless you ask for a longer lifetime (below).
+Only `state: "saved"` from `write-status` confirms persistence; the
+`akdbx.write-result` event tells you when to check it. Use `cancel-write` to cancel a pending page. The broker refuses a duplicate
 identity label in the same group.
+
+### The user may rename the identity on the page (0.52.1)
+
+The page shows the title in a text field that the user may change. A new
+title is saved in the same write as the fields. An unchanged or empty title
+field keeps the title you gave. The page applies the `--title` rules (up to
+4096 bytes, no line breaks or control characters) and refuses a title that
+another identity in the same group already has; the form stays open with the
+message. The group cannot be changed on the page. After the save,
+`write-status` returns the saved `title` and `group` with `state: "saved"`.
+Use that title, not the one you gave, to search for the identity again.
 
 ## Update an existing identity (0.28.3)
 
 ```bash
 akdbx search-identities 'Home shipping' --exact --group 'Personal'
 akdbx update-identity --title 'Home shipping' --group 'Personal' --fields tel -- HANDLE_FROM_SEARCH
-akdbx write-status -- WRITE_HANDLE
+akdbx subscribe-write WRITE_HANDLE --webhook-url-file /private/temporary/url-file
+akdbx write-status -- WRITE_HANDLE   # after the event
 ```
 
 Requires `identity_update_protocol: 1` from `akdbx status`. Pass a fresh
@@ -76,8 +96,10 @@ with empty inputs; it never shows the saved values. A field the user leaves
 empty keeps its saved value, and at least one field must be filled in. Saving
 changes only the filled-in fields, keeps the `akdbx.identity=v1` marker and the
 protection on every field, and keeps the previous version in the entry
-history. The receipt, `write-status` states, `cancel-write`, page lifetime
-and save button are the same as for `create-identity`.
+history. The receipt, `write-status` states, the write-result event,
+`cancel-write`, page lifetime, title field and save button are the same as for
+`create-identity`. A new title replaces the old one in the same write; the
+entry history keeps the old title.
 
 ## Page lifetime (0.51.0)
 
@@ -281,6 +303,61 @@ akdbx fill-identity --field tel --format international --calling-code 44 \
   the number safely. If a fill refuses, ask the user to update the identity's
   phone number in international form with `update-identity --fields tel`.
 - A refusal never shows the number. `--format` applies only to `--field tel`.
+
+### Missing digits of the phone number in split boxes (0.55.0)
+
+Some sign-up pages check the phone number before they send a code: "We'll
+send a code to *********28. Enter the missing digits from the last four
+digits of your number." They show one single-character box per digit; the
+boxes for the known digits are disabled and already show them. Fill each
+empty box with its own pin, one digit at a time:
+
+```bash
+akdbx pin-identity-target --page-id PAGE_ID --frame-id FRAME_ID \
+  --top-url EXACT_HTTPS_URL --frame-url EXACT_HTTPS_URL \
+  --selector '#codeEntry-0' --field tel --phone-digit 1 --of-last 4
+akdbx search-identities 'Phone (mobile)' --exact
+akdbx fill-identity --field tel --notify-page --target TARGET_FROM_PIN -- HANDLE_FROM_SEARCH
+# Then the next box: a fresh pin with --phone-digit 2 and a fresh search handle.
+```
+
+Require `identity_phone_digit_protocol: 1` from `akdbx status`. On the
+extension route it needs fill extension 0.20.0 or newer; the broker refuses
+the pin to an older one. Native field and Android pins do not take it.
+
+- `--of-last M` is how many last digits the page names ("the last four
+  digits": 4), from 2 to 8. The page must show one single-character box for
+  each of those M digits, the known ones included (as disabled boxes).
+  `--phone-digit N` is the box's place among them, counted from 1 on the left.
+- If the page shows the known digits as text, or has boxes only for the
+  missing digits, do not use a digit pin, and never lower M to the number of
+  boxes: the broker would then fill the wrong digits and could not notice. The broker fills digit N of the last M digits of
+  the saved `tel`, counted from the end of the number, and nothing else. Read
+  N and M from the page's own text and box labels (`Enter code digit 1`);
+  never read or type the digits yourself.
+- Only ASCII digits of the saved value count. Spaces, a leading `+`,
+  hyphens, dots, slashes and brackets are dropped. Letters, an extension or
+  any other character refuse, and so does a number with fewer than M digits.
+- The pinned box must be a focused, visible, enabled, editable `<input>` of
+  type `text`, `tel` or `number` with `maxlength` 1 (`inputmode=numeric` is
+  fine; any autocomplete value is accepted). The nearest element around it
+  that holds another such box must hold exactly M of them, with the pinned box
+  at place N. A disabled or read-only box, a wider box, a wrong place or a
+  wrong box count refuses. The exact URL, same-origin frame, cover and
+  30-second single-use pin checks are those of any identity pin.
+- Known digits: before the write, every disabled or read-only box of the
+  group that shows one digit must show the saved number's digit at its place.
+  If one differs, the page asks about another phone number and the fill
+  refuses with nothing written. The masked text (`*********28`) is not
+  checked: its wording and place vary too much to read reliably. Check
+  yourself that it names the number you expect to fill.
+- `--field-purpose`, `--format` and `--calling-code` do not apply. A digit
+  pin with `--format` refuses.
+- Use `--notify-page` when the page must see the digit (most do); its handler
+  may move the focus to the next box, and the fill still confirms. Pin the next
+  box after the focus moved there.
+- The receipt is the usual `{"ok": true, "filled": "tel", ...}`. The digit,
+  the number and the masked text never appear in any output.
 
 A receipt reports the field token and delivery outcome. Check the site's
 non-secret state without reading the filled value. On an uncertain response
