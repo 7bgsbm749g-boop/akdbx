@@ -12,10 +12,10 @@ permissions:
 
 # A new push to a pull request cancels that pull request's older run, so
 # superseded runs stop holding GitHub's shared runner slots (20 jobs, 5 macOS).
-# Other events get a group of their own, so every branch push and every Release
-# gate (workflow_call) runs to the end.
+# Reruns and other events get a group of their own, so every rerun, branch push
+# and Release gate (workflow_call) runs to the end.
 concurrency:
-  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: tests-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
