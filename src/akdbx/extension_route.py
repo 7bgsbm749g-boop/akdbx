@@ -218,8 +218,28 @@ class ExtensionError(Exception):
     """Internal only: callers return fixed, value-free errors."""
 
 
-# A pin refusal's reason code from the extension (fill extension 0.22.1+): a fixed word list, never page content.
+# A pin refusal's reason code from the extension (fill extension 0.22.1+), or the broker's own: words of a fixed list
+# only (REFUSAL_WORDS), never page content.
 REFUSAL_REASON = re.compile(r'[a-z]{1,16}(-[a-z]{1,16}){0,2}')
+REFUSAL_WORDS = frozenset((
+    'tab url document busy spec relay inject result page no webauthn locked install timeout access frame gone '
+    'error exception typeerror referenceerror rangeerror syntaxerror domexception internal channel closed reply '
+    'chain browser id old extension pins full refused').split())
+
+
+# The exact codes a fill extension (0.22.1+) can send for a refused passkey arm; any other value is "reply".
+_PLACES = ('no-access', 'frame-gone', 'error-page')
+EXTENSION_REASONS = frozenset((
+    'tab-url', 'document', 'busy', 'spec', 'install', 'relay-inject', 'relay-result', 'page-inject', 'page-result',
+    'page-no-webauthn', 'page-locked', *_PLACES, *('relay-' + p for p in _PLACES), *('page-' + p for p in _PLACES),
+    *('exception-' + n for n in ('typeerror', 'referenceerror', 'rangeerror', 'syntaxerror', 'domexception', 'error'))))
+
+
+def refusal_reason(reason):
+    """The reason when it is a known code made of known words, else None."""
+    if isinstance(reason, str) and REFUSAL_REASON.fullmatch(reason) and set(reason.split('-')) <= REFUSAL_WORDS:
+        return reason
+    return None
 
 
 class ExtensionRefusal(ExtensionError):
@@ -443,7 +463,7 @@ class Channel:
     def send(self, message):
         with self.send_lock:
             if self.closed.is_set():
-                raise ExtensionError()
+                raise ExtensionRefusal('channel-closed')
             self.connection.settimeout(5)
             send_message(self.connection, message)
 
@@ -483,12 +503,13 @@ class Channel:
         try:
             self.send(dict(type='call', id=ident, op=op, **payload))
             if not slot[0].wait(max(0.01, timeout)):
-                raise ExtensionRefusal('timeout') if not self.closed.is_set() else ExtensionError()
+                raise ExtensionRefusal('timeout') if not self.closed.is_set() else ExtensionRefusal('channel-closed')
             if not isinstance(slot[1], dict):
-                raise ExtensionError()
+                # Woken without a reply: the browser's connection closed during the call.
+                raise ExtensionRefusal('channel-closed')
             return slot[1]
         except (ProtocolError, OSError, TimeoutError):
-            raise ExtensionError() from None
+            raise ExtensionRefusal('channel-closed') from None
         finally:
             with self.pending_lock:
                 self.pending.pop(ident, None)
@@ -1281,36 +1302,43 @@ class ExtensionHub:
         a mapping of browser kind to that version (a kind it omits is refused).
         """
         self.prune()
+        # Each refusal names its check (ExtensionRefusal); callers that do not show reasons see an ExtensionError.
         channels, tab_id = self._channels_for(request)
-        if tab_id is None or len(channels) != 1 or not isinstance(request.get('frame_id'), str) \
-                or not DOCUMENT_ID.fullmatch(request['frame_id']) or not _text(request.get('top_url')):
-            raise ExtensionError()
+        if tab_id is None or len(channels) != 1:
+            raise ExtensionRefusal('no-browser')
+        if not isinstance(request.get('frame_id'), str) or not DOCUMENT_ID.fullmatch(request['frame_id']) \
+                or not _text(request.get('top_url')):
+            raise ExtensionRefusal('frame-id')
         if hardened and not channels[0].supports_capture():
-            raise ExtensionError()
+            raise ExtensionRefusal('old-extension')
         if isinstance(needs, dict):
             needs = needs.get(channels[0].browser)
             if needs is None:
-                raise ExtensionError()
+                raise ExtensionRefusal('old-extension')
         if needs is not None and not channels[0].supports(needs):
-            raise ExtensionError()
+            raise ExtensionRefusal('old-extension')
         with self._lock:
             if self._closed or len(self.pins) >= MAX_PINS:
-                raise ExtensionError()
+                raise ExtensionRefusal('pins-full')
         channel = channels[0]
         result = channel.checked_call('pin', timeout, tab_id=tab_id, document_id=request['frame_id'], top_url=request['top_url'],
                               frame_url=frame_url, kind=kind, spec=spec)
-        reason = result.get('reason')
-        if (result.get('ok') is False and set(result) == {'ok', 'reason'} and isinstance(reason, str)
-                and REFUSAL_REASON.fullmatch(reason)):
-            raise ExtensionRefusal(reason)
+        if result.get('ok') is False and set(result) == {'ok', 'reason'}:
+            reason = result.get('reason')  # From the relay: only a code the extension itself can send.
+            raise ExtensionRefusal(reason if isinstance(reason, str) and reason in EXTENSION_REASONS else 'reply')
         created = self.clock()
         pin_id = result.get('pin_id')
         try:
+            if result.get('ok') is False and set(result) == {'ok'}:
+                raise ExtensionRefusal('refused')  # An extension before 0.22.1, or a kind that gives no reason.
             if (result.get('ok') is not True or set(result) != {'ok', 'pin_id', 'chain'}
                     or not isinstance(pin_id, str) or not PIN_ID.fullmatch(pin_id)):
-                raise ExtensionError()
-            _, _, _, chain = _facts(dict(tab_id=tab_id, document_id=request['frame_id'], top_url=request['top_url'],
-                                         chain=result['chain']))
+                raise ExtensionRefusal('reply')
+            try:
+                _, _, _, chain = _facts(dict(tab_id=tab_id, document_id=request['frame_id'], top_url=request['top_url'],
+                                             chain=result['chain']))
+            except ExtensionError:
+                raise ExtensionRefusal('reply-chain') from None
             if frame_url is not None and chain[-1]['url'] != frame_url:
                 raise ExtensionError()
         except ExtensionError:

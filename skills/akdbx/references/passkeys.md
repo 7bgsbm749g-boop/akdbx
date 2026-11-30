@@ -242,22 +242,29 @@ security-key prompt with a `get` pin as above. The command then continues.
 Pass the URL to the browser without printing it into notes or reports when it
 holds a token.
 
-## Pin refusal reasons (0.57.1, fill extension 0.22.1+)
+## Pin refusal reasons (0.57.1; every check named from fill extension 0.22.2)
 
-When the extension cannot arm the document, `pin-passkey` says why:
-`passkey pin refused by the extension (REASON): ...`. The reason is a fixed
-word, never page content:
+When the broker or the extension cannot arm the document, `pin-passkey` says
+which check failed: `passkey pin refused (REASON): ...`. The reason is a code
+made of fixed words, never page content or a browser message:
 
 | Reason | What to do |
 | --- | --- |
+| `no-browser` | No paired browser has this page ID now (the extension reconnected or the browser closed). List frames again. |
+| `channel-closed` | The browser's connection closed during the pin. List frames and pin again; if it repeats, report it with this code. |
 | `tab-url` | The tab no longer shows `--top-url` (a redirect or a client-side step change). Read the address bar, list frames and pin again. |
 | `document` | The frame ID is not the tab's current top document. List frames again and pin the main frame. |
-| `busy` | Eight passkey pins are armed in this browser. Wait 60 seconds. |
+| `frame-id` | The frame ID or URL is malformed: use the values `list-password-frames` gave. |
+| `old-extension` | The browser runs a fill extension older than 0.22.0. Update it. |
+| `refused` | The extension refused without a reason: an internal error in fill extension 0.22.1, or an older build. Update it to 0.22.2 or newer. |
+| `busy`, `pins-full` | Too many open pins. Wait 60 seconds. |
 | `timeout` | The extension did not answer within 20 seconds. Pin again; restart the browser if it repeats. |
-| `relay-inject`, `relay-result`, `page-inject`, `page-result`, `install` | The browser refused or lost the extension's scripts in this document. Reload the page, list frames and pin again; report it if it repeats. |
+| `no-access`, `relay-no-access`, `page-no-access` | The browser does not let the extension script this page (its site access, or a browser policy). |
+| `frame-gone`, `relay-frame-gone`, `page-frame-gone`, `error-page` | The document went away or the tab shows an error page. Reload, list frames and pin again. |
+| `relay-inject`, `relay-result`, `page-inject`, `page-result`, `install`, `exception-...` | The browser refused or lost the extension's scripts, or the extension hit an internal error. Report it with this code. |
 | `page-no-webauthn` | The top document has no `navigator.credentials`. |
 | `page-locked` | The page made its WebAuthn functions read-only, so akdbx cannot answer there. The page is unchanged. Report the site. |
-| `spec` | The extension and the broker disagree on the pin; update both. |
+| `spec`, `reply`, `reply-chain` | The extension and the broker disagree. Update both. |
 
 A page that only freezes `CredentialsContainer.prototype` still works: the
 extension then wraps that document's `navigator.credentials` itself.

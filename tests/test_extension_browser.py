@@ -2405,6 +2405,11 @@ for (const name of ["create", "get"]) {
 }
 Object.freeze(CredentialsContainer.prototype);""").replace(
     'window.native = () =>', 'window.native = () => !!navigator.credentials.create &&')
+# An SPA step as on npm: the page moves to another path with history.pushState (trailing slash) after load, with a
+# cross-site challenge frame in the document.
+PAGES['/webauthn-spa'] = PAGES['/webauthn'].replace('<script>', """<iframe src="https://other.example.org/login"
+  style="width:10px;height:10px;border:0"></iframe><script>
+setTimeout(() => history.pushState({step: 2}, '', '/webauthn-spa/'), 50);""")
 PASSKEY_SITE = dict(title='Synthetic passkey site', username=USERNAME, url=ORIGIN + '/login', group='Web')
 
 
@@ -2717,3 +2722,21 @@ def test_a_locked_vault_leaves_the_call_to_the_browser_with_no_window(passkey_ha
     assert page_call(lab, 'get', options, abort_after=1500)['ok'] is False
     assert not any(t['url'].startswith(route.EXTENSION_ORIGIN + 'passkey.html')
                    for t in lab.observer.call('Target.getTargets')['targetInfos'])
+
+
+def test_a_passkey_pin_works_after_an_spa_step_to_another_path(passkey_harness):
+    """npm's security-key step is a client-side route change (pushState to .../tfa/) after the page loaded."""
+    from fido2.webauthn import PublicKeyCredentialUserEntity
+    harness = passkey_harness
+    lab, broker = harness.lab, harness.broker
+    trusted(harness)
+    lab.observer.call('Page.navigate', {'url': ORIGIN + '/webauthn-spa'}, lab.session)
+    lab.wait("location.pathname === '/webauthn-spa/' && document.readyState === 'complete'")
+    url = ORIGIN + '/webauthn-spa/'
+    rp = relying_party()
+    options, state = rp.register_begin(PublicKeyCredentialUserEntity(id=b'spa-user', name=USERNAME, display_name='S'))
+    pin = passkey_pin(harness, url, 'create')
+    assert pin['ok'], pin
+    outcome = page_call(lab, 'create', options)
+    assert outcome['ok'], outcome
+    rp.register_complete(state, outcome['json'])
