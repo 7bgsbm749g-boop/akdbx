@@ -750,40 +750,61 @@ function randomHex(bytes) {
 }
 
 // The relay in the isolated world and the wrapper in the page's main world, once per document.
+// Returns null when installed, else a fixed reason code for the broker's refusal (never page content).
 async function ensureWebauthn(tabId, documentId) {
   const target = {tabId, documentIds: [documentId]};
   const fresh = randomText(18);
-  const [relay] = await akdbxBrowser.scripting.executeScript({target, func: globalThis.akdbxWebauthnRelay, args: [fresh]});
-  const nonce = relay ? relay.result : null;
-  if (typeof nonce !== "string") return false;
-  if (nonce !== fresh) return true;  // Installed by an earlier pin in this document.
-  const [page] = await akdbxBrowser.scripting.executeScript({target, world: "MAIN", func: globalThis.akdbxWebauthnPage,
-    args: [fresh]});
-  return Boolean(page && page.result === true);
+  let nonce = null;
+  try {
+    const [relay] = await akdbxBrowser.scripting.executeScript({target, func: globalThis.akdbxWebauthnRelay,
+      args: [fresh]});
+    nonce = relay ? relay.result : null;
+  } catch {
+    return "relay-inject";
+  }
+  if (typeof nonce !== "string") return "relay-result";
+  if (nonce !== fresh) return null;  // Installed by an earlier pin in this document.
+  let installed = null;
+  try {
+    const [page] = await akdbxBrowser.scripting.executeScript({target, world: "MAIN", func: globalThis.akdbxWebauthnPage,
+      args: [fresh]});
+    installed = page ? page.result : null;
+  } catch {
+    installed = "page-inject";
+  }
+  if (installed === "installed") return null;
+  try {
+    await run(tabId, documentId, () => globalThis.__akdbxWebauthnReset && globalThis.__akdbxWebauthnReset());
+  } catch {
+    // The document is gone.
+  }
+  return typeof installed === "string" && /^[a-z-]{1,24}$/.test(installed) ? "page-" + installed.replace(/^page-/, "")
+    : "page-result";
 }
 
 async function armPasskey(message) {
   const spec = message.spec || {};
+  // Each refusal names a fixed reason, so `pin-passkey` can say which check failed.
   if ((spec.mode !== "create" && spec.mode !== "get") || !Number.isFinite(spec.ttl_ms) || spec.ttl_ms <= 0 ||
-      spec.ttl_ms > 120000 || Object.keys(spec).length !== 2) return {ok: false};
-  const tab = await akdbxBrowser.tabs.get(message.tab_id);
-  if (!tab || tab.url !== message.top_url || !message.top_url.startsWith("https://")) return {ok: false};
+      spec.ttl_ms > 120000 || Object.keys(spec).length !== 2) return {ok: false, reason: "spec"};
+  const tab = await akdbxBrowser.tabs.get(message.tab_id).catch(() => null);
+  if (!tab || tab.url !== message.top_url || !message.top_url.startsWith("https://")) return {ok: false, reason: "tab-url"};
   // The top document only: WebAuthn in a child frame needs the parent's permission, which this does not check.
   const chain = await chainFor(message.tab_id, message.document_id);
-  if (!chain || chain.length !== 1 || chain[0].url !== message.top_url) return {ok: false};
+  if (!chain || chain.length !== 1 || chain[0].url !== message.top_url) return {ok: false, reason: "document"};
   const now = Date.now();
   // A new pin replaces an older one in the same document.
   for (const [id, arm] of passkeyArms) {
     if (arm.expires <= now || arm.documentId === message.document_id) passkeyArms.delete(id);
   }
-  if (passkeyArms.size >= MAX_ARMS) return {ok: false};
-  let installed = false;
+  if (passkeyArms.size >= MAX_ARMS) return {ok: false, reason: "busy"};
+  let refused = null;
   try {
-    installed = await ensureWebauthn(message.tab_id, message.document_id);
+    refused = await ensureWebauthn(message.tab_id, message.document_id);
   } catch {
-    installed = false;
+    refused = "install";
   }
-  if (!installed) return {ok: false};
+  if (refused) return {ok: false, reason: refused};
   const pinId = randomHex(16);
   passkeyArms.set(pinId, {tabId: message.tab_id, documentId: message.document_id, mode: spec.mode,
     expires: Date.now() + spec.ttl_ms});

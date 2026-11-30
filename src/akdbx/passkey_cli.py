@@ -3,7 +3,7 @@ import json
 import sys
 
 from . import page_url
-from .passkeys import DELIVERY, MAX_RESULT_WAIT, OLD_BROKER, PIN_TTL, PROTOCOL
+from .passkeys import ARM_TIMEOUT, DELIVERY, MAX_RESULT_WAIT, OLD_BROKER, PIN_TTL, PROTOCOL
 
 COMMANDS = ('pin-passkey', 'passkey-result', 'commit-passkey')
 UNCONFIRMED = {
@@ -50,7 +50,10 @@ def request_timeout(payload):
     if payload.get('action') == 'passkey-result':
         timeout = payload.get('timeout', 0)
         return (timeout if type(timeout) is int and 0 <= timeout <= MAX_RESULT_WAIT else 0) + 10
-    return 240 if payload.get('action') == 'commit-passkey' else 15
+    if payload.get('action') == 'commit-passkey':
+        return 240
+    # pin-passkey: the broker's wait for the extension, a wait for the vault lock, and a margin.
+    return ARM_TIMEOUT + 15
 
 
 def _metadata(response, payload):

@@ -28,6 +28,10 @@ globalThis.akdbxWebauthnRelay = function akdbxWebauthnRelay(nonce) {
   const api = globalThis.browser || globalThis.chrome;
   const ask = "akdbx-webauthn-ask-" + nonce, answer = "akdbx-webauthn-answer-" + nonce;
   const reply = message => window.dispatchEvent(new CustomEvent(answer, {detail: JSON.stringify(message)}));
+  globalThis.__akdbxWebauthnReset = () => {
+    // The page-world install failed and changed nothing: the next pin installs again with a new nonce.
+    if (globalThis.__akdbxWebauthnNonce === nonce) delete globalThis.__akdbxWebauthnNonce;
+  };
   window.addEventListener(ask, event => {
     let message = null;
     try {
@@ -67,9 +71,11 @@ globalThis.akdbxWebauthnRelay = function akdbxWebauthnRelay(nonce) {
 
 globalThis.akdbxWebauthnPage = function akdbxWebauthnPage(nonce) {
   "use strict";
+  // Returns "installed", or a fixed reason code that the broker shows: no-webauthn, locked.
   const proto = globalThis.CredentialsContainer && globalThis.CredentialsContainer.prototype;
-  if (!proto || !globalThis.PublicKeyCredential || !globalThis.AuthenticatorAttestationResponse ||
-      !globalThis.AuthenticatorAssertionResponse) return false;
+  const container = globalThis.navigator && globalThis.navigator.credentials;
+  if (!proto || !container || !globalThis.PublicKeyCredential || !globalThis.AuthenticatorAttestationResponse ||
+      !globalThis.AuthenticatorAssertionResponse) return "no-webauthn";
   const ask = "akdbx-webauthn-ask-" + nonce, answer = "akdbx-webauthn-answer-" + nonce;
   const waiting = new Map();
   let counter = 0;
@@ -210,13 +216,48 @@ globalThis.akdbxWebauthnPage = function akdbxWebauthnPage(nonce) {
     });
   }
 
-  for (const [name, kind] of [["create", "create"], ["get", "get"]]) {
-    const descriptor = Object.getOwnPropertyDescriptor(proto, name);
-    if (!descriptor || typeof descriptor.value !== "function") continue;
-    const original = descriptor.value;
-    // No declared parameter: length 0, as the browser's own method.
-    const replacement = {[name]() { return route(this, original, kind, arguments[0], arguments); }}[name];
-    Object.defineProperty(proto, name, {...descriptor, value: replacement});
+  // All or nothing: on any failure the page keeps its own functions, so a later pin can install again.
+  const undo = [];
+  try {
+    for (const name of ["create", "get"]) {
+      // The function the page calls now: its own on navigator.credentials, or the prototype's.
+      const own = Object.getOwnPropertyDescriptor(container, name);
+      const shared = Object.getOwnPropertyDescriptor(proto, name);
+      const current = own || shared;
+      const original = current && (typeof current.value === "function" ? current.value
+        : typeof current.get === "function" ? current.get.call(container) : null);
+      if (typeof original !== "function") return "no-webauthn";
+      // No declared parameter: length 0, as the browser's own method.
+      const replacement = {[name]() { return route(this, original, name, arguments[0], arguments); }}[name];
+      const value = {value: replacement, writable: true, enumerable: true, configurable: true};
+      let done = false;
+      if (!own && shared && shared.configurable) {
+        try {
+          Object.defineProperty(proto, name, {...shared, value: replacement});
+          undo.push(() => Object.defineProperty(proto, name, shared));
+          done = true;
+        } catch {
+          done = false;
+        }
+      }
+      if (!done) {
+        // A page that locked the prototype or set its own function: wrap this one container instead.
+        if (own && !own.configurable) return "locked";
+        Object.defineProperty(container, name, value);
+        undo.push(() => (own ? Object.defineProperty(container, name, own) : delete container[name]));
+      }
+    }
+    undo.length = 0;
+    return "installed";
+  } catch {
+    return "locked";
+  } finally {
+    for (const step of undo.reverse()) {
+      try {
+        step();
+      } catch {
+        // Best effort: the wrapper only asks the extension and then calls the page's own function.
+      }
+    }
   }
-  return true;
 };

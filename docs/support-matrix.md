@@ -457,8 +457,11 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   (authenticator data, the `none` attestation object, ES256, EdDSA and RS256
   signatures and KeePassXC storage, each checked by python-fido2's relying
   party and a real KDBX file), and real-browser registration and sign-in
-  through the built extension in Chrome for Testing (Linux, macOS), Edge
-  (Windows) and Firefox 153 and 161, each answer checked by python-fido2.
+  through the built extension in Chrome for Testing (Linux, macOS), Google
+  Chrome stable (Linux, extension loaded over the DevTools pipe; also a page
+  with a nonce-only CSP, Trusted Types, COEP and COOP, and pages that freeze or
+  lock WebAuthn), Edge (Windows) and Firefox 153 and 161, each answer checked
+  by python-fido2.
   Not supported: the CDP route, child frames, native apps, Android, Safari.
   ✗ not built: a virtual USB security key (CTAP2 over `/dev/uhid`) for apps
   outside the browser.
