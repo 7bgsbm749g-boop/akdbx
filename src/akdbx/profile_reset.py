@@ -100,9 +100,16 @@ ORIGIN_KEYED = ('Local Storage', 'Session Storage', 'Service Worker')
 # The same DOM storage kept in SQLite (newer Chromium, Chrome for Testing): maps(row_id, storage_key, ...)
 # and map_entries(map_id, value_compression_type, key, value). Handled like the LevelDB stores.
 DOM_SQLITE = ('LocalStorage', 'SessionStorage')
-# Firefox site-security and alt-svc state in fixed slots (the host in clear text): removed whole when it
-# matches; Firefox learns it again. The older .txt forms are cleaned line by line.
-FIREFOX_BIN_STATE = ('SiteSecurityServiceState.bin', 'AlternateServices.bin')
+# SQLite stores of what a site can read through web APIs, or what the browser sends to it, cleaned row by
+# row. Every other SQLite store (the browser's own records: Edge Collections, autofill, ...) is kept.
+SITE_SQLITE = {
+    'chromium': {'Cookies', 'Safe Browsing Cookies', 'History', 'Reporting and NEL', 'DIPS', 'Trust Tokens',
+                 'SharedStorage', 'InterestGroups', 'BrowsingTopicsSiteData', 'Conversions',
+                 'PrivateAggregation', 'Network Action Predictor', 'QuotaManager', 'Media History',
+                 'heavy_ad_intervention_opt_out.db'},
+    'firefox': {'cookies.sqlite', 'permissions.sqlite', 'content-prefs.sqlite', 'webappsstore.sqlite',
+                'storage.sqlite'},
+}
 MOZLZ4_MAGIC = b'mozLz40\0'
 TEMP = '.akdbx-reset'
 LEFTOVERS = (TEMP, '.akdbx-new', '.akdbx-old')  # From a run that was cut short.
@@ -882,6 +889,8 @@ class _Reset:
                 except OSError:
                     continue
                 if head.startswith(b'SQLite format 3'):
+                    if not self.site_sqlite(path):
+                        continue  # The browser's own records: kept.
                     clean = clean_dom_sqlite if name in DOM_SQLITE else clean_sqlite
                     removed, errors = clean(path, self.matcher, self.dry_run)
                     if removed or errors:
@@ -889,13 +898,13 @@ class _Reset:
                                  **({'errors': errors} if errors else {}))
                 elif self.browser == 'firefox' and here == self.profile and name == 'serviceworker.txt':
                     self.firefox_workers(path)
-                elif self.browser == 'firefox' and here == self.profile and name in FIREFOX_BIN_STATE:
-                    if self.matcher.file(path):
-                        self.drop('state-file', path)
-                elif self.browser == 'firefox' and here == self.profile and name.endswith('.txt'):
-                    self.text_lines(path)
                 elif self.browser == 'chromium' and name in JSON_STORES:
                     self.json_file(path)
+
+    def site_sqlite(self, path: Path) -> bool:
+        """A SQLite store of site data that the reset cleans (all others are kept)."""
+        return path.name in DOM_SQLITE or path.name in SITE_SQLITE[self.browser] or (
+            path.name == 'db' and path.parent.name == 'Shared Dictionary')
 
     def json_file(self, path: Path) -> None:
         try:
@@ -929,14 +938,6 @@ class _Reset:
             self.say(step='service-worker-records', path=self.rel(path), records=removed)
             if not self.dry_run:
                 _replace_bytes(path, b''.join(out))
-
-    def text_lines(self, path: Path) -> None:
-        lines = path.read_bytes().splitlines(keepends=True)
-        keep = [line for line in lines if not self.matcher.raw(line)]
-        if len(keep) != len(lines):
-            self.say(step='text', path=self.rel(path), lines=len(lines) - len(keep))
-            if not self.dry_run:
-                _replace_bytes(path, b''.join(keep))
 
     # The proof: every file raw, every LevelDB store record by record (live and deleted). A match the
     # reset leaves on purpose (another origin's data, the user's own data and settings, kept tables) is
@@ -987,7 +988,11 @@ class _Reset:
             return
         with open(path, 'rb') as handle:
             head = handle.read(16)
+        known = 'a browser store no site can read'
         if head.startswith(b'SQLite format 3'):
+            if not self.site_sqlite(path):
+                kept.append(dict(path=self.rel(path), reason=known))
+                return
             counts = (dom_sqlite_matches if path.name in DOM_SQLITE else sqlite_matches)(path, self.matcher)
             if counts and not counts[0] and counts[1]:
                 kept.append(dict(path=self.rel(path), rows=counts[1],
@@ -1005,7 +1010,14 @@ class _Reset:
                 if not removed:
                     kept.append(dict(path=self.rel(path), reason='the user\'s settings'))
                     return
-        hits.append(dict(path=self.rel(path), raw=True))
+        site_store = (self.browser == 'chromium' and path.name in JSON_STORES) or (
+            self.browser == 'firefox' and path.name == 'serviceworker.txt')
+        if site_store:
+            hits.append(dict(path=self.rel(path), raw=True))
+        else:
+            # Web pages read only through web APIs, whose stores the reset knows; a match in any other
+            # file is in the browser's own records (HSTS and alt-svc state, Edge Collections, ...).
+            kept.append(dict(path=self.rel(path), reason=known))
 
 
 def _choose_dirs(profile: Path, browser: str, profile_directory: str | None) -> list[Path] | None:

@@ -77,8 +77,10 @@ working:
 2. Nothing works yet, and your default setup was refused before
    (`default_refused` is not empty, or a refused setup has empty
    `changes_from_default` and empty `not_compared`): do not repeat it.
-   `default_maybe_refused` lists refused setups that differ from your default
-   only in fields one side does not know: compare those fields yourself. Start with the first
+   `default_maybe_refused` lists (up to 5, fewest uncertain fields first,
+   with `default_maybe_refused_count`) refused setups that differ from your
+   default only in fields one side does not know, each with its `setup` and
+   `not_compared` fields: compare those fields yourself. Start with the first
    [layer](#3-after-a-refusal-add-one-layer-reset-first) that no refused setup
    already had.
 3. Nothing is recorded: start from your default setup.
@@ -219,9 +221,11 @@ can read and reports matches there as `kept` (they do not stop
 `clean: true`): saved passwords, bookmarks, history of downloads, autofill,
 saved addresses and form history, session restore (other tabs), the browser's
 own settings (home page, startup pages, search engines, `Local State`,
-Firefox `prefs.js`), sync data, extensions and their settings, and every
-other site's own databases (IndexedDB, buckets, Firefox `storage/`), whatever
-they mention.
+Firefox `prefs.js`), sync data, extensions and their settings, HSTS and
+alt-svc state, every other store of the browser's own (for example Edge
+Collections), and every other site's own databases (IndexedDB, buckets,
+Firefox `storage/`), whatever they mention. A page reads only through web
+APIs, so these stores are no trace a check can see.
 
 - `PROFILE_DIR` is the Chromium-family user-data folder (the one that holds
   `Default`) or a Firefox profile folder. Stop the browser first; the command

@@ -206,6 +206,7 @@ class Store:
 
 MAX_SETUPS = 20
 MAX_BEHAVIOURS = 10
+MAX_NEAR = 5
 MAX_ATTEMPTS = 50
 NEUTRAL_RESULTS = ('challenge_shown',)  # Not tried: neither a pass nor a refusal.
 
@@ -286,12 +287,16 @@ def summarize(rows, default=None, attempts_limit=0):
 def recommend(working, setups, default):
     """The working setup with the fewest changes from the default, and what failed near it."""
     near = [s for s in setups if s['verdict'] == 'refused' and not s['changes_from_default']]
-    default_failed = [s['setup_id'] for s in near if not s['not_compared']]
-    # Refused setups that differ from the default in nothing known: check their not_compared fields.
-    maybe = [s['setup_id'] for s in near if s['not_compared']]
+    default_failed = [s['setup_id'] for s in near if not s['not_compared']][:MAX_NEAR]
+    # Refused setups that differ from the default in nothing known: the fewest uncompared fields first,
+    # each with what to check, so the answer stays small and needs no other list.
+    maybe_all = sorted((s for s in near if s['not_compared']), key=lambda s: len(s['not_compared']))
+    maybe = [{'setup_id': s['setup_id'], 'not_compared': s['not_compared'], 'setup': s['setup']}
+             for s in maybe_all[:MAX_NEAR]]
+    counts = {'default_maybe_refused_count': len(maybe_all)}
     if not working:
         return {'setup_id': None, 'changes_from_default': [], 'default_refused': default_failed,
-                'default_maybe_refused': maybe,
+                'default_maybe_refused': maybe, **counts,
                 'meaning': 'No setup has worked yet. Start from the default setup and add layers one at a time, '
                            'in the schema order, after each refusal.'}
     best = working[0]
@@ -300,7 +305,7 @@ def recommend(working, setups, default):
             'setup': best['setup'],
             'behaviours': [
                 b for b in best['behaviours'] if b['result'] in schema.GOOD_RESULTS],
-            'default_refused': default_failed, 'default_maybe_refused': maybe,
+            'default_refused': default_failed, 'default_maybe_refused': maybe, **counts,
             'meaning': 'The documented setup with the smallest change from the default setup that worked. '
                        'Fields in not_compared are missing from the default setup: check them yourself. A setup '
                        'that lowers browser security is never recommended.'}

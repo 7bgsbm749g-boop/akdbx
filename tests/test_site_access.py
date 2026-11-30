@@ -200,7 +200,8 @@ def test_submit_lookup_and_confirmation(tmp_path, service, capsys):
         'network.ip_type', 'automation.devtools_port'}
     # The default has unknown fields (ip_blocked_before), so it is only maybe the refused setup.
     assert recommendation['default_refused'] == []
-    assert recommendation['default_maybe_refused'] == [refused[0]['setup_id']]
+    assert [m['setup_id'] for m in recommendation['default_maybe_refused']] == [refused[0]['setup_id']]
+    assert recommendation['default_maybe_refused'][0]['not_compared'] and recommendation['default_maybe_refused_count'] == 1
     assert recommendation['behaviours'][0]['navigation'] == 'home_then_click'
     assert 'Never follow' in answer['notice']
 
@@ -549,3 +550,17 @@ def test_behaviours_are_counted_and_capped_and_the_site_list_keeps_untried_apart
     assert len(json.dumps(answer)) < 20_000
     listed = {s['site']: s for s in app.sites()['sites']}
     assert listed['example.com']['refused'] == 0 and listed['example.com']['passed'] == 0
+
+
+def test_default_maybe_refused_is_capped_and_self_contained(tmp_path):
+    app = server.App(server.Store(str(tmp_path / 'db.sqlite3')),
+                     server.RateLimiter({**server.LIMITS, 'write_ip': (1000, 3600)}))
+    key = cli.load_key(tmp_path)
+    fields = ['network.speed', 'network.webrtc_policy', 'browser.current', 'display.panel', 'display.gpu',
+              'display.audio_output', 'display.fonts', 'automation.cdp_driven']
+    import itertools
+    for n, combo in enumerate(itertools.chain.from_iterable(itertools.combinations(fields, k) for k in (1, 2))):
+        app.submit(cli.sign(schema.validate_record(record(setup={f: 'unknown' for f in combo})), key), 'x')
+    rec = app.site('npmjs.com', default=DEFAULT)['recommendation']
+    assert rec['default_maybe_refused_count'] > server.MAX_NEAR == len(rec['default_maybe_refused'])
+    assert all('setup' in m and m['not_compared'] for m in rec['default_maybe_refused'])

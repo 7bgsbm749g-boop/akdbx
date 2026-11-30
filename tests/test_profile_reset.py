@@ -277,7 +277,7 @@ def test_chromium_reset_removes_every_trace_and_keeps_the_rest(tmp_path):
     before = matching_records(local, matcher)
     assert any(not r.live for r in before)  # The deletion marker is a trace too.
     proof = R.scan_profile(ud, ['npmjs.com'], emit=quiet([]))
-    assert not proof['clean'] and proof['left'] >= 8
+    assert not proof['clean'] and proof['left'] >= 6
 
     records = []
     result = R.reset_profile(ud, ['NPMJS.com.'], emit=records.append)
@@ -421,7 +421,8 @@ def test_firefox_reset(tmp_path):
     assert result['clean'] and result['browser'] == 'firefox'
     # prefs.js holds the user's settings (home page, add-on ids): kept.
     assert 'browser.startup.homepage' in (ff / 'prefs.js').read_text()
-    assert (ff / 'SiteSecurityServiceState.txt').read_text() == 'example.org:HSTS\t0\t1\n'
+    # HSTS state of every site lives in one store: the browser's own, kept.
+    assert (ff / 'SiteSecurityServiceState.txt').read_text() == 'npmjs.com:HSTS\t0\t1\nexample.org:HSTS\t0\t1\n'
     assert sqlite_rows(ff / 'cookies.sqlite', 'moz_cookies') == [(3, '.example.org', 'x', 'c')]
     # Bookmarks and history (places.sqlite) are the user's: kept.
     assert sqlite_rows(ff / 'places.sqlite', 'moz_places') == [(1, 'https://www.npmjs.com/'), (2, 'https://example.org/')]
@@ -646,4 +647,18 @@ def test_firefox_service_worker_records_and_bin_state(tmp_path):
     result = R.reset_profile(ff, ['npmjs.com'], [], emit=quiet([]))
     assert result['clean'], result
     assert (ff / 'serviceworker.txt').read_text() == '12\n' + record('example.org')
-    assert not (ff / 'SiteSecurityServiceState.bin').exists() and (ff / 'AlternateServices.bin').exists()
+    assert (ff / 'SiteSecurityServiceState.bin').exists() and (ff / 'AlternateServices.bin').exists()
+
+
+def test_other_sqlite_stores_such_as_edge_collections_are_kept(tmp_path):
+    ud = tmp_path / 'ud'
+    (ud / 'Default' / 'Collections').mkdir(parents=True)
+    (ud / 'Local State').write_text('{}')
+    items = ud / 'Default' / 'Collections' / 'collectionsSQLite'
+    sqlite_file(items, 'CREATE TABLE items (id TEXT, source TEXT)', 'items', [('1', '{"url":"https://www.npmjs.com/"}')])
+    sqlite_file(ud / 'Default' / 'Cookies', 'CREATE TABLE cookies (host_key TEXT)', 'cookies', [('.npmjs.com',)])
+    records = []
+    result = R.reset_profile(ud, ['npmjs.com'], [], emit=records.append)
+    assert result['clean'] and result['kept'] == 1
+    assert sqlite_rows(items, 'items') == [('1', '{"url":"https://www.npmjs.com/"}')]
+    assert sqlite_rows(ud / 'Default' / 'Cookies', 'cookies') == []
