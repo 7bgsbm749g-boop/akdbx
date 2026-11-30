@@ -215,3 +215,7 @@ def test_the_page_call_does_not_wait_on_the_vault_and_an_early_cancel_frees_its_
     # Cancelled before the extension waits on it (the page aborted during the offer): it ends at once.
     assert decide(broker, offered['request_id'], 'cancel') == {'ok': True}
     assert offered['request_id'] not in window.pending
+    # Any other early choice stays for the wait that follows.
+    offered = offer(broker, 'get', page_get(options), details=False)
+    assert decide(broker, offered['request_id'], 'fallback') == {'ok': True}
+    assert window.wait(Channel(), offered['request_id']) == {'ok': True, 'fallback': True}

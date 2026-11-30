@@ -281,9 +281,10 @@ class PasskeyWindow:
                 decision = (value['choice'],)
             if not self._finish(request, decision):
                 return dict(ok=False, error='This request was already answered.')
-            if not request.waiting:
-                # Cancelled before the extension waits on it (the page aborted during the offer): it ends now,
-                # and does not hold a place among the pending requests until it expires.
+            if decision == ('cancel',) and not request.waiting:
+                # Cancelled before the extension waits on it (the page aborted during the offer, or the window
+                # could not open): no wait follows, so it ends now and holds no pending place until it expires.
+                # Any other early choice stays for the wait that follows.
                 self.pending.pop(request.id, None)
         return dict(ok=True)
 

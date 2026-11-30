@@ -825,11 +825,14 @@ async function passkeyRequest(message, sender) {
   // The tab's call is recorded before the first wait: an abort, a closed tab or a navigation from now on ends
   // it (0.23.0). A newer call in the tab replaces the older one; an abort names the call it ends.
   const call = {id: Number.isSafeInteger(message.call) ? message.call : null, aborted: false};
-  passkeyCalls.set(tabId, call);
+  const calls = passkeyCalls.get(tabId) || new Set();
+  calls.add(call);
+  passkeyCalls.set(tabId, calls);
   try {
     return await passkeyRoute(message, kind, tabId, sender, call);
   } finally {
-    if (passkeyCalls.get(tabId) === call) passkeyCalls.delete(tabId);
+    calls.delete(call);
+    if (!calls.size && passkeyCalls.get(tabId) === calls) passkeyCalls.delete(tabId);
   }
 }
 
@@ -879,7 +882,7 @@ async function passkeyRoute(message, kind, tabId, sender, call) {
 // leaves the call to the browser.
 const PASSKEY_WINDOW = "passkey.html";
 const passkeyWindows = new Map();  // request_id -> {summary, tabId, windowId}
-const passkeyCalls = new Map();    // tabId -> {aborted}: the tab's call from its start, also during the offer
+const passkeyCalls = new Map();    // tabId -> Set of {id, aborted}: the tab's calls from their start, until they end
 const BROWSER = {armed: false};
 
 function passkeyWindowUrl(id) {
@@ -939,7 +942,9 @@ async function passkeyWindow(request, kind, tabId, documentId, url, call) {
         height: 480, focused: true});
       record.windowId = created.id;
     } catch {
-      await passkeyDecision(id, {choice: "fallback"}).catch(() => {});
+      // No window: the browser answers. The cancel ends the broker's request at once.
+      await passkeyDecision(id, {choice: "cancel"}).catch(() => {});
+      return BROWSER;
     }
     const waited = await brokerRequest("passkey-window-wait", {request_id: id}, (Number(summary.expires_in) + 15) * 1000);
     if (!waited || typeof waited !== "object") return {ok: false, error: "NotAllowedError"};
@@ -964,11 +969,12 @@ async function passkeyWindow(request, kind, tabId, documentId, url, call) {
 // its top document changed. An open window then refuses the click; one not yet open does not open.
 // `callId`: the page's call that ended; an abort of an older call leaves a newer one alone.
 function cancelPasskeyTab(tabId, callId = null) {
-  const call = passkeyCalls.get(tabId);
-  if (!call || (callId !== null && call.id !== null && call.id !== callId)) return;
-  call.aborted = true;
-  for (const [id, record] of passkeyWindows) {
-    if (record.tabId === tabId && record.call === call) passkeyDecision(id, {choice: "cancel"}).catch(() => {});
+  for (const call of passkeyCalls.get(tabId) || []) {
+    if (callId !== null && call.id !== null && call.id !== callId) continue;
+    call.aborted = true;
+    for (const [id, record] of passkeyWindows) {
+      if (record.tabId === tabId && record.call === call) passkeyDecision(id, {choice: "cancel"}).catch(() => {});
+    }
   }
 }
 

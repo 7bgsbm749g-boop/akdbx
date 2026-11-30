@@ -1419,7 +1419,7 @@ test("an abort, a closed tab or a new top document ends the tab's passkey reques
   });
   const answer = send({op: "passkey-request", request, call: 1});
   // Recorded before the first wait: an abort that arrives now finds it.
-  const call = exports.passkeyCalls.get(7);
+  const [call] = exports.passkeyCalls.get(7);
   assert.deepEqual(copy(call), {id: 1, aborted: false});
   assert.deepEqual(copy(await send({op: "passkey-abort", call: 2})), {ok: true});
   assert.equal(call.aborted, false);  // Another call's abort leaves this one alone.
@@ -1429,9 +1429,11 @@ test("an abort, a closed tab or a new top document ends the tab's passkey reques
   assert.deepEqual(copy(await answer), {armed: false});
   assert.equal(chrome.windows.opened.length, 0);
   assert.equal(exports.passkeyCalls.has(7), false);
-  // A closed tab or a new top document ends the tab's call whatever its ID.
-  const other = {id: null, aborted: false};
-  exports.passkeyCalls.set(8, other);
+  // Two calls in one tab: an abort ends only its own; a closed tab or a new top document ends both.
+  const first = {id: 1, aborted: false}, second = {id: 2, aborted: false};
+  exports.passkeyCalls.set(8, new Set([first, second]));
+  exports.cancelPasskeyTab(8, 1);
+  assert.deepEqual([first.aborted, second.aborted], [true, false]);
   exports.cancelPasskeyTab(8);
-  assert.equal(other.aborted, true);
+  assert.equal(second.aborted, true);
 });
