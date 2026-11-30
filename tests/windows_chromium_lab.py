@@ -186,9 +186,14 @@ class PipeLoader:
     def load(self, extension):
         os.write(self.write_end, json.dumps({'id': 1, 'method': 'Extensions.loadUnpacked',
                                              'params': {'path': str(extension)}}).encode() + b'\0')
+        import select
         buffer, deadline = b'', time.monotonic() + 30
         while time.monotonic() < deadline:
-            buffer += os.read(self.reply_read, 65536)
+            if not select.select([self.reply_read], [], [], max(0, deadline - time.monotonic()))[0]:
+                break
+            chunk = os.read(self.reply_read, 65536)
+            assert chunk, 'the browser closed the DevTools pipe'
+            buffer += chunk
             for message in buffer.split(b'\0')[:-1]:
                 reply = json.loads(message)
                 if reply.get('id') == 1:

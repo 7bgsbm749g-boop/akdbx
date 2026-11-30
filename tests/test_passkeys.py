@@ -489,7 +489,7 @@ def test_the_extensions_refusal_reason_reaches_the_pin_refusal(vault_broker, mon
             return True
 
         def checked_call(self, op, timeout, **payload):
-            assert op == 'pin' and payload['kind'] == 'passkey' and timeout == 20
+            assert op == 'pin' and payload['kind'] == 'passkey' and timeout == passkeys.ARM_TIMEOUT
             return replies.pop(0)
 
         def notify(self, *args, **kwargs):
@@ -500,6 +500,13 @@ def test_the_extensions_refusal_reason_reaches_the_pin_refusal(vault_broker, mon
     replies.append(dict(ok=False, reason='page-locked'))
     assert '(page-locked)' in pin_request(broker)['error']
     # Anything else is the generic refusal: no page text, no unknown shape.
-    for reply in (dict(ok=False, reason='<script>'), dict(ok=False, reason='tab-url', extra=1), dict(ok=False)):
+    for reply in (dict(ok=False, reason='<script>'), dict(ok=False, reason='tab-url', extra=1), dict(ok=False),
+                  dict(ok=False, reason='visit-evil-example')):
         replies.append(reply)
         assert pin_request(broker)['error'].startswith('passkey pin refused: page missing')
+
+
+def test_the_cli_waits_longer_for_a_pin_than_the_broker_waits_for_the_extension():
+    from akdbx import cli, passkey_cli
+    payload = dict(action='pin-passkey')
+    assert cli._request_timeout(payload) == passkey_cli.request_timeout(payload) > passkeys.ARM_TIMEOUT + 5

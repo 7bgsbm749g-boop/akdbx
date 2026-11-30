@@ -71,6 +71,8 @@ PROTOCOL = 1
 DELIVERY = 'extension-webauthn-v1'
 # A pin waits this long for the page's request; the extension drops its arm then too.
 PIN_TTL = 60
+# How long the broker waits for the extension to arm a document (a busy page can be slow); the CLI waits longer.
+ARM_TIMEOUT = 20
 # Fill extension that wraps navigator.credentials for a passkey pin.
 EXTENSION_VERSION = (0, 22, 0)
 MAX_RESULT_WAIT = 60
@@ -513,12 +515,14 @@ class PasskeyManager:
         try:
             # A busy page can take a while to run the extension's scripts.
             channel, tab_id, pin_id, chain, created = hub._pin('passkey', request, spec, hardened=True,
-                                                               needs=EXTENSION_VERSION, timeout=20)
+                                                               needs=EXTENSION_VERSION, timeout=ARM_TIMEOUT)
         except route.StaleExtension as exc:
             return dict(ok=False, error=str(exc))
         except route.ExtensionRefusal as exc:
-            return dict(ok=False, error=f'passkey pin refused by the extension ({exc.reason}): ' + REASONS.get(
-                exc.reason, 'see the passkeys reference; list frames and pin again'))
+            if exc.reason in REASONS:  # Only a documented word reaches the agent.
+                return dict(ok=False, error=f'passkey pin refused by the extension ({exc.reason}): ' + REASONS[exc.reason])
+            return dict(ok=False, error='passkey pin refused: page missing, changed or not the top document, or no '
+                                        'paired fill extension 0.22.0 or newer; list frames and pin again')
         except ExtensionError:
             return dict(ok=False, error='passkey pin refused: page missing, changed or not the top document, or no '
                                         'paired fill extension 0.22.0 or newer; list frames and pin again')
