@@ -182,7 +182,14 @@ def test_unsupported_block_compression_raises(tmp_path):
         list(L.iter_file(path))
 
 
-@pytest.mark.skipif(not shutil.which('node') or not CLASSIC_LEVEL.is_dir(), reason='Node with classic-level missing')
+def _classic_level_present():
+    try:
+        return CLASSIC_LEVEL.is_dir()
+    except OSError:  # A home folder that this account cannot read, as on some CI runner images.
+        return False
+
+
+@pytest.mark.skipif(not shutil.which('node') or not _classic_level_present(), reason='Node with classic-level missing')
 def test_classic_level_opens_written_store_and_compacted_tables_read_back(tmp_path):
     items = {b'key-%05d' % i: (b'value-%d-' % i) * (i % 50 + 1) for i in range(3000)}
     items[b'big'] = os.urandom(70_000)

@@ -1408,12 +1408,30 @@ test("only the passkey window's own page reads or answers its request", async ()
     {ok: false, error: "invalid choice"});
 });
 
-test("an abort, a closed tab or a new top document ends the tab's passkey request, also before its window opens", () => {
-  const {exports} = loadBackground();
-  const call = {aborted: false};
-  exports.passkeyCalls.set(7, call);
-  exports.cancelPasskeyTab(8);
-  assert.equal(call.aborted, false);
-  exports.cancelPasskeyTab(7);
+test("an abort, a closed tab or a new top document ends the tab's passkey request, also before its window opens", async () => {
+  const {exports, listeners, chrome} = loadBackground();
+  let release;
+  chrome.webNavigation.getFrame = () => new Promise(resolve => { release = resolve; });
+  const sender = {id: chrome.runtime.id, tab: {id: 7}, frameId: 0, documentId: "D".repeat(32)};
+  const request = JSON.stringify({kind: "get", options: {}});
+  const send = message => new Promise(resolve => {
+    for (const listener of listeners["message[]"]) listener(message, sender, resolve);
+  });
+  const answer = send({op: "passkey-request", request, call: 1});
+  // Recorded before the first wait: an abort that arrives now finds it.
+  const call = exports.passkeyCalls.get(7);
+  assert.deepEqual(copy(call), {id: 1, aborted: false});
+  assert.deepEqual(copy(await send({op: "passkey-abort", call: 2})), {ok: true});
+  assert.equal(call.aborted, false);  // Another call's abort leaves this one alone.
+  await send({op: "passkey-abort", call: 1});
   assert.equal(call.aborted, true);
+  release({documentId: "D".repeat(32), url: "https://example.com/login"});
+  assert.deepEqual(copy(await answer), {armed: false});
+  assert.equal(chrome.windows.opened.length, 0);
+  assert.equal(exports.passkeyCalls.has(7), false);
+  // A closed tab or a new top document ends the tab's call whatever its ID.
+  const other = {id: null, aborted: false};
+  exports.passkeyCalls.set(8, other);
+  exports.cancelPasskeyTab(8);
+  assert.equal(other.aborted, true);
 });

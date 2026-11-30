@@ -884,7 +884,7 @@ class ExtensionHub:
                     with self.broker._vault_lock:
                         return self.broker.passkeys.answer(channel, message)
                 return self.broker.session.run(answer, self.broker._locked_response)
-            if op in {'passkey-offer', 'passkey-window-wait', 'passkey-decide'}:
+            if op in {'passkey-offer', 'passkey-window-details', 'passkey-window-wait', 'passkey-decide'}:
                 return self._passkey_window(channel, message)
             if op in {'match', 'release', 'restore'}:
                 handler = {'match': self._match, 'release': self._release, 'restore': self._restore}[op]
@@ -911,9 +911,12 @@ class ExtensionHub:
             # A page asking is not the person's activity; a sign-in after their click is.
             return self.broker.session.run(lambda: window.offer(channel, message['sealed']),
                                            self.broker._locked_response, activity=False)
-        if op == 'passkey-window-wait':
+        if op in {'passkey-window-details', 'passkey-window-wait'}:
             if set(message) != {'type', 'id', 'op', 'request_id'}:
                 raise ExtensionError()
+            if op == 'passkey-window-details':
+                return self.broker.session.run(lambda: window.details(channel, message['request_id']),
+                                               self.broker._locked_response, activity=False)
             return window.wait(channel, message['request_id'])
         if set(message) != {'type', 'id', 'op', 'request_id', 'sealed'}:
             raise ExtensionError()

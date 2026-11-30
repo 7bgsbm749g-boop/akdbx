@@ -46,7 +46,7 @@ globalThis.akdbxWebauthnRelay = function akdbxWebauthnRelay(nonce) {
     if (message && message.abort === true && Number.isSafeInteger(message.id)) {
       // The page aborted its call or gave up: an open passkey window for this tab closes (0.23.0).
       try {
-        Promise.resolve(api.runtime.sendMessage({op: "passkey-abort"})).catch(() => {});
+        Promise.resolve(api.runtime.sendMessage({op: "passkey-abort", call: message.id})).catch(() => {});
       } catch {
         // After an extension reload this relay is orphaned.
       }
@@ -71,7 +71,7 @@ globalThis.akdbxWebauthnRelay = function akdbxWebauthnRelay(nonce) {
     }
     let sent;
     try {
-      sent = api.runtime.sendMessage({op: "passkey-request", request: message.request});
+      sent = api.runtime.sendMessage({op: "passkey-request", request: message.request, call: id});
     } catch {
       sent = Promise.reject(new Error());  // After an extension reload this relay is orphaned.
     }

@@ -822,6 +822,18 @@ async function passkeyRequest(message, sender) {
     return {armed: false};
   }
   const tabId = sender.tab.id;
+  // The tab's call is recorded before the first wait: an abort, a closed tab or a navigation from now on ends
+  // it (0.23.0). A newer call in the tab replaces the older one; an abort names the call it ends.
+  const call = {id: Number.isSafeInteger(message.call) ? message.call : null, aborted: false};
+  passkeyCalls.set(tabId, call);
+  try {
+    return await passkeyRoute(message, kind, tabId, sender, call);
+  } finally {
+    if (passkeyCalls.get(tabId) === call) passkeyCalls.delete(tabId);
+  }
+}
+
+async function passkeyRoute(message, kind, tabId, sender, call) {
   const top = await akdbxBrowser.webNavigation.getFrame({tabId, frameId: 0});
   const documentId = top && top.documentId;
   if (!documentId || (sender.documentId !== undefined && sender.documentId !== documentId)) return {armed: false};
@@ -832,7 +844,7 @@ async function passkeyRequest(message, sender) {
     else if (arm.tabId === tabId && arm.documentId === documentId && arm.mode === kind) pinId = id;
   }
   // No agent pin: the person's passkey window may answer (0.23.0), else the browser does.
-  if (!pinId) return passkeyWindow(message.request, kind, tabId, documentId, top.url);
+  if (!pinId) return passkeyWindow(message.request, kind, tabId, documentId, top.url, call);
   passkeyArms.delete(pinId);  // Single use: only this call reaches the broker.
   const refused = {ok: false, error: "NotAllowedError"};
   const session = await channelTrusted();
@@ -888,21 +900,10 @@ async function passkeyDecision(id, value) {
   return result && typeof result === "object" ? result : {ok: false, error: "akdbx did not answer."};
 }
 
-async function passkeyWindow(request, kind, tabId, documentId, url) {
+async function passkeyWindow(request, kind, tabId, documentId, url, call) {
   if (!url || !url.startsWith("https://") || !state.connected || !state.paired || state.locked) return BROWSER;
   const session = await channelTrusted();
-  if (!session) return BROWSER;
-  // A newer call in the tab replaces the older one; an abort marks this one, also before its window exists.
-  const call = {aborted: false};
-  passkeyCalls.set(tabId, call);
-  try {
-    return await passkeyWindowCall(request, kind, tabId, documentId, url, session, call);
-  } finally {
-    if (passkeyCalls.get(tabId) === call) passkeyCalls.delete(tabId);
-  }
-}
-
-async function passkeyWindowCall(request, kind, tabId, documentId, url, session, call) {
+  if (!session || call.aborted) return BROWSER;
   let offered;
   try {
     const sealed = await sealCapture(request, {tab_id: tabId, document_id: documentId, kind, url}, "passkey-offer",
@@ -925,7 +926,7 @@ async function passkeyWindowCall(request, kind, tabId, documentId, url, session,
     await passkeyDecision(id, {choice: "fallback"}).catch(() => {});
     return BROWSER;
   }
-  const record = {summary, tabId, windowId: null};
+  const record = {summary, tabId, windowId: null, call, session};
   passkeyWindows.set(id, record);
   try {
     if (call.aborted) {
@@ -961,30 +962,44 @@ async function passkeyWindowCall(request, kind, tabId, documentId, url, session,
 
 // End a tab's passkey request: the page aborted its call (or its wrapper gave up), the tab closed or
 // its top document changed. An open window then refuses the click; one not yet open does not open.
-function cancelPasskeyTab(tabId) {
+// `callId`: the page's call that ended; an abort of an older call leaves a newer one alone.
+function cancelPasskeyTab(tabId, callId = null) {
   const call = passkeyCalls.get(tabId);
-  if (call) call.aborted = true;
+  if (!call || (callId !== null && call.id !== null && call.id !== callId)) return;
+  call.aborted = true;
   for (const [id, record] of passkeyWindows) {
-    if (record.tabId === tabId) passkeyDecision(id, {choice: "cancel"}).catch(() => {});
+    if (record.tabId === tabId && record.call === call) passkeyDecision(id, {choice: "cancel"}).catch(() => {});
   }
 }
 
-function passkeyWindowAbort(sender) {
+function passkeyWindowAbort(message, sender) {
   if (sender.id !== akdbxBrowser.runtime.id || !sender.tab || sender.frameId !== 0) return {ok: false};
-  cancelPasskeyTab(sender.tab.id);
+  cancelPasskeyTab(sender.tab.id, Number.isSafeInteger(message.call) ? message.call : null);
   return {ok: true};
 }
 
-if (akdbxBrowser.tabs && akdbxBrowser.tabs.onRemoved) akdbxBrowser.tabs.onRemoved.addListener(cancelPasskeyTab);
+if (akdbxBrowser.tabs && akdbxBrowser.tabs.onRemoved) akdbxBrowser.tabs.onRemoved.addListener(tabId => cancelPasskeyTab(tabId));
 if (akdbxBrowser.webNavigation && akdbxBrowser.webNavigation.onCommitted) {
   akdbxBrowser.webNavigation.onCommitted.addListener(details => {
     if (details.frameId === 0) cancelPasskeyTab(details.tabId);
   });
 }
 
-function passkeyWindowDetails(message) {
-  const record = passkeyWindows.get(message.request_id);
-  return record ? {ok: true, request: record.summary} : {ok: false, error: "This request ended."};
+// The open window asks for its list: only now does the broker read the vault, so the page's focus change
+// never waits on what the vault holds.
+async function passkeyWindowDetails(message) {
+  const id = message.request_id;
+  const record = passkeyWindows.get(id);
+  if (!record) return {ok: false, error: "This request ended."};
+  const result = await brokerRequest("passkey-window-details", {request_id: id}, 15000);
+  try {
+    const {values, facts} = await unseal(result.sealed, "passkey-details:" + id, record.session.sealKey);
+    if (canonical(facts) !== canonical({request_id: id}) || values.request_id !== id ||
+        values.kind !== record.summary.kind || values.origin !== record.summary.origin) throw new Error();
+    return {ok: true, request: values};
+  } catch {
+    return {ok: false, error: "akdbx did not answer. Close this window and try again."};
+  }
 }
 
 function passkeyWindowDecide(message) {
@@ -1013,7 +1028,7 @@ akdbxBrowser.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   if (message.op === "passkey-abort") {
-    respond(passkeyWindowAbort(sender));
+    respond(passkeyWindowAbort(message, sender));
     return false;
   }
   if ((message.op === "passkey-details" || message.op === "passkey-decide") && fromPasskeyWindow(sender, message.request_id)) {

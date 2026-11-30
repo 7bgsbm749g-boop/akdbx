@@ -85,7 +85,7 @@
   }
   if (!request.candidates.length) {
     // The window opens for every call while akdbx is unlocked, so a site cannot tell what the vault holds.
-    status.textContent = kind === "get" ? "akdbx has no passkey for this site."
+    status.textContent = kind === "get" ? "No saved passkey matches this request."
       : "akdbx cannot save a passkey right now.";
   }
   $("other").hidden = false;

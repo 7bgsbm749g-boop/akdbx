@@ -71,8 +71,9 @@ class WindowRequest:
     parsed: dict
     expires: float
     rp_name: str = ''
+    # Filled when the open window asks (details), never before: the page's focus change must not wait on the vault.
     # get: (label, entry uuid, credential id text); create: (label, entry uuid or None for a new entry, metadata or None)
-    candidates: list = field(default_factory=list)
+    candidates: list | None = None
     event: threading.Event = field(default_factory=threading.Event)
     decision: tuple | None = None
     waiting: bool = False
@@ -80,7 +81,7 @@ class WindowRequest:
     def summary(self, now):
         return dict(request_id=self.id, kind=self.kind, origin=self.origin, rp_id=self.parsed['rp_id'],
                     rp_name=self.rp_name, user_name=self.parsed.get('username', ''),
-                    candidates=[dict(label, index=i) for i, (label, _, _) in enumerate(self.candidates)],
+                    candidates=[dict(label, index=i) for i, (label, _, _) in enumerate(self.candidates or [])],
                     expires_in=max(0, int(self.expires - now)))
 
 
@@ -178,13 +179,14 @@ class PasskeyWindow:
             return dict(ok=True, fallback=True)
         if kind == 'create' and parsed['attachment'] == 'cross-platform':
             return dict(ok=True, fallback=True)
-        # From here the window opens whether or not the vault has something for this site, so the page cannot
-        # learn that from the window (focus, timing). An excluded credential is checked only after the click.
-        with self.broker._vault_lock:
-            candidates, rp_name = self._get(parsed) if kind == 'get' else self._create(options, parsed, origin)
+        # From here the window opens whether or not the vault has something for this site, and the vault is read
+        # only when the open window asks (details): the page cannot learn the vault's contents from the window,
+        # its focus or its timing. An excluded credential is checked only after the click.
+        rp = options.get('rp') if kind == 'create' and isinstance(options.get('rp'), dict) else {}
+        rp_name = rp.get('name')[:256] if isinstance(rp.get('name'), str) else ''
         now = self.broker.clock()
         window = WindowRequest(secrets.token_hex(16), kind, origin, channel.id, facts['tab_id'], facts['document_id'],
-                               parsed, now + REQUEST_TTL, rp_name=rp_name, candidates=candidates)
+                               parsed, now + REQUEST_TTL, rp_name=rp_name)
         with self._lock:
             self._prune()
             # One request per tab: a newer call replaces an older one.
@@ -197,6 +199,24 @@ class PasskeyWindow:
         return dict(ok=True, request_id=window.id, sealed=channel.seal(
             dict(values=window.summary(now), facts=dict(request_id=window.id, tab_id=window.tab_id)),
             'passkey-offer:' + window.id))
+
+    def details(self, channel, request_id):
+        """What the open window shows: the candidates, read from the vault now, once per request."""
+        from .extension_route import ExtensionError
+        with self._lock:
+            request = self.pending.get(request_id) if isinstance(request_id, str) else None
+            if request is None or request.channel_id != channel.id:
+                raise ExtensionError()
+        if request.candidates is None:
+            with self.broker._vault_lock:
+                candidates = (self._get(request.parsed) if request.kind == 'get'
+                              else self._create(request.parsed, request.origin, request.rp_name))
+            with self._lock:
+                if request.candidates is None:
+                    request.candidates = candidates
+        return dict(ok=True, sealed=channel.seal(dict(values=request.summary(self.broker.clock()),
+                                                      facts=dict(request_id=request.id)),
+                                                 'passkey-details:' + request.id))
 
     def _get(self, parsed):
         candidates = []
@@ -216,17 +236,15 @@ class PasskeyWindow:
             candidates.append((label, entry.uuid, found.credential_id))
             if len(candidates) >= MAX_CANDIDATES:
                 break
-        return candidates, ''
+        return candidates
 
-    def _create(self, options, parsed, origin):
+    def _create(self, parsed, origin, rp_name):
         from .passkeys import PasskeyManager
         from .writes import WriteError, metadata
-        rp = options.get('rp') if isinstance(options.get('rp'), dict) else {}
-        rp_name = rp.get('name') if isinstance(rp.get('name'), str) else ''
         try:
             self.broker.writes._require_available()
         except WriteError:
-            return [], rp_name[:256]  # The window says akdbx cannot save now and offers the browser.
+            return []  # The window says akdbx cannot save now and offers the browser.
         candidates = []
         for entry in _entries(self.broker.vault):
             if (_usable(entry) and not configured(entry) and not pending(entry)
@@ -237,7 +255,7 @@ class PasskeyWindow:
                     break
         title = (rp_name.strip() or parsed['rp_id'])[:256]
         candidates.append((dict(title=title, username=parsed['username'][:256], new=True), None, None))
-        return candidates, rp_name[:256]
+        return candidates
 
     # ----- decision (window -> broker) ------------------------------------------
     def decide(self, channel, request_id, sealed):
@@ -256,13 +274,17 @@ class PasskeyWindow:
                 return dict(ok=False, error='This request ended.')
             if value['choice'] == 'use':
                 index = value.get('index')
-                if type(index) is not int or not 0 <= index < len(request.candidates):
+                if type(index) is not int or not 0 <= index < len(request.candidates or []):
                     return dict(ok=False, error='invalid choice')
                 decision = ('use', index)
             else:
                 decision = (value['choice'],)
             if not self._finish(request, decision):
                 return dict(ok=False, error='This request was already answered.')
+            if not request.waiting:
+                # Cancelled before the extension waits on it (the page aborted during the offer): it ends now,
+                # and does not hold a place among the pending requests until it expires.
+                self.pending.pop(request.id, None)
         return dict(ok=True)
 
     # ----- the answer (broker -> page) -------------------------------------------

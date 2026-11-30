@@ -26,10 +26,18 @@ class Channel:
         return dict(values, context=context)
 
 
-def offer(broker, kind, options, *, url=ORIGIN + '/settings', tab=7):
+def offer(broker, kind, options, *, url=ORIGIN + '/settings', tab=7, details=True):
+    """The page's call, and (as the open window asks) the window's list from the vault."""
     sealed = dict(value=json.dumps(dict(kind=kind, options=options)),
                   facts=dict(tab_id=tab, document_id='D' * 32, kind=kind, url=url))
-    return broker.passkey_window.offer(Channel(), sealed)
+    offered = broker.passkey_window.offer(Channel(), sealed)
+    if details and offered.get('request_id'):
+        assert offered['sealed']['context'] == 'passkey-offer:' + offered['request_id']
+        assert offered['sealed']['values']['candidates'] == []  # The offer never reads the vault.
+        listed = broker.passkey_window.details(Channel(), offered['request_id'])
+        assert listed['sealed']['context'] == 'passkey-details:' + offered['request_id']
+        offered = dict(offered, sealed=listed['sealed'])
+    return offered
 
 
 def decide(broker, request_id, choice, index=None):
@@ -58,7 +66,7 @@ def test_a_person_adds_a_passkey_to_the_sites_login_and_signs_in_with_it(vault_b
     options, state = rp.register_begin(USER)
     offered = offer(broker, 'create', page_create(options))
     summary = offered['sealed']['values']
-    assert offered['ok'] is True and offered['sealed']['context'] == 'passkey-offer:' + offered['request_id']
+    assert offered['ok'] is True
     assert summary['kind'] == 'create' and summary['origin'] == ORIGIN and summary['rp_id'] == RP
     assert summary['user_name'] == 'synthetic-account'
     # The site's login entry, then a new entry. Nothing is saved before the click.
@@ -190,3 +198,20 @@ def test_status_reports_the_window_capability(vault_broker):
     status = broker.dispatch(dict(action='ping'))
     assert status['passkey_window_protocol'] == 1 and status['extension_passkey_window_min_version'] == '0.23.0'
     assert passkey_window.EXTENSION_VERSION == (0, 23, 0)
+
+
+def test_the_page_call_does_not_wait_on_the_vault_and_an_early_cancel_frees_its_place(vault_broker, monkeypatch):
+    """The window opens before the vault is read, so the page's focus change cannot time the vault lookup."""
+    broker, _ = vault_broker
+    window = broker.passkey_window
+
+    def read(*_):
+        raise AssertionError('the offer read the vault')
+    monkeypatch.setattr(window, '_get', read)
+    monkeypatch.setattr(window, '_create', read)
+    options, _ = server().authenticate_begin([])
+    offered = offer(broker, 'get', page_get(options), details=False)
+    assert offered['ok'] is True and offered['sealed']['values']['candidates'] == []
+    # Cancelled before the extension waits on it (the page aborted during the offer): it ends at once.
+    assert decide(broker, offered['request_id'], 'cancel') == {'ok': True}
+    assert offered['request_id'] not in window.pending
