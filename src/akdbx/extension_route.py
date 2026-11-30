@@ -227,6 +227,14 @@ REFUSAL_WORDS = frozenset((
     'chain browser id old extension pins full refused').split())
 
 
+# The exact codes a fill extension (0.22.1+) can send for a refused passkey arm; any other value is "reply".
+_PLACES = ('no-access', 'frame-gone', 'error-page')
+EXTENSION_REASONS = frozenset((
+    'tab-url', 'document', 'busy', 'spec', 'install', 'relay-inject', 'relay-result', 'page-inject', 'page-result',
+    'page-no-webauthn', 'page-locked', *_PLACES, *('relay-' + p for p in _PLACES), *('page-' + p for p in _PLACES),
+    *('exception-' + n for n in ('typeerror', 'referenceerror', 'rangeerror', 'syntaxerror', 'domexception', 'error'))))
+
+
 def refusal_reason(reason):
     """The reason when it is a known code made of known words, else None."""
     if isinstance(reason, str) and REFUSAL_REASON.fullmatch(reason) and set(reason.split('-')) <= REFUSAL_WORDS:
@@ -453,7 +461,7 @@ class Channel:
     def send(self, message):
         with self.send_lock:
             if self.closed.is_set():
-                raise ExtensionError()
+                raise ExtensionRefusal('channel-closed')
             self.connection.settimeout(5)
             send_message(self.connection, message)
 
@@ -1288,7 +1296,8 @@ class ExtensionHub:
         result = channel.checked_call('pin', timeout, tab_id=tab_id, document_id=request['frame_id'], top_url=request['top_url'],
                               frame_url=frame_url, kind=kind, spec=spec)
         if result.get('ok') is False and set(result) == {'ok', 'reason'}:
-            raise ExtensionRefusal(refusal_reason(result.get('reason')) or 'reply')
+            reason = result.get('reason')  # From the relay: only a code the extension itself can send.
+            raise ExtensionRefusal(reason if reason in EXTENSION_REASONS else 'reply')
         created = self.clock()
         pin_id = result.get('pin_id')
         try:

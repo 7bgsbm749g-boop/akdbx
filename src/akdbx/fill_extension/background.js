@@ -754,9 +754,10 @@ function randomHex(bytes) {
 // A fixed reason word for an exception: the browser's message is matched, never passed on.
 function errorReason(error) {
   const text = String(error && error.message || "");
+  // Chromium says "Frame with ID N is showing error page": test for the error page first.
+  if (/error page/i.test(text)) return "error-page";
   if (/Cannot access|cannot be scripted|ExtensionsSettings|runtime_blocked_hosts|permission/i.test(text)) return "no-access";
   if (/No tab with id|No frame with id|No document with id|Frame with ID|was removed|not found/i.test(text)) return "frame-gone";
-  if (/error page/i.test(text)) return "error-page";
   const name = String(error && error.name || "").toLowerCase();
   return "exception-" + (["typeerror", "referenceerror", "rangeerror", "syntaxerror", "domexception"].includes(name)
     ? name : "error");

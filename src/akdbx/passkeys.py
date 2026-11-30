@@ -125,7 +125,8 @@ REASONS = {
                       'closed); list frames and pin again',
     'reply': 'the extension gave a reply the broker does not accept; update the extension and the broker together',
     'reply-chain': 'the extension reported a frame chain that does not match the pinned document',
-    'refused': 'the extension refused without a reason (an extension before 0.22.1); update it',
+    'refused': 'the extension refused without a reason (an internal error in fill extension 0.22.1, or an older '
+               'build); update it to 0.22.2 or newer and pin again',
 }
 PARTS = {'no-access': 'the browser does not let the extension script this page (site access or a policy)',
          'frame-gone': 'the document went away during the pin', 'error-page': 'the tab shows an error page'}

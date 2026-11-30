@@ -501,6 +501,9 @@ def test_the_extensions_refusal_reason_reaches_the_pin_refusal(vault_broker, mon
     assert '(page-locked)' in pin_request(broker)['error']
     replies.append(dict(ok=False, reason='relay-no-access'))
     assert pin_request(broker)['error'].startswith('passkey pin refused (relay-no-access): the browser does not let')
+    # A code made of known words that the extension never sends is the broker's own "reply".
+    replies.append(dict(ok=False, reason='no-browser-access'))
+    assert pin_request(broker)['error'].startswith('passkey pin refused (reply): ')
     replies.append(dict(ok=False, reason='exception-typeerror'))
     assert '(exception-typeerror): the extension hit an internal error' in pin_request(broker)['error']
     # Any other word or shape is named as the broker's own check; the extension's text never reaches the agent.
@@ -549,3 +552,19 @@ def test_the_cli_waits_longer_for_a_pin_than_the_broker_waits_for_the_extension(
     from akdbx import cli, passkey_cli
     payload = dict(action='pin-passkey')
     assert cli._request_timeout(payload) == passkey_cli.request_timeout(payload) > passkeys.ARM_TIMEOUT + 5
+
+
+def test_a_closed_channel_refuses_a_pin_call_with_channel_closed():
+    """A browser that disconnects before the broker's send: the real Channel.call path names it."""
+    import socket as socket_module
+    from cryptography.hazmat.primitives import serialization
+    from akdbx import extension_route as route
+    point = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    left, right = socket_module.socketpair()
+    with right:
+        channel = route.Channel(None, left, 'chrome', point, '0.22.2.1')
+        channel.close()
+        with pytest.raises(route.ExtensionRefusal) as refused:
+            channel.call('pin', 1, kind='passkey')
+    assert refused.value.reason == 'channel-closed'

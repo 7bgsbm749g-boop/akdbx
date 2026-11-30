@@ -222,7 +222,8 @@ made of fixed words, never page content or a browser message:
 | `tab-url` | The tab no longer shows `--top-url` (a redirect or a client-side step change). Read the address bar, list frames and pin again. |
 | `document` | The frame ID is not the tab's current top document. List frames again and pin the main frame. |
 | `frame-id` | The frame ID or URL is malformed: use the values `list-password-frames` gave. |
-| `old-extension`, `refused` | The browser runs a fill extension older than 0.22.0 (or 0.22.1 for `refused`). Update it. |
+| `old-extension` | The browser runs a fill extension older than 0.22.0. Update it. |
+| `refused` | The extension refused without a reason: an internal error in fill extension 0.22.1, or an older build. Update it to 0.22.2 or newer. |
 | `busy`, `pins-full` | Too many open pins. Wait 60 seconds. |
 | `timeout` | The extension did not answer within 20 seconds. Pin again; restart the browser if it repeats. |
 | `no-access`, `relay-no-access`, `page-no-access` | The browser does not let the extension script this page (its site access, or a browser policy). |
