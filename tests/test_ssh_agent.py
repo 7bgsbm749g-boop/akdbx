@@ -528,4 +528,14 @@ def test_git_setup_turns_signing_off_and_keeps_the_users_signers_file(agent, bro
     own = tmp_path / 'c' / 'akdbx' / 'allowed_signers'
     assert own.read_text(encoding='utf-8') == line + '\n'
     assert subprocess.run(['git', 'config', '--global', '--get', 'gpg.ssh.allowedSignersFile'], capture_output=True,
-                          text=True).stdout.strip() == str(own)
+                          text=True).stdout.strip() == (own.as_posix() if os.name == 'nt' else str(own))
+    # A setting from a file that the global config includes is the user's too.
+    shared = tmp_path / 'shared.gitconfig'
+    shared.write_text(f'[gpg "ssh"]\n\tallowedSignersFile = {team.as_posix()}\n')
+    subprocess.run(['git', 'config', '--global', '--unset', 'gpg.ssh.allowedSignersFile'], check=True)
+    subprocess.run(['git', 'config', '--global', 'include.path', str(shared)], check=True)
+    code, out = run_ssh_cli(broker, ['git-setup', '--key', 'RSA plain', '--global', '--email', 'dev@example.test'],
+                            capsys)
+    assert code == 0 and json.loads(out.out)['allowed_signers_kept'] == team.as_posix()
+    assert subprocess.run(['git', 'config', '--global', '--get', 'gpg.ssh.allowedSignersFile'],
+                          capture_output=True).returncode == 1

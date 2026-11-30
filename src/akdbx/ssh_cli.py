@@ -187,8 +187,9 @@ def program_path(folder: Path, endpoint: str) -> Path:
 
 def _configured_signers(args, scope_args, folder: Path) -> str | None:
     """An allowed-signers file the user already set for Git in this scope, other than akdbx's own."""
-    found = _git(args, scope_args if scope_args == ['--global'] else [], '--get', 'gpg.ssh.allowedSignersFile',
-                 check=False)
+    # --includes: a global config may take the setting from an included shared file.
+    scope = ['--global', '--includes'] if scope_args == ['--global'] else []
+    found = _git(args, scope, '--get', 'gpg.ssh.allowedSignersFile', check=False)
     value = found.stdout.strip() if found.returncode == 0 else ''
     own = str(folder / SIGNERS_NAME)
     return value if value and value.replace('\\', '/') != own.replace('\\', '/') else None
