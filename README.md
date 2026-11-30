@@ -1492,7 +1492,7 @@ restart. Explicit `--socket` remains supported. Existing encrypted vaults,
 recovery directories, admission locators and receipts must retain their paths;
 the rebrand does not migrate or rewrite private vault data.
 
-## Site-access database (0.56.0)
+## Site-access database (0.57.0)
 
 Some websites refuse automated sign-ins and sign-ups with bot checks
 (DataDome, Cloudflare and others), and what passes depends on the exact

@@ -496,7 +496,7 @@ Chrome, never to the extension route.
 
 Before **any** sign-in, sign-up or checkout browser action on **any** website,
 and before any browser loads the page, look the site up in the shared
-[site-access database](references/site-access.md) (0.56.0+):
+[site-access database](references/site-access.md) (0.57.0+):
 
 ```bash
 akdbx site-access lookup example.com --action sign_up
