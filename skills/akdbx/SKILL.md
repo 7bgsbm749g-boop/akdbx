@@ -1,6 +1,6 @@
 ---
 name: akdbx
-description: Use the local KeePass broker to save and fill logins, identities, payment cards, TOTP codes and phone (SMS) verification codes, and to answer security-key and passkey (WebAuthn) prompts, without returning secrets to the agent, capture a secret a website shows once and deliver it to a configured service file, or merge encrypted KDBX databases. Use for authorized login, looking up a website's bot checks in the shared site-access database before a sign-in or sign-up, security-key two-factor setup and sign-in, human-verification checks (CAPTCHA, puzzle) on the user's own accounts, card autofill, address autofill, account save, shown-once secret capture, vault merge, or private unlock.
+description: Use the local KeePass broker to save and fill logins, identities, payment cards, TOTP codes and phone (SMS) verification codes, and to answer security-key and passkey (WebAuthn) prompts, without returning secrets to the agent, capture a secret a website shows once and deliver it to a configured service file, use vault SSH keys for ssh and Git commit signing, or merge encrypted KDBX databases. Use for authorized login, looking up a website's bot checks in the shared site-access database before a sign-in or sign-up, security-key two-factor setup and sign-in, SSH and Git signing, human-verification checks (CAPTCHA, puzzle) on the user's own accounts, card autofill, address autofill, account save, shown-once secret capture, vault merge, or private unlock.
 ---
 
 # akdbx: KeePass autofill for agents
@@ -29,6 +29,7 @@ session.
 | Add an authenticator app to a website account (enrollment, such as GitHub 2FA) | [Automatic authenticator enrollment](references/totp-enrollment.md) |
 | Create or change a password, save SSO/email-code accounts, add an origin, edit, move or delete an entry, create a group, store a key file | [Password writes](references/password-writes.md), [write-result notifications](references/write-notifications.md) |
 | Capture a secret a site shows once | [Secret capture](references/secret-capture.md) |
+| Use a vault SSH key for ssh, or sign Git commits with it | [SSH keys and Git signing](references/ssh.md) |
 | Vault locked: wait for unlock | [Unlock notifications](references/unlock-notifications.md) |
 | Unlock link blocked (`unlock_blocked: true` or `akdbx.unlock-blocked`) | [Blocked unlock link](#blocked-unlock-link) |
 | Merge two vaults | [Merge](references/merge.md), [preservation format](references/preservation-format.md) |
@@ -831,6 +832,16 @@ origins. After the update from an older per-deployment build, each browser asks 
 release's signed XPI
 ([origin trust](references/extension.md#origin-trust),
 [signed Firefox add-on](references/extension.md#signed-firefox-add-on-fill-extension-0190)).
+
+## SSH keys and Git signing
+
+Read [SSH keys and Git signing](references/ssh.md). `ssh_agent: true` in
+status needs `akdbx serve --ssh-agent`. `akdbx ssh list` shows the vault's
+KeeAgent-format keys and which ones the agent offers; `akdbx ssh generate`
+creates one and prints only its public key. `eval "$(akdbx ssh env)"` points
+ssh at the broker's agent; `akdbx ssh git-setup --key FINGERPRINT` makes Git
+sign commits through it. A locked vault offers no keys: commits and ssh fail
+until the user unlocks.
 
 ## Save or change credentials
 

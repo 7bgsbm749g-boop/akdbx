@@ -27,6 +27,7 @@ from .notifications import validate_webhook_url
 from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, page_url, setup_cli, native_cli, write_cli
 from . import site_access_cli
+from . import ssh_agent, ssh_cli
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES as FILL_ROUTES
 from .sink_helper import SinkError
@@ -400,6 +401,7 @@ def parser() -> argparse.ArgumentParser:
     setup_cli.add_parser(commands)
     android_cli.add_parser(commands)
     site_access_cli.add_parser(commands)
+    ssh_cli.add_parser(commands)
     start = commands.add_parser("serve", help="unlock a KDBX and run the local broker")
     from .vault_lock import timeout_seconds
     start.add_argument('--lock-timeout', type=timeout_seconds,
@@ -446,6 +448,13 @@ def parser() -> argparse.ArgumentParser:
                        help=('operator file naming Android devices for the android commands (env '
                              + android_route.CONFIG_ENV + '; default ' + str(android_route.default_config_path())
                              + '); read at each request, so a change needs no restart'))
+    start.add_argument('--ssh-agent', action='store_true',
+                       default=os.environ.get('AKDBX_SSH_AGENT', '') in {'1', 'true', 'yes'},
+                       help=('also serve an ssh-agent endpoint that signs with the vault\'s SSH keys (KeeAgent '
+                             'format; env AKDBX_SSH_AGENT=1). The keys stay in the broker; ssh and Git use it '
+                             "through SSH_AUTH_SOCK ('akdbx ssh env', 'akdbx ssh git-setup')"))
+    start.add_argument('--ssh-agent-socket', type=Path, default=os.environ.get('AKDBX_SSH_AGENT_SOCKET') or None,
+                       help='agent endpoint (default beside the broker socket; Windows: the broker pipe name plus -ssh)')
     search = commands.add_parser("search", help="return matching non-secret login metadata")
     search.add_argument("query", nargs="?", default="")
     fill = commands.add_parser("fill", help="autofill using a handle returned by search")
@@ -1019,6 +1028,17 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         print(f"Relay: the private pages open at {relay_config.origin} on any device, through "
               f"{relay_config.relay}. TLS ends in this broker; the relay cannot read the traffic.",
               file=sys.stderr)
+    agent_server = None
+    if args.ssh_agent or args.ssh_agent_socket is not None:
+        try:
+            endpoint = args.ssh_agent_socket or ssh_agent.default_endpoint(args.socket)
+            agent_server = ssh_agent.AgentServer(endpoint, broker).start()
+            broker.ssh_agent_endpoint = endpoint
+            print(f"SSH agent: SSH_AUTH_SOCK={endpoint} (keys stay in the broker; locked vault: no keys).",
+                  file=sys.stderr)
+        except (OSError, ValueError, RuntimeError):
+            print('could not start the SSH agent endpoint; check that no other broker uses it and that its '
+                  'folder is private; the broker runs without it', file=sys.stderr)
     print(f"Broker ready at {args.socket}; Ctrl-C locks it.", file=sys.stderr)
     try:
         from .desktop_lock import watch_locks
@@ -1027,6 +1047,8 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
     except KeyboardInterrupt:
         print("\nBroker locked.", file=sys.stderr)
     finally:
+        if agent_server is not None:
+            agent_server.stop()
         if relay_client is not None:
             relay_client.stop()
         broker.passwords.close()
@@ -1053,6 +1075,9 @@ def _command(args) -> int:
             args.socket, payload, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin, **kwargs))
     if args.command == android_cli.COMMAND:
         return android_cli.run(args, lambda payload, **kwargs: request(
+            args.socket, payload, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin, **kwargs))
+    if args.command == ssh_cli.COMMAND:
+        return ssh_cli.run(args, lambda payload, **kwargs: request(
             args.socket, payload, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin, **kwargs))
     if args.command == secret_cli.COMMAND:
         return secret_cli.run(args, lambda payload, **kwargs: request(

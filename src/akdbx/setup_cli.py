@@ -79,7 +79,7 @@ LINUX_BROWSERS = {
 }
 STATE_KEYS = ('vault', 'keyfile', 'tls_cert', 'tls_key', 'access', 'tailscale_name', 'tailnet_port',
               'local_port', 'start_at_login', 'browsers', 'extension_dir', 'firefox_extension_dir', 'cdp_profile', 'capture_host',
-              'capture_browser', 'capture_dir', 'capture_extension_id', 'link_skill', 'skill_dirs')
+              'capture_browser', 'capture_dir', 'capture_extension_id', 'link_skill', 'skill_dirs', 'ssh_agent')
 NOTIFICATIONS = ('Unlock notifications: an agent can register a one-shot HTTPS webhook with '
                  "'akdbx subscribe-unlock --webhook-url-file FILE' and end its turn; the broker posts one "
                  'event when the vault is unlocked (no polling). Nothing to set up here; see the skill\'s '
@@ -120,6 +120,11 @@ def add_parser(commands):
                          help='write the login service or task and enable it')
     command.add_argument('--no-start-at-login', action='store_false', dest='start_at_login',
                          help='do not set up a start at login')
+    command.add_argument('--ssh-agent', action='store_true', default=None,
+                         help="the login service also serves the vault's SSH keys to ssh and Git "
+                              "(akdbx serve --ssh-agent; see 'akdbx ssh')")
+    command.add_argument('--no-ssh-agent', action='store_false', dest='ssh_agent',
+                         help='the login service serves no SSH agent')
     command.add_argument('--browser', action='append', choices=BROWSERS, metavar='BROWSER',
                          help='install the fill extension host for this browser: ' + ', '.join(BROWSERS)
                               + ' (repeatable)')
@@ -842,6 +847,8 @@ class Setup:
         if 'login' not in skip:
             start = ui.confirm('Start the broker at login (it starts locked)?', bool(start))
         choice['start_at_login'] = bool(start)
+        # Only a flag changes it (no question): the login service then runs `serve --ssh-agent`.
+        choice['ssh_agent'] = bool(self.selected('ssh_agent', args.ssh_agent))
 
         browsers = [] if args.no_extension else (args.browser or self.selected('browsers', None, []) or [])
         browsers = [b for b in browsers if b in BROWSERS]
@@ -1297,6 +1304,8 @@ class Setup:
             argv += ['--relay']
         if service:
             argv += ['--no-print-unlock-link']
+        if (self.state if 'ssh_agent' in self.unselected else self.choice).get('ssh_agent'):
+            argv += ['--ssh-agent']
         if self.choice.get('keyfile'):
             argv += ['--keyfile', self.choice['keyfile']]
         if access != 'relay':

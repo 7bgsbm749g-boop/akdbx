@@ -10,6 +10,7 @@ requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
+  "bcrypt>=4.1,<6",
   "cryptography>=43,<47",
   "idna>=3.7,<4",
   "pykeepass==4.2.0",
