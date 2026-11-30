@@ -1272,7 +1272,8 @@ def test_firefox_security_key_registers_and_signs_in_for_a_real_relying_party(fi
 
     def pin(mode):
         target, _ = navigate(lab, 'webauthn')
-        assert driver.execute_script('return native()') is True
+        # Fill extension 0.23.0 wraps WebAuthn in every top HTTPS document from its start (the passkey window).
+        assert driver.execute_script('return native()') is False
         result = broker.dispatch(dict(action='pin-passkey', passkey_protocol=1, mode=mode, handle=select(),
                                       metadata=metadata, **target))
         assert result['ok'], result
@@ -1288,7 +1289,8 @@ def test_firefox_security_key_registers_and_signs_in_for_a_real_relying_party(fi
     credential = rp.register_complete(state, outcome['json']).credential_data
     receipt = broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=armed['target'], timeout=10))
     assert receipt['state'] == 'pending' and receipt['rp_id'] == 'localhost', receipt
-    assert call('create', rp.register_begin(user)[0], abort_after=300)['ok'] is False  # Used once.
+    # Used once: the next call goes to the person's passkey window, and the page's abort closes it.
+    assert call('create', rp.register_begin(user)[0], abort_after=300)['ok'] is False
     committed = broker.dispatch(dict(action='commit-passkey', passkey_protocol=1, handle=select(), metadata=metadata,
                                      decision='site-accepted'))
     assert committed == dict(ok=True, state='saved', replaced=False, metadata=metadata)
@@ -1302,3 +1304,68 @@ def test_firefox_security_key_registers_and_signs_in_for_a_real_relying_party(fi
     assert rp.authenticate_complete(state, [credential], outcome['json']) == credential
     receipt = broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=armed['target'], timeout=10))
     assert receipt['state'] == 'signed', receipt
+
+
+@pytest.mark.parametrize('firefox_lab', ['passkey'], indirect=True)
+def test_firefox_passkey_window_registers_and_signs_in_with_a_real_click(firefox_lab):
+    """No agent pin (fill extension 0.23.0): the page's call opens the passkey window; a real click answers it."""
+    from fido2.server import Fido2Server
+    from fido2.webauthn import PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity
+    from pykeepass import PyKeePass
+    from selenium.webdriver.common.by import By
+    lab = firefox_lab
+    driver = lab.driver
+    navigate(lab, 'webauthn')
+    page = driver.current_window_handle
+
+    def call(kind, options):
+        driver.execute_script('run(arguments[0], JSON.parse(arguments[1]), null)', kind,
+                              json.dumps(dict(options.public_key), default=str))
+
+    def click(selector):
+        deadline = time.monotonic() + 20
+        while True:
+            others = [h for h in driver.window_handles if h != page]
+            if others:
+                driver.switch_to.window(others[0])
+                buttons = driver.find_elements(By.CSS_SELECTOR, selector)
+                if buttons:
+                    text = [b.text for b in driver.find_elements(By.CSS_SELECTOR, 'h1, #origin, button')]
+                    buttons[0].click()
+                    driver.switch_to.window(page)
+                    return text
+                driver.switch_to.window(page)
+            assert time.monotonic() < deadline, 'the passkey window did not open'
+            time.sleep(.2)
+
+    def outcome():
+        deadline = time.monotonic() + 30
+        while driver.execute_script('return outcome') is None:
+            assert time.monotonic() < deadline, 'the page got no WebAuthn answer'
+            time.sleep(.1)
+        return driver.execute_script('return outcome')
+
+    rp = Fido2Server(PublicKeyCredentialRpEntity(name='Synthetic RP', id='localhost'))
+    user = PublicKeyCredentialUserEntity(id=b'firefox-window-user', name='synthetic-firefox', display_name='Synthetic')
+    options, state = rp.register_begin(user, user_verification='required')
+    call('create', options)
+    shown = click('#choices button')
+    assert shown[0] == 'Save a passkey' and shown[1] == lab.url.split('/login')[0], shown
+    result = outcome()
+    assert result['ok'] and result['credential'], result
+    credential = rp.register_complete(state, result['json']).credential_data
+    saved = PyKeePass(str(lab.vault), password=MASTER).find_entries(title=PASSKEY_TITLE, first=True)
+    assert saved.get_custom_property('KPEX_PASSKEY_CREDENTIAL_ID') == result['json']['id']
+
+    options, state = rp.authenticate_begin([credential], user_verification='required')
+    call('get', options)
+    shown = click('#choices button')
+    assert shown[0] == 'Sign in with a passkey', shown
+    result = outcome()
+    assert result['ok'], result
+    assert rp.authenticate_complete(state, [credential], result['json']) == credential
+
+    # Cancel refuses the call.
+    call('get', rp.authenticate_begin([credential])[0])
+    click('#cancel')
+    assert outcome() == dict(ok=False, name='NotAllowedError')

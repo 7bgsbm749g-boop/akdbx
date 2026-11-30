@@ -80,6 +80,7 @@ def target_capabilities():
                 secret_capture_protocol=1, secret_capture_delivery='chromium-dom-read-v1', secret_sink_protocol=1, secret_sinks=[],
                 totp_capture_protocol=1, totp_qr_capture_protocol=1, passkey_protocol=1, passkey_routes=['extension'],
                 passkey_delivery='extension-webauthn-v1', passkey_algorithms=['ES256'], extension_passkey_min_version='0.22.0',
+                passkey_window_protocol=1, extension_passkey_window_min_version='0.23.0',
                 android_fill_protocol=1, android_fill_delivery='android-accessibility-set-text-v1',
                 android_chrome_delivery='android-chrome-verified-dom-v1',
                 android_generated_password=True, android_pending_totp=True, android_read_delivery='android-chrome-verified-read-v1',

@@ -19,7 +19,7 @@
  * every user: config.js holds only its version.
  */
 "use strict";
-if (typeof importScripts === "function") importScripts("api.js", "config.js", "trust.js", "webauthn.js");
+if (typeof importScripts === "function") importScripts("api.js", "config.js", "trust.js", "webauthn.js", "webauthn-page.js");
 const HOST = "org.akdbx.extension";
 const PROTOCOL = 1;
 const RECONNECT_MINUTES = [0.5, 1, 2, 5, 10];
@@ -831,7 +831,8 @@ async function passkeyRequest(message, sender) {
     if (arm.expires <= now) passkeyArms.delete(id);
     else if (arm.tabId === tabId && arm.documentId === documentId && arm.mode === kind) pinId = id;
   }
-  if (!pinId) return {armed: false};
+  // No agent pin: the person's passkey window may answer (0.23.0), else the browser does.
+  if (!pinId) return passkeyWindow(message.request, kind, tabId, documentId, top.url);
   passkeyArms.delete(pinId);  // Single use: only this call reaches the broker.
   const refused = {ok: false, error: "NotAllowedError"};
   const session = await channelTrusted();
@@ -856,10 +857,144 @@ async function passkeyRequest(message, sender) {
   }
 }
 
+// ----- passkey window (person's click, 0.23.0) ------------------------------
+// A WebAuthn call with no armed agent pin goes to the broker sealed with the
+// trusted channel's capture key, together with the browser's facts for the
+// document (never the page's). With a passkey for the site in the vault (or a
+// registration the vault can save), the broker returns a request; this opens
+// passkey.html, where the person picks an account or entry, "Use another device
+// or security key" (the browser's own WebAuthn) or Cancel. Anything unusual
+// leaves the call to the browser.
+const PASSKEY_WINDOW = "passkey.html";
+const passkeyWindows = new Map();  // request_id -> {summary, tabId, windowId}
+const BROWSER = {armed: false};
+
+function passkeyWindowUrl(id) {
+  return akdbxBrowser.runtime.getURL(PASSKEY_WINDOW) + "?request=" + encodeURIComponent(id);
+}
+
+function fromPasskeyWindow(sender, id) {
+  // The window's page runs in a tab of its own popup window; only this extension can open its URL.
+  return sender.id === akdbxBrowser.runtime.id && typeof id === "string" && passkeyWindows.has(id) &&
+    sender.url === passkeyWindowUrl(id) && (!sender.tab || !sender.frameId);
+}
+
+async function passkeyDecision(id, value) {
+  const session = await channelTrusted();
+  if (!session) return {ok: false, error: "akdbx is not connected."};
+  const sealed = await sealCapture(value, {request_id: id}, "passkey-decide:" + id, session.captureKey);
+  const result = await brokerRequest("passkey-decide", {request_id: id, sealed}, 10000);
+  return result && typeof result === "object" ? result : {ok: false, error: "akdbx did not answer."};
+}
+
+async function passkeyWindow(request, kind, tabId, documentId, url) {
+  if (!url || !url.startsWith("https://") || !state.connected || !state.paired || state.locked) return BROWSER;
+  const session = await channelTrusted();
+  if (!session) return BROWSER;
+  let offered;
+  try {
+    const sealed = await sealCapture(request, {tab_id: tabId, document_id: documentId, kind, url}, "passkey-offer",
+      session.captureKey);
+    offered = await brokerRequest("passkey-offer", {sealed}, 15000);
+  } catch {
+    return BROWSER;
+  }
+  if (!offered || typeof offered !== "object") return BROWSER;
+  if (offered.ok !== true) {
+    // A refusal that any authenticator gives (an excluded credential, invalid options); else the browser answers.
+    return offered.error === "InvalidStateError" || offered.error === "TypeError" || offered.error === "SecurityError"
+      ? {ok: false, error: offered.error} : BROWSER;
+  }
+  if (offered.fallback === true || typeof offered.request_id !== "string") return BROWSER;
+  const id = offered.request_id;
+  let summary;
+  try {
+    const opened = await unseal(offered.sealed, "passkey-offer:" + id, session.sealKey);
+    summary = opened.values;
+    if (canonical(opened.facts) !== canonical({request_id: id, tab_id: tabId}) || summary.request_id !== id ||
+        summary.kind !== kind || summary.origin !== new URL(url).origin) throw new Error();
+  } catch {
+    await passkeyDecision(id, {choice: "fallback"}).catch(() => {});
+    return BROWSER;
+  }
+  const record = {summary, tabId, windowId: null};
+  passkeyWindows.set(id, record);
+  try {
+    try {
+      const created = await akdbxBrowser.windows.create({url: passkeyWindowUrl(id), type: "popup", width: 400,
+        height: 480, focused: true});
+      record.windowId = created.id;
+    } catch {
+      await passkeyDecision(id, {choice: "fallback"}).catch(() => {});
+    }
+    const waited = await brokerRequest("passkey-window-wait", {request_id: id}, (Number(summary.expires_in) + 15) * 1000);
+    if (!waited || typeof waited !== "object") return {ok: false, error: "NotAllowedError"};
+    if (waited.ok === true && waited.fallback === true) return BROWSER;
+    if (waited.ok !== true) return {ok: false, error: PASSKEY_ERRORS.has(waited.error) ? waited.error : "NotAllowedError"};
+    const {values, facts} = await unseal(waited.sealed, "passkey-window:" + id, session.sealKey);
+    const after = await akdbxBrowser.webNavigation.getFrame({tabId, frameId: 0});
+    if (canonical(facts) !== canonical({request_id: id, tab_id: tabId, document_id: documentId, kind}) ||
+        !after || after.documentId !== documentId || channel.brokerKey !== session.brokerKey) {
+      return {ok: false, error: "NotAllowedError"};
+    }
+    return {ok: true, credential: values};
+  } catch {
+    return {ok: false, error: "NotAllowedError"};
+  } finally {
+    passkeyWindows.delete(id);
+    if (record.windowId !== null) akdbxBrowser.windows.remove(record.windowId).catch(() => {});
+  }
+}
+
+// The page aborted its call (or its wrapper gave up): close that tab's window, if one is open.
+function passkeyWindowAbort(sender) {
+  if (sender.id !== akdbxBrowser.runtime.id || !sender.tab || sender.frameId !== 0) return {ok: false};
+  for (const [id, record] of passkeyWindows) {
+    if (record.tabId === sender.tab.id) passkeyDecision(id, {choice: "cancel"}).catch(() => {});
+  }
+  return {ok: true};
+}
+
+function passkeyWindowDetails(message) {
+  const record = passkeyWindows.get(message.request_id);
+  return record ? {ok: true, request: record.summary} : {ok: false, error: "This request ended."};
+}
+
+function passkeyWindowDecide(message) {
+  const choice = message.choice;
+  if (!["use", "cancel", "fallback"].includes(choice)) return {ok: false, error: "invalid choice"};
+  if (choice === "use" && !Number.isInteger(message.index)) return {ok: false, error: "invalid choice"};
+  return passkeyDecision(message.request_id, choice === "use" ? {choice, index: message.index} : {choice});
+}
+
+// Closing the passkey window cancels its request.
+if (akdbxBrowser.windows && akdbxBrowser.windows.onRemoved) {
+  akdbxBrowser.windows.onRemoved.addListener(windowId => {
+    for (const [id, record] of passkeyWindows) {
+      if (record.windowId === windowId) {
+        record.windowId = null;
+        passkeyDecision(id, {choice: "cancel"}).catch(() => {});
+      }
+    }
+  });
+}
+
 akdbxBrowser.runtime.onMessage.addListener((message, sender, respond) => {
-  if (!message || typeof message !== "object" || message.op !== "passkey-request") return false;
-  passkeyRequest(message, sender).then(respond, () => respond({ok: false, error: "NotAllowedError"}));
-  return true;
+  if (!message || typeof message !== "object") return false;
+  if (message.op === "passkey-request") {
+    passkeyRequest(message, sender).then(respond, () => respond({ok: false, error: "NotAllowedError"}));
+    return true;
+  }
+  if (message.op === "passkey-abort") {
+    respond(passkeyWindowAbort(sender));
+    return false;
+  }
+  if ((message.op === "passkey-details" || message.op === "passkey-decide") && fromPasskeyWindow(sender, message.request_id)) {
+    Promise.resolve(message.op === "passkey-details" ? passkeyWindowDetails(message) : passkeyWindowDecide(message))
+      .then(respond, () => respond({ok: false, error: "akdbx request failed."}));
+    return true;
+  }
+  return false;
 });
 
 // ----- popup (user-click route) ------------------------------------------
@@ -1315,5 +1450,5 @@ if (typeof module !== "undefined") {
   module.exports = {fromPopup, chainFor, sameChain, onHost, localCode, unseal, agreeKey, pairingKeys, fill, pin, release, read,
     sealCapture, holdOwners, channelTrusted, setCaptureKey: key => { captureKey = Promise.resolve(key); },
     setChannel: value => { channel = {sealKey, captureKey, ...value}; }, channel: () => channel,
-    popupState, popupReset, popupConfirm, popupForget, popupText, armPasskey, passkeyRequest, passkeyArms, trustIdle: () => trustQueue, setSealKey: key => { sealKey = Promise.resolve(key); }, state: () => state};
+    popupState, popupReset, popupConfirm, popupForget, popupText, armPasskey, passkeyRequest, passkeyArms, passkeyWindow, passkeyWindows, passkeyWindowDecide, fromPasskeyWindow, trustIdle: () => trustQueue, setSealKey: key => { sealKey = Promise.resolve(key); }, state: () => state};
 }

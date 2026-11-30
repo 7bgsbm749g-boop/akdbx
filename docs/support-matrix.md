@@ -150,6 +150,7 @@ install from 0.49.0.
 | `capture-totp`, QR code (top document) | ✅ 0.50.1 (ext 0.14.0) · `linux-extension-browser` | ✅ 0.50.1 · `windows` | ✅ 0.50.1 · `macos-extension-browser` |
 | SMS code | ✅ 0.50.1 (ext 0.13.0) · `linux-extension-browser` | ✅ 0.50.1 · `windows` | ✅ 0.50.1 · `macos-extension-browser` |
 | Passkey and security key (`pin-passkey`, top document) | ✅ 0.57.0 (ext 0.22.0) · `linux-extension-browser` (AJ) | ✅ 0.57.0 · `windows` (Edge) (AJ) | ✅ 0.57.0 · `macos-extension-browser` (AJ) |
+| Passkey window: the person registers or signs in with a click, no pin (AJ) | ✅ 0.60.0 (ext 0.23.0) · `linux-extension-browser` | ✅ 0.60.0 · `windows` (Edge) | ✅ 0.60.0 · `macos-extension-browser` |
 | Refuses a click-through cover over a field | ◼ (AG) | ◼ (AG) | ◼ (AG) |
 | Popup human click | ✅ login and card 0.21.0, TOTP 0.49.0 (ext 0.12.0); address with the identity pin's checks and texted (SMS) code from 0.52.0 (ext 0.15.0) · `linux-extension-browser` (R) | ✅ same · `windows` (S) | ✅ login and card 0.43.0, TOTP 0.49.0; address and texted code from 0.52.0 · `macos-extension-browser` (R) (S) |
 | Agent desktop slots | — (U) | — (U) | — (U) |
@@ -180,6 +181,7 @@ per-deployment build, is removed. See [Firefox setup](firefox.md).
 | `capture-totp`, QR code (top document) | ✅ from 0.52.0 (ext 0.14.2) · `firefox-extension-browser` (V) | ✅ from 0.52.0 · `firefox-extension-browser` (V) | ✅ from 0.52.0 · `firefox-extension-browser` (V) |
 | SMS code | ✅ 0.50.1 (ext 0.13.0) · `firefox-extension-browser` | ✅ 0.50.1 · `firefox-extension-browser` | ✅ 0.50.1 · `firefox-extension-browser` |
 | Passkey and security key (`pin-passkey`, top document) | ✅ 0.57.0 (ext 0.22.0) · `firefox-extension-browser` (AJ) | ✅ 0.57.0 · `firefox-extension-browser` (AJ) | ✅ 0.57.0 · `firefox-extension-browser` (AJ) |
+| Passkey window: the person registers or signs in with a click, no pin (AJ) | ✅ 0.60.0 (ext 0.23.0) · `firefox-extension-browser` | ✅ 0.60.0 · `firefox-extension-browser` | ✅ 0.60.0 · `firefox-extension-browser` |
 | Refuses a click-through cover over a field | ◼ (AG) | ◼ (AG) | ◼ (AG) |
 | Popup human click | ✅ login 0.47.0; address and texted (SMS) code from 0.52.0 (ext 0.15.0) · `firefox-extension-browser`; TOTP, card: no Firefox test (R) | ✅ login, address, texted code · `firefox-extension-browser` | ✅ login, address, texted code · `firefox-extension-browser` |
 | Agent desktop slots | — (U) | — (U) | — (U) |
@@ -464,6 +466,14 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   with a nonce-only CSP, Trusted Types, COEP and COOP, and pages that freeze or
   lock WebAuthn), Edge (Windows) and Firefox 153 and 161, each answer checked
   by python-fido2.
+  From 0.60.0 (fill extension 0.23.0) the same passkeys can be approved by
+  the person in the extension's passkey window, with no pin. Tests:
+  `tests/test_passkey_window.py` (candidates, saving into a login entry or a
+  new entry, the browser's answer when akdbx has nothing to offer, cancel,
+  fallback, an excluded credential and a lock, each checked by python-fido2),
+  and a real click in the window in Chrome for Testing and Firefox 153 and 161
+  (`test_a_person_registers_and_signs_in_with_a_click_in_the_passkey_window`,
+  `test_firefox_passkey_window_registers_and_signs_in_with_a_real_click`).
   Not supported: the CDP route, child frames, native apps, Android, Safari.
   ✗ not built: a virtual USB security key (CTAP2 over `/dev/uhid`) for apps
   outside the browser.

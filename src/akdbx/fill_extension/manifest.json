@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "akdbx",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "description": "Fill saved logins, cards and addresses, and answer passkey requests, from your local akdbx broker.",
   "minimum_chrome_version": "127",
   "permissions": ["nativeMessaging", "scripting", "webNavigation", "tabs", "storage", "contextMenus", "alarms"],
@@ -13,7 +13,10 @@
   },
   "content_scripts": [
     {"matches": ["https://*/*"], "js": ["early.js", "content.js"], "all_frames": true, "run_at": "document_start",
-     "match_about_blank": true, "match_origin_as_fallback": true}
+     "match_about_blank": true, "match_origin_as_fallback": true},
+    {"matches": ["https://*/*"], "js": ["webauthn.js", "webauthn-auto-relay.js"], "run_at": "document_start"},
+    {"matches": ["https://*/*"], "js": ["webauthn-page.js", "webauthn-auto-page.js"], "run_at": "document_start",
+     "world": "MAIN"}
   ],
   "content_security_policy": {
     "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"

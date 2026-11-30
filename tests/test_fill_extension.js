@@ -1209,7 +1209,7 @@ test("the popup and its trust actions are reachable only from the popup page", (
   for (const id of ["reset-yes", "forget-yes", "confirm-yes", "confirm-origin"]) assert.match(html, new RegExp(`id="${id}"`));
   assert.doesNotMatch(html, /config\.js/);
   const source = fs.readFileSync(path.join(root, "background.js"), "utf8");
-  assert.match(source, /importScripts\("api.js", "config.js", "trust.js", "webauthn.js"\)/);
+  assert.match(source, /importScripts\("api.js", "config.js", "trust.js", "webauthn.js", "webauthn-page.js"\)/);
   for (const handler of ['"reset-trust": popupReset', '"confirm-origin": popupConfirm', '"forget-trust": popupForget']) {
     assert.ok(source.includes(handler), handler);
   }
@@ -1359,4 +1359,51 @@ test("another akdbx broker asks once, after a click, and the answer needs a fres
   const replaced = await hardwareBroker(RELAY);
   assert.deepEqual(await askHardware(listeners, {op: "hardware-key-allowed", challenge, identity: replaced.identity,
     proof: await replaced.proof(challenge)}, pageSender(RELAY)), {ok: false});
+});
+
+// ----- passkey window (0.23.0) ----------------------------------------------
+test("the passkey wrapper loads at document start in top HTTPS documents only, and hides its globals from the page", () => {
+  const scripts = manifest.content_scripts.filter(entry => entry.js.some(name => name.startsWith("webauthn")));
+  assert.deepEqual(copy(scripts), [
+    {matches: ["https://*/*"], js: ["webauthn.js", "webauthn-auto-relay.js"], run_at: "document_start"},
+    {matches: ["https://*/*"], js: ["webauthn-page.js", "webauthn-auto-page.js"], run_at: "document_start", world: "MAIN"}]);
+  // A browser runs one file once per document: no file may serve both worlds.
+  assert.equal(new Set(scripts.flatMap(entry => entry.js)).size, 4);
+  const installed = [];
+  const page = {akdbxWebauthnPage: nonce => installed.push(nonce), akdbxWebauthnRelay: () => {}};
+  vm.createContext(page);
+  vm.runInContext(fs.readFileSync(path.join(root, "webauthn-auto-page.js"), "utf8"), page);
+  assert.deepEqual(installed, ["auto"]);
+  assert.equal("akdbxWebauthnPage" in page, false);
+  assert.equal("akdbxWebauthnRelay" in page, false);
+});
+
+test("a WebAuthn call with no pin opens no window while akdbx is not connected", async () => {
+  const {listeners, posted, chrome} = loadBackground();
+  chrome.webNavigation.getFrame = async () => ({documentId: "D".repeat(32), url: "https://example.com/login"});
+  const sender = {id: chrome.runtime.id, tab: {id: 7}, frameId: 0, documentId: "D".repeat(32)};
+  const request = JSON.stringify({kind: "get", options: {challenge: {$b64: "AAAAAAAAAAAAAAAAAAAAAA"}}});
+  const answer = await new Promise(resolve => {
+    for (const listener of listeners["message[]"]) listener({op: "passkey-request", request}, sender, resolve);
+  });
+  assert.deepEqual(copy(answer), {armed: false});
+  assert.equal(chrome.windows.opened.length, 0);
+  assert.equal(posted.filter(m => m.type === "request").length, 0);
+});
+
+test("only the passkey window's own page reads or answers its request", async () => {
+  const {exports, chrome} = loadBackground();
+  exports.passkeyWindows.set("r1", {summary: {request_id: "r1"}, tabId: 7, windowId: 41});
+  const url = chrome.runtime.getURL("passkey.html") + "?request=r1";
+  assert.equal(exports.fromPasskeyWindow({id: chrome.runtime.id, url}, "r1"), true);
+  assert.equal(exports.fromPasskeyWindow({id: chrome.runtime.id, url, tab: {id: 50}, frameId: 0}, "r1"), true);
+  assert.equal(exports.fromPasskeyWindow({id: chrome.runtime.id, url, tab: {id: 7}, frameId: 3}, "r1"), false);
+  assert.equal(exports.fromPasskeyWindow({id: "another-extension", url}, "r1"), false);
+  assert.equal(exports.fromPasskeyWindow({id: chrome.runtime.id, url: url + "x"}, "r1"), false);
+  assert.equal(exports.fromPasskeyWindow({id: chrome.runtime.id, url: chrome.runtime.getURL("popup.html")}, "r1"), false);
+  assert.equal(exports.fromPasskeyWindow({id: chrome.runtime.id, url}, "r2"), false);
+  assert.deepEqual(copy(await exports.passkeyWindowDecide({request_id: "r1", choice: "sign"})),
+    {ok: false, error: "invalid choice"});
+  assert.deepEqual(copy(await exports.passkeyWindowDecide({request_id: "r1", choice: "use"})),
+    {ok: false, error: "invalid choice"});
 });

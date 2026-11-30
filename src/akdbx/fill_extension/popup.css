@@ -17,3 +17,9 @@ body.consent { width: auto; max-width: 420px; padding: 16px; }
 body.consent .origin { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
 .actions { display: flex; gap: 8px; margin-top: 12px; }
 .actions button { text-align: center; }
+body.passkey { width: auto; max-width: 420px; padding: 16px; }
+body.passkey .origin { margin: 4px 0 10px; }
+button.choice { background: #8881; }
+#other { margin-top: 12px; }
+#other > * + * { margin-top: 6px; }
+button:disabled { opacity: .5; cursor: default; }

@@ -37,18 +37,47 @@ browser.
 Not supported: the CDP route, child frames (only the top document of a tab),
 native apps, Android and Safari.
 
+## Two ways to approve: an agent pin, or the person's window
+
+The same passkeys, in the same KeePassXC attributes, are approved in one of
+two ways:
+
+- **Agent pin** (0.57.0, this page): `pin-passkey` arms one document for one
+  call. Agents use only this.
+- **Passkey window** (0.60.0+, fill extension 0.23.0, `passkey_window_protocol:
+  1`): for the person using the paired extension in their own browser, as with
+  any password manager that keeps passkeys. With no armed pin, a page's
+  `navigator.credentials` call opens a small **akdbx passkey** window when the
+  vault has a passkey for the site (sign-in), or for a registration when
+  private writes are available. The person picks the account, or adds the new
+  passkey to a login entry for the site (one that has none yet) or saves it as
+  a new entry; **Use another device or security key** gives the call to the
+  browser's own WebAuthn unchanged, and **Cancel**, Escape or closing the
+  window refuses it. With nothing to offer, a locked vault or an unpaired
+  extension, the browser answers and no window opens. A registration from the
+  window is saved at once (no `commit-passkey`), as KeePassXC does; the
+  entry's old values stay in its history.
+
+**Agents: never click in the passkey window.** It is the person's approval.
+Pin first (below), then click the site's button: an armed pin always answers
+before the window. If a window opens because you clicked without a pin, press
+its **Cancel** and pin. An agent desktop slot's browser shows the same window.
+
 ## How it stays safe
 
-- **Nothing is always on.** A registration or sign-in needs a pin from
-  `pin-passkey`. The pin binds one tab's top document, its exact HTTPS origin,
+- **Nothing signs without an approval.** A registration or sign-in needs a
+  pin from `pin-passkey`, or the person's click in the passkey window. A pin
+  binds one tab's top document, its exact HTTPS origin, The pin binds one tab's top document, its exact HTTPS origin,
   the mode (`create` or `get`) and the selected entry (fresh search handle and
-  exact metadata). The page origin must be the entry's URL origin or one of its
+  exact metadata). For a pin, the page origin must be the entry's URL origin or one of its
   additional URLs. A sign-in pin also binds the relying party ID saved with the
   entry's passkey; a registration pin binds `--rp-id` when you pass it.
-- Only then does the extension wrap `navigator.credentials` in that one
-  document. It answers **one** matching call within **60 seconds**. Every other
-  page, every other call in that page (also a call of the other mode), and
-  every call after the first goes to the browser's own WebAuthn unchanged.
+- A pin answers **one** matching call in that document within **60
+  seconds**. From fill extension 0.23.0 the extension wraps
+  `navigator.credentials` in every top-level HTTPS document from its start;
+  a call with no pin goes to the passkey window or, with nothing to offer,
+  to the browser's own WebAuthn unchanged. Child frames and conditional
+  (autofill) requests always go to the browser.
 - The broker builds `clientDataJSON` itself from the origin that the browser
   reports for the pinned document, never from the page. It checks the
   relying party ID with the WebAuthn rule: the origin's host, or a registrable
@@ -239,10 +268,13 @@ the browser's own dialog already has.
 
 ## Detection and limits
 
-- In the pinned document the wrapped `create` and `get` are not the browser's
-  own functions (`Function.prototype.toString` shows it). The wrapper stays in
-  that document after the pin, as a pass-through, until the page navigates.
-  No other document is changed.
+- In every top-level HTTPS document (fill extension 0.23.0) the wrapped
+  `create` and `get` are not the browser's own functions
+  (`Function.prototype.toString` shows it), as with other password managers
+  that keep passkeys. Child frames are not changed. A page that locks
+  `navigator.credentials` in its own script still gets answers, because the
+  wrapper is there first; `page-locked` remains possible only in a document
+  that loaded before the extension was installed or updated.
 - The extension is the user's browser acting for the user. Use passkeys only
   for the user's own accounts. Never use them to sign in to someone else's
   account or to get around a block the site applied on purpose.

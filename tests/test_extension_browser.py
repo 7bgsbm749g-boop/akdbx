@@ -2479,8 +2479,9 @@ def test_a_security_key_registers_and_signs_in_through_the_extension_for_a_real_
     lab, broker = harness.lab, harness.broker
     trusted(harness)
     url = lab.navigate('/webauthn')
-    # Before a pin, nothing of akdbx is in the page's WebAuthn.
-    assert lab.evaluate('native()') is True
+    # From fill extension 0.23.0 the wrapper is in every top HTTPS document from its start; without a pin a
+    # call goes to the person's passkey window or, with nothing to offer, to the browser.
+    assert lab.evaluate('native()') is False
     rp = relying_party()
     user = PublicKeyCredentialUserEntity(id=b'synthetic-user-handle', name=USERNAME, display_name='Synthetic')
     options, state = rp.register_begin(user, user_verification='required')
@@ -2499,7 +2500,8 @@ def test_a_security_key_registers_and_signs_in_through_the_extension_for_a_real_
     receipt = passkey_result(broker, pin, timeout=10)
     assert receipt == dict(ok=True, state='pending', mode='create', rp_id='example.com', origin=ORIGIN,
                            passkey_configured=False, metadata=PASSKEY_SITE, passkey_delivery=passkeys.DELIVERY)
-    # The pin answered once: the next create call is the browser's again.
+    # The pin answered once: the next create call goes to the person's passkey window, and the page's abort
+    # closes it again; nothing is saved.
     options, _ = rp.register_begin(user)
     assert page_call(lab, 'create', options, abort_after=300)['ok'] is False
     assert passkey_commit(broker) == dict(ok=True, state='saved', replaced=False, metadata=PASSKEY_SITE)
@@ -2509,7 +2511,6 @@ def test_a_security_key_registers_and_signs_in_through_the_extension_for_a_real_
 
     # Sign in on a new document, as a later "verify it's you" page.
     url = lab.navigate('/webauthn')
-    assert lab.evaluate('native()') is True
     options, state = rp.authenticate_begin([credential], user_verification='required')
     pin = passkey_pin(harness, url, 'get')
     assert pin['ok'], pin
@@ -2560,7 +2561,8 @@ def test_a_security_key_registers_on_a_page_with_a_strict_csp_and_trusted_types(
     lab, broker = harness.lab, harness.broker
     trusted(harness)
     url = lab.navigate('/webauthn-strict')
-    assert lab.evaluate('native()') is True
+    # The page's CSP does not stop the extension's own document-start wrapper.
+    assert lab.evaluate('native()') is False
     rp = relying_party()
     options, state = rp.register_begin(PublicKeyCredentialUserEntity(id=b'strict-user', name=USERNAME,
                                                                      display_name='Synthetic'))
@@ -2571,7 +2573,7 @@ def test_a_security_key_registers_on_a_page_with_a_strict_csp_and_trusted_types(
     rp.register_complete(state, outcome['json'])
 
 
-def test_a_frozen_webauthn_prototype_still_registers_and_a_locked_page_refuses_with_a_reason(passkey_harness):
+def test_a_frozen_webauthn_prototype_and_a_page_that_locks_its_functions_still_register(passkey_harness):
     from fido2.webauthn import PublicKeyCredentialUserEntity
     harness = passkey_harness
     lab, broker = harness.lab, harness.broker
@@ -2589,9 +2591,129 @@ def test_a_frozen_webauthn_prototype_still_registers_and_a_locked_page_refuses_w
     found = broker.dispatch(dict(action='search', query=PASSKEY_SITE['title']))['entries'][0]
     broker.dispatch(dict(action='commit-passkey', passkey_protocol=1, handle=found['handle'], metadata=PASSKEY_SITE,
                          decision='discard'))
+    # A page that locks its own functions wraps the extension's document-start wrapper (0.23.0), so a pin
+    # answers there too. A page loaded before the extension was installed still refuses with "page-locked".
     url = lab.navigate('/webauthn-locked')
-    before = lab.evaluate('navigator.credentials.create.toString()')
+    options, state = rp.register_begin(user)
     pin = passkey_pin(harness, url, 'create')
-    assert pin == dict(ok=False, error='passkey pin refused by the extension (page-locked): the page locked '
-                                       'navigator.credentials, so the extension cannot answer here'), pin
-    assert lab.evaluate('navigator.credentials.create.toString()') == before
+    assert pin['ok'], pin
+    outcome = page_call(lab, 'create', options)
+    assert outcome['ok'], outcome
+    rp.register_complete(state, outcome['json'])
+    assert passkey_result(broker, pin, timeout=10)['state'] == 'pending'
+
+
+# ----- passkey window (fill extension 0.23.0) ------------------------------------------------
+def passkey_window(lab, timeout=15):
+    """The extension's passkey window as a CDP session, once its choices show."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for target in lab.observer.call('Target.getTargets')['targetInfos']:
+            if target['url'].startswith(route.EXTENSION_ORIGIN + 'passkey.html'):
+                session = lab.observer.call('Target.attachToTarget', dict(targetId=target['targetId'],
+                                                                          flatten=True))['sessionId']
+                while time.monotonic() < deadline:
+                    if lab.observer.evaluate('document.querySelectorAll("#choices button").length', session):
+                        return target['targetId'], session
+                    time.sleep(.05)
+        time.sleep(.05)
+    raise AssertionError('the passkey window did not open')
+
+
+def window_text(lab, session):
+    return lab.observer.evaluate('[...document.querySelectorAll("h1, #origin, #status, #account, button")]'
+                                 '.map(e => e.textContent.trim())', session)
+
+
+def start_call(lab, kind, options):
+    lab.evaluate(f'run({json.dumps(kind)}, {options_json(options)}, null)')
+
+
+def test_a_person_registers_and_signs_in_with_a_click_in_the_passkey_window(passkey_harness):
+    """No agent pin: the page's call opens the extension's passkey window; a real click answers it."""
+    from fido2.webauthn import PublicKeyCredentialUserEntity
+    from pykeepass import PyKeePass
+    harness = passkey_harness
+    lab, broker = harness.lab, harness.broker
+    trusted(harness)
+    lab.navigate('/webauthn')
+    rp = relying_party()
+    user = PublicKeyCredentialUserEntity(id=b'window-user-handle', name=USERNAME, display_name='Synthetic')
+    options, state = rp.register_begin(user, user_verification='required')
+    start_call(lab, 'create', options)
+    target, session = passkey_window(lab)
+    shown = window_text(lab, session)
+    assert shown[:2] == ['Save a passkey', ORIGIN] and 'Account: ' + USERNAME in shown, shown
+    assert any(text.startswith('Add to ' + PASSKEY_SITE['title']) for text in shown), shown
+    # Nothing is saved before the click.
+    on_disk = PyKeePass(str(harness.path), password=WRITE_MASTER).find_entries(title=PASSKEY_SITE['title'], first=True)
+    assert on_disk.get_custom_property('KPEX_PASSKEY_PRIVATE_KEY_PEM') is None
+    lab.observer.evaluate('document.querySelector("#choices button").click()', session)
+    lab.wait('window.outcome !== null', 30)
+    outcome = lab.evaluate('window.outcome')
+    assert outcome['ok'] and outcome['credential'] and outcome['response'], outcome
+    credential = rp.register_complete(state, outcome['json']).credential_data
+    on_disk = PyKeePass(str(harness.path), password=WRITE_MASTER).find_entries(title=PASSKEY_SITE['title'], first=True)
+    assert on_disk.get_custom_property('KPEX_PASSKEY_CREDENTIAL_ID') == outcome['json']['id']
+    assert on_disk.get_custom_property('akdbx.pending-passkey') is None and 'Passkey' in on_disk.tags
+    # The window closed itself.
+    deadline = time.monotonic() + 10
+    while any(t['targetId'] == target for t in lab.observer.call('Target.getTargets')['targetInfos']):
+        assert time.monotonic() < deadline, 'the passkey window stayed open'
+        time.sleep(.1)
+
+    # Sign in on a new document: the window lists the account; a click signs.
+    lab.navigate('/webauthn')
+    options, state = rp.authenticate_begin([credential], user_verification='required')
+    start_call(lab, 'get', options)
+    _, session = passkey_window(lab)
+    shown = window_text(lab, session)
+    assert shown[0] == 'Sign in with a passkey' and USERNAME + PASSKEY_SITE['title'] in shown, shown
+    lab.observer.evaluate('document.querySelector("#choices button").click()', session)
+    lab.wait('window.outcome !== null', 30)
+    outcome = lab.evaluate('window.outcome')
+    assert outcome['ok'], outcome
+    assert rp.authenticate_complete(state, [credential], outcome['json']) == credential
+
+    # Closing the window refuses the call: the page gets NotAllowedError.
+    options, _ = rp.authenticate_begin([credential])
+    start_call(lab, 'get', options)
+    target, _ = passkey_window(lab)
+    lab.observer.call('Target.closeTarget', dict(targetId=target))
+    lab.wait('window.outcome !== null', 30)
+    assert lab.evaluate('window.outcome') == dict(ok=False, name='NotAllowedError')
+
+    # "Use another device or security key" hands the same call to the browser's own WebAuthn, unchanged.
+    lab.observer.call('WebAuthn.enable', session=lab.session)
+    authenticator = lab.observer.call('WebAuthn.addVirtualAuthenticator', dict(options=dict(
+        protocol='ctap2', transport='usb', hasResidentKey=True, hasUserVerification=True, isUserVerified=True,
+        automaticPresenceSimulation=True)), lab.session)['authenticatorId']
+    options, state = rp.register_begin(PublicKeyCredentialUserEntity(id=b'fallback-user', name='fallback@example.com',
+                                                                     display_name='Fallback'))
+    start_call(lab, 'create', options)
+    _, session = passkey_window(lab)
+    lab.observer.evaluate('document.getElementById("fallback").click()', session)
+    lab.wait('window.outcome !== null', 30)
+    outcome = lab.evaluate('window.outcome')
+    assert outcome['ok'], outcome
+    rp.register_complete(state, outcome['json'])
+    assert lab.observer.call('WebAuthn.getCredentials', dict(authenticatorId=authenticator), lab.session)['credentials']
+    vault = PyKeePass(str(harness.path), password=WRITE_MASTER)
+    assert not vault.find_entries(username='fallback@example.com')
+    print(json.dumps(dict(browser=lab.version, kind=harness.kind, passkey_window='registered, signed in, closed, fallback')))
+
+
+def test_a_locked_vault_leaves_the_call_to_the_browser_with_no_window(passkey_harness):
+    harness = passkey_harness
+    lab, broker = harness.lab, harness.broker
+    trusted(harness)
+    lab.navigate('/webauthn')
+    broker.lock()
+    deadline = time.monotonic() + 10
+    while not harness.worker_call('state.locked'):
+        assert time.monotonic() < deadline, 'the extension did not see the lock'
+        time.sleep(.1)
+    options, _ = relying_party().authenticate_begin([])
+    assert page_call(lab, 'get', options, abort_after=1500)['ok'] is False
+    assert not any(t['url'].startswith(route.EXTENSION_ORIGIN + 'passkey.html')
+                   for t in lab.observer.call('Target.getTargets')['targetInfos'])

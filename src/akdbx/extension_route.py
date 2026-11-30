@@ -405,6 +405,8 @@ class Channel:
         self.counter = 0
         self.closed = threading.Event()
         self.requests = threading.BoundedSemaphore(MAX_POPUP_REQUESTS)
+        # A passkey window waits for a person's click; it must not take the popup's request slots.
+        self.passkey_waits = threading.BoundedSemaphore(MAX_POPUP_REQUESTS)
 
     def seal(self, values, context):
         """Encrypt values for the paired extension only, bound to one pin or selection."""
@@ -833,7 +835,8 @@ class ExtensionHub:
             channel.close()
 
     def _spawn_request(self, channel, message):
-        if not channel.requests.acquire(blocking=False):
+        slots = channel.passkey_waits if message.get('op') == 'passkey-window-wait' else channel.requests
+        if not slots.acquire(blocking=False):
             self._respond(channel, message, dict(ok=False, error='extension request refused; busy'))
             return
 
@@ -841,7 +844,7 @@ class ExtensionHub:
             try:
                 self._respond(channel, message, self.popup(channel, message))
             finally:
-                channel.requests.release()
+                slots.release()
         threading.Thread(target=run, daemon=True, name='akdbx-extension-request').start()
 
     @staticmethod
@@ -881,6 +884,8 @@ class ExtensionHub:
                     with self.broker._vault_lock:
                         return self.broker.passkeys.answer(channel, message)
                 return self.broker.session.run(answer, self.broker._locked_response)
+            if op in {'passkey-offer', 'passkey-window-wait', 'passkey-decide'}:
+                return self._passkey_window(channel, message)
             if op in {'match', 'release', 'restore'}:
                 handler = {'match': self._match, 'release': self._release, 'restore': self._restore}[op]
 
@@ -893,6 +898,26 @@ class ExtensionHub:
         except Exception:
             return dict(ok=False, error='extension request failed')
         return dict(ok=False, error='extension request refused; page, frame or field not supported')
+
+    def _passkey_window(self, channel, message):
+        """A page's WebAuthn call with no agent pin, for the person's passkey window (passkey_window.py)."""
+        from .passkey_window import EXTENSION_VERSION as WINDOW_VERSION
+        if not channel.supports(WINDOW_VERSION):
+            raise ExtensionError()
+        op, window = message['op'], self.broker.passkey_window
+        if op == 'passkey-offer':
+            if set(message) != {'type', 'id', 'op', 'sealed'}:
+                raise ExtensionError()
+            # A page asking is not the person's activity; a sign-in after their click is.
+            return self.broker.session.run(lambda: window.offer(channel, message['sealed']),
+                                           self.broker._locked_response, activity=False)
+        if op == 'passkey-window-wait':
+            if set(message) != {'type', 'id', 'op', 'request_id'}:
+                raise ExtensionError()
+            return window.wait(channel, message['request_id'])
+        if set(message) != {'type', 'id', 'op', 'request_id', 'sealed'}:
+            raise ExtensionError()
+        return window.decide(channel, message['request_id'], message['sealed'])
 
     def _match(self, channel, message):
         required = {'type', 'id', 'op', 'tab_id', 'document_id', 'top_url', 'chain', 'kind'}
