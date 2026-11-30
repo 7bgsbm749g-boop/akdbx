@@ -220,6 +220,7 @@ broker takes attached devices only (after 0.50.1).
 | Desktop lock locks the vault | logind; Hyprland | session lock and suspend | screen lock and sleep, 0.49.0 |
 | Loopback HTTPS private page | ✅ 0.23.0 | ✅ 0.17.0 | ✅ 0.43.0 |
 | Unlock with a key file chosen on the page (0.50.1), a hardware key, or no master password (0.56.0) (AD) | ✅ · `linux` (virtual USB key on a real hidraw device), `linux-extension-browser` | ✅ · `windows` (vault store and device listing; no key on the runner) | ✅ · `macos-broker` (device listing; no key on the runner) |
+| Unlock with a security key or passkey after one unlock (WebAuthn PRF) (AL) | ✅ 0.58.0 · `linux`, `synthetic-password-fields` (virtual authenticator in Chromium) | ✅ 0.58.0 · `windows` (setup file and vault store) | ✅ 0.58.0 · same page code; no macOS CI |
 | Tailscale Serve to a Unix socket | ✅ | ◼ Tailscale Serve cannot proxy to a Unix socket on Windows | ✅ 0.43.0 |
 | akdbx relay | ✅ 0.26.0 | ✅ 0.26.0 | ✅ 0.43.0 · `macos-broker` |
 | Secret sinks (`deliver-secret`) | ✅ 0.20.0 files; root helper for other accounts | ✅ 0.48.0 private named pipe | ✅ same-user files · no CI; ◼ no root helper (needs systemd and Linux peer credentials) |
@@ -487,3 +488,10 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   locked vault that fails at once with the akdbx hint (Windows' `ssh-keygen`
   would otherwise wait for a passphrase on the console). See
   [SSH keys and Git signing](../skills/akdbx/references/ssh.md).
+- **AL** After an unlock, the page sets up a FIDO2 security key or a passkey
+  through WebAuthn PRF; the broker saves the vault's unlock keys encrypted
+  with the key's secret in its private state folder, and the next unlock page
+  opens the vault with a touch. The vault file does not change. Needs a
+  host name (relay, Tailscale name or `localhost`), not an IP address. CI has
+  no physical key: Chromium's virtual authenticator gives a real PRF answer.
+  See [Unlock with a security key or passkey](private-pages.md#unlock-with-a-security-key-or-passkey).

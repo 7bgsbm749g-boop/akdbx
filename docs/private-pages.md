@@ -21,6 +21,8 @@ Every route has the same limit on failed attempts: see
 [Failed attempts block the link](#failed-attempts-block-the-link).
 Every route also takes a key file and a hardware key on the page, and a vault
 with no master password: see [Key file and hardware key](#key-file-and-hardware-key).
+After one unlock, a security key or a passkey can unlock with a touch: see
+[Unlock with a security key or passkey](#unlock-with-a-security-key-or-passkey).
 
 `akdbx setup` (0.27.0+) sets up the loopback page and one access route in
 the order of [Unlock from the internet](#unlock-from-the-internet). It checks
@@ -639,6 +641,51 @@ another challenge is refused. If the vault file changed after the page opened
 and the attempt does not count. A KDBX 3 or AES-KDF vault shows no hardware
 key field: those mix the response in another way.
 
+## Unlock with a security key or passkey
+
+0.58.0. Any FIDO2 security key (YubiKey 5, Google Titan, Feitian, SoloKey,
+Nitrokey 3 and others), or a passkey on a phone or computer, can unlock with
+a touch instead of the master password. The browser must support the WebAuthn
+PRF extension: Chrome and Edge 116+, Safari 18+ and Firefox 135+, and on a
+phone the platform passkey of Android or iOS 18+. The vault file does not
+change, so other KeePass apps still open it with its own keys.
+
+1. Unlock once as usual, with the master password and any key file or
+   hardware key the vault needs.
+2. The **Vault unlocked** page shows **Set up a security key**. Select it and
+   touch the key, or confirm the passkey. The browser creates a credential
+   for this page's address and gives the page the key's PRF secret for a
+   random salt. The page sends the secret to the broker in one HTTPS request,
+   with a one-time token that only this page has (valid for 10 minutes).
+3. The broker encrypts the open vault's unlock keys (the master password and
+   the key material, including a hardware key response) with AES-256-GCM,
+   under a key derived with HKDF-SHA256 from that secret, and saves only the
+   ciphertext, the credential ID and the salt.
+4. The next unlock page for that address shows **Unlock with a security
+   key** above the password field. Touch the key: the page sends the secret
+   again, and the broker decrypts the keys and opens the vault.
+
+The secret is like the password: it travels only inside the page's HTTPS
+request (on the relay route, TLS ends at the broker) and is never saved.
+Without the key, the saved file is useless; without the file, the key
+unlocks nothing. A wrong secret counts as a failed attempt of the link, like
+a wrong password. A key that is not set up here gets a `409` page and the
+attempt does not count. If the vault's password or keys changed since the
+setup, the broker removes that setup, the page says so with a `409`, and the
+attempt does not count: unlock with the password and set the key up again.
+**Set up another security key** adds a backup key or a passkey on another
+device (up to 8), and **Remove the security key set up here** removes all
+of them for this address.
+
+A WebAuthn credential belongs to a host name, so the setup works only on a
+page with a host name: the relay (`<id>.akdbx.link`), a Tailscale name or
+`localhost`. A page on an IP address (`127.0.0.1`, a Tailscale IP) offers no
+setup, and a setup on one address does not appear on another. The setups
+are saved next to the [link block](#failed-attempts-block-the-link), in the
+same private folder with the same checks (`quick-unlock-<socket>`, or
+`<state file>.quick-unlock` with `--notification-state`). A broker with no
+private state folder offers no setup.
+
 ## Failed attempts block the link
 
 Each unlock link allows three failed master-password attempts in total. Time
@@ -649,7 +696,7 @@ your agent for a new one. Failed attempts on the extension pairing page count
 toward the same three, and a block or a new link invalidates every pairing
 link made before it. Parallel requests cannot exceed the limit: the broker
 reserves each attempt before it starts the key derivation. Only a wrong
-password, key file or hardware key counts: an empty or malformed form gets
+password, key file, hardware key or security key counts: an empty or malformed form gets
 `400`, a hardware key that gives no response (or one for an old challenge)
 gets `409`, and a vault file or store error gets a "could not open the
 vault" page; none of these uses an attempt.

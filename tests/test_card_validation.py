@@ -146,8 +146,11 @@ def test_page_script_reads_card_values_only_for_local_checks():
     assert '["title", "group"].map(name => form.elements.namedItem(name))' in script
     assert script.count('control.value') == 2
     # The form is sent only by the standard same-origin POST to its own action.
-    # The only other request is the SMS setup page's bodiless status GET.
-    assert script.count('fetch(') == 2 and 'fetch(form.action, {' in script
+    # The other requests are the SMS setup page's bodiless status GET and the security-key setup's
+    # same-origin POST, whose fields come from the button and the key's answer, never from an input.
+    assert script.count('fetch(') == 3 and 'fetch(form.action, {' in script
+    assert ('await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, credentials: "same-origin",'
+            in script)
     status = 'fetch(panel.getAttribute("data-wait") + "&after=" + count,\n          {credentials: "same-origin", cache: "no-store", redirect: "error"});'
     assert status in script
     assert script.count('new FormData(form)') == 1
