@@ -101,7 +101,9 @@ def _valid(record) -> bool:
 
 
 def vault_id(database) -> str:
-    """A non-secret name for one vault file, so a setup never applies to another vault."""
+    """A non-secret name for one vault file, so a setup never applies to another vault ('' for none)."""
+    if database is None:
+        return ''
     return hashlib.sha256(os.path.realpath(os.fspath(database)).encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 

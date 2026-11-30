@@ -223,7 +223,7 @@ def hardware_problem(exc, computer: str) -> str:
 def quick_unlock_form(state, action: str) -> str:
     """The unlock page's security-key form, when a key is set up for this address."""
     rp = state.rp_id
-    saved = state.quick.credentials(rp) if rp else []
+    saved = state.quick.credentials(rp) if rp and state.quick.vault else []
     if not saved:
         return ''
     challenge = b64u(state.quick.new_challenge(rp))
@@ -241,7 +241,7 @@ def quick_unlock_form(state, action: str) -> str:
 def quick_setup_section(state, message: str = '', error: bool = False) -> str:
     """After an unlock: set up a security key or passkey for the next unlocks, with a one-time token."""
     rp = state.rp_id
-    if not rp or not state.quick.available():
+    if not rp or not state.quick.vault or not state.quick.available():
         return ''
     token, salt = state.quick.new_setup(rp)
     count = state.quick.count(rp)
