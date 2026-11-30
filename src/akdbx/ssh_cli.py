@@ -186,13 +186,21 @@ def program_path(folder: Path, endpoint: str) -> Path:
 
 
 def _configured_signers(args, scope_args, folder: Path) -> str | None:
-    """An allowed-signers file the user already set for Git in this scope, other than akdbx's own."""
-    # --includes: a global config may take the setting from an included shared file.
-    scope = ['--global', '--includes'] if scope_args == ['--global'] else []
-    found = _git(args, scope, '--get', 'gpg.ssh.allowedSignersFile', check=False)
-    value = found.stdout.strip() if found.returncode == 0 else ''
-    own = str(folder / SIGNERS_NAME)
-    return value if value and value.replace('\\', '/') != own.replace('\\', '/') else None
+    """An allowed-signers file Git already uses for this setup, other than akdbx's own.
+
+    Git itself reports every value with its scope (system, global including the
+    XDG file and includes, local, worktree). Global setup ignores a single
+    repository's values; repository setup sees all of them.
+    """
+    found = _git(args, [], '--show-scope', '--get-all', 'gpg.ssh.allowedSignersFile', check=False)
+    values = []
+    for row in (found.stdout.splitlines() if found.returncode == 0 else []):
+        scope, _, value = row.partition('\t')
+        if value.strip() and (scope_args != ['--global'] or scope in {'system', 'global'}):
+            values.append(value.strip())
+    own = str(folder / SIGNERS_NAME).replace('\\', '/')
+    # The last value is the one Git uses.
+    return values[-1] if values and values[-1].replace('\\', '/') != own else None
 
 
 def git_setup(args, request) -> int:

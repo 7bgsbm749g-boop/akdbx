@@ -539,3 +539,17 @@ def test_git_setup_turns_signing_off_and_keeps_the_users_signers_file(agent, bro
     assert code == 0 and json.loads(out.out)['allowed_signers_kept'] == team.as_posix()
     assert subprocess.run(['git', 'config', '--global', '--get', 'gpg.ssh.allowedSignersFile'],
                           capture_output=True).returncode == 1
+    # So is one in Git's XDG config file, which Git reads besides the global file.
+    subprocess.run(['git', 'config', '--global', '--unset', 'include.path'], check=True)
+    xdg = tmp_path / 'xdg'
+    (xdg / 'git').mkdir(parents=True)
+    (xdg / 'git' / 'config').write_text(f'[gpg "ssh"]\n\tallowedSignersFile = {team.as_posix()}\n')
+    monkeypatch.delenv('GIT_CONFIG_GLOBAL')
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(xdg))
+    (tmp_path / 'home').mkdir()
+    (tmp_path / 'home' / '.gitconfig').write_text('[user]\n\tname = Synthetic Dev\n')
+    code, out = run_ssh_cli(broker, ['git-setup', '--key', 'RSA plain', '--global', '--email', 'dev@example.test'],
+                            capsys)
+    assert code == 0 and json.loads(out.out)['allowed_signers_kept'] == team.as_posix()
+    assert 'allowedSignersFile' not in (tmp_path / 'home' / '.gitconfig').read_text()
