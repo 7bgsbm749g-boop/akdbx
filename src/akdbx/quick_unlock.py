@@ -40,6 +40,8 @@ SALT_BYTES = 32
 PRF_BYTES = 32
 MAX_RECORDS = 8  # for one vault at one address
 MAX_STORED = 64  # for the whole broker
+# The state reader takes at most 512 KiB; a setup never makes the file larger than this.
+MAX_FILE = 480 * 1024
 MAX_CREDENTIAL_ID = 1023  # the WebAuthn limit
 CHALLENGE_BYTES = 32
 MAX_PENDING = 64
@@ -192,9 +194,20 @@ class QuickUnlock:
         """True when this vault at this address has its most setups."""
         return self.count(rp_id) >= MAX_RECORDS
 
+    def _raw(self) -> list:
+        try:
+            records = self.store.load_quick_unlock()
+        except (ValueError, OSError):
+            return []
+        return records if isinstance(records, list) else []
+
     def stored(self) -> int:
-        """All setups of this broker, for every vault and address."""
-        return len(self._all(strict=False))
+        """All setups of this broker, for every vault and address, damaged ones too."""
+        return len(self._raw())
+
+    def damaged(self) -> bool:
+        """True when a readable setup file holds a damaged setup: only removing all of them changes it."""
+        return any(not _valid(record) for record in self._raw())
 
     def new_setup(self, rp_id: str, lifetime: float = 600.0) -> tuple[str, bytes]:
         """A one-time token and a fresh salt for one setup, given only to the page that just unlocked."""
@@ -255,6 +268,8 @@ class QuickUnlock:
         records.append({'v': 2, 'rp_id': rp_id, 'vault': self.vault, 'credential': name, 'salt': b64u(salt),
                         'nonce': b64u(nonce), 'ciphertext': b64u(ciphertext), 'public_key': b64u(key),
                         'alg': alg, 'created': int(self.clock())})
+        if len(json.dumps({'records': records}).encode()) > MAX_FILE:
+            raise Full(stored=True)
         self.store.save_quick_unlock(records)
 
     def _bound(self, rp_id: str, credential: bytes) -> bytes:

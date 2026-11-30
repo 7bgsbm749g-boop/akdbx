@@ -178,8 +178,21 @@ def test_an_unreadable_setup_file_is_never_overwritten():
     with pytest.raises(OSError):
         quick.forget(RP)
     assert json.dumps(store.records) == damaged and quick.count(RP) == 1
+    assert quick.damaged() and quick.stored() == 2
     # Clearing every setup is the user's own choice and removes the damaged one too.
-    assert quick.forget_all() == 2 and store.records == []
+    assert quick.forget_all() == 2 and store.records == [] and not quick.damaged()
+
+
+def test_a_setup_never_grows_the_file_past_what_the_broker_reads():
+    store = MemoryStore()
+    key = Key()
+    long = 'p' * 8192
+    with pytest.raises(Full):
+        for number in range(MAX_STORED):
+            QuickUnlock(store, f'v{number // 8}').enroll(RP, b'c%d' % number, SECRET, b's' * 32, key.public, -7,
+                                                         long, None)
+    assert 0 < len(store.records) < MAX_STORED
+    assert len(json.dumps({'records': store.records}).encode()) <= 480 * 1024
 
 
 def test_setup_refuses_a_wrong_public_key():
@@ -443,6 +456,27 @@ def test_a_full_broker_offers_to_remove_setups_of_other_addresses(tmp_path):
         status, _, page = post(socket_path, '/quick-unlock', {'action': 'forget-all', 'token': token})
         assert status == 200 and f'Removed {MAX_STORED} security keys.'.encode() in page
         assert set_up(socket_path, page, key)[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_damaged_setup_offers_only_removing_all(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    key = Key()
+    try:
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        status, _, page = set_up(socket_path, page, key)
+        assert status == 200
+        store = broker.unlock_notifications
+        store.save_quick_unlock(store.load_quick_unlock() + [{'v': 2, 'damaged': True}])
+        token, _, _ = setup_button(page)
+        status, _, page = post(socket_path, '/quick-unlock', {'action': 'forget', 'token': token})
+        assert status == 503 and b'is damaged' in page and b'data-quick-setup ' not in page
+        token = re.search(rb'data-quick-forget="all" data-token="([^"]+)"', page).group(1).decode()
+        status, _, page = post(socket_path, '/quick-unlock', {'action': 'forget-all', 'token': token})
+        assert status == 200 and b'Removed 2 security keys.' in page and b'Set up a security key' in page
     finally:
         server.shutdown()
         server.server_close()

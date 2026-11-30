@@ -251,20 +251,22 @@ def quick_setup_section(state, message: str = '', error: bool = False) -> str:
             f'<p class="quick-done" role="status">{html.escape(message)}</p>') if message else ''
     forget = (f'<button type="button" class="quick-forget" data-quick-forget{common}>Remove the '
               f'{"security key" if count == 1 else f"{count} security keys"} set up here</button>' if count else '')
-    full, stored = state.quick.full(rp), state.quick.stored()
+    full, stored, damaged = state.quick.full(rp), state.quick.stored(), state.quick.damaged()
     store_full = stored >= MAX_STORED
-    if store_full and stored > count:
+    if (store_full or damaged) and stored > count:
         # Setups for other vaults or old addresses (a renamed relay) fill the broker: clear them here.
         forget += (f'<button type="button" class="quick-forget" data-quick-forget="all"{common}>Remove all '
                    f'{stored} security keys of this broker</button>')
-    intro = (f'{MAX_RECORDS} security keys are set up for this vault here, the limit. Remove them to set up '
+    intro = ('A saved security key setup is damaged, so AKDBX changes none of them. Remove all of them to set '
+             'up a key again.' if damaged else
+             f'{MAX_RECORDS} security keys are set up for this vault here, the limit. Remove them to set up '
              'another.' if full else
              f'This broker keeps {MAX_STORED} security key setups, its limit, for this and other vaults or '
              'addresses. Remove them to set up another.' if store_full else
              'Add a backup key, or a passkey on this device, in case you lose the first one.' if count else
              'Next time, unlock with a touch of a security key or with a passkey on this device, instead of the '
              'master password. The vault file does not change.')
-    full = full or store_full
+    full = full or store_full or damaged
     label = 'Set up another security key' if count else 'Set up a security key'
     setup = '' if full else (
         f'<button type="button" class="portal-submit quick-setup-submit" data-quick-setup{common}'
