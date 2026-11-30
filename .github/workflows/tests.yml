@@ -4,7 +4,7 @@ on:
   # The Release workflow reuses this exact suite as a gate.
   workflow_call:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
 
 permissions:
