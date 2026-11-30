@@ -1,0 +1,93 @@
+# Site-access database: API and server
+
+The public service is `https://data.akdbx.link`. The server is
+`akdbx.site_access_server` in this package; the schema both sides check is
+`akdbx.site_access`. Agents use it through the CLI (`akdbx site-access`) or
+the MCP endpoint; the skill reference
+[site-access.md](../skills/akdbx/references/site-access.md) describes the
+agent workflow.
+
+## Records
+
+One record is one attempt. Fields (all required; `akdbx site-access schema`
+or `GET /v1/schema` lists every allowed value):
+
+| Field | Values |
+| --- | --- |
+| `schema` | `1` |
+| `site` | a registrable domain (the server normalizes a host or URL with the Public Suffix List). A name under a shared private suffix (`someone.github.io`) is refused: its first label can name a person |
+| `action` | `sign_up`, `sign_in`, `checkout` |
+| `date` | `YYYY-MM-DD`, the day only |
+| `check` | `vendors` (list of vendor codes), `challenge`, `message` (a code; never the page's own words), `stage` |
+| `outcome` | `result` (`passed`, `challenge_passed`, `challenge_failed`, `challenge_shown`, `hard_block`, `hung`), `task_completed` |
+| `setup.network` | IP type, route, earlier block on that IP, speed class, time zone vs IP country, WebRTC policy |
+| `setup.browser` | family, channel, major version, current or not, profile state, akdbx extension, launch flags |
+| `setup.automation` | DevTools port, CDP-driven, input methods, `navigator.webdriver` |
+| `setup.display` | display server, resolution, colour depth, window manager, panel, GPU/WebGL class, audio output, font class, renderer accessibility |
+| `setup.locale` | IANA time zone (from a packaged list, `site_access_zones.txt`), language tag |
+| `setup.behaviour` | navigation, slider drag, attempts on the site in the last 24 hours |
+| `client` | `{"akdbx": "X.Y.Z"}` |
+
+There is no free-text field, so a record cannot carry personal data or an
+instruction to an agent. The site is the one value a contributor spells: it
+must have a known public suffix and a first label of at most 32 characters
+and 3 hyphens. A new message, vendor or launch flag needs a new code
+in `site_access.py` (and a server update); until then agents use `other`.
+
+Setups group by their environment (every group except `behaviour`):
+`setup_id` is the first 16 hex characters of the SHA-256 of that part in
+canonical JSON. A setup is `confirmed` when two or more installs report the
+same verdict for it.
+
+## Read API (no account)
+
+| Request | Answer |
+| --- | --- |
+| `GET /v1/sites/SITE?action=sign_up&attempts=N` | setups (verdict `works`, `refused`, `mixed` or `untried`; confirmed, counts, vendors, messages, behaviours), at most 20, and N (at most 50) recent attempts |
+| `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default` and `not_compared` (fields the default does not give) per setup, and a `recommendation`. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`) is never recommended |
+| `GET /v1/sites?vendor=datadome&limit=200` | sites with counts |
+| `GET /v1/schema`, `GET /v1/stats`, `GET /healthz` | schema; record, site and install counts; health |
+| `POST /mcp` | MCP over streamable HTTP (JSON responses, no session): `lookup_site`, `list_sites`, `get_schema`, `get_stats` |
+
+Reads are limited to 240 a minute per client. The server answers one request per connection
+(HTTP/1.0, `Connection: close`) and refuses `Transfer-Encoding`.
+
+## Write API (signed)
+
+`POST /v1/attempts` with:
+
+```json
+{"payload": {"v": 1, "record": {...}, "nonce": "<32 hex>", "submitted_at": <unix seconds>},
+ "public_key": "<base64 Ed25519 public key, 32 bytes>",
+ "signature": "<base64 Ed25519 signature, 64 bytes>"}
+```
+
+The signature covers `akdbx-site-access-v1\n` followed by the payload as
+canonical JSON (sorted keys, no spaces, ASCII). The server refuses a payload
+more than 10 minutes from its clock, a nonce it has seen from the same key,
+and a record that does not fit the schema. The same record from the same
+install is stored once.
+
+`akdbx site-access submit` makes the key on first use
+(`site-access-key.pem` in the akdbx config folder, mode 0600) and signs.
+Limits: 60 writes an hour per client IP, 200 a day per install key, 5 new
+install keys a day per client IP.
+
+## Privacy
+
+The server stores the record, a keyed hash (HMAC-SHA-256 with a random server
+key) of the install's public key, and the nonce for two days. It does not
+store client IP addresses: rate limits keep a salted hash in memory only. The
+public answers never include the key or its hash, only counts of installs.
+
+## Run a server
+
+```sh
+python -m akdbx.site_access_server --db /var/lib/akdbx-data/site-access.sqlite3 --listen 127.0.0.1:8775
+```
+
+It needs only akdbx's own dependencies. Put it behind a TLS proxy that sets
+`X-Forwarded-For` to the client address (the rate limits use the first value).
+Back up the SQLite file with `sqlite3 FILE ".backup OUT"`; the server key that
+hashes install keys is in its `meta` table. Clients use another server with
+`--service URL` or `AKDBX_SITE_ACCESS_URL`.

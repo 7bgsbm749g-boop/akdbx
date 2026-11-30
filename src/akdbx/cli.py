@@ -26,6 +26,7 @@ from .local_https import is_loopback_origin, reload_certificate, start_local_unl
 from .notifications import validate_webhook_url
 from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, page_url, setup_cli, native_cli, write_cli
+from . import site_access_cli
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES as FILL_ROUTES
 from .sink_helper import SinkError
@@ -398,6 +399,7 @@ def parser() -> argparse.ArgumentParser:
     relay_cli.add_parser(commands)
     setup_cli.add_parser(commands)
     android_cli.add_parser(commands)
+    site_access_cli.add_parser(commands)
     start = commands.add_parser("serve", help="unlock a KDBX and run the local broker")
     from .vault_lock import timeout_seconds
     start.add_argument('--lock-timeout', type=timeout_seconds,
@@ -813,6 +815,9 @@ def _free_loopback_port() -> int:
 def main(argv: list[str] | None = None) -> int:
     """Run one CLI command and return its process exit status."""
     args = parser().parse_args(argv)
+    if args.command == site_access_cli.COMMAND:
+        # The shared database needs no broker, vault or socket.
+        return site_access_cli.run(args)
     url_error = page_url.resolve(args)
     if url_error is not None:
         print(url_error, file=sys.stderr)
