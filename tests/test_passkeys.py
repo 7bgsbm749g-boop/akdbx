@@ -341,7 +341,7 @@ def test_pins_refuse_another_origin_a_missing_passkey_no_extension_and_a_locked_
     assert pin_request(broker, mode='get') == dict(ok=False, error=passkeys.NO_PASSKEY)
     assert pin_request(broker, rp_id='other.example.org')['error'] == 'passkey refused: --rp-id is not valid for the page origin'
     assert pin_request(broker, top_url='http://login.example.com/')['error'] == passkeys.INVALID
-    assert 'no paired fill extension 0.22.0' in pin_request(broker)['error']
+    assert pin_request(broker)['error'].startswith('passkey pin refused (no-browser): ')
     assert pin_request(broker, browser_slot='slot1')['error'].startswith('browser slot applies only to the cdp route')
     assert broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target='0' * 64)) == dict(
         ok=False, error='unknown or expired passkey pin')
@@ -496,14 +496,53 @@ def test_the_extensions_refusal_reason_reaches_the_pin_refusal(vault_broker, mon
             pass
     monkeypatch.setattr(broker.extension, '_channels_for', lambda request: ([Channel()], 7))
     replies.append(dict(ok=False, reason='tab-url'))
-    assert pin_request(broker)['error'].startswith('passkey pin refused by the extension (tab-url): the tab no longer')
+    assert pin_request(broker)['error'].startswith('passkey pin refused (tab-url): the tab no longer')
     replies.append(dict(ok=False, reason='page-locked'))
     assert '(page-locked)' in pin_request(broker)['error']
-    # Anything else is the generic refusal: no page text, no unknown shape.
-    for reply in (dict(ok=False, reason='<script>'), dict(ok=False, reason='tab-url', extra=1), dict(ok=False),
-                  dict(ok=False, reason='visit-evil-example')):
+    replies.append(dict(ok=False, reason='relay-no-access'))
+    assert pin_request(broker)['error'].startswith('passkey pin refused (relay-no-access): the browser does not let')
+    replies.append(dict(ok=False, reason='exception-typeerror'))
+    assert '(exception-typeerror): the extension hit an internal error' in pin_request(broker)['error']
+    # Any other word or shape is named as the broker's own check; the extension's text never reaches the agent.
+    for reply, reason in ((dict(ok=False, reason='<script>'), 'reply'), (dict(ok=False, reason='tab-url', extra=1), 'reply'),
+                          (dict(ok=False), 'refused'), (dict(ok=False, reason='visit-evil-example'), 'reply'),
+                          (dict(ok=True, pin_id='x'), 'reply')):
         replies.append(reply)
-        assert pin_request(broker)['error'].startswith('passkey pin refused: page missing')
+        error = pin_request(broker)['error']
+        assert error.startswith(f'passkey pin refused ({reason}): '), error
+        assert 'script' not in error and 'evil' not in error
+
+
+def test_every_broker_side_pin_refusal_names_its_check(vault_broker, monkeypatch):
+    """A paired browser that is gone, an old extension, a full pin table and a closed connection each say so."""
+    from akdbx import extension_route as route
+    broker, _ = vault_broker
+    assert pin_request(broker)['error'].startswith('passkey pin refused (no-browser): ')
+
+    class Channel:
+        browser, version, id = 'chrome', '0.21.0.1', 'abcd0123'
+
+        def __init__(self, old=False, closes=False):
+            self.old, self.closes = old, closes
+
+        def supports_capture(self):
+            return True
+
+        def supports(self, version):
+            return not self.old
+
+        def checked_call(self, op, timeout, **payload):
+            raise route.ExtensionRefusal('channel-closed')
+
+        def notify(self, *args, **kwargs):
+            pass
+    monkeypatch.setattr(broker.extension, '_channels_for', lambda request: ([Channel(old=True)], 7))
+    assert pin_request(broker)['error'].startswith('passkey pin refused (old-extension): ')
+    monkeypatch.setattr(broker.extension, '_channels_for', lambda request: ([Channel()], 7))
+    assert pin_request(broker)['error'].startswith('passkey pin refused (channel-closed): ')
+    assert pin_request(broker, frame_id='bad id!')['error'].startswith('passkey pin refused (frame-id): ')
+    monkeypatch.setattr(route, 'MAX_PINS', 0)
+    assert pin_request(broker)['error'].startswith('passkey pin refused (pins-full): ')
 
 
 def test_the_cli_waits_longer_for_a_pin_than_the_broker_waits_for_the_extension():

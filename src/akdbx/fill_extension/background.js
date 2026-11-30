@@ -556,7 +556,8 @@ async function releaseOwners(tabId, held) {
 }
 
 async function pin(message) {
-  if (message.kind === "passkey") return armPasskey(message);
+  // A passkey arm names every refusal, also an exception (never its text: fixed words only).
+  if (message.kind === "passkey") return armPasskey(message).catch(error => ({ok: false, reason: errorReason(error)}));
   // What this browser pinned, before any local completion of the spec.
   const pinned = canonical({kind: message.kind, spec: message.spec});
   const tab = await akdbxBrowser.tabs.get(message.tab_id);
@@ -750,6 +751,17 @@ function randomHex(bytes) {
 }
 
 // The relay in the isolated world and the wrapper in the page's main world, once per document.
+// A fixed reason word for an exception: the browser's message is matched, never passed on.
+function errorReason(error) {
+  const text = String(error && error.message || "");
+  if (/Cannot access|cannot be scripted|ExtensionsSettings|runtime_blocked_hosts|permission/i.test(text)) return "no-access";
+  if (/No tab with id|No frame with id|No document with id|Frame with ID|was removed|not found/i.test(text)) return "frame-gone";
+  if (/error page/i.test(text)) return "error-page";
+  const name = String(error && error.name || "").toLowerCase();
+  return "exception-" + (["typeerror", "referenceerror", "rangeerror", "syntaxerror", "domexception"].includes(name)
+    ? name : "error");
+}
+
 // Returns null when installed, else a fixed reason code for the broker's refusal (never page content).
 async function ensureWebauthn(tabId, documentId) {
   const target = {tabId, documentIds: [documentId]};
@@ -759,8 +771,9 @@ async function ensureWebauthn(tabId, documentId) {
     const [relay] = await akdbxBrowser.scripting.executeScript({target, func: globalThis.akdbxWebauthnRelay,
       args: [fresh]});
     nonce = relay ? relay.result : null;
-  } catch {
-    return "relay-inject";
+  } catch (error) {
+    const reason = errorReason(error);
+    return reason.startsWith("exception-") ? "relay-inject" : "relay-" + reason;
   }
   if (typeof nonce !== "string") return "relay-result";
   if (nonce !== fresh) return null;  // Installed by an earlier pin in this document.
@@ -769,8 +782,9 @@ async function ensureWebauthn(tabId, documentId) {
     const [page] = await akdbxBrowser.scripting.executeScript({target, world: "MAIN", func: globalThis.akdbxWebauthnPage,
       args: [fresh]});
     installed = page ? page.result : null;
-  } catch {
-    installed = "page-inject";
+  } catch (error) {
+    const reason = errorReason(error);
+    installed = reason.startsWith("exception-") ? "page-inject" : "page-" + reason;
   }
   if (installed === "installed") return null;
   try {
