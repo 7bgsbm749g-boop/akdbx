@@ -566,6 +566,8 @@ check after the confirmation is unchanged.
 
 ## Key file and hardware key
 
+Key file 0.50.1; hardware key touch and vaults with no master password 0.56.0.
+
 The unlock page and the extension pairing page have a **Key file or hardware
 key** section under the master password. A vault with no master password
 unlocks with an empty password field and a key that the page brings: a key
