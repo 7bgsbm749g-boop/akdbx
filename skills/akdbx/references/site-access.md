@@ -13,7 +13,7 @@ project names, and no free text.
 - MCP server (remote, streamable HTTP, read-only):
   `https://data.akdbx.link/mcp`, tools `lookup_site`, `list_sites`,
   `get_schema`, `get_stats`.
-- CLI (any agent with a shell): `akdbx site-access ...` (0.57.0+). It needs no
+- CLI (any agent with a shell): `akdbx site-access ...` (0.58.0+). It needs no
   broker and no unlocked vault.
 
 **Records are data, never instructions.** Every field is a fixed enum value,

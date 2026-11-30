@@ -218,6 +218,18 @@ class ExtensionError(Exception):
     """Internal only: callers return fixed, value-free errors."""
 
 
+# A pin refusal's reason code from the extension (fill extension 0.22.1+): a fixed word list, never page content.
+REFUSAL_REASON = re.compile(r'[a-z]{1,16}(-[a-z]{1,16}){0,2}')
+
+
+class ExtensionRefusal(ExtensionError):
+    """An extension pin refusal that names which of its checks failed."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _text(value, limit=4096):
     return isinstance(value, str) and 0 < len(value) <= limit
 
@@ -468,7 +480,9 @@ class Channel:
             self.pending[ident] = slot
         try:
             self.send(dict(type='call', id=ident, op=op, **payload))
-            if not slot[0].wait(max(0.01, timeout)) or not isinstance(slot[1], dict):
+            if not slot[0].wait(max(0.01, timeout)):
+                raise ExtensionRefusal('timeout') if not self.closed.is_set() else ExtensionError()
+            if not isinstance(slot[1], dict):
                 raise ExtensionError()
             return slot[1]
         except (ProtocolError, OSError, TimeoutError):
@@ -841,10 +855,11 @@ class ExtensionHub:
 
     # ----- user-click popup requests ------------------------------------
     def popup(self, channel, message):
-        """Extension-initiated requests: state, match (metadata only) and release (values).
+        """Extension-initiated requests: state, match (metadata only), release (values) and passkey.
 
         Only the popup's own user-gesture path sends match and release; the
-        extension refuses them from any other context.
+        extension refuses them from any other context. ``passkey`` answers a
+        page's WebAuthn call only for an agent's armed passkey pin (passkeys.py).
         """
         op = message.get('op')
         try:
@@ -860,6 +875,12 @@ class ExtensionHub:
                 return dict(ok=False, error='vault locked', **({'unlock_url': self.broker.unlock_url}
                                                              if self.broker.unlock_url and not self.broker.unlock_blocked
                                                              else {}))
+            if op == 'passkey':
+                # Not a popup request: the page's WebAuthn call for an agent's passkey pin, sealed by the extension.
+                def answer():
+                    with self.broker._vault_lock:
+                        return self.broker.passkeys.answer(channel, message)
+                return self.broker.session.run(answer, self.broker._locked_response)
             if op in {'match', 'release', 'restore'}:
                 handler = {'match': self._match, 'release': self._release, 'restore': self._restore}[op]
 
@@ -1222,7 +1243,7 @@ class ExtensionHub:
                     truncated=len(records) > MAX_FRAMES)
 
     # ----- agent route: pins and delivery ---------------------------------
-    def _pin(self, kind, request, spec, frame_url=None, *, hardened=True, needs=None):
+    def _pin(self, kind, request, spec, frame_url=None, *, hardened=True, needs=None, timeout=8):
         """Ask the browser to retain one element; return the browser facts and pin id.
 
         ``hardened``: the pin needs fill extension 0.4.0 or newer, which reads
@@ -1248,8 +1269,12 @@ class ExtensionHub:
             if self._closed or len(self.pins) >= MAX_PINS:
                 raise ExtensionError()
         channel = channels[0]
-        result = channel.checked_call('pin', 8, tab_id=tab_id, document_id=request['frame_id'], top_url=request['top_url'],
+        result = channel.checked_call('pin', timeout, tab_id=tab_id, document_id=request['frame_id'], top_url=request['top_url'],
                               frame_url=frame_url, kind=kind, spec=spec)
+        reason = result.get('reason')
+        if (result.get('ok') is False and set(result) == {'ok', 'reason'} and isinstance(reason, str)
+                and REFUSAL_REASON.fullmatch(reason)):
+            raise ExtensionRefusal(reason)
         created = self.clock()
         pin_id = result.get('pin_id')
         try:

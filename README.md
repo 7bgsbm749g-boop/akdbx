@@ -1129,8 +1129,8 @@ a non-secret `retry_after` delay. Wait for the next period, then search and pin
 again. Keep the host clock synchronized. Never retry an uncertain/partial
 dispatch automatically or read back a filled code; verify the site's outcome.
 This handles standard authenticator challenges, not push approvals, SMS
-(see phone verification texts above),
-passkeys, recovery checks or organization-specific device requirements.
+(see phone verification texts above), security keys and passkeys (see
+below), recovery checks or organization-specific device requirements.
 
 Algorithm references: [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238) and
 [Google's Key URI format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format).
@@ -1178,6 +1178,22 @@ a receipt or a log. An image from another origin (also behind a redirect), a
 canvas that drew one, no code or two codes, a code
 that is not an `otpauth://totp/` URI, and a change after the pin refuse with
 nothing saved. `capture-secret` never takes a QR pin.
+
+## Passkeys and security keys (0.57.0, fill extension 0.22.0)
+
+akdbx can be the security key or passkey of the user's own website accounts,
+through the paired browser extension in the Chromium family or Firefox 153+
+on Linux, Windows and macOS. An agent pins one tab document with `akdbx
+pin-passkey --mode create|get`; the extension then answers that page's next
+WebAuthn call (and only that one, within 60 seconds) from the broker. The
+broker builds `clientDataJSON` from the browser's own origin facts, checks the
+relying party ID with the WebAuthn rule and the page origin against the
+entry, and signs with a key that never leaves it. A new credential is saved
+in the entry in KeePassXC's passkey format (`KPEX_PASSKEY_*` attributes),
+first as pending and then, after `commit-passkey --site-accepted`, as the
+entry's passkey, so KeePassXC and other KeePass apps can use it too.
+`passkey-result` gives the receipt. Status: `passkey_protocol: 1`. Details:
+[passkeys](skills/akdbx/references/passkeys.md).
 
 ## Encrypted vault merge (0.8.0)
 
@@ -1492,7 +1508,7 @@ restart. Explicit `--socket` remains supported. Existing encrypted vaults,
 recovery directories, admission locators and receipts must retain their paths;
 the rebrand does not migrate or rewrite private vault data.
 
-## Site-access database (0.57.0)
+## Site-access database (0.58.0)
 
 Some websites refuse automated sign-ins and sign-ups with bot checks
 (DataDome, Cloudflare and others), and what passes depends on the exact

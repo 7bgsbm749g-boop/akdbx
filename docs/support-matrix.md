@@ -39,7 +39,7 @@ CI jobs (all in `.github/workflows/`):
 | `linux` | `tests.yml` | Unit and contract suites on Ubuntu, including Android with a simulated device, the X11 key-event transport, and window-pin SMS code fills to real windows of an isolated Xvfb display |
 | `linux-native-fields` | `tests.yml` | Real GTK and Qt apps on X11, XWayland and native Wayland (Weston), including window-pin usernames and SMS codes to a GTK entry |
 | `native-merge` | `tests.yml` | Merge, admission, recovery and key-file suites with full Git history and a pinned KeePassXC 2.7.10 as the independent reference, with no skips; the full-cost admission deadlines |
-| `linux-extension-browser` | `tests.yml` | Chrome for Testing 153 with the built extension: fills, TOTP, QR capture, hidden-field and cover refusals; the generic build's first-use origin confirmation (a real popup click), Forget, one confirmation after the update from a per-deployment build, two brokers on one build |
+| `linux-extension-browser` | `tests.yml` | Chrome for Testing 153 with the built extension: fills, TOTP, QR capture, passkey registration and sign-in checked by python-fido2's relying party, hidden-field and cover refusals; the generic build's first-use origin confirmation (a real popup click), Forget, one confirmation after the update from a per-deployment build, two brokers on one build |
 | `macos-extension-browser` | `tests.yml` | Chrome for Testing 153 (arm64) with the built extension on macOS 15: the extension suite, TOTP, and QR capture on the CDP and extension routes |
 | `firefox-extension-browser` | `tests.yml` | Firefox 161 on Ubuntu, Windows and macOS 15, and Firefox 153 on Ubuntu, with the built extension: fills, TOTP, secret reads, QR capture (also with `<all_urls>`), SMS codes, the generic build's first-use origin confirmation (a real popup click in every session), two brokers on one archive, the release archive that AMO signs; on Ubuntu with Firefox 161, Mozilla's `addons-linter` checks that archive |
 | `windows` | `tests.yml` | Named pipe, real Win32, WinForms and WPF apps, Chrome and Edge CDP, the extension in Edge, QR capture |
@@ -149,6 +149,7 @@ install from 0.49.0.
 | `capture-totp`, text key (top document) | ✅ 0.35.0 (ext 0.6.0 for grouped keys) · `linux-extension-browser` | ✅ 0.35.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
 | `capture-totp`, QR code (top document) | ✅ 0.50.1 (ext 0.14.0) · `linux-extension-browser` | ✅ 0.50.1 · `windows` | ✅ 0.50.1 · `macos-extension-browser` |
 | SMS code | ✅ 0.50.1 (ext 0.13.0) · `linux-extension-browser` | ✅ 0.50.1 · `windows` | ✅ 0.50.1 · `macos-extension-browser` |
+| Passkey and security key (`pin-passkey`, top document) | ✅ 0.57.0 (ext 0.22.0) · `linux-extension-browser` (AJ) | ✅ 0.57.0 · `windows` (Edge) (AJ) | ✅ 0.57.0 · `macos-extension-browser` (AJ) |
 | Refuses a click-through cover over a field | ◼ (AG) | ◼ (AG) | ◼ (AG) |
 | Popup human click | ✅ login and card 0.21.0, TOTP 0.49.0 (ext 0.12.0); address with the identity pin's checks and texted (SMS) code from 0.52.0 (ext 0.15.0) · `linux-extension-browser` (R) | ✅ same · `windows` (S) | ✅ login and card 0.43.0, TOTP 0.49.0; address and texted code from 0.52.0 · `macos-extension-browser` (R) (S) |
 | Agent desktop slots | — (U) | — (U) | — (U) |
@@ -178,6 +179,7 @@ per-deployment build, is removed. See [Firefox setup](firefox.md).
 | `capture-totp`, text key | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
 | `capture-totp`, QR code (top document) | ✅ from 0.52.0 (ext 0.14.2) · `firefox-extension-browser` (V) | ✅ from 0.52.0 · `firefox-extension-browser` (V) | ✅ from 0.52.0 · `firefox-extension-browser` (V) |
 | SMS code | ✅ 0.50.1 (ext 0.13.0) · `firefox-extension-browser` | ✅ 0.50.1 · `firefox-extension-browser` | ✅ 0.50.1 · `firefox-extension-browser` |
+| Passkey and security key (`pin-passkey`, top document) | ✅ 0.57.0 (ext 0.22.0) · `firefox-extension-browser` (AJ) | ✅ 0.57.0 · `firefox-extension-browser` (AJ) | ✅ 0.57.0 · `firefox-extension-browser` (AJ) |
 | Refuses a click-through cover over a field | ◼ (AG) | ◼ (AG) | ◼ (AG) |
 | Popup human click | ✅ login 0.47.0; address and texted (SMS) code from 0.52.0 (ext 0.15.0) · `firefox-extension-browser`; TOTP, card: no Firefox test (R) | ✅ login, address, texted code · `firefox-extension-browser` | ✅ login, address, texted code · `firefox-extension-browser` |
 | Agent desktop slots | — (U) | — (U) | — (U) |
@@ -448,3 +450,18 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   Edge (Windows) and Firefox 153 and 161. A native host replaced before the
   first confirmation can propose its own origin; the user's check is the
   guard ([Browser extension trust](private-pages.md#browser-extension-trust)).
+- **AJ** akdbx answers WebAuthn (`navigator.credentials.create` and `get`)
+  for one agent pin in one top document, through the paired extension
+  ([passkeys](../skills/akdbx/references/passkeys.md)). The credential is
+  saved in KeePassXC's passkey attributes. Tests: `tests/test_passkeys.py`
+  (authenticator data, the `none` attestation object, ES256, EdDSA and RS256
+  signatures and KeePassXC storage, each checked by python-fido2's relying
+  party and a real KDBX file), and real-browser registration and sign-in
+  through the built extension in Chrome for Testing (Linux, macOS), Google
+  Chrome stable (Linux, extension loaded over the DevTools pipe; also a page
+  with a nonce-only CSP, Trusted Types, COEP and COOP, and pages that freeze or
+  lock WebAuthn), Edge (Windows) and Firefox 153 and 161, each answer checked
+  by python-fido2.
+  Not supported: the CDP route, child frames, native apps, Android, Safari.
+  ✗ not built: a virtual USB security key (CTAP2 over `/dev/uhid`) for apps
+  outside the browser.

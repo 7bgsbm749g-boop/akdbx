@@ -165,6 +165,50 @@ def developer_mode(observer):
             time.sleep(.05)
 
 
+class PipeLoader:
+    """The DevTools pipe (fds 3 and 4 of the browser), used only to load the unpacked test extension."""
+
+    def __init__(self):
+        self.to_browser, self.browser_in = None, None
+        self.read_end, self.write_end = os.pipe()     # The browser reads fd 3.
+        self.reply_read, self.reply_write = os.pipe()  # The browser writes fd 4.
+
+    def popen_options(self):
+        def child():
+            os.dup2(self.read_end, 3)
+            os.dup2(self.reply_write, 4)
+        return {'pass_fds': (3, 4), 'preexec_fn': child}
+
+    def started(self):
+        os.close(self.read_end)
+        os.close(self.reply_write)
+
+    def load(self, extension):
+        os.write(self.write_end, json.dumps({'id': 1, 'method': 'Extensions.loadUnpacked',
+                                             'params': {'path': str(extension)}}).encode() + b'\0')
+        import select
+        buffer, deadline = b'', time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if not select.select([self.reply_read], [], [], max(0, deadline - time.monotonic()))[0]:
+                break
+            chunk = os.read(self.reply_read, 65536)
+            assert chunk, 'the browser closed the DevTools pipe'
+            buffer += chunk
+            for message in buffer.split(b'\0')[:-1]:
+                reply = json.loads(message)
+                if reply.get('id') == 1:
+                    assert 'result' in reply, reply
+                    return reply['result']['id']
+        raise AssertionError('Extensions.loadUnpacked did not answer')
+
+    def close(self):
+        for fd in (self.write_end, self.reply_read):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 @contextmanager
 def chromium_lab(directory, certificate, key, *, pages=None, binary=None, extension=None, hosts=(), native_hosts=None,
                  restart=False):
@@ -211,6 +255,12 @@ def chromium_lab(directory, certificate, key, *, pages=None, binary=None, extens
     extension_args = (['--disable-extensions'] if extension is None else
                       ['--load-extension=' + str(extension), '--disable-extensions-except=' + str(extension),
                        '--disable-features=DisableLoadExtensionCommandLineSwitch'])
+    # Google Chrome stable ignores --load-extension (137+). AKDBX_TEST_LOAD_EXTENSION=pipe (Linux, macOS) loads the
+    # unpacked extension as DevTools allows it there: Extensions.loadUnpacked over --remote-debugging-pipe.
+    pipe = None
+    if extension is not None and os.name != 'nt' and os.environ.get('AKDBX_TEST_LOAD_EXTENSION') == 'pipe':
+        extension_args = ['--remote-debugging-pipe', '--enable-unsafe-extension-debugging']
+        pipe = PipeLoader()
     profile = Path(directory) / 'synthetic-profile'
     if restart:
         assert profile.is_dir(), 'no earlier browser profile to restart'
@@ -251,7 +301,9 @@ def chromium_lab(directory, certificate, key, *, pages=None, binary=None, extens
          '--ignore-certificate-errors', origin + '/login'],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
         # Linux: the production endpoint check refuses a group-writable port file.
-        **({} if os.name == 'nt' else {'umask': 0o077}))
+        **({} if os.name == 'nt' else {'umask': 0o077}), **(pipe.popen_options() if pipe else {}))
+    if pipe:
+        pipe.started()
     observer = None
     try:
         # The browser creates its port file before it writes the complete
@@ -278,6 +330,8 @@ def chromium_lab(directory, certificate, key, *, pages=None, binary=None, extens
                     break
             time.sleep(.05)
         assert session, 'synthetic Chromium page did not initialize'
+        if pipe:
+            pipe.load(extension)
         if extension is not None and sys.platform == 'darwin':
             developer_mode(observer)
         version = observer.call('Browser.getVersion')['product']
@@ -297,6 +351,8 @@ def chromium_lab(directory, certificate, key, *, pages=None, binary=None, extens
             process.kill()
             process.wait(timeout=10)
         log.close()
+        if pipe:
+            pipe.close()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)

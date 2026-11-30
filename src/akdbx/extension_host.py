@@ -776,7 +776,7 @@ def _manifest_for(browser, written, version):
         manifest['browser_specific_settings'] = {'gecko': {
             'id': FIREFOX_EXTENSION_ID, 'strict_min_version': '153.0',
             'data_collection_permissions': {'required': ['none']}}}
-        manifest['background'] = {'scripts': ['api.js', 'config.js', 'trust.js', 'background.js']}
+        manifest['background'] = {'scripts': ['api.js', 'config.js', 'trust.js', 'webauthn.js', 'background.js']}
         # The browser's native document IDs are required, including for child frames.
         manifest['permissions'] = [p for p in manifest['permissions'] if p != 'contextMenus'] + ['menus']
     return json.dumps(manifest, indent=2).encode('utf-8')

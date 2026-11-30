@@ -12,7 +12,9 @@ observer uses the disposable profile's debugging port only to prepare pages.
 On Linux and macOS, set AKDBX_TEST_EXTENSION_BROWSER to a Chromium that still
 loads an unpacked extension (Chromium or Chrome for Testing; Google Chrome 137+
 does not), and on Linux AKDBX_TEST_BROWSER_NO_SANDBOX=1 on a host without user
-namespaces.
+namespaces. For Google Chrome stable, also set AKDBX_TEST_LOAD_EXTENSION=pipe:
+the lab then loads the extension with Extensions.loadUnpacked over
+--remote-debugging-pipe.
 """
 import contextlib
 import hashlib
@@ -42,6 +44,7 @@ from card_form_fixtures import HINTLESS
 from popup_fixtures import ADDRESS, ADDRESS_FORM, ADDRESS_TITLE, DECOYS, FILLED, AddressEntry
 from test_windows_unlock import certificates  # noqa: F401
 from windows_chromium_lab import FORM, ORIGIN, chromium_lab
+from test_writes import MASTER as WRITE_MASTER, template  # noqa: F401  (fixture)
 
 CARD = dict(name='Synthetic Cardholder', number='4111111111111111', month='09', year='2031', csc='123')
 
@@ -421,13 +424,15 @@ def harness(private_dir, certificates, request):
 
 
 @contextlib.contextmanager
-def extension_session(private_dir, certificates, mode=None, *, host_name=None, password=PASSWORD):
+def extension_session(private_dir, certificates, mode=None, *, host_name=None, password=PASSWORD, vault=None,
+                      vault_path=None):
     """One broker, its HTTPS page on a fresh loopback origin, its native host and one Chromium profile.
 
     The generic build (fill extension 0.19.0) trusts no broker address until the user confirms one in the
     popup. The session confirms the broker's origin as the popup's "Trust this address" click does (the popup
     tests click it for real) and then pairs. Mode 'unconfirmed' leaves both to the test. ``host_name``: the native
     host the build connects to, so that several sessions load one build folder; ``password``: this broker's.
+    ``vault`` and ``vault_path``: a real KDBX vault instead of the synthetic one, for tests that save to it.
     """
     if sys.platform != 'win32':
         certificates[1].chmod(0o600)  # The POSIX page refuses a key other users could read.
@@ -464,8 +469,9 @@ def extension_session(private_dir, certificates, mode=None, *, host_name=None, p
                IdentityEntry(uuid='identity', title='Synthetic phone', path=('Root', 'Web', 'Synthetic phone')),
                Entry(title='Other', username='other@example.test', password=PASSWORD, url='https://other.example.org/'),
                Entry(title='Auth', username=USERNAME, password=PASSWORD, url='https://auth.example.com/login')]
-    broker = Broker(Vault(entries), NoKeys())
-    unlock, _ = start_local_unlock_server(broker, Path(private_dir) / 'vault.kdbx', None, unlock_origin, *certificates)
+    broker = Broker(Vault(entries) if vault is None else vault, NoKeys())
+    unlock, _ = start_local_unlock_server(broker, vault_path or Path(private_dir) / 'vault.kdbx', None, unlock_origin,
+                                          *certificates)
     identity = broker_identity.IdentityStore(Path(private_dir) / 'identity').announce(unlock_origin)
     broker.extension.set_identity(identity)
     stop = threading.Event()
@@ -2352,3 +2358,240 @@ if sys.platform == 'linux':
             time.sleep(.1)
         assert text.startswith('Vault unlocked'), text
         assert not broker.locked
+
+
+# ----- passkeys and security keys (fill extension 0.22.0) ----------------------------------
+# A synthetic relying party page: it parses the server's JSON options the way current sites do and keeps the
+# outcome for the test. python-fido2's server checks every answer, as the website's server would.
+PAGES['/webauthn'] = '''<!doctype html><meta charset="utf-8"><title>akdbx synthetic relying party</title>
+<button id="add">Add security key</button>
+<script>
+window.outcome = null;
+window.native = () => CredentialsContainer.prototype.create.toString().includes("[native code]") &&
+  CredentialsContainer.prototype.get.toString().includes("[native code]");
+window.run = (kind, json, abortAfter) => {
+  window.outcome = null;
+  const publicKey = kind === "create" ? PublicKeyCredential.parseCreationOptionsFromJSON(json)
+    : PublicKeyCredential.parseRequestOptionsFromJSON(json);
+  const controller = new AbortController();
+  if (abortAfter) setTimeout(() => controller.abort(), abortAfter);
+  navigator.credentials[kind]({publicKey, signal: controller.signal}).then(c => {
+    window.outcome = {ok: true, json: c.toJSON(), credential: c instanceof PublicKeyCredential,
+      response: c.response instanceof (kind === "create" ? AuthenticatorAttestationResponse : AuthenticatorAssertionResponse),
+      rawId: c.rawId.byteLength, extensions: c.getClientExtensionResults(),
+      transports: kind === "create" ? c.response.getTransports() : null,
+      algorithm: kind === "create" ? c.response.getPublicKeyAlgorithm() : null};
+  }, error => { window.outcome = {ok: false, name: error.name}; });
+};
+</script>'''
+# The same relying party behind npm-like headers: a nonce-only CSP with Trusted Types, COEP and COOP.
+STRICT_NONCE = 'c3ludGhldGljLW5vbmNl'
+PAGES['/webauthn-strict'] = (PAGES['/webauthn'].replace('<script>', f'<script nonce="{STRICT_NONCE}">'),
+                             'text/html; charset=utf-8', {
+    'Content-Security-Policy': (f"default-src 'none'; script-src 'nonce-{STRICT_NONCE}' 'unsafe-eval'; "
+                                "script-src-attr 'none'; style-src 'unsafe-inline'; connect-src 'self'; "
+                                "base-uri 'self'; require-trusted-types-for 'script'; trusted-types 'none'"),
+    'Cross-Origin-Embedder-Policy': 'require-corp', 'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Permissions-Policy': 'publickey-credentials-create=(self), publickey-credentials-get=(self)'})
+# A page that freezes the WebAuthn prototype (the extension wraps navigator.credentials itself), and one that also
+# locks its own functions there (the extension must refuse with a reason and change nothing).
+PAGES['/webauthn-frozen'] = PAGES['/webauthn'].replace('<script>', '<script>Object.freeze(CredentialsContainer.prototype);')
+PAGES['/webauthn-locked'] = PAGES['/webauthn'].replace('<script>', """<script>
+for (const name of ["create", "get"]) {
+  const own = CredentialsContainer.prototype[name];
+  Object.defineProperty(navigator.credentials, name, {value: function () { return own.apply(this, arguments); },
+    writable: false, configurable: false});
+}
+Object.freeze(CredentialsContainer.prototype);""").replace(
+    'window.native = () =>', 'window.native = () => !!navigator.credentials.create &&')
+PASSKEY_SITE = dict(title='Synthetic passkey site', username=USERNAME, url=ORIGIN + '/login', group='Web')
+
+
+@pytest.fixture
+def passkey_harness(private_dir, certificates, template):  # noqa: F811
+    """The extension session with a real KDBX vault in the private folder: a registration saves into it."""
+    import io
+    from pykeepass import PyKeePass
+    from akdbx.broker import open_vault_with_password
+    vault = PyKeePass(str(template), password=WRITE_MASTER)
+    web = vault.find_groups(name='Web', first=True)
+    vault.add_entry(web, PASSKEY_SITE['title'], PASSKEY_SITE['username'], 'synthetic-passkey-site-password',
+                    url=PASSKEY_SITE['url'])
+    buffer = io.BytesIO()
+    vault.save(buffer)
+    path = Path(private_dir) / 'passkeys.kdbx'
+    if sys.platform == 'win32':
+        from akdbx.windows_security import write_new
+        write_new(path, buffer.getvalue())
+    else:
+        path.write_bytes(buffer.getvalue())
+        path.chmod(0o600)
+    with extension_session(private_dir, certificates, vault=open_vault_with_password(path, WRITE_MASTER),
+                           vault_path=path) as running:
+        running.path = path
+        yield running
+
+
+def relying_party():
+    from fido2.server import Fido2Server
+    from fido2.webauthn import PublicKeyCredentialRpEntity
+    return Fido2Server(PublicKeyCredentialRpEntity(name='Synthetic RP', id='example.com'))
+
+
+def options_json(options):
+    return json.dumps(dict(options.public_key), default=str)
+
+
+def passkey_pin(harness, url, mode, **extra):
+    broker = harness.broker
+    listing = harness.frames(url)
+    found = broker.dispatch(dict(action='search', query=PASSKEY_SITE['title']))['entries']
+    handle = next(e['handle'] for e in found if e['title'] == PASSKEY_SITE['title'])
+    request = dict(action='pin-passkey', passkey_protocol=1, route='extension', page_id=listing['page_id'],
+                   frame_id=listing['main_frame_id'], top_url=url, mode=mode, handle=handle, metadata=PASSKEY_SITE)
+    request.update(extra)
+    return broker.dispatch(request)
+
+
+def page_call(lab, kind, options, abort_after=None, timeout=30):
+    lab.evaluate(f'run({json.dumps(kind)}, {options_json(options)}, {json.dumps(abort_after)})')
+    lab.wait('window.outcome !== null', timeout)
+    return lab.evaluate('window.outcome')
+
+
+def passkey_result(broker, pin, timeout=0):
+    return broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=pin['target'], timeout=timeout))
+
+
+def passkey_commit(broker, **extra):
+    found = broker.dispatch(dict(action='search', query=PASSKEY_SITE['title']))['entries']
+    handle = next(e['handle'] for e in found if e['title'] == PASSKEY_SITE['title'])
+    return broker.dispatch(dict(action='commit-passkey', passkey_protocol=1, handle=handle, metadata=PASSKEY_SITE,
+                                decision='site-accepted', **extra))
+
+
+def test_a_security_key_registers_and_signs_in_through_the_extension_for_a_real_relying_party(passkey_harness):
+    from fido2.webauthn import PublicKeyCredentialUserEntity
+    from pykeepass import PyKeePass
+    from akdbx import passkeys
+    harness = passkey_harness
+    lab, broker = harness.lab, harness.broker
+    trusted(harness)
+    url = lab.navigate('/webauthn')
+    # Before a pin, nothing of akdbx is in the page's WebAuthn.
+    assert lab.evaluate('native()') is True
+    rp = relying_party()
+    user = PublicKeyCredentialUserEntity(id=b'synthetic-user-handle', name=USERNAME, display_name='Synthetic')
+    options, state = rp.register_begin(user, user_verification='required')
+    pin = passkey_pin(harness, url, 'create')
+    assert pin['ok'] and pin['mode'] == 'create' and pin['origin'] == ORIGIN and pin['expires_in'] == 60, pin
+    assert lab.evaluate('native()') is False
+    # A get call while a create pin is armed goes to the browser's own WebAuthn; the pin stays armed.
+    sign_in, _ = rp.authenticate_begin([], user_verification='required')
+    assert page_call(lab, 'get', sign_in, abort_after=300)['ok'] is False
+    assert passkey_result(broker, pin)['state'] == 'waiting'
+
+    outcome = page_call(lab, 'create', options)
+    assert outcome['ok'] and outcome['credential'] and outcome['response'], outcome
+    assert outcome['rawId'] == 32 and outcome['algorithm'] == -7 and outcome['transports'] == ['internal']
+    credential = rp.register_complete(state, outcome['json']).credential_data
+    receipt = passkey_result(broker, pin, timeout=10)
+    assert receipt == dict(ok=True, state='pending', mode='create', rp_id='example.com', origin=ORIGIN,
+                           passkey_configured=False, metadata=PASSKEY_SITE, passkey_delivery=passkeys.DELIVERY)
+    # The pin answered once: the next create call is the browser's again.
+    options, _ = rp.register_begin(user)
+    assert page_call(lab, 'create', options, abort_after=300)['ok'] is False
+    assert passkey_commit(broker) == dict(ok=True, state='saved', replaced=False, metadata=PASSKEY_SITE)
+    saved = PyKeePass(str(harness.path), password=WRITE_MASTER).find_entries(title=PASSKEY_SITE['title'], first=True)
+    assert saved.get_custom_property('KPEX_PASSKEY_CREDENTIAL_ID') == outcome['json']['id']
+    assert saved.get_custom_property('KPEX_PASSKEY_RELYING_PARTY') == 'example.com'
+
+    # Sign in on a new document, as a later "verify it's you" page.
+    url = lab.navigate('/webauthn')
+    assert lab.evaluate('native()') is True
+    options, state = rp.authenticate_begin([credential], user_verification='required')
+    pin = passkey_pin(harness, url, 'get')
+    assert pin['ok'], pin
+    outcome = page_call(lab, 'get', options)
+    assert outcome['ok'] and outcome['credential'] and outcome['response'], outcome
+    assert rp.authenticate_complete(state, [credential], outcome['json']) == credential
+    assert outcome['json']['response']['userHandle'] == passkeys.b64url(b'synthetic-user-handle')
+    assert passkey_result(broker, pin, timeout=10) == dict(ok=True, state='signed', mode='get', rp_id='example.com',
+                                                           origin=ORIGIN, metadata=PASSKEY_SITE,
+                                                           passkey_delivery=passkeys.DELIVERY)
+    print(json.dumps(dict(browser=lab.version, kind=harness.kind, route='extension', passkey='registered-and-signed')))
+
+
+def test_a_passkey_pin_refuses_another_rp_id_and_ends_with_the_vault_lock(passkey_harness):
+    from fido2.server import Fido2Server
+    from fido2.webauthn import PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity
+    harness = passkey_harness
+    lab, broker = harness.lab, harness.broker
+    trusted(harness)
+    url = lab.navigate('/webauthn')
+    user = PublicKeyCredentialUserEntity(id=b'synthetic-user-handle', name=USERNAME, display_name='Synthetic')
+    # The page asks for a relying party ID that WebAuthn does not allow for its origin: no key, nothing saved.
+    other = Fido2Server(PublicKeyCredentialRpEntity(name='Other', id='other.example.org'), verify_origin=lambda _: True)
+    options, _ = other.register_begin(user)
+    pin = passkey_pin(harness, url, 'create')
+    assert pin['ok'], pin
+    assert page_call(lab, 'create', options) == dict(ok=False, name='SecurityError')
+    receipt = passkey_result(broker, pin, timeout=10)
+    assert receipt['ok'] is False and receipt['state'] == 'refused' and 'relying party ID' in receipt['error']
+    found = broker.dispatch(dict(action='search', query=PASSKEY_SITE['title']))['entries'][0]
+    assert 'passkey_pending' not in found
+    # A pinned --rp-id must equal the page's.
+    options, _ = relying_party().register_begin(user)
+    pin = passkey_pin(harness, url, 'create', rp_id='signup.example.com')
+    assert page_call(lab, 'create', options) == dict(ok=False, name='SecurityError')
+    # A lock ends the pin: the page's call goes to the browser's own WebAuthn.
+    pin = passkey_pin(harness, url, 'create')
+    assert pin['ok'], pin
+    broker.lock()
+    assert page_call(lab, 'create', options, abort_after=500)['ok'] is False
+    assert broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=pin['target']))['error'] == 'vault locked'
+
+
+def test_a_security_key_registers_on_a_page_with_a_strict_csp_and_trusted_types(passkey_harness):
+    """npm's settings pages send a nonce-only CSP, COEP and COOP; the pin and the answer must work there."""
+    from fido2.webauthn import PublicKeyCredentialUserEntity
+    harness = passkey_harness
+    lab, broker = harness.lab, harness.broker
+    trusted(harness)
+    url = lab.navigate('/webauthn-strict')
+    assert lab.evaluate('native()') is True
+    rp = relying_party()
+    options, state = rp.register_begin(PublicKeyCredentialUserEntity(id=b'strict-user', name=USERNAME,
+                                                                     display_name='Synthetic'))
+    pin = passkey_pin(harness, url, 'create')
+    assert pin['ok'], pin
+    outcome = page_call(lab, 'create', options)
+    assert outcome['ok'], outcome
+    rp.register_complete(state, outcome['json'])
+
+
+def test_a_frozen_webauthn_prototype_still_registers_and_a_locked_page_refuses_with_a_reason(passkey_harness):
+    from fido2.webauthn import PublicKeyCredentialUserEntity
+    harness = passkey_harness
+    lab, broker = harness.lab, harness.broker
+    trusted(harness)
+    rp = relying_party()
+    user = PublicKeyCredentialUserEntity(id=b'frozen-user', name=USERNAME, display_name='Synthetic')
+    url = lab.navigate('/webauthn-frozen')
+    options, state = rp.register_begin(user)
+    pin = passkey_pin(harness, url, 'create')
+    assert pin['ok'], pin
+    outcome = page_call(lab, 'create', options)
+    assert outcome['ok'], outcome
+    rp.register_complete(state, outcome['json'])
+    assert passkey_result(broker, pin, timeout=10)['state'] == 'pending'
+    found = broker.dispatch(dict(action='search', query=PASSKEY_SITE['title']))['entries'][0]
+    broker.dispatch(dict(action='commit-passkey', passkey_protocol=1, handle=found['handle'], metadata=PASSKEY_SITE,
+                         decision='discard'))
+    url = lab.navigate('/webauthn-locked')
+    before = lab.evaluate('navigator.credentials.create.toString()')
+    pin = passkey_pin(harness, url, 'create')
+    assert pin == dict(ok=False, error='passkey pin refused by the extension (page-locked): the page locked '
+                                       'navigator.credentials, so the extension cannot answer here'), pin
+    assert lab.evaluate('navigator.credentials.create.toString()') == before

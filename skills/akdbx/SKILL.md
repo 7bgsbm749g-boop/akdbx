@@ -1,6 +1,6 @@
 ---
 name: akdbx
-description: Use the local KeePass broker to save and fill logins, identities, payment cards, TOTP codes and phone (SMS) verification codes without returning secrets to the agent, capture a secret a website shows once and deliver it to a configured service file, or merge encrypted KDBX databases. Use for authorized login, looking up a website's bot checks in the shared site-access database before a sign-in or sign-up, human-verification checks (CAPTCHA, puzzle) on the user's own accounts, card autofill, address autofill, account save, shown-once secret capture, vault merge, or private unlock.
+description: Use the local KeePass broker to save and fill logins, identities, payment cards, TOTP codes and phone (SMS) verification codes, and to answer security-key and passkey (WebAuthn) prompts, without returning secrets to the agent, capture a secret a website shows once and deliver it to a configured service file, or merge encrypted KDBX databases. Use for authorized login, looking up a website's bot checks in the shared site-access database before a sign-in or sign-up, security-key two-factor setup and sign-in, human-verification checks (CAPTCHA, puzzle) on the user's own accounts, card autofill, address autofill, account save, shown-once secret capture, vault merge, or private unlock.
 ---
 
 # akdbx: KeePass autofill for agents
@@ -482,13 +482,15 @@ available, whatever the table says.
 | Native field (`pin-native-target`) | AT-SPI on X11 and Wayland | Win32 Edit, WinForms, WPF | Accessibility, 0.50.1+; password, login and generated-password modes from 0.52.0 |
 | Window pin (`pin-target`): usernames, TOTP, SMS codes only | X11 or XWayland windows; not native Wayland | HWND | None |
 | Android (`akdbx android`) | Yes; managed emulator too | No end-to-end proof | Attached devices only (after 0.50.1); no managed emulator (`android_managed_emulators: false`) |
+| Passkey and security key (`pin-passkey`) | Extension 0.22.0+, Chromium family and Firefox 153+ | Same | Same |
 
 Everywhere: passwords never go to a window pin; `capture-totp` needs a CDP,
 extension or Android Chrome read pin (a native read pin is refused); the
 extension reads only in the top document (use CDP for a child frame); QR read
 pins need CDP or fill extension 0.14.0+ (Firefox: 0.14.2+); agent
 desktop slots apply to CDP pins and, on Linux, to window pins of a slot's
-Chrome, never to the extension route.
+Chrome, never to the extension route; passkeys (`pin-passkey`) use only the
+extension route, in the top document.
 
 ## Website checks during sign-in
 
@@ -496,7 +498,7 @@ Chrome, never to the extension route.
 
 Before **any** sign-in, sign-up or checkout browser action on **any** website,
 and before any browser loads the page, look the site up in the shared
-[site-access database](references/site-access.md) (0.57.0+):
+[site-access database](references/site-access.md) (0.58.0+):
 
 ```bash
 akdbx site-access lookup example.com --action sign_up
@@ -682,9 +684,26 @@ verify the enrollment site's origin. When the page shows no text key, pin the
 QR code and pass `--qr` to the read pin and to `capture-totp`
 (`totp_qr_capture_protocol: 1`): the browser decodes it, and you never see it.
 See [automatic enrollment](references/totp-enrollment.md).
-Never reset or replace a site's 2FA just to finish a login. Push approvals, passkeys and device
-checks can still need the user. Details: [TOTP](references/totp.md) and
+Never reset or replace a site's 2FA just to finish a login. Push approvals and device
+checks on the user's own phone can still need the user. Details: [TOTP](references/totp.md) and
 [private key import](references/private-import.md).
+
+**Security keys and passkeys** (0.57.0+, [passkeys](references/passkeys.md)). akdbx
+can be the account's security key or passkey (WebAuthn), saved in the entry in
+KeePassXC's passkey format, so do not give a security-key step back to the
+user. Require `passkey_protocol: 1` and a paired extension 0.22.0 or newer
+(`extension_passkey_min_version`); Chromium family and Firefox 153+, top
+document only, also in a slot's Chrome without DevTools. Before you click the
+site's button, pin the tab document: `pin-passkey --mode create` to add a
+security key (two-factor setup) or a passkey when the task authorizes it, or
+`--mode get` at sign-in and at "verify it's you" prompts for an entry with
+`passkey_configured: true`. The pin answers one WebAuthn call in that document
+within 60 seconds; everything else goes to the browser as before. Then
+`passkey-result --target TARGET` (`pending` or `signed`), check the site's
+result, and after a registration that the site accepted, `commit-passkey
+--site-accepted`. The private key and signatures never reach you. A command
+that confirms through a browser URL (for example `npm publish
+--auth-type=web`) works the same way in the paired browser.
 
 **Texted (SMS) codes.** When a site texts a code, read it with `sms-wait`
 (masked previews only) and fill it with `fill-sms-code` into a fresh
@@ -723,7 +742,8 @@ instead of asking them for it.
 - This covers sign-in codes only: no unrelated inbox searches, password resets,
   sending, forwarding or deleting mail.
 - Ask the user only if you cannot identify or reach the right mailbox, or a
-  physical device or passkey is required.
+  physical device on the user's side is required. A security key or passkey
+  prompt is not such a device: use [passkeys](references/passkeys.md).
 
 ## Cards, identities and shown-once secrets
 
