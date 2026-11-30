@@ -185,19 +185,27 @@ def program_path(folder: Path, endpoint: str) -> Path:
     return folder / (PROGRAM_NAME + '-' + hashlib.sha256(endpoint.encode('utf-8')).hexdigest()[:12])
 
 
+CONDITIONAL = 'conditional'
+
+
 def _configured_signers(args, scope_args, folder: Path) -> str | None:
     """An allowed-signers file Git already uses for this setup, other than akdbx's own.
 
     Git itself reports every value with its scope (system, global including the
-    XDG file and includes, local, worktree). Global setup ignores a single
-    repository's values; repository setup sees all of them.
+    XDG file and includes, local, worktree). Repository setup sees the values
+    that apply in that repository. Global setup cannot see values that a
+    conditional include (includeIf) applies only in some folders, so with any
+    such include it returns CONDITIONAL and sets nothing.
     """
-    found = _git(args, [], '--show-scope', '--get-all', 'gpg.ssh.allowedSignersFile', check=False)
-    values = []
-    for row in (found.stdout.splitlines() if found.returncode == 0 else []):
-        scope, _, value = row.partition('\t')
-        if value.strip() and (scope_args != ['--global'] or scope in {'system', 'global'}):
-            values.append(value.strip())
+    def rows(*items):
+        found = _git(args, [], '--show-scope', *items, check=False)
+        return [row.partition('\t')[::2] for row in found.stdout.splitlines()] if found.returncode == 0 else []
+
+    wide = scope_args == ['--global']
+    if wide and any(scope in {'system', 'global'} for scope, _ in rows('--name-only', '--get-regexp', r'^includeif\.')):
+        return CONDITIONAL
+    values = [value.strip() for scope, value in rows('--get-all', 'gpg.ssh.allowedSignersFile')
+              if value.strip() and (not wide or scope in {'system', 'global'})]
     own = str(folder / SIGNERS_NAME).replace('\\', '/')
     # The last value is the one Git uses.
     return values[-1] if values and values[-1].replace('\\', '/') != own else None
@@ -275,9 +283,12 @@ def git_setup(args, request) -> int:
            'allowed_signers': str(signers) if signers is not None else None,
            'sign_commits': args.sign_commits, 'sign_tags': args.sign_tags,
            'set': [name for name, _ in settings],
-           **({'allowed_signers_kept': kept,
-               'note': 'Git already uses that allowed-signers file; akdbx did not change it. Add this line to it '
-                       'so git verify-commit accepts the key: ' + line} if kept is not None else {})})
+           **({'allowed_signers_kept': None if kept == CONDITIONAL else kept,
+               'note': ('Your Git config has conditional includes (includeIf), so akdbx cannot tell which '
+                        'allowed-signers file applies where and set none. ' if kept == CONDITIONAL else
+                        'Git already uses that allowed-signers file; akdbx did not change it. ')
+                       + 'Add this line to the allowed-signers file you use so git verify-commit accepts the key: '
+                       + line} if kept is not None else {})})
     return 0
 
 

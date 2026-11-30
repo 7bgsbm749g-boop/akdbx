@@ -79,7 +79,9 @@ must offer that key. The command:
   folder, so `git log --show-signature` and `git verify-commit` work. If Git
   already names another allowed-signers file (in this repository, or globally
   for `--global`), akdbx leaves that file and setting as they are and prints
-  the line to add (`note`);
+  the line to add (`note`). `--global` also sets none when the global or
+  system config has a conditional include (`includeIf`), because such a file
+  can apply in some folders only;
 - sets `gpg.format ssh`, `user.signingkey key::PUBLIC_KEY`, `gpg.ssh.program`,
   `gpg.ssh.allowedSignersFile` (only for its own file) and `commit.gpgsign true`
   (`false` with `--no-sign-commits`; and `tag.gpgsign` with `--sign-tags`) in

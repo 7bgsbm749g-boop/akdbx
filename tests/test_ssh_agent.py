@@ -553,3 +553,12 @@ def test_git_setup_turns_signing_off_and_keeps_the_users_signers_file(agent, bro
                             capsys)
     assert code == 0 and json.loads(out.out)['allowed_signers_kept'] == team.as_posix()
     assert 'allowedSignersFile' not in (tmp_path / 'home' / '.gitconfig').read_text()
+    # A conditional include can set a file only in some folders, which a global setup cannot see: set none.
+    (xdg / 'git' / 'config').write_text(f'[includeIf "gitdir:{(tmp_path / "work").as_posix()}/"]\n'
+                                        f'\tpath = {shared.as_posix()}\n')
+    code, out = run_ssh_cli(broker, ['git-setup', '--key', 'RSA plain', '--global', '--email', 'dev@example.test'],
+                            capsys)
+    result = json.loads(out.out)
+    assert code == 0 and result['allowed_signers'] is None and result['allowed_signers_kept'] is None
+    assert 'includeIf' in result['note'] and result['note'].endswith(line)
+    assert 'allowedSignersFile' not in (tmp_path / 'home' / '.gitconfig').read_text()
