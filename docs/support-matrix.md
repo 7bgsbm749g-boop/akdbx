@@ -217,7 +217,7 @@ broker takes attached devices only (after 0.50.1).
 | Start at login | systemd user unit | logon task | LaunchAgent, 0.49.0 |
 | Desktop lock locks the vault | logind; Hyprland | session lock and suspend | screen lock and sleep, 0.49.0 |
 | Loopback HTTPS private page | ✅ 0.23.0 | ✅ 0.17.0 | ✅ 0.43.0 |
-| Unlock with a key file chosen on the page (0.50.1), a hardware key, or no master password (AD) | ✅ · `linux` (virtual USB key on a real hidraw device), `linux-extension-browser` | ✅ · `windows` (vault store and device listing; no key on the runner) | ✅ · `macos-broker` (device listing; no key on the runner) |
+| Unlock with a key file chosen on the page (0.50.1), a hardware key, or no master password (0.56.0) (AD) | ✅ · `linux` (virtual USB key on a real hidraw device), `linux-extension-browser` | ✅ · `windows` (vault store and device listing; no key on the runner) | ✅ · `macos-broker` (device listing; no key on the runner) |
 | Tailscale Serve to a Unix socket | ✅ | ◼ Tailscale Serve cannot proxy to a Unix socket on Windows | ✅ 0.43.0 |
 | akdbx relay | ✅ 0.26.0 | ✅ 0.26.0 | ✅ 0.43.0 · `macos-broker` |
 | Secret sinks (`deliver-secret`) | ✅ 0.20.0 files; root helper for other accounts | ✅ 0.48.0 private named pipe | ✅ same-user files · no CI; ◼ no root helper (needs systemd and Linux peer credentials) |
