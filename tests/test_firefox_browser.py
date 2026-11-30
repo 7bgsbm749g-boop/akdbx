@@ -212,6 +212,8 @@ def fixture_markup(path):
             return markup
     if path == '/address':
         return ADDRESS_FORM
+    if path == '/webauthn':
+        return WEBAUTHN
     if path == '/fields':
         return ('<input id=number autocomplete=cc-number><input id=given autocomplete=given-name>'
                 '<input id=new-password type=password autocomplete=new-password>'
@@ -320,7 +322,7 @@ def firefox_session(private_dir, certificates, request, mode, *, host_name=None,
     worker = driver = unlock = service = manifest = registration = None
     vault_path = private_dir / 'synthetic.kdbx'
     try:
-        if mode in ('writable', 'qr', 'qr-all-urls'):
+        if mode in ('writable', 'qr', 'qr-all-urls', 'passkey'):
             data = request.getfixturevalue('template').read_bytes()
             if os.name == 'nt':
                 from akdbx.windows_security import write_new
@@ -328,11 +330,11 @@ def firefox_session(private_dir, certificates, request, mode, *, host_name=None,
             else:
                 vault_path.write_bytes(data)
                 vault_path.chmod(0o600)
-            if mode != 'writable':  # The entry whose setup QR code the tests capture.
+            if mode != 'writable':  # The entry whose setup QR code, or passkey, the tests capture.
                 from pykeepass import PyKeePass
                 kdbx = PyKeePass(str(vault_path), password=MASTER)
-                kdbx.add_entry(kdbx.find_groups(name='Web', first=True), QR_TITLE, 'synthetic-firefox',
-                               'synthetic-qr-site-password', url=url)
+                kdbx.add_entry(kdbx.find_groups(name='Web', first=True), PASSKEY_TITLE if mode == 'passkey' else QR_TITLE,
+                               'synthetic-firefox', 'synthetic-qr-site-password', url=url)
                 kdbx.save()
             vault = open_vault_with_password(vault_path, MASTER)
         else:
@@ -1225,3 +1227,78 @@ def test_firefox_qr_capture_refuses_a_code_that_is_not_totp_or_that_changed(fire
                                       field='client_secret', metadata=qr_values(lab), handle=qr_handle(lab)['handle']))
     assert secret['ok'] is False and 'refused' in secret['error'], secret
     assert qr_nothing_saved(lab)
+
+
+# ----- passkeys and security keys (fill extension 0.22.0) ----------------------------------
+PASSKEY_TITLE = 'Synthetic Firefox passkey'
+# var: WebDriver scripts see window properties only.
+WEBAUTHN = """<button id=add>Add security key</button><script>
+var outcome = null;
+var native = () => CredentialsContainer.prototype.create.toString().includes("[native code]");
+var run = (kind, json, abortAfter) => {
+  outcome = null;
+  const publicKey = kind === "create" ? PublicKeyCredential.parseCreationOptionsFromJSON(json)
+    : PublicKeyCredential.parseRequestOptionsFromJSON(json);
+  const controller = new AbortController();
+  if (abortAfter) setTimeout(() => controller.abort(), abortAfter);
+  navigator.credentials[kind]({publicKey, signal: controller.signal}).then(c => {
+    outcome = {ok: true, json: c.toJSON(), credential: c instanceof PublicKeyCredential};
+  }, error => { outcome = {ok: false, name: error.name}; });
+};
+</script>"""
+
+
+@pytest.mark.parametrize('firefox_lab', ['passkey'], indirect=True)
+def test_firefox_security_key_registers_and_signs_in_for_a_real_relying_party(firefox_lab):
+    from fido2.server import Fido2Server
+    from fido2.webauthn import PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity
+    from pykeepass import PyKeePass
+    lab = firefox_lab
+    broker, driver = lab.broker, lab.driver
+    metadata = dict(title=PASSKEY_TITLE, username='synthetic-firefox', url=lab.url, group='Web')
+
+    def select():
+        entry, = broker.dispatch(dict(action='search', query=PASSKEY_TITLE))['entries']
+        return entry['handle']
+
+    def call(kind, options, abort_after=None):
+        driver.execute_script('run(arguments[0], JSON.parse(arguments[1]), arguments[2])', kind,
+                              json.dumps(dict(options.public_key), default=str), abort_after)
+        deadline = time.monotonic() + 30
+        while driver.execute_script('return outcome') is None:
+            assert time.monotonic() < deadline, 'the page got no WebAuthn answer'
+            time.sleep(.1)
+        return driver.execute_script('return outcome')
+
+    def pin(mode):
+        target, _ = navigate(lab, 'webauthn')
+        assert driver.execute_script('return native()') is True
+        result = broker.dispatch(dict(action='pin-passkey', passkey_protocol=1, mode=mode, handle=select(),
+                                      metadata=metadata, **target))
+        assert result['ok'], result
+        assert driver.execute_script('return native()') is False
+        return result
+
+    rp = Fido2Server(PublicKeyCredentialRpEntity(name='Synthetic RP', id='localhost'))
+    user = PublicKeyCredentialUserEntity(id=b'synthetic-firefox-user', name='synthetic-firefox', display_name='Synthetic')
+    options, state = rp.register_begin(user, user_verification='required')
+    armed = pin('create')
+    outcome = call('create', options)
+    assert outcome['ok'] and outcome['credential'], outcome
+    credential = rp.register_complete(state, outcome['json']).credential_data
+    receipt = broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=armed['target'], timeout=10))
+    assert receipt['state'] == 'pending' and receipt['rp_id'] == 'localhost', receipt
+    assert call('create', rp.register_begin(user)[0], abort_after=300)['ok'] is False  # Used once.
+    committed = broker.dispatch(dict(action='commit-passkey', passkey_protocol=1, handle=select(), metadata=metadata,
+                                     decision='site-accepted'))
+    assert committed == dict(ok=True, state='saved', replaced=False, metadata=metadata)
+    saved = PyKeePass(str(lab.vault), password=MASTER).find_entries(title=PASSKEY_TITLE, first=True)
+    assert saved.get_custom_property('KPEX_PASSKEY_CREDENTIAL_ID') == outcome['json']['id']
+
+    options, state = rp.authenticate_begin([credential], user_verification='required')
+    armed = pin('get')
+    outcome = call('get', options)
+    assert outcome['ok'] and outcome['credential'], outcome
+    assert rp.authenticate_complete(state, [credential], outcome['json']) == credential
+    receipt = broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=armed['target'], timeout=10))
+    assert receipt['state'] == 'signed', receipt

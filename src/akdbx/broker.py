@@ -54,6 +54,7 @@ from .secrets_capture import SecretCaptures, captured_fields, is_secret_record
 from . import sms as sms_module
 from .browser_code import BrowserCodes
 from .totp_capture import TotpCaptures, pending as totp_pending, read_pending
+from .passkeys import PasskeyManager, configured as passkey_configured, pending as passkey_pending
 from .runtime import (
     acquire_lifecycle_lock,
     anchored_socket_path,
@@ -167,6 +168,8 @@ class Broker:
         self.merges = create_merge_manager(self)
         self.secrets = SecretCaptures(self, secret_sinks_path)
         self.totp_captures = TotpCaptures(self)
+        # Passkeys and security-key sign-in through the paired extension (WebAuthn), in KeePassXC's format.
+        self.passkeys = PasskeyManager(self)
         self.unlock_url: str | None = None
         # The private page's UnlockState, when this broker serves one.
         self.unlock_link = None
@@ -423,12 +426,12 @@ class Broker:
             return {'ok': True, 'locked': True}
         if action in {'ping', 'relay-status', 'list-password-frames', 'android-devices', 'android-inspect', 'merge-status'}:
             return self._dispatch_operation(request, delivery_ready)
-        if action == 'sms-wait':
+        if action in {'sms-wait', 'passkey-result'}:
             connected = delivery_ready or (lambda: True)
             delivery_ready = lambda: not self.session.closing and connected()
         return self.session.run(lambda: self._dispatch_operation(request, delivery_ready),
                                 self._locked_response, activity=action not in {
-                                    'write-status', 'sms-wait', 'sms-subscription-status'})
+                                    'write-status', 'sms-wait', 'sms-subscription-status', 'passkey-result'})
 
     def _dispatch_operation(self, request, delivery_ready):
         action = request.get('action')
@@ -449,7 +452,7 @@ class Broker:
                 or action == 'sms-add-source' and 'target' in request) and delivery_ready is None and 'start_deadline' not in request:
             request = {**request, 'start_deadline': self.clock() + FILL_START_TIMEOUT}
         # Search and write operations observe a consistent vault/revision.
-        if action in {"pin-target", "fill", "fill-totp", "setup-totp", "search", "create-sso-entry", "create-passwordless-entry", "create-entry", "update-password", "generate-password", "generate-entry", "write-status", "cancel-write", "commit-password", "fill-generated", "add-url", "remove-url", "move-entry", "delete-entry", "edit-entry", "create-group", "save-secret", "capture-secret", "capture-totp", "commit-totp", "create-card", "update-card", "search-cards", "pin-card-target", "fill-card"} | IDENTITY_COMMANDS:
+        if action in {"pin-target", "fill", "fill-totp", "setup-totp", "search", "create-sso-entry", "create-passwordless-entry", "create-entry", "update-password", "generate-password", "generate-entry", "write-status", "cancel-write", "commit-password", "fill-generated", "add-url", "remove-url", "move-entry", "delete-entry", "edit-entry", "create-group", "save-secret", "capture-secret", "capture-totp", "commit-totp", "pin-passkey", "commit-passkey", "create-card", "update-card", "search-cards", "pin-card-target", "fill-card"} | IDENTITY_COMMANDS:
             with self._vault_lock:
                 return self._dispatch(request, delivery_ready=delivery_ready)
         return self._dispatch(request, delivery_ready=delivery_ready)
@@ -542,7 +545,7 @@ class Broker:
                     **({"relay": self.relay.status()} if self.relay is not None else {}),
                     **({"active_origin": origin} if isinstance(origin, str) else {})}
         if action == "ping":
-            return {"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), "browser_totp_protocol": 1, "password_fill_protocol": 1, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": bool(getattr(getattr(self.vault, "_akdbx_store", None), "recovery_required", False)), "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})}
+            return {"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), "browser_totp_protocol": 1, "password_fill_protocol": 1, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": bool(getattr(getattr(self.vault, "_akdbx_store", None), "recovery_required", False)), "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})}
         if action == 'list-password-frames':
             # Read-only browser discovery: no vault access, credential or pin.
             try:
@@ -629,6 +632,24 @@ class Broker:
                 return self.totp_captures.commit(request)
             except Exception:
                 return {'ok': False, 'error': 'authenticator save failed; vault update not confirmed'}
+        if action == 'pin-passkey':
+            try:
+                browser_slots.refuse_extension(request)
+                return self.passkeys.pin(request)
+            except SlotError as exc:
+                return {'ok': False, 'error': str(exc)}
+            except Exception:
+                return {'ok': False, 'error': 'passkey pin refused; nothing changed'}
+        if action == 'passkey-result':
+            try:
+                return self.passkeys.result(request, delivery_ready or (lambda: True))
+            except Exception:
+                return {'ok': False, 'error': 'passkey result unavailable'}
+        if action == 'commit-passkey':
+            try:
+                return self.passkeys.commit(request)
+            except Exception:
+                return {'ok': False, 'error': 'passkey save failed; vault update not confirmed'}
         if action == 'deliver-secret':
             try:
                 return self.secrets.deliver(request)
@@ -744,6 +765,10 @@ class Broker:
                         candidate['totp_configured'] = True
                     if totp_pending(entry):
                         candidate['totp_pending'] = True
+                    if passkey_configured(entry):
+                        candidate['passkey_configured'] = True
+                    if passkey_pending(entry):
+                        candidate['passkey_pending'] = True
                     if is_secret_record(entry):
                         candidate['secret_record'] = True
                     fields = captured_fields(entry)

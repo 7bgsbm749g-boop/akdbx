@@ -24,7 +24,7 @@ from .merge import ID_PATTERN
 from .web_unlock import start_unlock_server
 from .local_https import is_loopback_origin, reload_certificate, start_local_unlock_server
 from .notifications import validate_webhook_url
-from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
+from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, page_url, setup_cli, native_cli, write_cli
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES as FILL_ROUTES
@@ -279,6 +279,8 @@ def _request_timeout(payload: dict) -> int:
     action = payload.get('action')
     if action == 'lock':
         return 490  # A lock waits for an admitted merge to finish.
+    if action in passkey_cli.COMMANDS:
+        return passkey_cli.request_timeout(payload)
     if action in {'merge', 'admit'}:
         return 480 if payload.get('refresh_target') or payload.get('preserve_conflicts') else 240
     # Frame routes resolve bounded out-of-process iframe targets first.
@@ -391,6 +393,7 @@ def parser() -> argparse.ArgumentParser:
     native_cli.add_parsers(commands)
     secret_cli.add_parser(commands)
     capture_cli.add_parsers(commands)
+    passkey_cli.add_parsers(commands)
     sms_cli.add_parsers(commands)
     relay_cli.add_parser(commands)
     setup_cli.add_parser(commands)
@@ -1052,6 +1055,9 @@ def _command(args) -> int:
     if args.command in sms_cli.COMMANDS:
         return sms_cli.run(args, lambda payload, **kwargs: request(
             args.socket, payload, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin, **kwargs))
+    if args.command in passkey_cli.COMMANDS:
+        return passkey_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
+                                                          expected_unlock_origin=args.unlock_origin))
     if args.command in capture_cli.COMMANDS:
         return capture_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
                                                           expected_unlock_origin=args.unlock_origin))

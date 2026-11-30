@@ -8,6 +8,8 @@
  * exact document; they are never stored, logged or put on the clipboard.
  * A secret that a read pin captures goes the other way, sealed to the broker
  * under a second key (akdbx-extension-capture-v1) and bound to that pin.
+ * A passkey pin (0.22.0) arms one top document: the page's next WebAuthn call
+ * there goes to the broker the same way, and only that call (webauthn.js).
  *
  * Pairing and unlock links open only on the origin that trust.js decides:
  * the origin the user confirmed in the popup on first use (or the trust an
@@ -17,7 +19,7 @@
  * every user: config.js holds only its version.
  */
 "use strict";
-if (typeof importScripts === "function") importScripts("api.js", "config.js", "trust.js");
+if (typeof importScripts === "function") importScripts("api.js", "config.js", "trust.js", "webauthn.js");
 const HOST = "org.akdbx.extension";
 const PROTOCOL = 1;
 const RECONNECT_MINUTES = [0.5, 1, 2, 5, 10];
@@ -554,6 +556,7 @@ async function releaseOwners(tabId, held) {
 }
 
 async function pin(message) {
+  if (message.kind === "passkey") return armPasskey(message);
   // What this browser pinned, before any local completion of the spec.
   const pinned = canonical({kind: message.kind, spec: message.spec});
   const tab = await akdbxBrowser.tabs.get(message.tab_id);
@@ -722,6 +725,7 @@ async function fill(message) {
 }
 
 async function release(message) {
+  passkeyArms.delete(message.pin_id);
   try {
     await run(message.tab_id, message.document_id, id => globalThis.__akdbxContent.release(id), [message.pin_id]);
   } catch {
@@ -734,6 +738,108 @@ async function release(message) {
   if (owners) await releaseOwners(owners.tabId, owners.held);
   return {ok: true};
 }
+
+// ----- passkey pins (agent route, 0.22.0) ----------------------------------
+// pin_id -> {tabId, documentId, mode, expires}: armed top documents, in memory only.
+const passkeyArms = new Map();
+const MAX_ARMS = 8, MAX_PASSKEY_REQUEST = 24576;
+const PASSKEY_ERRORS = new Set(["NotAllowedError", "InvalidStateError", "NotSupportedError", "SecurityError", "TypeError"]);
+
+function randomHex(bytes) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+// The relay in the isolated world and the wrapper in the page's main world, once per document.
+async function ensureWebauthn(tabId, documentId) {
+  const target = {tabId, documentIds: [documentId]};
+  const fresh = randomText(18);
+  const [relay] = await akdbxBrowser.scripting.executeScript({target, func: globalThis.akdbxWebauthnRelay, args: [fresh]});
+  const nonce = relay ? relay.result : null;
+  if (typeof nonce !== "string") return false;
+  if (nonce !== fresh) return true;  // Installed by an earlier pin in this document.
+  const [page] = await akdbxBrowser.scripting.executeScript({target, world: "MAIN", func: globalThis.akdbxWebauthnPage,
+    args: [fresh]});
+  return Boolean(page && page.result === true);
+}
+
+async function armPasskey(message) {
+  const spec = message.spec || {};
+  if ((spec.mode !== "create" && spec.mode !== "get") || !Number.isFinite(spec.ttl_ms) || spec.ttl_ms <= 0 ||
+      spec.ttl_ms > 120000 || Object.keys(spec).length !== 2) return {ok: false};
+  const tab = await akdbxBrowser.tabs.get(message.tab_id);
+  if (!tab || tab.url !== message.top_url || !message.top_url.startsWith("https://")) return {ok: false};
+  // The top document only: WebAuthn in a child frame needs the parent's permission, which this does not check.
+  const chain = await chainFor(message.tab_id, message.document_id);
+  if (!chain || chain.length !== 1 || chain[0].url !== message.top_url) return {ok: false};
+  const now = Date.now();
+  // A new pin replaces an older one in the same document.
+  for (const [id, arm] of passkeyArms) {
+    if (arm.expires <= now || arm.documentId === message.document_id) passkeyArms.delete(id);
+  }
+  if (passkeyArms.size >= MAX_ARMS) return {ok: false};
+  let installed = false;
+  try {
+    installed = await ensureWebauthn(message.tab_id, message.document_id);
+  } catch {
+    installed = false;
+  }
+  if (!installed) return {ok: false};
+  const pinId = randomHex(16);
+  passkeyArms.set(pinId, {tabId: message.tab_id, documentId: message.document_id, mode: spec.mode,
+    expires: Date.now() + spec.ttl_ms});
+  return {ok: true, pin_id: pinId, chain};
+}
+
+// A WebAuthn call from the relay in a tab's top document. {armed: false} lets the browser answer it.
+async function passkeyRequest(message, sender) {
+  if (sender.id !== akdbxBrowser.runtime.id || !sender.tab || sender.frameId !== 0 ||
+      typeof message.request !== "string" || message.request.length > MAX_PASSKEY_REQUEST) return {armed: false};
+  let kind = null;
+  try {
+    kind = JSON.parse(message.request).kind;
+  } catch {
+    return {armed: false};
+  }
+  const tabId = sender.tab.id;
+  const top = await akdbxBrowser.webNavigation.getFrame({tabId, frameId: 0});
+  const documentId = top && top.documentId;
+  if (!documentId || (sender.documentId !== undefined && sender.documentId !== documentId)) return {armed: false};
+  let pinId = null;
+  const now = Date.now();
+  for (const [id, arm] of passkeyArms) {
+    if (arm.expires <= now) passkeyArms.delete(id);
+    else if (arm.tabId === tabId && arm.documentId === documentId && arm.mode === kind) pinId = id;
+  }
+  if (!pinId) return {armed: false};
+  passkeyArms.delete(pinId);  // Single use: only this call reaches the broker.
+  const refused = {ok: false, error: "NotAllowedError"};
+  const session = await channelTrusted();
+  if (!session) return refused;
+  let reply;
+  try {
+    const facts = {tab_id: tabId, document_id: documentId, pin_id: pinId, kind, url: top.url};
+    const sealed = await sealCapture(message.request, facts, "passkey-request:" + pinId, session.captureKey);
+    reply = await brokerRequest("passkey", {pin_id: pinId, sealed}, 45000);
+  } catch {
+    return refused;
+  }
+  if (!reply || reply.ok !== true) return {ok: false, error: PASSKEY_ERRORS.has(reply && reply.error) ? reply.error : "NotAllowedError"};
+  try {
+    const {values, facts} = await unseal(reply.sealed, "passkey:" + pinId, session.sealKey);
+    const after = await akdbxBrowser.webNavigation.getFrame({tabId, frameId: 0});
+    if (canonical(facts) !== canonical({tab_id: tabId, document_id: documentId, pin_id: pinId, kind}) ||
+        !after || after.documentId !== documentId || channel.brokerKey !== session.brokerKey) return refused;
+    return {ok: true, credential: values};
+  } catch {
+    return refused;
+  }
+}
+
+akdbxBrowser.runtime.onMessage.addListener((message, sender, respond) => {
+  if (!message || typeof message !== "object" || message.op !== "passkey-request") return false;
+  passkeyRequest(message, sender).then(respond, () => respond({ok: false, error: "NotAllowedError"}));
+  return true;
+});
 
 // ----- popup (user-click route) ------------------------------------------
 function fromPopup(sender) {
@@ -1188,5 +1294,5 @@ if (typeof module !== "undefined") {
   module.exports = {fromPopup, chainFor, sameChain, onHost, localCode, unseal, agreeKey, pairingKeys, fill, pin, release, read,
     sealCapture, holdOwners, channelTrusted, setCaptureKey: key => { captureKey = Promise.resolve(key); },
     setChannel: value => { channel = {sealKey, captureKey, ...value}; }, channel: () => channel,
-    popupState, popupReset, popupConfirm, popupForget, popupText, trustIdle: () => trustQueue, setSealKey: key => { sealKey = Promise.resolve(key); }, state: () => state};
+    popupState, popupReset, popupConfirm, popupForget, popupText, armPasskey, passkeyRequest, passkeyArms, trustIdle: () => trustQueue, setSealKey: key => { sealKey = Promise.resolve(key); }, state: () => state};
 }

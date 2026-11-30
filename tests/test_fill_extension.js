@@ -1209,7 +1209,7 @@ test("the popup and its trust actions are reachable only from the popup page", (
   for (const id of ["reset-yes", "forget-yes", "confirm-yes", "confirm-origin"]) assert.match(html, new RegExp(`id="${id}"`));
   assert.doesNotMatch(html, /config\.js/);
   const source = fs.readFileSync(path.join(root, "background.js"), "utf8");
-  assert.match(source, /importScripts\("api.js", "config.js", "trust.js"\)/);
+  assert.match(source, /importScripts\("api.js", "config.js", "trust.js", "webauthn.js"\)/);
   for (const handler of ['"reset-trust": popupReset', '"confirm-origin": popupConfirm', '"forget-trust": popupForget']) {
     assert.ok(source.includes(handler), handler);
   }

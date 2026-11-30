@@ -189,8 +189,9 @@ rejects migration payloads; only the private importer accepts them. Require its
 own advertised protocol, keep the user's private import page outside agent
 observation, and never use a website reset as a transfer shortcut.
 
-This replaces routine code entry only. Push approvals, SMS, passkeys, device
+This replaces routine code entry only. Push approvals, SMS, device
 requirements, account recovery and organization policies remain separate.
+Security keys and passkeys have their own route: [passkeys](passkeys.md).
 Passwords and authenticator keys available to one host are not independent
 factors against compromise of that host. Keep recovery outside the agent's
 control; the broker's same-OS-user security limits still apply.
