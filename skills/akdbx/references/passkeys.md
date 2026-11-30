@@ -209,7 +209,7 @@ security-key prompt with a `get` pin as above. The command then continues.
 Pass the URL to the browser without printing it into notes or reports when it
 holds a token.
 
-## Pin refusal reasons (fill extension 0.22.1+)
+## Pin refusal reasons (0.57.1, fill extension 0.22.1+)
 
 When the extension cannot arm the document, `pin-passkey` says why:
 `passkey pin refused by the extension (REASON): ...`. The reason is a fixed
