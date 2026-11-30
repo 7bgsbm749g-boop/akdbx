@@ -37,7 +37,28 @@ globalThis.akdbxWebauthnRelay = function akdbxWebauthnRelay(nonce) {
     }
     if (!message || !Number.isSafeInteger(message.id) || typeof message.request !== "string") return;
     const id = message.id;
-    Promise.resolve(api.runtime.sendMessage({op: "passkey-request", request: message.request}))
+    // WebAuthn that the document's Permissions-Policy turns off stays with the browser, which refuses it.
+    let kind = null;
+    try {
+      kind = JSON.parse(message.request).kind;
+    } catch {
+      kind = null;
+    }
+    const feature = kind === "create" ? "publickey-credentials-create" : "publickey-credentials-get";
+    const policy = document.featurePolicy;
+    // Only a feature this browser knows: allowsFeature() is false for an unknown name.
+    if (policy && typeof policy.features === "function" && policy.features().includes(feature) &&
+        !policy.allowsFeature(feature)) {
+      reply({id, armed: false});
+      return;
+    }
+    let sent;
+    try {
+      sent = api.runtime.sendMessage({op: "passkey-request", request: message.request});
+    } catch {
+      sent = Promise.reject(new Error());  // After an extension reload this relay is orphaned.
+    }
+    Promise.resolve(sent)
       .then(result => reply(result && typeof result === "object" ? {...result, id} : {id, armed: false}),
         () => reply({id, armed: false}));
   });

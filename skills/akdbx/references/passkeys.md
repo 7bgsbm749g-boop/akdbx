@@ -98,7 +98,10 @@ The entry also gets the tag `Passkey`. The old values stay in the entry's
 encrypted history. One entry holds one passkey (KeePassXC's rule). A passkey
 that KeePassXC or StrongBox saved signs too, also with an Ed25519 or RSA key.
 `search` shows `passkey_configured: true` for an entry with a passkey and
-`passkey_pending: true` while a registration waits for its commit.
+`passkey_pending: true` while a registration waits for its commit. While a
+registration is pending, a new `create` pin for that entry is refused: commit or
+discard the pending passkey first, so a commit always saves the key the site
+accepted.
 
 ## Commands
 
@@ -120,7 +123,7 @@ page's request and gives one of these states:
 
 | `state` | Meaning |
 | --- | --- |
-| `waiting` | The pin is armed and the page has not asked yet (`expires_in`). Click the site's button, then ask again. |
+| `waiting` | The pin is armed and the page has not asked yet (`expires_in`), or the broker is still answering the page's request (saving the new key). Click the site's button if you have not, then ask again. |
 | `pending` | `create`: the site got the new key, and the vault holds it as pending. Receipt has `rp_id`, `origin`, `passkey_configured` (the entry already had a passkey) and `metadata`. |
 | `signed` | `get`: the site got a signature from the entry's passkey. |
 | `refused` | The broker refused the page's request; `error` says why (relying party ID, entry changed, the site asked for another credential). The page got a `NotAllowedError`, `SecurityError`, `InvalidStateError`, `NotSupportedError` or `TypeError`. |

@@ -78,7 +78,9 @@ def valid_receipt(args, response, payload):
     if response.get('ok') is False:
         error = response.get('error')
         allowed = {'ok', 'error', 'unlock_url', 'unlock_blocked'} if error == 'vault locked' else {'ok', 'error'}
-        return isinstance(error, str) and len(error) <= 300 and set(response) <= allowed
+        # pin-passkey can pass on the extension's stale or other-build refusal, which names its fix (about 410 characters).
+        limit = 600 if args.command == 'pin-passkey' else 300
+        return isinstance(error, str) and len(error) <= limit and set(response) <= allowed
     if response.get('ok') is not True:
         return False
     if args.command == 'pin-passkey':

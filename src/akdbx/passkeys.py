@@ -100,6 +100,8 @@ B64URL = re.compile(r'[A-Za-z0-9_-]*')
 INVALID = 'invalid passkey request; nothing changed'
 NOT_ON_ORIGIN = 'passkey refused: the page origin is not one of the entry origins'
 NO_PASSKEY = 'passkey refused: the entry has no passkey for this site; register one first (pin-passkey --mode create)'
+# One registration per entry at a time: commit-passkey names only the entry, so a second one could replace the first.
+PENDING = 'passkey refused: the entry has a pending passkey; commit-passkey --site-accepted or --discard it first'
 OLD_BROKER = 'broker lacks passkey protocol 1 (passkey_protocol); update the broker'
 
 
@@ -285,7 +287,7 @@ def parse_create(options, origin):
         raise Refusal('invalid request', 'TypeError')
     _text(rp.get('name', ''))
     user_id = _binary(user.get('id'), 1, 64)
-    name = _text(user.get('name', ''))
+    name = _text(user.get('name'))  # Required, as in the browser; it may be empty.
     _text(user.get('displayName', ''))
     params = options.get('pubKeyCredParams')
     if not isinstance(params, list) or len(params) > 32:
@@ -399,6 +401,8 @@ class PinRecord:
     entry_uuid: object
     metadata: dict
     expires: float
+    # Set when the page's request claimed the pin, until its receipt is stored: the result waits, never "expired".
+    answering: bool = False
 
 
 class PasskeyManager:
@@ -481,6 +485,8 @@ class PasskeyManager:
             return dict(ok=False, error=str(exc))
         if not self._on_origin(entry, origin):
             return dict(ok=False, error=NOT_ON_ORIGIN)
+        if mode == 'create' and pending(entry):
+            return dict(ok=False, error=PENDING)
         if mode == 'get':
             found = stored(entry)
             if found is None or not rp_id_valid(found.rp_id, origin) or rp_id is not None and rp_id != found.rp_id:
@@ -536,12 +542,15 @@ class PasskeyManager:
                 or not PIN_ID.fullmatch(message['pin_id']):
             raise ExtensionError()
         hub = self.broker.extension
-        with hub._lock:
-            token = next((t for t, p in hub.pins.items() if p.kind == 'passkey' and p.pin_id == message['pin_id']
-                          and p.channel is channel), None)
-            pin = hub.pins.pop(token) if token is not None else None
+        # One step under the condition: a waiting passkey-result never sees the pin gone without `answering`.
         with self.condition:
+            with hub._lock:
+                token = next((t for t, p in hub.pins.items() if p.kind == 'passkey' and p.pin_id == message['pin_id']
+                              and p.channel is channel), None)
+                pin = hub.pins.pop(token) if token is not None else None
             record = self.records.get(message['pin_id'])
+            if pin is not None and record is not None and record.token == token:
+                record.answering = True
         if pin is None or record is None or record.token != token:
             if pin is not None:
                 pin.close()
@@ -603,6 +612,8 @@ class PasskeyManager:
         if record.rp_id is not None and request['rp_id'] != record.rp_id:
             raise Refusal('passkey refused: the page asked for relying party ID ' + request['rp_id']
                           + ', not the pinned --rp-id', 'SecurityError')
+        if pending(entry):
+            raise Refusal(PENDING, 'InvalidStateError')
         existing = stored(entry)
         if existing is not None and existing.rp_id == request['rp_id']:
             try:
@@ -619,6 +630,8 @@ class PasskeyManager:
         broker = self.broker
 
         def mutate(target):
+            if pending(target):
+                raise WriteError(PENDING)
             changed_at = _entry_changed_at(target, broker.wall_clock)
             target.save_history()
             target.set_custom_property(PENDING_FIELD, value, protect=True)
@@ -679,7 +692,7 @@ class PasskeyManager:
                 if record is None:
                     return dict(ok=False, error='unknown or expired passkey pin')
                 now = clock()
-                if record.expires <= now or token not in self.broker.extension.pins:
+                if not record.answering and (record.expires <= now or token not in self.broker.extension.pins):
                     return dict(ok=False, state='expired', mode=record.mode,
                                 error='passkey pin ended before the page asked; nothing changed; pin again')
                 if now >= deadline or not ready():
@@ -738,7 +751,9 @@ class PasskeyManager:
         def verify(target, password):
             if accept:
                 state = _state(target)
-                ok = all(state[key] == (value, 'True' if key in PROTECTED else 'False') for key, value in written.items())
+                # KeePass saves an empty value as no text.
+                ok = all(state[key] is not None and (state[key][0] or '', state[key][1]) == (value, 'True' if key in PROTECTED else 'False')
+                         for key, value in written.items())
                 ok = ok and state[GENERATED_USER_ID] is None and state[KPXC_USERNAME] is None and TAG in (target.tags or [])
             else:
                 ok = _state(target) == before

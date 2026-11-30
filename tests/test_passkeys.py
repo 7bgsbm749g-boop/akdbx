@@ -367,3 +367,107 @@ def test_client_data_hash_matches_what_the_signature_covers():
     signature = base64.urlsafe_b64decode(signed['response']['signature'] + '==')
     key.public_key().verify(signature, auth + hashlib.sha256(data).digest(), ec.ECDSA(hashes.SHA256()))
     assert auth[:32] == hashlib.sha256(RP.encode()).digest()
+
+
+class FakeChannel:
+    """A paired channel whose sealing is a pass-through: the tests check the broker's logic, not AES-GCM."""
+
+    def open(self, sealed, context):
+        return sealed
+
+    def seal(self, values, context):
+        return {'sealed': context}
+
+    def notify(self, *args, **kwargs):
+        pass
+
+
+def armed(broker, mode='create', rp_id=None):
+    """A pin as pin-passkey publishes it, without a browser."""
+    from akdbx.extension_route import ExtensionPin
+    _, record_ = record(broker, mode, rp_id=rp_id)
+    channel, now = FakeChannel(), broker.clock()
+    pin = ExtensionPin(broker.extension, channel, 7, 'D' * 32, 'a' * 32, 'passkey', mode, ORIGIN + '/settings',
+                       ORIGIN + '/settings', [dict(document_id='D' * 32, url=ORIGIN + '/settings')], now, now + 60)
+    token = broker.extension._publish(pin)
+    record_.token, record_.pin_id = token, pin.pin_id
+    broker.passkeys.records[pin.pin_id] = record_
+    return channel, pin, token
+
+
+def page_message(pin, kind, options):
+    return dict(type='request', id='p1', op='passkey', pin_id=pin.pin_id,
+                sealed=dict(value=json.dumps(dict(kind=kind, options=options)),
+                            facts=dict(tab_id=pin.tab_id, document_id=pin.document_id, pin_id=pin.pin_id, kind=kind,
+                                       url=ORIGIN + '/settings')))
+
+
+def test_a_result_that_waits_during_the_save_reports_the_saved_key_not_an_expired_pin(vault_broker, monkeypatch):
+    import threading
+    import time
+    broker, _ = vault_broker
+    channel, pin, token = armed(broker)
+    options, state = server().register_begin(USER)
+    original = broker.totp_captures._commit
+
+    def slow_commit(*args):
+        time.sleep(1)  # A real Argon2 vault takes this long or longer to save.
+        return original(*args)
+    monkeypatch.setattr(broker.totp_captures, '_commit', slow_commit)
+    results = []
+    waiter = threading.Thread(target=lambda: results.append(broker.dispatch(dict(
+        action='passkey-result', passkey_protocol=1, target=token, timeout=20))))
+    waiter.start()
+    time.sleep(.3)
+    with broker._vault_lock:
+        answer = broker.passkeys.answer(channel, page_message(pin, 'create', page_create(options)))
+    waiter.join(30)
+    assert answer['ok'] is True
+    assert results and results[0]['state'] == 'pending', results
+
+
+def test_a_second_registration_is_refused_while_one_is_pending(vault_broker):
+    broker, path = vault_broker
+    rp = server()
+    options, _ = rp.register_begin(USER)
+    entry, pin = record(broker, 'create')
+    with broker._vault_lock:
+        broker.passkeys._create(entry, pin, ORIGIN, page_create(options))
+    before = saved(path).get_custom_property(PENDING_FIELD)
+    # At the pin, and for a pin made before the first save.
+    assert pin_request(broker) == dict(ok=False, error=passkeys.PENDING)
+    options, _ = rp.register_begin(USER)
+    entry, pin = record(broker, 'create')
+    with broker._vault_lock, pytest.raises(Refusal) as refused:
+        broker.passkeys._create(entry, pin, ORIGIN, page_create(options))
+    assert refused.value.name == 'InvalidStateError'
+    assert saved(path).get_custom_property(PENDING_FIELD) == before
+    # The documented retry: discard, then register again.
+    assert commit(broker, decision='discard')['state'] == 'discarded'
+    entry, pin = record(broker, 'create')
+    with broker._vault_lock:
+        assert broker.passkeys._create(entry, pin, ORIGIN, page_create(options))[1]['state'] == 'pending'
+
+
+def test_an_empty_account_name_commits_and_a_missing_one_is_refused(vault_broker):
+    broker, path = vault_broker
+    options, _ = server().register_begin(USER)
+    page = page_create(options)
+    page['user']['name'] = ''
+    entry, pin = record(broker, 'create')
+    with broker._vault_lock:
+        broker.passkeys._create(entry, pin, ORIGIN, page)
+    assert commit(broker) == dict(ok=True, state='saved', replaced=False, metadata=SITE)
+    assert saved(path).get_custom_property(RELYING_PARTY) == RP
+    del page['user']['name']
+    with pytest.raises(Refusal) as refused:
+        passkeys.parse_create(page, ORIGIN)
+    assert refused.value.name == 'TypeError'
+
+
+def test_the_cli_passes_on_the_extension_build_refusal_of_a_pin():
+    from types import SimpleNamespace
+    from akdbx import extension_route, passkey_cli
+    text = extension_route.MISMATCH.format(loaded='0.22.0.1', expected='0.23.0.2')
+    assert len(text) > 300
+    assert passkey_cli.valid_receipt(SimpleNamespace(command='pin-passkey'), dict(ok=False, error=text), {})
