@@ -117,7 +117,34 @@ REASONS = {
     'install': 'the extension could not prepare this document',
     'timeout': 'the browser extension did not answer within 20 seconds (a busy page or a stopped service worker); '
                'pin again, and restart the browser if it repeats',
+    'no-browser': 'no paired browser has this page ID now (it reconnected or closed); list frames again',
+    'frame-id': 'the frame ID or top URL is malformed; use the values list-password-frames gave',
+    'old-extension': 'the browser runs a fill extension older than 0.22.0; update it',
+    'pins-full': 'too many open pins in the broker; wait 60 seconds',
+    'channel-closed': 'the browser\'s connection closed during the pin (the extension restarted or the browser '
+                      'closed); list frames and pin again',
+    'reply': 'the extension gave a reply the broker does not accept; update the extension and the broker together',
+    'reply-chain': 'the extension reported a frame chain that does not match the pinned document',
+    'refused': 'the extension refused without a reason (an internal error in fill extension 0.22.1, or an older '
+               'build); update it to 0.22.2 or newer and pin again',
 }
+PARTS = {'no-access': 'the browser does not let the extension script this page (site access or a policy)',
+         'frame-gone': 'the document went away during the pin', 'error-page': 'the tab shows an error page'}
+
+
+def describe(reason):
+    """The text for a refusal code; codes are made only of known words, so unknown ones get a fixed hint."""
+    if reason in REASONS:
+        return REASONS[reason]
+    for prefix, where in (('relay-', 'its relay script'), ('page-', 'its page script'), ('', 'the arm')):
+        rest = reason[len(prefix):] if reason.startswith(prefix) else None
+        if rest in PARTS:
+            return PARTS[rest] + (f' ({where})' if prefix else '')
+        if rest is not None and rest.startswith('exception-'):
+            return f'the extension hit an internal error ({rest}) in {where}; report it with this code'
+    return 'see the pin refusal reasons in the passkeys reference; list frames and pin again'
+
+
 # One registration per entry at a time: commit-passkey names only the entry, so a second one could replace the first.
 PENDING = 'passkey refused: the entry has a pending passkey; commit-passkey --site-accepted or --discard it first'
 OLD_BROKER = 'broker lacks passkey protocol 1 (passkey_protocol); update the broker'
@@ -519,8 +546,9 @@ class PasskeyManager:
         except route.StaleExtension as exc:
             return dict(ok=False, error=str(exc))
         except route.ExtensionRefusal as exc:
-            if exc.reason in REASONS:  # Only a documented word reaches the agent.
-                return dict(ok=False, error=f'passkey pin refused by the extension ({exc.reason}): ' + REASONS[exc.reason])
+            reason = route.refusal_reason(exc.reason)  # Only a code of known words reaches the agent.
+            if reason is not None:
+                return dict(ok=False, error=f'passkey pin refused ({reason}): ' + describe(reason))
             return dict(ok=False, error='passkey pin refused: page missing, changed or not the top document, or no '
                                         'paired fill extension 0.22.0 or newer; list frames and pin again')
         except ExtensionError:
