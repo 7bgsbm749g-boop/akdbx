@@ -17,7 +17,7 @@ def test_firefox_build_has_native_document_targeting_and_event_page(tmp_path):
     assert manifest['browser_specific_settings']['gecko']['id'] == FIREFOX_EXTENSION_ID
     assert manifest['browser_specific_settings']['gecko']['strict_min_version'] == '153.0'
     assert 'key' not in manifest and 'minimum_chrome_version' not in manifest
-    assert manifest['background'] == {'scripts': ['api.js', 'config.js', 'trust.js', 'webauthn.js', 'background.js']}
+    assert manifest['background'] == {'scripts': ['api.js', 'config.js', 'trust.js', 'webauthn.js', 'webauthn-page.js', 'background.js']}
     assert 'nativeMessaging' in manifest['permissions'] and 'scripting' in manifest['permissions']
     assert 'menus' in manifest['permissions']
     assert manifest['version'] == host.built_version()

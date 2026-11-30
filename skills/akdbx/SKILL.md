@@ -699,7 +699,8 @@ site's button, pin the tab document: `pin-passkey --mode create` to add a
 security key (two-factor setup) or a passkey when the task authorizes it, or
 `--mode get` at sign-in and at "verify it's you" prompts for an entry with
 `passkey_configured: true`. The pin answers one WebAuthn call in that document
-within 60 seconds; everything else goes to the browser as before. Then
+within 60 seconds. Without a pin, fill extension 0.23.0+ opens the person's
+**akdbx passkey** window: never click in it; press its **Cancel**, then pin. Then
 `passkey-result --target TARGET` (`pending` or `signed`), check the site's
 result, and after a registration that the site accepted, `commit-passkey
 --site-accepted`. The private key and signatures never reach you. A command

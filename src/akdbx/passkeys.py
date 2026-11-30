@@ -8,15 +8,18 @@ broker: the agent sees only fixed receipts, and the browser sees only what a
 security key gives a website (a public key, an attestation object, a
 signature).
 
-Nothing here is always on. Each registration (``create``) or sign-in
-(``get``) needs an agent pin: ``pin-passkey`` binds one browser tab document,
-its exact HTTPS origin, the selected entry (fresh search handle plus exact
+Nothing here signs without an approval. This module is the agent's way: each
+registration (``create``) or sign-in (``get``) needs an agent pin. The other
+way, the person's click in the extension's passkey window (fill extension
+0.23.0), is passkey_window.py; it uses this module's checks, encodings and
+storage. A pin (``pin-passkey``) binds one browser tab document, its exact
+HTTPS origin, the selected entry (fresh search handle plus exact
 metadata, and the page origin must be one of the entry's origins), the mode,
-and for a sign-in the relying party ID stored with the entry. Only then does
-the extension wrap ``navigator.credentials`` in that one document, and it
-answers only the first matching request, within 60 seconds. Every other page,
-every other call in that page and every later call go to the browser's own
-WebAuthn as before. A locked vault refuses the pin, and a lock clears it.
+and for a sign-in the relying party ID stored with the entry. The extension's
+wrapper of ``navigator.credentials`` (in every top-level HTTPS document from
+0.23.0, else installed when the pin arms) then answers only the first
+matching request in that document, within 60 seconds, before any window.
+A locked vault refuses the pin, and a lock clears it.
 
 The page's request goes from the extension's isolated world to its service
 worker, which seals it to the broker under the extension's capture key
