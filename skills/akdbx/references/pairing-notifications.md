@@ -25,8 +25,8 @@ attached browser that is not paired. The code comes from the extension's key.
   browser (for example the Chrome in your agent desktop slot).
 - No `--code`: wait for any paired, connected browser.
 
-The code does not change when the link changes. If the link expires (after ten
-minutes) and the user opens a new one from the extension popup, the same
+The code does not change when the link changes. If the link expires (after one
+hour; ten minutes in 0.60.1 and earlier) and the user opens a new one from the extension popup, the same
 subscription still fires. A browser restart makes a new key, so a new code; the
 old subscription then never fires. Cancel it and register a new one for the new
 code.

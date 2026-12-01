@@ -227,7 +227,7 @@ extension's service worker stops and starts again. So:
 | --- | --- | --- |
 | The service worker goes idle and restarts, or the host reconnects | Still works, same code and link | Kept: the next connection is paired |
 | The user pairs while the extension is not connected | Works; the extension is paired when it reconnects, and the pairing event comes then | - |
-| Ten minutes pass | Expires; the popup gives a new link with the same code | Kept |
+| One hour passes (ten minutes in 0.60.1 and earlier) | Expires; the popup gives a new link with the same code | Kept |
 | The broker restarts | Ends | Ends; the code stays the same, the user pairs again |
 | The browser restarts (or a slot's Chrome stops) | Ends | Ends; the popup shows a new code |
 | The unlock link is blocked or replaced | Ends | Kept |

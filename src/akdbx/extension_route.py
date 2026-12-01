@@ -129,7 +129,11 @@ MAX_CHANNELS = 4
 MAX_PINS = 16
 MAX_MATCH_HANDLES = 64
 MAX_PAIRINGS = 8
-PAIRING_TTL = 600
+# A pending pairing link lasts one hour (ten minutes in 0.60.1 and earlier), like the SMS setup link (sms.SETUP_TTL):
+# both are setup steps that the person often opens well after the agent gives the link. Save pages last 5-30
+# minutes; the unlock link has no time limit. A pairing still needs the master password, its failed attempts
+# count toward the unlock link's three, and a broker or browser restart ends it.
+PAIRING_TTL = 3600
 MAX_CHAIN = 9
 MAX_FRAMES = 64
 MAX_TABS = 4

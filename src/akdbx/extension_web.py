@@ -46,7 +46,7 @@ def handle_pairing(handler, state):
     token = handler._token()
     code = hub.pairing_code(token)
     if not identity or code is None or handler.command not in {'GET', 'POST'}:
-        send(HTTPStatus.NOT_FOUND, '<p>This pairing link is not valid any more. A link expires after ten minutes '
+        send(HTTPStatus.NOT_FOUND, '<p>This pairing link is not valid any more. A link expires after one hour '
                                    'or when the broker restarts, the unlock link is blocked or a new unlock link is made.</p><p>Click the akdbx extension button again, then '
                                    'choose <strong>Open the pairing page</strong> for a new link.</p>')
         return True
