@@ -747,3 +747,67 @@ def test_an_empty_password_never_uses_the_broker_key(keys_lab):
     no_password, _, keys = lab.received[0]
     assert no_password and not keys.broker_key and keys.responses == (bytes.fromhex(YUBIKEY_RESPONSE),)
     assert keys.challenge == YUBIKEY_SEED
+
+
+def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromium, tmp_path):
+    """Set up a security key after a password unlock, then unlock with only a touch.
+
+    Chromium's virtual WebAuthn authenticator stands in for the key and gives a
+    real PRF (hmac-secret) answer. The page uses http://localhost: an IP address
+    cannot be a WebAuthn relying party ID.
+    """
+    from test_quick_unlock import MASTER, vault_file
+    _, _, cdp, session, _, _ = synthetic_chromium
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    broker = Broker(None, RecordingTyper(), notification_state_path=state / 'notifications.json')
+    socket = tmp_path / 'private' / 'portal.sock'
+    # The bridge connects per request, so it can start first: the page's origin must be exact.
+    bridge, worker = start_bridge(socket)
+    server, url = start_unlock_server(broker, vault_file(tmp_path), None, socket,
+                                      f'http://localhost:{bridge.server_port}')
+    try:
+        cdp.call('WebAuthn.enable', {'enableUI': False}, session)
+        authenticator = cdp.call('WebAuthn.addVirtualAuthenticator', {'options': {
+            'protocol': 'ctap2', 'ctap2Version': 'ctap2_1', 'transport': 'usb', 'hasResidentKey': True,
+            'hasUserVerification': True, 'isUserVerified': True, 'hasPrf': True,
+            'automaticPresenceSimulation': True}}, session)['authenticatorId']
+        cdp.call('Emulation.setDeviceMetricsOverride', {
+            'width': 390, 'height': 844, 'deviceScaleFactor': 1, 'mobile': True}, session)
+        base = f'http://localhost:{bridge.server_port}'
+
+        def page_for(link):
+            parts = urlsplit(link)
+            navigate(cdp, session, f'{base}{parts.path}?{parts.query}')
+
+        page_for(broker.unlock_url)
+        assert cdp.evaluate("document.querySelector('[data-quick-form]') === null", session)
+        type_into(cdp, session, '#password', MASTER)
+        cdp.evaluate("document.querySelector('.unlock-submit').click()", session)
+        wait_for(cdp, session, "document.querySelector('h1').textContent === 'Vault unlocked'")
+        assert not broker.locked
+        assert cdp.evaluate("document.querySelector('[data-quick-setup]').dataset.rp", session) == 'localhost'
+        assert cdp.evaluate("document.documentElement.scrollWidth <= innerWidth", session) is True
+        cdp.evaluate("document.querySelector('[data-quick-setup]').click()", session)
+        wait_for(cdp, session, "!!document.querySelector('.quick-done')")
+        assert cdp.evaluate("document.querySelector('.quick-done').textContent", session) == \
+            'Security key set up. Next time, unlock with it.'
+        credentials = cdp.call('WebAuthn.getCredentials', {'authenticatorId': authenticator}, session)['credentials']
+        assert len(credentials) == 1 and credentials[0]['rpId'] == 'localhost'
+        assert broker.unlock_notifications.load_quick_unlock()[0]['rp_id'] == 'localhost'
+
+        broker.lock()
+        page_for(broker.unlock_url)
+        assert cdp.evaluate("document.querySelector('[data-quick-form] .button-label').textContent", session) == \
+            'Unlock with a security key'
+        cdp.evaluate("document.querySelector('[data-quick-form] .unlock-submit').click()", session)
+        wait_for(cdp, session, "document.querySelector('h1').textContent === 'Vault unlocked'")
+        assert not broker.locked
+        assert broker.vault.find_entries(title='Synthetic site', first=True) is not None
+
+    finally:
+        bridge.shutdown()
+        bridge.server_close()
+        worker.join(3)
+        server.shutdown()
+        server.server_close()

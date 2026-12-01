@@ -63,6 +63,8 @@ class UnlockKeys:
     challenge: bytes | None = None
     responses: tuple[bytes, ...] = ()
     broker_key: bool = False
+    # The open vault's whole key material, from a security-key quick unlock (``quick_unlock``).
+    material: bytes | None = None
 
     @property
     def hardware(self) -> bool:
@@ -70,7 +72,7 @@ class UnlockKeys:
 
     def __repr__(self) -> str:  # Never show key material in a traceback or log.
         return (f'UnlockKeys(keyfile={self.keyfile is not None}, responses={len(self.responses)}, '
-                f'broker_key={self.broker_key})')
+                f'broker_key={self.broker_key}, material={self.material is not None})')
 
 
 def header_challenge(header) -> bytes | None:
@@ -176,6 +178,8 @@ def open_with_keys(encrypted: bytes, password, key_bytes: bytes | None, keys: Un
     """
     from pykeepass.exceptions import CredentialsError
     from . import hardware_key
+    if keys is not None and keys.material is not None:
+        return opener(encrypted, password, io.BytesIO(keys.material))
     candidates = [None]
     if keys is not None and keys.hardware:
         seed = vault_challenge(encrypted)
