@@ -59,3 +59,46 @@ def test_windows_lists_hid_and_smart_card_keys_without_error():
     assert isinstance(hardware_key._windows_devices(), list)
     with pytest.raises(hardware_key.HardwareKeyError):
         hardware_key.responses(b'\x01' * 32, timeout=1)
+
+
+def test_windows_quick_unlock_setup_is_private_and_opens_the_store(private_dir):
+    """A security-key setup is saved beside the unlock-link block and opens the vault with its material."""
+    from akdbx.notifications import UnlockNotifications
+    from akdbx.quick_unlock import BadAssertion, QuickUnlock, b64u, vault_id
+    import hashlib
+    import json
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    ORIGIN, RP = 'https://node.example:9443', 'node.example'
+
+    class Key:
+        def __init__(self):
+            self.private = ec.generate_private_key(ec.SECP256R1())
+            self.public = self.private.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+        def assertion(self, challenge):
+            client = json.dumps({'type': 'webauthn.get', 'challenge': challenge, 'origin': ORIGIN}).encode()
+            auth = hashlib.sha256(RP.encode()).digest() + b'\x05' + b'\0\0\0\x07'
+            return client, auth, self.private.sign(auth + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+    path = private_dir / 'yubikey.kdbx'
+    security.write_new(path, YUBIKEY_VAULT.read_bytes())
+    response = bytes.fromhex(YUBIKEY_RESPONSE)
+    material = key_material(None, response).getvalue()
+    state = private_dir / 'state' / 'notifications.json'
+    quick = QuickUnlock(UnlockNotifications(state_path=state), vault_id(path))
+    assert quick.available()
+    secret, credential, key = bytes(range(32)), b'synthetic-credential', Key()
+    _, salt = quick.new_setup(RP)
+    quick.enroll(RP, credential, secret, salt, key.public, -7, YUBIKEY_PASSWORD, material)
+    saved = private_dir / 'state' / 'notifications.json.quick-unlock'
+    assert saved.is_file() and YUBIKEY_PASSWORD.encode() not in saved.read_bytes()
+    security.read_private(saved, limit=512 * 1024)  # the same private checks as the block file
+    reopened = QuickUnlock(UnlockNotifications(state_path=state), vault_id(path))
+    with pytest.raises(BadAssertion):
+        reopened.verify(RP, ORIGIN, credential, *Key().assertion(b64u(reopened.new_challenge(RP))))
+    reopened.verify(RP, ORIGIN, credential, *key.assertion(b64u(reopened.new_challenge(RP))))
+    password, held = reopened.open(RP, credential, secret)
+    vault = WindowsVaultStore(path).open(password, None, UnlockKeys(material=held))
+    assert [entry.title for entry in vault.entries] == ['Demo entry']
+    assert vault_challenge(serialize_encrypted(vault)) == YUBIKEY_SEED

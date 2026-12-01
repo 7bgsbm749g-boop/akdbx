@@ -134,7 +134,7 @@ class UnlockNotifications:
         path = self._state_path if path is None else path
         if not path.is_absolute() or path.name in {'', '.', '..'}:
             raise ValueError('invalid notification state path')
-        if path == self._blocked_file:
+        if path == self._blocked_file or path == self._quick_path():
             # A persistent state folder (for example ~/.local/state) may not
             # exist yet: make each missing folder private (mode 0700).
             for folder in reversed(path.parent.parents):
@@ -308,6 +308,44 @@ class UnlockNotifications:
             return
         with self._lock:
             self._write(self._blocked_path(), {'blocked': bool(blocked)}, create=bool(blocked))
+
+    def _quick_path(self):
+        if self._state_path is None and self._blocked_file is None:
+            return None
+        blocked = self._blocked_path()
+        name = blocked.name
+        # Beside the block: quick-unlock-<socket> for unlock-blocked-<socket>, as the SMS sources file.
+        name = (name.replace('unlock-blocked-', 'quick-unlock-', 1) if name.startswith('unlock-blocked-')
+                else name.replace('.unlock-blocked', '') + '.quick-unlock')
+        return blocked.with_name(name)
+
+    def quick_unlock_available(self) -> bool:
+        return self._quick_path() is not None
+
+    def load_quick_unlock(self) -> list:
+        """The saved security-key quick unlock records (``quick_unlock``); [] without any.
+
+        Same private file checks as the block. Raise ValueError for an untrusted or malformed file.
+        """
+        path = self._quick_path()
+        if path is None:
+            return []
+        try:
+            data = self._load(path)
+        except (TypeError, json.JSONDecodeError, UnicodeDecodeError):
+            raise ValueError('invalid quick unlock state') from None
+        if data is _MISSING:
+            return []
+        if not isinstance(data, dict) or not isinstance(data.get('records'), list):
+            raise ValueError('invalid quick unlock state')
+        return data['records']
+
+    def save_quick_unlock(self, records: list) -> None:
+        path = self._quick_path()
+        if path is None:
+            raise OSError('quick unlock needs a private state folder')
+        with self._lock:
+            self._write(path, {'records': records}, create=True)
 
     def _prune(self):
         now = self._clock()

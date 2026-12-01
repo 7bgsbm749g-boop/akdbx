@@ -181,6 +181,13 @@ button:disabled { cursor: default; opacity: .4; }
 .unlock-keys-body > .setup-note { margin: 0 !important; }
 .hardware-route { display: grid; gap: 6px; margin-top: 10px; }
 .field.unlock-hardware .hardware-route label { font-size: 13px; color: #ffffffcc; align-items: center; }
+.quick-or { margin: 14px 0 12px !important; }
+.quick-setup { display: grid; gap: 10px; margin-top: 18px; }
+.quick-setup > p { margin: 0 !important; }
+.quick-done { color: #fff; }
+button.quick-forget { background: none; border: 0; padding: 4px 0; color: #ffffffa6; font-size: 12px; text-align: left;
+  text-decoration: underline; min-height: 0; box-shadow: none; }
+button.quick-forget::before, button.quick-forget::after { display: none; }
 .field.unlock-hardware label { display: flex; align-items: center; gap: 10px; margin: 0; color: #fff; font-size: 14px; }
 .unlock-keys .copy-field .copy-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 button.copy-field {
@@ -728,6 +735,107 @@ SCRIPT = r""""use strict";
     setStatus(status, form.getAttribute("data-wait-text") || "Unlocking AKDBX. Please wait.", "");
     return true;
   }
+  // Security-key quick unlock (WebAuthn PRF): the key's secret for the saved salt unlocks the
+  // keys that the broker saved for it. Only credential IDs and salts come from the page.
+  const toB64u = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const fromB64u = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  const PUBLIC_KEY = window.PublicKeyCredential && navigator.credentials;
+  // The broker's one-time challenge makes the key sign for this exact page; the broker checks it.
+  async function prfSecret(rp, saved, challenge) {
+    const evalByCredential = {};
+    for (const item of saved) evalByCredential[item.id] = {first: fromB64u(item.salt)};
+    const assertion = await navigator.credentials.get({publicKey: {
+      challenge: challenge ? fromB64u(challenge) : crypto.getRandomValues(new Uint8Array(32)), rpId: rp,
+      timeout: 120000, allowCredentials: saved.map(item => ({type: "public-key", id: fromB64u(item.id)})),
+      userVerification: "preferred", extensions: {prf: {evalByCredential}}}});
+    const first = assertion && assertion.getClientExtensionResults().prf?.results?.first;
+    return first ? {credential: toB64u(assertion.rawId), secret: toB64u(first),
+      client: toB64u(assertion.response.clientDataJSON), auth: toB64u(assertion.response.authenticatorData),
+      signature: toB64u(assertion.response.signature)} : null;
+  }
+  async function quickAssertion(form, status) {
+    const button = form.querySelector("[data-quick-credentials]");
+    if (!PUBLIC_KEY) {
+      setStatus(status, "This browser cannot use a security key here. Unlock with the master password.", "is-error");
+      return false;
+    }
+    setStatus(status, "Touch your security key, or confirm the passkey.", "");
+    let answer = null;
+    try {
+      answer = await prfSecret(button.getAttribute("data-rp"), JSON.parse(button.getAttribute("data-quick-credentials")),
+        button.getAttribute("data-challenge"));
+    } catch {
+      setStatus(status, "The security key did not answer. Try again, or unlock with the master password.", "is-error");
+      return false;
+    }
+    if (!answer) {
+      setStatus(status, "This key or browser cannot do a quick unlock. Unlock with the master password.", "is-error");
+      return false;
+    }
+    form.querySelector("[name=quick_credential]").defaultValue = answer.credential;
+    form.querySelector("[name=quick_prf]").defaultValue = answer.secret;
+    form.querySelector("[name=quick_client]").defaultValue = answer.client;
+    form.querySelector("[name=quick_auth]").defaultValue = answer.auth;
+    form.querySelector("[name=quick_signature]").defaultValue = answer.signature;
+    setStatus(status, "Unlocking AKDBX. Please wait.", "");
+    return true;
+  }
+  async function replaceSheet(response) {
+    if (!response.headers.get("Content-Type")?.startsWith("text/html")) throw new Error();
+    const page = new DOMParser().parseFromString(await response.text(), "text/html");
+    const sheet = page.querySelector("main > .sheet");
+    if (!sheet || !sheet.querySelector("#portal-title")) throw new Error();
+    document.querySelector("main > .sheet").replaceWith(sheet);
+    document.title = page.title;
+  }
+  document.addEventListener("click", async event => {
+    const button = event.target.closest("[data-quick-setup], [data-quick-forget]");
+    if (!button || button.disabled) return;
+    const status = document.getElementById("quick-status");
+    const fields = new URLSearchParams({token: button.getAttribute("data-token")});
+    button.disabled = true;
+    try {
+      if (button.matches("[data-quick-forget]")) {
+        fields.set("action", button.getAttribute("data-quick-forget") === "all" ? "forget-all" : "forget");
+      } else {
+        if (!PUBLIC_KEY) throw new Error("This browser cannot set up a security key.");
+        fields.set("action", "setup");
+        setStatus(status, "Touch your security key, or confirm the passkey.", "");
+        const rp = button.getAttribute("data-rp"), salt = button.getAttribute("data-salt");
+        const created = await navigator.credentials.create({publicKey: {
+          rp: {id: rp, name: "akdbx"}, challenge: crypto.getRandomValues(new Uint8Array(32)), timeout: 120000,
+          user: {id: crypto.getRandomValues(new Uint8Array(16)), name: "akdbx", displayName: button.getAttribute("data-name")},
+          pubKeyCredParams: [{type: "public-key", alg: -7}, {type: "public-key", alg: -8}, {type: "public-key", alg: -257}],
+          authenticatorSelection: {userVerification: "preferred", residentKey: "discouraged"},
+          extensions: {prf: {eval: {first: fromB64u(salt)}}}}}).catch(() => null);
+        const result = created && created.getClientExtensionResults().prf;
+        if (!created) throw new Error("The security key did not answer. Try again.");
+        if (!result || result.enabled === false) {
+          throw new Error("This key or browser cannot do a quick unlock (it has no PRF support).");
+        }
+        // Some browsers give the secret only on the first sign-in: ask the key once more.
+        let answer = result.results?.first ? {credential: toB64u(created.rawId), secret: toB64u(result.results.first)} : null;
+        if (!answer) {
+          setStatus(status, "Touch the security key once more.", "");
+          answer = await prfSecret(rp, [{id: toB64u(created.rawId), salt}]).catch(() => null);
+        }
+        if (!answer) throw new Error("The security key gave no secret. Try again.");
+        // The broker checks each later unlock's signature with this public key.
+        const key = created.response.getPublicKey?.(), alg = created.response.getPublicKeyAlgorithm?.();
+        if (!key) throw new Error("This browser cannot set up a security key here (no public key).");
+        fields.set("credential", answer.credential);
+        fields.set("prf", answer.secret);
+        fields.set("public_key", toB64u(key));
+        fields.set("alg", String(alg));
+      }
+      await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, credentials: "same-origin",
+        cache: "no-store", redirect: "error"}));
+    } catch (error) {
+      setStatus(status, error && error.message ? error.message : "The security key setup failed. Try again.", "is-error");
+      button.disabled = false;
+    }
+  });
   async function unlock(form) {
     form.closest(".sheet").querySelector("[role=alert]")?.remove();
     setBusy(form, true);
@@ -736,8 +844,8 @@ SCRIPT = r""""use strict";
     setStatus(status, form.getAttribute("data-wait-text") || "Unlocking AKDBX. Please wait.", "");
     let keep = false;
     try {
-      // A hardware key that gave no response keeps the form as it is.
-      if (!await hardwareResponses(form, status)) {
+      // A hardware key or security key that gave no answer keeps the form as it is.
+      if (!await (form.matches("[data-quick-form]") ? quickAssertion(form, status) : hardwareResponses(form, status))) {
         keep = true;
         return;
       }
@@ -756,6 +864,8 @@ SCRIPT = r""""use strict";
         "AKDBX unlock result not confirmed. Check its status before trying again.", "is-error");
     } finally {
       form.querySelectorAll("[data-hardware-response]").forEach(input => input.remove());
+      // The security key's secret never stays in the page.
+      form.querySelectorAll("[name^=quick_]").forEach(input => { input.defaultValue = ""; });
       if (!keep) form.reset();
       setBusy(form, false);
     }

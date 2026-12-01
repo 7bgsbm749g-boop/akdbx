@@ -215,8 +215,10 @@ before the 0.28.0 move) opens on any device; handle it exactly like any other un
 only to the user, privately. This is the same on Linux, macOS and Windows; the
 repository's `docs/private-pages.md` describes the setups. A vault with a key
 file or a hardware key unlocks on the same page: the user chooses the key
-file, or selects the hardware key and touches it. Never ask for a key file,
-its path or a key's response in chat.
+file, or selects the hardware key and touches it. After one unlock, the user
+can set up a security key or passkey on the unlocked page and later unlock
+with a touch. Never ask for a key file, its path, a key's response or a
+security key secret in chat.
 
 **One link when a browser also needs pairing.** The extension pairing page
 asks for the master password and unlocks a locked vault in the same step. So
