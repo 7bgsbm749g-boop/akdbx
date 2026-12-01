@@ -504,6 +504,11 @@ def test_the_extensions_refusal_reason_reaches_the_pin_refusal(vault_broker, mon
     # A code made of known words that the extension never sends is the broker's own "reply".
     replies.append(dict(ok=False, reason='no-browser-access'))
     assert pin_request(broker)['error'].startswith('passkey pin refused (reply): ')
+    replies.append(dict(ok=False, reason='tab-exception-typeerror'))
+    assert '(tab-exception-typeerror): the extension hit an internal error (exception-typeerror) in the tab check' \
+        in pin_request(broker)['error']
+    replies.append(dict(ok=False, reason='stale-check'))
+    assert pin_request(broker)['error'].startswith('passkey pin refused (stale-check): ')
     replies.append(dict(ok=False, reason='exception-typeerror'))
     assert '(exception-typeerror): the extension hit an internal error' in pin_request(broker)['error']
     # Any other word or shape is named as the broker's own check; the extension's text never reaches the agent.

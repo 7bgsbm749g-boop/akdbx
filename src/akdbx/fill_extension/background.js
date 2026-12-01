@@ -288,7 +288,9 @@ function onHost(current, message) {
     // Bind a first key or follow a signed move now, not only when the popup opens.
     if (port === current) observeTrust(state);
   } else if (message.type === "call") {
-    handleCall(message).catch(() => ({ok: false})).then(result => {
+    // A pin always names its refusal (pin-passkey shows it); other calls keep their fixed shapes.
+    handleCall(message).catch(error => (message.op === "pin" ? {ok: false, reason: "call-" + safeReason(error)}
+      : {ok: false})).then(result => {
       if (port === current) current.postMessage({type: "reply", id: message.id, result});
     });
   } else if (message.type === "response") {
@@ -422,7 +424,12 @@ async function run(tabId, documentId, func, args = []) {
 async function handleCall(message) {
   if (message.op === "frames" || message.op === "pin") {
     // A newer build on disk: this worker's code may not match the content script it would inject.
-    const disk = await staleBuild();
+    let disk = null;
+    try {
+      disk = await staleBuild();
+    } catch {
+      if (message.op === "pin") return {ok: false, reason: "stale-check"};
+    }
     if (disk) {
       setTimeout(() => reloadFor(disk).catch(() => {}), 200);  // After the reply has gone out.
       if (message.op === "pin") return {ok: false, error: "stale"};
@@ -446,7 +453,7 @@ async function handleCall(message) {
   if (message.op === "fill") return fill(message);
   if (message.op === "read") return read(message);
   if (message.op === "release") return release(message);
-  return {ok: false};
+  return {ok: false, reason: "op"};  // An operation this build does not know.
 }
 
 async function frames(message) {
@@ -557,7 +564,7 @@ async function releaseOwners(tabId, held) {
 
 async function pin(message) {
   // A passkey arm names every refusal, also an exception (never its text: fixed words only).
-  if (message.kind === "passkey") return armPasskey(message).catch(error => ({ok: false, reason: errorReason(error)}));
+  if (message.kind === "passkey") return armPasskey(message).catch(error => ({ok: false, reason: safeReason(error)}));
   // What this browser pinned, before any local completion of the spec.
   const pinned = canonical({kind: message.kind, spec: message.spec});
   const tab = await akdbxBrowser.tabs.get(message.tab_id);
@@ -763,6 +770,15 @@ function errorReason(error) {
     ? name : "error");
 }
 
+// errorReason, which can never throw itself.
+function safeReason(error) {
+  try {
+    return errorReason(error);
+  } catch {
+    return "exception-error";
+  }
+}
+
 // Returns null when installed, else a fixed reason code for the broker's refusal (never page content).
 async function ensureWebauthn(tabId, documentId) {
   const target = {tabId, documentIds: [documentId]};
@@ -797,16 +813,29 @@ async function ensureWebauthn(tabId, documentId) {
     : "page-result";
 }
 
+// The steps of an arm: an exception names the step it happened in (tab-..., document-..., arm-...).
 async function armPasskey(message) {
+  let step = "arm";
+  try {
+    return await armSteps(message, name => { step = name; });
+  } catch (error) {
+    return {ok: false, reason: step + "-" + safeReason(error)};
+  }
+}
+
+async function armSteps(message, at) {
   const spec = message.spec || {};
   // Each refusal names a fixed reason, so `pin-passkey` can say which check failed.
   if ((spec.mode !== "create" && spec.mode !== "get") || !Number.isFinite(spec.ttl_ms) || spec.ttl_ms <= 0 ||
       spec.ttl_ms > 120000 || Object.keys(spec).length !== 2) return {ok: false, reason: "spec"};
+  at("tab");
   const tab = await akdbxBrowser.tabs.get(message.tab_id).catch(() => null);
   if (!tab || tab.url !== message.top_url || !message.top_url.startsWith("https://")) return {ok: false, reason: "tab-url"};
   // The top document only: WebAuthn in a child frame needs the parent's permission, which this does not check.
+  at("document");
   const chain = await chainFor(message.tab_id, message.document_id);
   if (!chain || chain.length !== 1 || chain[0].url !== message.top_url) return {ok: false, reason: "document"};
+  at("arm");
   const now = Date.now();
   // A new pin replaces an older one in the same document.
   for (const [id, arm] of passkeyArms) {

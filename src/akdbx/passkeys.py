@@ -128,8 +128,11 @@ REASONS = {
                       'closed); list frames and pin again',
     'reply': 'the extension gave a reply the broker does not accept; update the extension and the broker together',
     'reply-chain': 'the extension reported a frame chain that does not match the pinned document',
-    'refused': 'the extension refused without a reason (an internal error in fill extension 0.22.1, or an older '
-               'build); update it to 0.22.2 or newer and pin again',
+    'refused': 'the extension answered without a reason, which fill extension 0.23.1 never does for a passkey pin: '
+               'the browser runs older extension code than its files on disk (or an extension before 0.22.2). '
+               'Quit the browser completely, start it again, check extension_browsers[].version, and pin again',
+    'op': 'the extension does not know the pin operation; update it',
+    'stale-check': 'the extension could not read its own manifest to check its build; reload it',
 }
 PARTS = {'no-access': 'the browser does not let the extension script this page (site access or a policy)',
          'frame-gone': 'the document went away during the pin', 'error-page': 'the tab shows an error page'}
@@ -139,7 +142,9 @@ def describe(reason):
     """The text for a refusal code; codes are made only of known words, so unknown ones get a fixed hint."""
     if reason in REASONS:
         return REASONS[reason]
-    for prefix, where in (('relay-', 'its relay script'), ('page-', 'its page script'), ('', 'the arm')):
+    for prefix, where in (('relay-', 'its relay script'), ('page-', 'its page script'), ('tab-', 'the tab check'),
+                          ('document-', 'the document check'), ('arm-', 'the arm'), ('call-', 'the call around the arm'),
+                          ('', 'the arm')):
         rest = reason[len(prefix):] if reason.startswith(prefix) else None
         if rest in PARTS:
             return PARTS[rest] + (f' ({where})' if prefix else '')

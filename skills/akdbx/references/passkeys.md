@@ -159,7 +159,8 @@ page's request and gives one of these states:
 | `waiting` | The pin is armed and the page has not asked yet (`expires_in`), or the broker is still answering the page's request (saving the new key). Click the site's button if you have not, then ask again. |
 | `pending` | `create`: the site got the new key, and the vault holds it as pending. Receipt has `rp_id`, `origin`, `passkey_configured` (the entry already had a passkey) and `metadata`. |
 | `signed` | `get`: the site got a signature from the entry's passkey. |
-| `refused` | The broker refused the page's request; `error` says why (relying party ID, entry changed, the site asked for another credential). The page got a `NotAllowedError`, `SecurityError`, `InvalidStateError`, `NotSupportedError` or `TypeError`. |
+| `refused` | The extension answered without a reason. Fill extension 0.23.1 and later never do that for a passkey pin, so the browser runs older extension code than its files on disk (or an extension before 0.22.2). Quit the browser completely, start it again, check `extension_browsers[].version`, and pin again. |
+| `op`, `stale-check` | The extension does not know the pin operation, or could not read its own manifest. Update or reload it. |
 | `expired` | The pin ended (after 60 seconds) before the page asked. Nothing changed. After a navigation the new document has no pin: pin again. |
 
 ## Enroll security-key two-factor sign-in
@@ -261,7 +262,7 @@ made of fixed words, never page content or a browser message:
 | `timeout` | The extension did not answer within 20 seconds. Pin again; restart the browser if it repeats. |
 | `no-access`, `relay-no-access`, `page-no-access` | The browser does not let the extension script this page (its site access, or a browser policy). |
 | `frame-gone`, `relay-frame-gone`, `page-frame-gone`, `error-page` | The document went away or the tab shows an error page. Reload, list frames and pin again. |
-| `relay-inject`, `relay-result`, `page-inject`, `page-result`, `install`, `exception-...` | The browser refused or lost the extension's scripts, or the extension hit an internal error. Report it with this code. |
+| `relay-inject`, `relay-result`, `page-inject`, `page-result`, `install`, `exception-...`, `tab-...`, `document-...`, `arm-...`, `call-...` | The browser refused or lost the extension's scripts, or the extension hit an internal error. The prefix names the step (tab check, document check, arm, or the call around it). Report it with this code. |
 | `page-no-webauthn` | The top document has no `navigator.credentials`. |
 | `page-locked` | The page made its WebAuthn functions read-only, so akdbx cannot answer there. The page is unchanged. Report the site. |
 | `spec`, `reply`, `reply-chain` | The extension and the broker disagree. Update both. |
