@@ -25,7 +25,7 @@ method, a recovery option or another key to finish.
 | `passkey_protocol` | `1` |
 | `passkey_routes` | contains `"extension"` |
 | `extension_passkey_min_version` | `"0.22.0"`: the paired browser must run fill extension 0.22.0 or newer (`extension_browsers[].version`) |
-| `extension_capture_protocol` | `1`, and `extension_paired: true`; the browser must also have confirmed the broker's address in its popup (**Trust this address**), or a pin is refused with `untrusted` |
+| `extension_capture_protocol` | `1`, and `extension_paired: true`; the browser must also have confirmed the broker's address in its popup (**Trust this address**) and still trust its identity key, or a pin is refused with `untrusted` |
 
 Browsers: Helium, Google Chrome, Microsoft Edge, Chromium, Brave and Firefox
 153+, on Linux, Windows and macOS. In an agent desktop slot, the slot's
@@ -258,7 +258,7 @@ made of fixed words, never page content or a browser message:
 | `old-extension` | The browser runs a fill extension older than 0.22.0. Update it. |
 | `refused` | The extension's service worker answered without a reason. If `extension_browsers[].version` is older than 0.23.1 (an older extension can do that), update the extension. Fill extension 0.23.1 and later never do that for a passkey pin, so with 0.23.1 or newer the browser runs older worker code than the extension's files. Seen in a Chrome profile that kept a 0.5.0 worker registered through every update and restart, while `extension_browsers[].version` showed the new manifest version. Fix: open `chrome://extensions`, click the reload icon on the akdbx card once, pair again, and pin again. A restart does not fix it; the reload does, and later updates then reload the worker by themselves. |
 | `op` | The extension does not know the pin operation. Update it. |
-| `untrusted` | Paired, but the extension has not confirmed this broker's address (first use, or the update from an older per-deployment build). It could never send the page's request to the broker. In that browser open the akdbx toolbar popup, check that the address equals `extension_trust.origin` in `status`, click **Trust this address**, and pin again. |
+| `untrusted` | Paired, but the extension cannot verify this broker's connection: its address is not confirmed yet (first use, or the update from an older per-deployment build), or the broker's identity key changed. It could never send the page's request to the broker. In that browser open the akdbx toolbar popup and follow its trust message: click **Trust this address** only if the address equals `extension_trust.origin` in `status`; for an identity warning, follow the popup's steps ([origin trust](extension.md#origin-trust)). Then pin again. |
 | `busy`, `pins-full` | Too many open pins. Wait 60 seconds. |
 | `timeout` | The extension did not answer within 20 seconds. Pin again; restart the browser if it repeats. |
 | `no-access`, `relay-no-access`, `page-no-access` | The browser does not let the extension script this page (its site access, or a browser policy). |

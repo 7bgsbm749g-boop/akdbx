@@ -591,3 +591,26 @@ def test_a_pin_the_browser_consumed_without_asking_the_broker_ends_with_a_reason
     # A second note, or one for another channel's pin, changes nothing.
     assert broker.passkeys.note(channel, note) == dict(ok=True)
     assert broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=token)) == result
+
+
+def test_a_noted_refusal_is_visible_while_the_pin_release_is_still_on_its_way(vault_broker):
+    """note() stores the receipt in the same step as the pin's removal; the browser release comes after."""
+    import threading
+    broker, _ = vault_broker
+    channel, pin, token = armed(broker)
+    releasing, release = threading.Event(), threading.Event()
+
+    def slow_notify(*args, **kwargs):
+        releasing.set()
+        release.wait(10)
+    channel.notify = slow_notify
+    note = dict(type='request', id='n1', op='passkey-note', pin_id=pin.pin_id, reason='no-reply')
+    worker = threading.Thread(target=broker.passkeys.note, args=(channel, note))
+    worker.start()
+    try:
+        assert releasing.wait(10)
+        result = broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=token))
+        assert result['state'] == 'refused', result
+    finally:
+        release.set()
+        worker.join(10)

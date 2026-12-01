@@ -133,10 +133,12 @@ REASONS = {
                'those files (a restart does not change that): open chrome://extensions, click the reload icon on '
                'the akdbx card once, pair again and pin again',
     'op': 'the extension does not know the pin operation; update it',
-    'untrusted': 'the extension has not confirmed this broker\'s address yet (first use, or the update from an older '
-                 'per-deployment build), so it cannot send the page\'s request to the broker. In that browser open '
-                 'the akdbx toolbar popup, check that its address equals status extension_trust.origin, click Trust '
-                 'this address, and pin again',
+    'untrusted': 'the extension cannot verify this broker\'s connection (its address is not confirmed yet, for '
+                 'example after the update from an older per-deployment build, or the broker\'s identity key '
+                 'changed), so it cannot send the page\'s request to the broker. In that browser open the akdbx '
+                 'toolbar popup and follow its trust message: confirm the address with Trust this address only if '
+                 'it equals status extension_trust.origin; for an identity warning follow the popup\'s steps. '
+                 'Then pin again',
 }
 PARTS = {'no-access': 'the browser does not let the extension script this page (site access or a policy)',
          'frame-gone': 'the document went away during the pin', 'error-page': 'the tab shows an error page'}
@@ -751,18 +753,19 @@ class PasskeyManager:
                 or not PIN_ID.fullmatch(message['pin_id']) or message['reason'] not in self.NOTES):
             raise ExtensionError()
         hub = self.broker.extension
+        reason = message['reason']
+        text = ('passkey refused: ' + REASONS['untrusted']) if reason == 'untrusted' else self.NOTES[reason]
+        # The pin's removal and its receipt in one step: a waiting passkey-result never sees the pin gone first.
         with self.condition:
             with hub._lock:
                 token = next((t for t, p in hub.pins.items() if p.kind == 'passkey' and p.pin_id == message['pin_id']
                               and p.channel is channel), None)
                 pin = hub.pins.pop(token) if token is not None else None
             record = self.records.get(message['pin_id'])
-        if pin is None or record is None or record.token != token:
-            return dict(ok=True)  # Already answered, expired or another channel's: nothing to end.
-        pin.close()
-        reason = message['reason']
-        text = ('passkey refused: ' + REASONS['untrusted']) if reason == 'untrusted' else self.NOTES[reason]
-        self._finish(record, dict(ok=False, state='refused', mode=record.mode, error=text))
+            if pin is None or record is None or record.token != token:
+                return dict(ok=True)  # Already answered, expired or another channel's: nothing to end.
+            self._finish(record, dict(ok=False, state='refused', mode=record.mode, error=text))
+        pin.close()  # Sends the release to the browser, outside the lock.
         return dict(ok=True)
 
     # ----- receipts -------------------------------------------------------------
