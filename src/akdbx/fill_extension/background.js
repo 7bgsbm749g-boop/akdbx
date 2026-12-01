@@ -424,12 +424,7 @@ async function run(tabId, documentId, func, args = []) {
 async function handleCall(message) {
   if (message.op === "frames" || message.op === "pin") {
     // A newer build on disk: this worker's code may not match the content script it would inject.
-    let disk = null;
-    try {
-      disk = await staleBuild();
-    } catch {
-      if (message.op === "pin") return {ok: false, reason: "stale-check"};
-    }
+    const disk = await staleBuild();
     if (disk) {
       setTimeout(() => reloadFor(disk).catch(() => {}), 200);  // After the reply has gone out.
       if (message.op === "pin") return {ok: false, error: "stale"};
@@ -829,7 +824,7 @@ async function armSteps(message, at) {
   if ((spec.mode !== "create" && spec.mode !== "get") || !Number.isFinite(spec.ttl_ms) || spec.ttl_ms <= 0 ||
       spec.ttl_ms > 120000 || Object.keys(spec).length !== 2) return {ok: false, reason: "spec"};
   at("tab");
-  const tab = await akdbxBrowser.tabs.get(message.tab_id).catch(() => null);
+  const tab = await akdbxBrowser.tabs.get(message.tab_id);  // A closed tab rejects: the step names it.
   if (!tab || tab.url !== message.top_url || !message.top_url.startsWith("https://")) return {ok: false, reason: "tab-url"};
   // The top document only: WebAuthn in a child frame needs the parent's permission, which this does not check.
   at("document");

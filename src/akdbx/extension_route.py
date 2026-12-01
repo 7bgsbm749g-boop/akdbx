@@ -224,7 +224,7 @@ REFUSAL_REASON = re.compile(r'[a-z]{1,16}(-[a-z]{1,16}){0,2}')
 REFUSAL_WORDS = frozenset((
     'tab url document busy spec relay inject result page no webauthn locked install timeout access frame gone '
     'error exception typeerror referenceerror rangeerror syntaxerror domexception internal channel closed reply '
-    'chain browser id old extension pins full refused arm call op stale check').split())
+    'chain browser id old extension pins full refused arm call op').split())
 
 
 # The exact codes a fill extension (0.22.1+) can send for a refused passkey arm; any other value is "reply".
@@ -233,7 +233,7 @@ _EXCEPTIONS = tuple('exception-' + n for n in ('typeerror', 'referenceerror', 'r
                                                'error'))
 EXTENSION_REASONS = frozenset((
     'tab-url', 'document', 'busy', 'spec', 'install', 'relay-inject', 'relay-result', 'page-inject', 'page-result',
-    'page-no-webauthn', 'page-locked', 'op', 'stale-check', *_PLACES, *_EXCEPTIONS,
+    'page-no-webauthn', 'page-locked', 'op', *_PLACES, *_EXCEPTIONS,
     *('relay-' + p for p in _PLACES), *('page-' + p for p in _PLACES),
     # Fill extension 0.23.1: an exception names its step, or the call around the arm.
     *(step + '-' + p for step in ('tab', 'document', 'arm', 'call') for p in (*_PLACES, *_EXCEPTIONS))))

@@ -128,11 +128,11 @@ REASONS = {
                       'closed); list frames and pin again',
     'reply': 'the extension gave a reply the broker does not accept; update the extension and the broker together',
     'reply-chain': 'the extension reported a frame chain that does not match the pinned document',
-    'refused': 'the extension answered without a reason, which fill extension 0.23.1 never does for a passkey pin: '
-               'the browser runs older extension code than its files on disk (or an extension before 0.22.2). '
-               'Quit the browser completely, start it again, check extension_browsers[].version, and pin again',
+    'refused': 'the extension\'s service worker answered without a reason, which fill extension 0.23.1 never does '
+               'for a passkey pin: the browser runs older worker code than the extension\'s files (a restart does '
+               'not change that). Open chrome://extensions, click the reload icon on the akdbx card once, pair '
+               'again and pin again',
     'op': 'the extension does not know the pin operation; update it',
-    'stale-check': 'the extension could not read its own manifest to check its build; reload it',
 }
 PARTS = {'no-access': 'the browser does not let the extension script this page (site access or a policy)',
          'frame-gone': 'the document went away during the pin', 'error-page': 'the tab shows an error page'}

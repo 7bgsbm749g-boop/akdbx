@@ -126,6 +126,18 @@ the updated akdbx.
 
 ### Stale service worker (0.35.2+)
 
+**A worker from before fill extension 0.8.0 stays until one reload** (seen
+1 December 2026, Google Chrome 158 stable, agent slot profile). Chrome kept a
+fill extension 0.5.0 worker registered through every later update and full
+restart; the profile's `extensions.settings.<id>.service_worker_registration_info`
+still said `0.5.0`. That old worker reports `getManifest().version`, the new
+manifest on disk, so `status` showed `version_status: "current"` while the
+worker answered new pins (passkeys) with a bare refusal. Workers from 0.8.0 on
+reload themselves when the files change; 0.5.0 cannot. Fix: open
+`chrome://extensions` and click the reload icon on the akdbx card once, then
+pair again. Editing that preference with the browser stopped does not help.
+
+
 Chrome keeps a registered extension service worker, with the scripts it
 imported, until the manifest `version` changes or the extension reloads. A
 browser restart alone does not replace it. Content scripts and injected

@@ -1468,6 +1468,7 @@ test("a passkey pin arms a document whose relay the content scripts installed", 
 test("a passkey pin names the step of an exception and never answers a bare refusal", async () => {
   const cases = [
     [chrome => { chrome.tabs.get = () => { throw new TypeError("Error in invocation of tabs.get"); }; }, "tab-exception-typeerror"],
+    [chrome => { chrome.tabs.get = async () => { throw new Error("No tab with id: 5."); }; }, "tab-frame-gone"],
     [chrome => { chrome.webNavigation.getAllFrames = async () => { throw new Error("No tab with id: 5."); }; },
       "document-frame-gone"],
     [chrome => { chrome.scripting.executeScript = async () => { throw new Error("Cannot access contents of the page."); }; },

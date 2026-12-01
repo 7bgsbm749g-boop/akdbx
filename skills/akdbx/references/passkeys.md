@@ -159,8 +159,7 @@ page's request and gives one of these states:
 | `waiting` | The pin is armed and the page has not asked yet (`expires_in`), or the broker is still answering the page's request (saving the new key). Click the site's button if you have not, then ask again. |
 | `pending` | `create`: the site got the new key, and the vault holds it as pending. Receipt has `rp_id`, `origin`, `passkey_configured` (the entry already had a passkey) and `metadata`. |
 | `signed` | `get`: the site got a signature from the entry's passkey. |
-| `refused` | The extension answered without a reason. Fill extension 0.23.1 and later never do that for a passkey pin, so the browser runs older extension code than its files on disk (or an extension before 0.22.2). Quit the browser completely, start it again, check `extension_browsers[].version`, and pin again. |
-| `op`, `stale-check` | The extension does not know the pin operation, or could not read its own manifest. Update or reload it. |
+| `refused` | The broker refused the page's request; `error` says why (relying party ID, entry changed, the site asked for another credential). The page got a `NotAllowedError`, `SecurityError`, `InvalidStateError`, `NotSupportedError` or `TypeError`. |
 | `expired` | The pin ended (after 60 seconds) before the page asked. Nothing changed. After a navigation the new document has no pin: pin again. |
 
 ## Enroll security-key two-factor sign-in
@@ -257,7 +256,8 @@ made of fixed words, never page content or a browser message:
 | `document` | The frame ID is not the tab's current top document. List frames again and pin the main frame. |
 | `frame-id` | The frame ID or URL is malformed: use the values `list-password-frames` gave. |
 | `old-extension` | The browser runs a fill extension older than 0.22.0. Update it. |
-| `refused` | The extension refused without a reason: an internal error in fill extension 0.22.1, or an older build. Update it to 0.22.2 or newer. |
+| `refused` | The extension's service worker answered without a reason. Fill extension 0.23.1 and later never do that for a passkey pin, so the browser runs older worker code than the extension's files. Seen in a Chrome profile that kept a 0.5.0 worker registered through every update and restart, while `extension_browsers[].version` showed the new manifest version. Fix: open `chrome://extensions`, click the reload icon on the akdbx card once, pair again, and pin again. A restart does not fix it; the reload does, and later updates then reload the worker by themselves. |
+| `op` | The extension does not know the pin operation. Update it. |
 | `busy`, `pins-full` | Too many open pins. Wait 60 seconds. |
 | `timeout` | The extension did not answer within 20 seconds. Pin again; restart the browser if it repeats. |
 | `no-access`, `relay-no-access`, `page-no-access` | The browser does not let the extension script this page (its site access, or a browser policy). |
