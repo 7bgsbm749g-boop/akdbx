@@ -218,6 +218,16 @@ file or a hardware key unlocks on the same page: the user chooses the key
 file, or selects the hardware key and touches it. Never ask for a key file,
 its path or a key's response in chat.
 
+**One link when a browser also needs pairing.** The extension pairing page
+asks for the master password and unlocks a locked vault in the same step. So
+when the vault is locked and the browser you will use is not paired
+(`extension_paired: false`, an entry in `extension_pairing`), give the user
+only the pairing link, never an unlock link as well. Register both
+`subscribe-pairing` and `subscribe-unlock --blocked-events` to the same
+webhook, so the first event resumes the task. Give the unlock link alone only
+when no pairing is needed: the browser is already paired, or the task has no
+browser step.
+
 Then let an event resume the task instead of waiting or asking the user to say
 "unlocked". Register a one-shot unlock webhook with
 `subscribe-unlock --blocked-events` (in T3: a webhook task bound to the current
@@ -912,7 +922,7 @@ retained encrypted originals.
 | Result | What to do |
 | --- | --- |
 | `broker is not running` (exit 2) | Check the socket and environment ([VPS setup](references/vps-setup.md)). CLI 0.20.1+ finds a broker under `/run/user/UID` without `XDG_RUNTIME_DIR`; older CLIs over SSH need it or `--socket`. Do not restart the broker for this. |
-| `vault locked` | Give the user the unlock link, register an unlock notification, resume on the event. |
+| `vault locked` | Give the user the unlock link, register an unlock notification, resume on the event. If the browser also needs pairing, give only the pairing link: it unlocks too ([When the vault is locked](#when-the-vault-is-locked)). |
 | `vault locked` with `unlock_blocked: true` | Ask the user the two questions in [Blocked unlock link](#blocked-unlock-link). Never create a link without two clear yes answers. |
 | `entries: []` | Search by other known identifiers and check provider or email-code sign-in before you report a missing login. |
 | `unknown or expired handle; search again` | Search again. Never reuse or invent a handle. |
