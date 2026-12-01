@@ -133,6 +133,10 @@ REASONS = {
                'those files (a restart does not change that): open chrome://extensions, click the reload icon on '
                'the akdbx card once, pair again and pin again',
     'op': 'the extension does not know the pin operation; update it',
+    'untrusted': 'the extension has not confirmed this broker\'s address yet (first use, or the update from an older '
+                 'per-deployment build), so it cannot send the page\'s request to the broker. In that browser open '
+                 'the akdbx toolbar popup, check that its address equals status extension_trust.origin, click Trust '
+                 'this address, and pin again',
 }
 PARTS = {'no-access': 'the browser does not let the extension script this page (site access or a policy)',
          'frame-gone': 'the document went away during the pin', 'error-page': 'the tab shows an error page'}
@@ -143,7 +147,7 @@ def describe(reason):
     if reason in REASONS:
         return REASONS[reason]
     for prefix, where in (('relay-', 'its relay script'), ('page-', 'its page script'), ('tab-', 'the tab check'),
-                          ('document-', 'the document check'), ('arm-', 'the arm'), ('call-', 'the call around the arm'),
+                          ('document-', 'the document check'), ('trust-', 'the trust check'), ('arm-', 'the arm'), ('call-', 'the call around the arm'),
                           ('', 'the arm')):
         rest = reason[len(prefix):] if reason.startswith(prefix) else None
         if rest in PARTS:
@@ -731,6 +735,35 @@ class PasskeyManager:
         receipt = dict(ok=True, state='signed', mode='get', rp_id=found.rp_id, origin=origin, metadata=record.metadata,
                        passkey_delivery=DELIVERY)
         return response, receipt
+
+    # What a passkey-note reports: the browser consumed the pin but could not ask the broker.
+    NOTES = {
+        'untrusted': None,  # The text is REASONS['untrusted'].
+        'seal': 'passkey refused: the extension could not seal the page\'s request; nothing saved; pin again',
+        'no-reply': 'passkey refused: the broker did not answer the extension in time; search the entry '
+                    '(passkey_pending) before any retry',
+    }
+
+    def note(self, channel, message):
+        """The browser consumed a pin but the page's request never reached ``answer``: end it with a receipt."""
+        from .extension_route import ExtensionError, PIN_ID
+        if (set(message) != {'type', 'id', 'op', 'pin_id', 'reason'} or not isinstance(message['pin_id'], str)
+                or not PIN_ID.fullmatch(message['pin_id']) or message['reason'] not in self.NOTES):
+            raise ExtensionError()
+        hub = self.broker.extension
+        with self.condition:
+            with hub._lock:
+                token = next((t for t, p in hub.pins.items() if p.kind == 'passkey' and p.pin_id == message['pin_id']
+                              and p.channel is channel), None)
+                pin = hub.pins.pop(token) if token is not None else None
+            record = self.records.get(message['pin_id'])
+        if pin is None or record is None or record.token != token:
+            return dict(ok=True)  # Already answered, expired or another channel's: nothing to end.
+        pin.close()
+        reason = message['reason']
+        text = ('passkey refused: ' + REASONS['untrusted']) if reason == 'untrusted' else self.NOTES[reason]
+        self._finish(record, dict(ok=False, state='refused', mode=record.mode, error=text))
+        return dict(ok=True)
 
     # ----- receipts -------------------------------------------------------------
     def result(self, request, ready=lambda: True):

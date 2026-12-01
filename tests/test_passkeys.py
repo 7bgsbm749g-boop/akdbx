@@ -574,3 +574,20 @@ def test_a_closed_channel_refuses_a_pin_call_with_channel_closed():
         with pytest.raises(route.ExtensionRefusal) as refused:
             channel.call('pin', 1, kind='passkey')
     assert refused.value.reason == 'channel-closed'
+
+
+def test_a_pin_the_browser_consumed_without_asking_the_broker_ends_with_a_reason(vault_broker):
+    """passkey-note: the extension armed and consumed the pin but could not ask the broker (fill extension 0.23.1)."""
+    from akdbx.extension_route import ExtensionError
+    broker, _ = vault_broker
+    channel, pin, token = armed(broker)
+    note = dict(type='request', id='n1', op='passkey-note', pin_id=pin.pin_id, reason='untrusted')
+    with pytest.raises(ExtensionError):
+        broker.passkeys.note(channel, {**note, 'reason': 'page text'})
+    assert broker.passkeys.note(channel, note) == dict(ok=True)
+    result = broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=token))
+    assert result['ok'] is False and result['state'] == 'refused' and 'Trust this address' in result['error']
+    assert token not in broker.extension.pins
+    # A second note, or one for another channel's pin, changes nothing.
+    assert broker.passkeys.note(channel, note) == dict(ok=True)
+    assert broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=token)) == result

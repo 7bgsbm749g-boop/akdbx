@@ -2414,8 +2414,11 @@ PASSKEY_SITE = dict(title='Synthetic passkey site', username=USERNAME, url=ORIGI
 
 
 @pytest.fixture
-def passkey_harness(private_dir, certificates, template):  # noqa: F811
-    """The extension session with a real KDBX vault in the private folder: a registration saves into it."""
+def passkey_harness(private_dir, certificates, template, request):  # noqa: F811
+    """The extension session with a real KDBX vault in the private folder: a registration saves into it.
+
+    Indirect parameter 'unconfirmed': the browser has not confirmed the broker's address (nor paired).
+    """
     import io
     from pykeepass import PyKeePass
     from akdbx.broker import open_vault_with_password
@@ -2432,7 +2435,8 @@ def passkey_harness(private_dir, certificates, template):  # noqa: F811
     else:
         path.write_bytes(buffer.getvalue())
         path.chmod(0o600)
-    with extension_session(private_dir, certificates, vault=open_vault_with_password(path, WRITE_MASTER),
+    with extension_session(private_dir, certificates, getattr(request, 'param', None),
+                           vault=open_vault_with_password(path, WRITE_MASTER),
                            vault_path=path) as running:
         running.path = path
         yield running
@@ -2740,3 +2744,19 @@ def test_a_passkey_pin_works_after_an_spa_step_to_another_path(passkey_harness):
     outcome = page_call(lab, 'create', options)
     assert outcome['ok'], outcome
     rp.register_complete(state, outcome['json'])
+
+
+@pytest.mark.parametrize('passkey_harness', ['unconfirmed'], indirect=True)
+def test_a_passkey_pin_in_a_browser_that_has_not_confirmed_the_broker_says_so(passkey_harness):
+    """As in a slot profile updated from a per-deployment build: paired, but no confirmed broker address.
+
+    Before fill extension 0.23.1 the pin armed, and the page's call then failed in the browser without reaching
+    the broker; now the pin itself names the missing confirmation.
+    """
+    harness = passkey_harness
+    lab, broker = harness.lab, harness.broker
+    assert broker.extension.approve(harness.token)
+    url = lab.navigate('/webauthn')
+    pin = passkey_pin(harness, url, 'create')
+    assert pin['ok'] is False and pin['error'].startswith('passkey pin refused (untrusted): '), pin
+    assert 'Trust this address' in pin['error']

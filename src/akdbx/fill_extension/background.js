@@ -837,6 +837,11 @@ async function armSteps(message, at) {
     if (arm.expires <= now || arm.documentId === message.document_id) passkeyArms.delete(id);
   }
   if (passkeyArms.size >= MAX_ARMS) return {ok: false, reason: "busy"};
+  // The request goes sealed under the capture key, to a broker identity this browser trusts: without that
+  // trust (first use, or the update from a per-deployment build) the page's call could never reach the broker.
+  at("trust");
+  if (!(await channelTrusted())) return {ok: false, reason: "untrusted"};
+  at("arm");
   let refused = null;
   try {
     refused = await ensureWebauthn(message.tab_id, message.document_id);
@@ -889,16 +894,23 @@ async function passkeyRoute(message, kind, tabId, sender, call) {
   if (!pinId) return passkeyWindow(message.request, kind, tabId, documentId, top.url, call);
   passkeyArms.delete(pinId);  // Single use: only this call reaches the broker.
   const refused = {ok: false, error: "NotAllowedError"};
+  // A consumed pin that fails before the broker answers: tell the broker, so passkey-result says why.
+  const note = reason => brokerRequest("passkey-note", {pin_id: pinId, reason}, 5000).catch(() => null);
   const session = await channelTrusted();
-  if (!session) return refused;
+  if (!session) {
+    note("untrusted");
+    return refused;
+  }
   let reply;
   try {
     const facts = {tab_id: tabId, document_id: documentId, pin_id: pinId, kind, url: top.url};
     const sealed = await sealCapture(message.request, facts, "passkey-request:" + pinId, session.captureKey);
     reply = await brokerRequest("passkey", {pin_id: pinId, sealed}, 45000);
   } catch {
+    note("seal");
     return refused;
   }
+  if (!reply) note("no-reply");
   if (!reply || reply.ok !== true) return {ok: false, error: PASSKEY_ERRORS.has(reply && reply.error) ? reply.error : "NotAllowedError"};
   try {
     const {values, facts} = await unseal(reply.sealed, "passkey:" + pinId, session.sealKey);

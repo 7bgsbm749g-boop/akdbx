@@ -1441,8 +1441,18 @@ test("an abort, a closed tab or a new top document ends the tab's passkey reques
 // ----- passkey pin replies always name their reason (fill extension 0.23.1) -----------------
 const PASSKEY_URL = "https://www.npmjs.com/settings/someone/tfa/";
 
-async function passkeyPinReply(setup, message = {}) {
-  const {listeners, posted, chrome} = loadBackground();
+async function passkeyPinReply(setup, message = {}, {trusted = true} = {}) {
+  const local = {};
+  const {exports, listeners, posted, chrome} = loadBackground({local});
+  if (trusted) {
+    // A paired channel whose broker identity this browser trusts (the popup's first-use confirmation was given).
+    const key = await crypto.subtle.generateKey({name: "AES-GCM", length: 256}, false, ["encrypt", "decrypt"]);
+    exports.setSealKey(key);
+    exports.setCaptureKey(key);
+    const {record, brokerKey, signature} = await signedChannel((await exports.pairingKeys()).publicKey);
+    local.broker_trust = record;
+    exports.setChannel({brokerKey, signature});
+  }
   chrome.tabs.get = async id => ({id, url: PASSKEY_URL});
   chrome.webNavigation.getAllFrames = async () => [{frameId: 0, documentId: "D1", url: PASSKEY_URL, documentLifecycle: "active"}];
   // The relay that 0.23.0's content scripts installed at document start answers with its nonce "auto".
@@ -1482,4 +1492,9 @@ test("a passkey pin names the step of an exception and never answers a bare refu
     {ok: false, reason: "tab-exception-error"});
   // An operation this build does not know.
   assert.deepEqual(copy(await passkeyPinReply(() => {}, {op: "unknown-op"})), {ok: false, reason: "op"});
+});
+
+test("a passkey pin is refused with untrusted while this browser has not confirmed the broker's address", async () => {
+  // As after the update from a per-deployment build: the page's call could never be sealed to the broker.
+  assert.deepEqual(copy(await passkeyPinReply(() => {}, {}, {trusted: false})), {ok: false, reason: "untrusted"});
 });
