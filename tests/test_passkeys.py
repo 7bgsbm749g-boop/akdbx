@@ -504,6 +504,11 @@ def test_the_extensions_refusal_reason_reaches_the_pin_refusal(vault_broker, mon
     # A code made of known words that the extension never sends is the broker's own "reply".
     replies.append(dict(ok=False, reason='no-browser-access'))
     assert pin_request(broker)['error'].startswith('passkey pin refused (reply): ')
+    replies.append(dict(ok=False, reason='tab-exception-typeerror'))
+    assert '(tab-exception-typeerror): the extension hit an internal error (exception-typeerror) in the tab check' \
+        in pin_request(broker)['error']
+    replies.append(dict(ok=False, reason='stale-check'))  # No longer a code the extension sends.
+    assert pin_request(broker)['error'].startswith('passkey pin refused (reply): ')
     replies.append(dict(ok=False, reason='exception-typeerror'))
     assert '(exception-typeerror): the extension hit an internal error' in pin_request(broker)['error']
     # Any other word or shape is named as the broker's own check; the extension's text never reaches the agent.
@@ -569,3 +574,43 @@ def test_a_closed_channel_refuses_a_pin_call_with_channel_closed():
         with pytest.raises(route.ExtensionRefusal) as refused:
             channel.call('pin', 1, kind='passkey')
     assert refused.value.reason == 'channel-closed'
+
+
+def test_a_pin_the_browser_consumed_without_asking_the_broker_ends_with_a_reason(vault_broker):
+    """passkey-note: the extension armed and consumed the pin but could not ask the broker (fill extension 0.23.1)."""
+    from akdbx.extension_route import ExtensionError
+    broker, _ = vault_broker
+    channel, pin, token = armed(broker)
+    note = dict(type='request', id='n1', op='passkey-note', pin_id=pin.pin_id, reason='untrusted')
+    with pytest.raises(ExtensionError):
+        broker.passkeys.note(channel, {**note, 'reason': 'page text'})
+    assert broker.passkeys.note(channel, note) == dict(ok=True)
+    result = broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=token))
+    assert result['ok'] is False and result['state'] == 'refused' and 'Trust this address' in result['error']
+    assert token not in broker.extension.pins
+    # A second note, or one for another channel's pin, changes nothing.
+    assert broker.passkeys.note(channel, note) == dict(ok=True)
+    assert broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=token)) == result
+
+
+def test_a_noted_refusal_is_visible_while_the_pin_release_is_still_on_its_way(vault_broker):
+    """note() stores the receipt in the same step as the pin's removal; the browser release comes after."""
+    import threading
+    broker, _ = vault_broker
+    channel, pin, token = armed(broker)
+    releasing, release = threading.Event(), threading.Event()
+
+    def slow_notify(*args, **kwargs):
+        releasing.set()
+        release.wait(10)
+    channel.notify = slow_notify
+    note = dict(type='request', id='n1', op='passkey-note', pin_id=pin.pin_id, reason='no-reply')
+    worker = threading.Thread(target=broker.passkeys.note, args=(channel, note))
+    worker.start()
+    try:
+        assert releasing.wait(10)
+        result = broker.dispatch(dict(action='passkey-result', passkey_protocol=1, target=token))
+        assert result['state'] == 'refused', result
+    finally:
+        release.set()
+        worker.join(10)

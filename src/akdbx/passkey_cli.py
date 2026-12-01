@@ -67,7 +67,7 @@ def valid_receipt(args, response, payload):
         state = response.get('state')
         if response.get('ok') is False and state in {'refused', 'expired'}:
             return (set(response) == {'ok', 'state', 'mode', 'error'} and response['mode'] in {'create', 'get'}
-                    and isinstance(response['error'], str) and len(response['error']) <= 300)
+                    and isinstance(response['error'], str) and len(response['error']) <= 600)
         if response.get('ok') is True and state == 'waiting':
             return (set(response) == {'ok', 'state', 'mode', 'expires_in'} and response['mode'] in {'create', 'get'}
                     and type(response['expires_in']) is int)

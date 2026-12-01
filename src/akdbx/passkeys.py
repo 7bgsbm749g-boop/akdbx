@@ -128,8 +128,17 @@ REASONS = {
                       'closed); list frames and pin again',
     'reply': 'the extension gave a reply the broker does not accept; update the extension and the broker together',
     'reply-chain': 'the extension reported a frame chain that does not match the pinned document',
-    'refused': 'the extension refused without a reason (an internal error in fill extension 0.22.1, or an older '
-               'build); update it to 0.22.2 or newer and pin again',
+    'refused': 'the extension\'s service worker answered without a reason. If extension_browsers[].version is older '
+               'than 0.23.1, update the extension. If it is 0.23.1 or newer, the browser runs older worker code than '
+               'those files (a restart does not change that): open chrome://extensions, click the reload icon on '
+               'the akdbx card once, pair again and pin again',
+    'op': 'the extension does not know the pin operation; update it',
+    'untrusted': 'the extension cannot verify this broker\'s connection (its address is not confirmed yet, for '
+                 'example after the update from an older per-deployment build, or the broker\'s identity key '
+                 'changed), so it cannot send the page\'s request to the broker. In that browser open the akdbx '
+                 'toolbar popup and follow its trust message: confirm the address with Trust this address only if '
+                 'it equals status extension_trust.origin; for an identity warning follow the popup\'s steps. '
+                 'Then pin again',
 }
 PARTS = {'no-access': 'the browser does not let the extension script this page (site access or a policy)',
          'frame-gone': 'the document went away during the pin', 'error-page': 'the tab shows an error page'}
@@ -139,7 +148,9 @@ def describe(reason):
     """The text for a refusal code; codes are made only of known words, so unknown ones get a fixed hint."""
     if reason in REASONS:
         return REASONS[reason]
-    for prefix, where in (('relay-', 'its relay script'), ('page-', 'its page script'), ('', 'the arm')):
+    for prefix, where in (('relay-', 'its relay script'), ('page-', 'its page script'), ('tab-', 'the tab check'),
+                          ('document-', 'the document check'), ('trust-', 'the trust check'), ('arm-', 'the arm'), ('call-', 'the call around the arm'),
+                          ('', 'the arm')):
         rest = reason[len(prefix):] if reason.startswith(prefix) else None
         if rest in PARTS:
             return PARTS[rest] + (f' ({where})' if prefix else '')
@@ -726,6 +737,36 @@ class PasskeyManager:
         receipt = dict(ok=True, state='signed', mode='get', rp_id=found.rp_id, origin=origin, metadata=record.metadata,
                        passkey_delivery=DELIVERY)
         return response, receipt
+
+    # What a passkey-note reports: the browser consumed the pin but could not ask the broker.
+    NOTES = {
+        'untrusted': None,  # The text is REASONS['untrusted'].
+        'seal': 'passkey refused: the extension could not seal the page\'s request; nothing saved; pin again',
+        'no-reply': 'passkey refused: the broker did not answer the extension in time; search the entry '
+                    '(passkey_pending) before any retry',
+    }
+
+    def note(self, channel, message):
+        """The browser consumed a pin but the page's request never reached ``answer``: end it with a receipt."""
+        from .extension_route import ExtensionError, PIN_ID
+        if (set(message) != {'type', 'id', 'op', 'pin_id', 'reason'} or not isinstance(message['pin_id'], str)
+                or not PIN_ID.fullmatch(message['pin_id']) or message['reason'] not in self.NOTES):
+            raise ExtensionError()
+        hub = self.broker.extension
+        reason = message['reason']
+        text = ('passkey refused: ' + REASONS['untrusted']) if reason == 'untrusted' else self.NOTES[reason]
+        # The pin's removal and its receipt in one step: a waiting passkey-result never sees the pin gone first.
+        with self.condition:
+            with hub._lock:
+                token = next((t for t, p in hub.pins.items() if p.kind == 'passkey' and p.pin_id == message['pin_id']
+                              and p.channel is channel), None)
+                pin = hub.pins.pop(token) if token is not None else None
+            record = self.records.get(message['pin_id'])
+            if pin is None or record is None or record.token != token:
+                return dict(ok=True)  # Already answered, expired or another channel's: nothing to end.
+            self._finish(record, dict(ok=False, state='refused', mode=record.mode, error=text))
+        pin.close()  # Sends the release to the browser, outside the lock.
+        return dict(ok=True)
 
     # ----- receipts -------------------------------------------------------------
     def result(self, request, ready=lambda: True):
