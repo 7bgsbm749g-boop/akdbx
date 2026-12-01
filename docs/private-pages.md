@@ -643,7 +643,7 @@ key field: those mix the response in another way.
 
 ## Unlock with a security key or passkey
 
-0.58.0. Any FIDO2 security key (YubiKey 5, Google Titan, Feitian, SoloKey,
+0.61.0. Any FIDO2 security key (YubiKey 5, Google Titan, Feitian, SoloKey,
 Nitrokey 3 and others), or a passkey on a phone or computer, can unlock with
 a touch instead of the master password. The browser must support the WebAuthn
 PRF extension: Chrome and Edge 116+, Safari 18+ and Firefox 135+, and on a
