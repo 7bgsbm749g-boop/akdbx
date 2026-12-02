@@ -53,20 +53,29 @@ def own_part(cdp, session, obj, context, backend):
         cdp.call('Runtime.releaseObject', dict(objectId=resolved['objectId']), session)
 
 
-# Every element that draws the retained node, and each same-origin frame element above it,
-# up the light tree (a closed root's slot is not visible to the page, so its host is the next
-# element there). null when the chain is too long to check.
+# Every element that draws the retained node, and each same-origin frame element above it
+# (a closed root's slot is not visible to the page, so its host is the next element there).
+# The DOM getters come from the prototypes, so named form controls cannot steer the walk.
+# null when the chain is too long to check.
 ANCESTORS = '''function() {
+  const get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+  const slotOf = get(Element.prototype, 'assignedSlot'), parentOf = get(Node.prototype, 'parentElement');
+  const containerOf = get(Node.prototype, 'parentNode'), hostOf = get(ShadowRoot.prototype, 'host');
+  const documentOf = get(Node.prototype, 'ownerDocument'), viewOf = get(Document.prototype, 'defaultView');
+  const up = node => {
+    const next = slotOf.call(node) || parentOf.call(node);
+    if (next) return next;
+    try { return hostOf.call(containerOf.call(node)); } catch { return null; }
+  };
   const out = [];
   let node = this.node();
   for (let depth = 0; node; ++depth) {
     if (depth > 16) return null;
-    for (let up = node.assignedSlot ?? node.parentElement ?? node.parentNode?.host; up;
-         up = up.assignedSlot ?? up.parentElement ?? up.parentNode?.host) {
+    for (let next = up(node); next; next = up(next)) {
       if (out.length >= 1024) return null;
-      out.push(up);
+      out.push(next);
     }
-    const view = node.ownerDocument.defaultView;
+    const view = viewOf.call(documentOf.call(node));
     let frame = null;
     try { frame = view && view !== view.top ? view.frameElement : null; } catch { frame = null; }
     node = frame;
@@ -91,9 +100,10 @@ def closed_shadow(cdp, session, obj):
         array = result.get('result', {})
         if 'exceptionDetails' in result or not array.get('objectId'):
             return True
-        props = cdp.call('Runtime.getProperties', dict(objectId=array['objectId'], ownProperties=True),
-                         session)['result']
-        for prop in props:
+        listed = cdp.call('Runtime.getProperties', dict(objectId=array['objectId'], ownProperties=True), session)
+        if 'exceptionDetails' in listed or not isinstance(listed.get('result'), list):
+            return True
+        for prop in listed['result']:
             if not str(prop.get('name', '')).isdigit():
                 continue
             element = prop.get('value', {}).get('objectId')

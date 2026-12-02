@@ -2760,3 +2760,26 @@ def test_a_passkey_pin_in_a_browser_that_has_not_confirmed_the_broker_says_so(pa
     pin = passkey_pin(harness, url, 'create')
     assert pin['ok'] is False and pin['error'].startswith('passkey pin refused (untrusted): '), pin
     assert 'Trust this address' in pin['error']
+
+
+SLOTTED_PHONE = ("const n=document.getElementById('phone'),host=document.createElement('div');host.id='host';"
+                 "n.before(host);host.append(n);host.attachShadow({mode:'%s'}).innerHTML="
+                 "'<div style=\"%s\"><slot></slot></div>';")
+
+
+@pytest.mark.parametrize('mode,style,pins', [
+    ('closed', 'opacity:0', False), ('closed', 'filter:opacity(0)', False),
+    ('closed', 'mask-image:linear-gradient(transparent,transparent)', False),
+    ('open', 'opacity:0', False), ('closed', '', True), ('open', '', True)])
+def test_the_extension_checks_the_wrappers_of_a_closed_shadow_root(harness, mode, style, pins):
+    """Issue #69: the extension sees closed roots (chrome.dom), so it checks their wrappers and fills a visible one."""
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/phone')
+    lab.evaluate(SLOTTED_PHONE % (mode, style))
+    target = identity_pin(harness, url, '#phone', field_purpose='tel')
+    assert bool(target.get('ok')) is pins, target
+    if pins:
+        assert identity_fill(broker, target['target'])['ok']
+        assert lab.digest('phone') != EMPTY
+    else:
+        assert lab.untouched()

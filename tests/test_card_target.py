@@ -487,19 +487,22 @@ def test_native_hit_mismatch_blocks_dispatch_or_reports_uncertainty(covered_afte
     assert '4111111111111111' not in str(result)
 
 
-@pytest.mark.parametrize('hosts', ['closed', 'null', 'no-object'])
+@pytest.mark.parametrize('hosts', ['closed', 'null', 'no-object', 'list-error'])
 def test_a_closed_shadow_root_or_an_unchecked_chain_refuses_before_any_write(hosts):
     """Issue #69: the page cannot see a closed root's wrappers, so CDP's view of the root decides."""
     class Hosts(FakeCDP):
         def shadow_roots(self, element):
             return [dict(shadowRootType='closed')] if hosts == 'closed' and element == 'a1' else []
         def call(self, method, params=None, session=None):
-            if hosts != 'closed' and method == 'Runtime.callFunctionOn' and \
+            if hosts in ('null', 'no-object') and method == 'Runtime.callFunctionOn' and \
                     params.get('functionDeclaration') == card_hit_test.ANCESTORS:
                 self.calls.append(method)
                 return dict(result=dict(subtype='null')) if hosts == 'null' else dict(result=dict(value=None))
             if hosts == 'no-object' and method == 'Runtime.getProperties':
                 raise AssertionError('no list to read')
+            if hosts == 'list-error' and method == 'Runtime.getProperties':
+                self.calls.append(method)
+                return dict(result=[], exceptionDetails=dict(text='getter threw'))
             return super().call(method, params, session)
     cdp = Hosts()
     result = BrowserCards(clock=lambda: 0).fill(target(cdp, lambda: 0), '4111111111111111', 'cc-number', lambda: True)

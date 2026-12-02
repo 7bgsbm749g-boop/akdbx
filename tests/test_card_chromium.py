@@ -435,6 +435,17 @@ def test_a_closed_shadow_root_attached_after_the_pin_refuses_the_fill(chrome):
     assert no_values(chrome)
 
 
+@pytest.mark.parametrize('name', ['assignedSlot', 'parentElement'])
+def test_a_form_control_named_like_a_dom_property_cannot_steer_the_style_walk(chrome, name):
+    """A control outside the form, named assignedSlot or parentElement, becomes form[name]; the walk ignores it."""
+    evaluate(chrome, "const n=document.getElementById('number'),w=document.createElement('div'),f=document.createElement('form');"
+                     "f.id='f';w.style.opacity='0';n.before(w);w.append(f);f.append(n);"
+                     f"document.body.insertAdjacentHTML('beforeend','<input name={name} form=f>');")
+    assert evaluate(chrome, f"document.getElementById('f').{name}.tagName") == 'INPUT'  # The clobbering is real.
+    assert pin(chrome)['ok'] is False
+    assert no_values(chrome)
+
+
 @pytest.mark.parametrize('changes', [dict(selector='#address'), dict(selector='#password'), dict(selector='input'),
     dict(selector='#missing'), dict(field='cc-csc'), dict(top_url='https://wrong.test/'),
     dict(frame_url='https://wrong.test/'), dict(frame_id='wrong-frame'), dict(page_id='wrong-page'),
