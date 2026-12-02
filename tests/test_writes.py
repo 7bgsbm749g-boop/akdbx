@@ -179,7 +179,7 @@ def test_blank_entry_cli_and_private_save(deployed, capsys, caplog, group):
     before = path.read_bytes()
     status = dict(action='write-status', write_handle=prepared['write_handle'])
     for invalid in (dict(confirmed='no'), dict(confirmation='mismatch'), dict(username=''),
-                    dict(url='https://user:pass@new.test'), dict(group='missing'),
+                    dict(url='https://user:pass@new.test'), dict(url='https://new.test/login '), dict(group='missing'),
                     dict(username='synthetic-account', url='https://example.test/other')):
         code, _, body = blank_entry_post(socket, prepared, **invalid)
         assert code == 409 and b'data-save-result="rejected"' in body
@@ -200,6 +200,29 @@ def test_blank_entry_cli_and_private_save(deployed, capsys, caplog, group):
     captured = capsys.readouterr()
     assert all(value not in captured.out + captured.err + caplog.text
                for value in (CHOSEN, prepared['private_url'], prepared['write_handle']))
+
+
+def test_blank_entry_refuses_the_configured_recycle_bin_and_its_children(deployed):
+    broker, _, path, socket = deployed
+
+    def add_recycle_bin(vault):
+        recycle_bin = vault._create_or_get_recyclebin_group()
+        recycle_bin.name = 'Deleted synthetic entries'
+        vault.add_group(recycle_bin, 'Nested')
+        vault.add_group(vault.root_group, 'Recycle Bin')  # An ordinary group with this name.
+
+    broker.vault = broker.vault._akdbx_store.commit(broker.vault, add_recycle_bin)
+    before = path.read_bytes()
+    prepared = broker.dispatch(dict(action='create-entry'))
+    parts = urlsplit(prepared['private_url'])
+    code, _, page = call(socket, 'GET', parts.path + '?' + parts.query)
+    assert code == 200 and b'Deleted synthetic entries' not in page
+    assert b'<option value="Recycle Bin">Recycle Bin</option>' in page
+    for group in ('Deleted synthetic entries', 'Deleted synthetic entries/Nested'):
+        code, _, body = blank_entry_post(socket, prepared, group=group)
+        assert code == 409 and b'data-save-result="rejected"' in body
+    assert path.read_bytes() == before
+    assert blank_entry_post(socket, prepared, group='Recycle Bin')[0] == 200
 
 
 def test_blank_entry_requires_broker_support_and_preserves_prefilled_cli(monkeypatch, capsys):

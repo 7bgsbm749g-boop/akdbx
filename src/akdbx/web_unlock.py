@@ -1114,8 +1114,9 @@ def handler_for(state: UnlockState):
                     else:
                         password_fields = field('Chosen password', 'password', autocomplete='new-password') + field('Repeat password', 'confirmation', autocomplete='new-password')
                         if op.needs_destination:
+                            groups = group_paths(state.broker.vault, exclude_recycle_bin=True)
                             body = '<p>Enter the current account details and choose a vault group.</p>' + _save_form(
-                                action, _entry_fields(group_paths(state.broker.vault)) + password_fields
+                                action, _entry_fields(groups) + password_fields
                                 + '<label><input type="checkbox" name="confirmed" value="yes" required>I confirm this account and destination</label>',
                                 'Save entry to AKDBX', 'Saving entry\u2026')
                         else:

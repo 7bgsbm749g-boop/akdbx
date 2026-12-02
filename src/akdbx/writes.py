@@ -181,6 +181,10 @@ def _inside(entry, group):
     return False
 
 
+def _recycle_destination(group, recycle_bin):
+    return recycle_bin is not None and (group.uuid == recycle_bin.uuid or _inside(group, recycle_bin))
+
+
 def _location_changed(entry):
     try:
         value = entry._get_times_property('LocationChanged')
@@ -404,18 +408,23 @@ def _group_path(group):
     return '/'.join(reversed(parts))
 
 
-def group_for(vault, path):
+def group_for(vault, path, *, exclude_recycle_bin=False):
     groups = [group for group in vault.groups if _group_path(group) == path]
     if len(groups) != 1:
         raise WriteError('destination group is missing or ambiguous')
-    return groups[0]
+    group = groups[0]
+    if exclude_recycle_bin and _recycle_destination(group, _recycle_bin(vault)[0]):
+        raise WriteError('choose a destination outside the recycle bin')
+    return group
 
 
-def group_paths(vault):
+def group_paths(vault, *, exclude_recycle_bin=False):
     """Existing groups that group_for resolves, in vault order. '' is the top level."""
-    paths = [_group_path(group) for group in vault.groups]
-    counts = Counter(paths)
-    return [path for path in dict.fromkeys(paths) if path is not None and counts[path] == 1]
+    paths = [(_group_path(group), group) for group in vault.groups]
+    counts = Counter(path for path, _ in paths)
+    recycle_bin = _recycle_bin(vault)[0] if exclude_recycle_bin else None
+    return [path for path, group in paths
+            if path is not None and counts[path] == 1 and not _recycle_destination(group, recycle_bin)]
 
 
 def duplicate(vault, values):
@@ -1009,7 +1018,7 @@ class WriteManager:
             bin_group, recycling = _recycle_bin(candidate)
             if moving:
                 group = group_for(candidate, request['to_group'])
-                if bin_group is not None and (group.uuid == bin_group.uuid or _inside(group, bin_group)):
+                if _recycle_destination(group, bin_group):
                     raise WriteError('use delete-entry to move an entry into the recycle bin')
                 if current.group is not None and current.group.uuid == group.uuid:
                     raise WriteError('entry is already in that group')
@@ -1200,10 +1209,13 @@ class WriteManager:
         except Exception:
             return {'ok': False, 'error': 'confirm destination and matching safe nonempty passwords'}
         values = op.values
-        if op.needs_destination:
+        blank_entry = op.needs_destination
+        if blank_entry:
             try:
                 validate_metadata(destination)
-                group_for(self.broker.vault, destination['group'])
+                if any(character.isspace() for character in destination['url']):
+                    raise WriteError('use a site URL without whitespace')
+                group_for(self.broker.vault, destination['group'], exclude_recycle_bin=True)
                 if duplicate(self.broker.vault, destination):
                     raise WriteError('duplicate site/account; correct the account details or select an existing entry')
             except WriteError as exc:
@@ -1232,7 +1244,8 @@ class WriteManager:
                 else:
                     if duplicate(candidate, values):
                         raise WriteError('duplicate site/account; select an existing entry')
-                    _append_entry(candidate, group_for(candidate, values['group']), values, password)
+                    group = group_for(candidate, values['group'], exclude_recycle_bin=blank_entry)
+                    _append_entry(candidate, group, values, password)
             self.broker.vault = vault._akdbx_store.commit(vault, mutate)
             self.invalidate_revision(op)
             op.state = 'saved'
