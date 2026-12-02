@@ -2783,3 +2783,27 @@ def test_the_extension_checks_the_wrappers_of_a_closed_shadow_root(harness, mode
         assert lab.digest('phone') != EMPTY
     else:
         assert lab.untouched()
+
+
+@pytest.mark.parametrize('style,fills', [('opacity:0', False), ('', True)])
+def test_the_extension_checks_a_closed_shadow_wrapper_around_a_processor_frame(harness, style, fills):
+    """Issue #69 for processor frames on the extension route: the merchant's iframe owner is slotted."""
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/checkout')
+    lab.wait("document.readyState === 'complete'")
+    lab.evaluate("document.body.attachShadow({mode:'closed'}).innerHTML="
+                 f"'<div style=\"{style}\"><slot></slot></div>'")
+    session = harness.frame_session(STRIPE)
+    lab.observer.evaluate("document.getElementById('payment-numberInput').focus()", session)
+    frames = harness.frames(url)
+    stripe = {f['origin']: f for f in frames['frames']}['https://js.stripe.com']
+    target = broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
+                                  frame_id=stripe['frame_id'], top_url=url, selector='#payment-numberInput',
+                                  field='cc-number', route='extension', processor='stripe', processor_protocol=1))
+    assert bool(target.get('ok')) is fills, target
+    if fills:
+        handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+        assert broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                    field='cc-number'))['ok']
+    expected = sha(CARD['number']) if fills else EMPTY
+    assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == expected

@@ -381,7 +381,7 @@
     const frames = Array.from(document.querySelectorAll("iframe")).slice(0, 256);
     const found = frames.map(frame => {
       try {
-        const state = GUARD.call(frame, frameURL, topURL, processor);
+        const state = GUARD.call(frame, frameURL, topURL, processor, shadowRootOf);
         return state ? {state, frame} : null;
       } catch {
         return null;

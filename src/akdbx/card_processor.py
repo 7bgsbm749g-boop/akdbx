@@ -217,7 +217,7 @@ def supported_request(processor, url, field):
 # Executed on the actual iframe element in its merchant parent's isolated world.
 # Retain the owner element, parent, document and same-origin ancestor chain.
 # Only coordinates and booleans cross contexts; no card value enters this guard.
-GUARD = r'''function(frameURL, topURL, processor) {
+GUARD = r'''function(frameURL, topURL, processor, shadowRootOf=null) {
   __STYLE_GUARD__
   const frame = this, doc = document, parent = frame.parentElement;
   if (!(frame instanceof HTMLIFrameElement) || frame.getRootNode() !== doc) return null;
@@ -249,7 +249,7 @@ GUARD = r'''function(frameURL, topURL, processor) {
     view = view.parent;
   }
   function shown(node, owner) {
-    for (let e=node, i=0; e; e=drawnBy(e), ++i) {
+    for (let e=node, i=0; e !== null; e=drawnBy(e, shadowRootOf), ++i) {
       if (e === false || i >= 64) return false;
       const s=owner.defaultView.getComputedStyle(e);
       if (!supportedStyle(s, true, processor === 'stripe') || e.hasAttribute('inert')) return false;
