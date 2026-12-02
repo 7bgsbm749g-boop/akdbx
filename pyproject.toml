@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "akdbx"
-version = "0.60.4"
+version = "0.60.5"
 description = "A secret-withholding KeePass autofill broker for local agents"
 requires-python = ">=3.11"
 license = "MIT"
@@ -18,7 +18,7 @@ dependencies = [
   "pyobjc-framework-ApplicationServices>=11,<14; sys_platform == 'darwin'",
   "comtypes>=1.4.8,<2; sys_platform == 'win32'",
   "pyobjc-framework-Cocoa>=10,<13; sys_platform == 'darwin'",
-  "pywin32>=308,<312; sys_platform == 'win32'",
+  "pywin32>=308,<313; sys_platform == 'win32'",
   "websocket-client>=1.8,<2",
 ]
 
