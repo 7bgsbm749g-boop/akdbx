@@ -53,7 +53,73 @@ def own_part(cdp, session, obj, context, backend):
         cdp.call('Runtime.releaseObject', dict(objectId=resolved['objectId']), session)
 
 
+# Every element that draws the retained node, and each same-origin frame element above it
+# (a closed root's slot is not visible to the page, so its host is the next element there).
+# The DOM getters come from the prototypes, so named form controls cannot steer the walk.
+# null when the chain is too long to check.
+ANCESTORS = '''function() {
+  const get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+  const slotOf = get(Element.prototype, 'assignedSlot'), parentOf = get(Node.prototype, 'parentElement');
+  const containerOf = get(Node.prototype, 'parentNode'), hostOf = get(ShadowRoot.prototype, 'host');
+  const documentOf = get(Node.prototype, 'ownerDocument'), viewOf = get(Document.prototype, 'defaultView');
+  const up = node => {
+    const next = slotOf.call(node) || parentOf.call(node);
+    if (next) return next;
+    try { return hostOf.call(containerOf.call(node)); } catch { return null; }
+  };
+  const out = [];
+  let node = this.node();
+  for (let depth = 0; node; ++depth) {
+    if (depth > 16) return null;
+    for (let next = up(node); next; next = up(next)) {
+      if (out.length >= 1024) return null;
+      out.push(next);
+    }
+    const view = viewOf.call(documentOf.call(node));
+    let frame = null;
+    try { frame = view && view !== view.top ? view.frameElement : null; } catch { frame = null; }
+    node = frame;
+  }
+  return out;
+}'''
+
+
+def closed_shadow(cdp, session, obj):
+    """Whether a closed shadow root may draw the retained node, so the page cannot check it.
+
+    The pin script checks the style of every element that draws the field (opacity, masks,
+    filters, clips). A field slotted into a closed shadow root is drawn through wrappers that
+    neither the page nor an isolated world can reach. Only CDP sees that the root exists:
+    ``DOM.describeNode`` lists each element's shadow roots and their type. True also when the
+    check cannot finish, so an unchecked field never counts as shown (issue #69).
+    """
+    group = 'akdbx-shadow-hosts'
+    try:
+        result = cdp.call('Runtime.callFunctionOn', dict(objectId=obj, functionDeclaration=ANCESTORS,
+                          objectGroup=group, silent=True), session)
+        array = result.get('result', {})
+        if 'exceptionDetails' in result or not array.get('objectId'):
+            return True
+        listed = cdp.call('Runtime.getProperties', dict(objectId=array['objectId'], ownProperties=True), session)
+        if 'exceptionDetails' in listed or not isinstance(listed.get('result'), list):
+            return True
+        for prop in listed['result']:
+            if not str(prop.get('name', '')).isdigit():
+                continue
+            element = prop.get('value', {}).get('objectId')
+            if not element:
+                return True
+            described = cdp.call('DOM.describeNode', dict(objectId=element, depth=0), session)['node']
+            if any(root.get('shadowRootType') == 'closed' for root in described.get('shadowRoots') or ()):
+                return True
+        return False
+    finally:
+        cdp.call('Runtime.releaseObjectGroup', dict(objectGroup=group), session)
+
+
 def input_point(cdp, session, obj, node, frame, context=None):
+    if closed_shadow(cdp, session, obj):
+        return None
     value = point(cdp, session, obj)
     part = None if context is None else lambda backend: own_part(cdp, session, obj, context, backend)
     return value if hit(cdp, session, value, node, frame, part) else None

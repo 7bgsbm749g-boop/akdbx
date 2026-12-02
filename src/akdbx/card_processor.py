@@ -95,6 +95,33 @@ function flatChain(element, style, shadowRootOf) {
       ['', 'none'].includes(style.getPropertyValue(k).trim())) &&
     ['', '1'].includes(style.getPropertyValue('zoom').trim()) && (element.currentCSSZoom ?? 1) === 1;
 }
+// The element that draws `node` (issue #69): the slot it is assigned to in its parent's shadow
+// root, else its parent, and at the top of a shadow tree that tree's host. The DOM getters come
+// from the prototypes, so a form control named `assignedSlot` or `parentElement` cannot steer the
+// walk. A closed root hides its slot (assignedSlot is null); with `shadowRootOf` (the extension
+// route) the slot is found in that root, and false means no slot draws the node. The CDP route
+// cannot see closed roots: card_hit_test.closed_shadow refuses them there.
+const domGet = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+const slotOf = domGet(Element.prototype, 'assignedSlot'), parentOf = domGet(Node.prototype, 'parentElement');
+const containerOf = domGet(Node.prototype, 'parentNode'), hostOf = domGet(ShadowRoot.prototype, 'host');
+const namespaceOf = domGet(Element.prototype, 'namespaceURI');
+function drawnBy(node, shadowRootOf=null) {
+  let slot = slotOf.call(node);
+  const parent = parentOf.call(node);
+  // Only HTML elements host shadow roots (chrome.dom refuses an SVG element).
+  const closed = !slot && parent && typeof shadowRootOf === 'function' &&
+    namespaceOf.call(parent) === 'http://www.w3.org/1999/xhtml' ? shadowRootOf(parent) : null;
+  if (closed) {
+    slot = Array.from(closed.querySelectorAll('slot')).find(s => s.assignedNodes().includes(node));
+    if (!slot) return false;
+  }
+  if (slot || parent) return slot || parent;
+  try {
+    return hostOf.call(containerOf.call(node));
+  } catch {
+    return null;  // The document element: its container is the document, not a shadow root.
+  }
+}
 function supportedStyle(style, mapping=false, allowTranslation=false, clipped=null) {
   if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0 ||
       style.getPropertyValue('content-visibility') === 'hidden') return false;
@@ -190,7 +217,7 @@ def supported_request(processor, url, field):
 # Executed on the actual iframe element in its merchant parent's isolated world.
 # Retain the owner element, parent, document and same-origin ancestor chain.
 # Only coordinates and booleans cross contexts; no card value enters this guard.
-GUARD = r'''function(frameURL, topURL, processor) {
+GUARD = r'''function(frameURL, topURL, processor, shadowRootOf=null) {
   __STYLE_GUARD__
   const frame = this, doc = document, parent = frame.parentElement;
   if (!(frame instanceof HTMLIFrameElement) || frame.getRootNode() !== doc) return null;
@@ -222,14 +249,14 @@ GUARD = r'''function(frameURL, topURL, processor) {
     view = view.parent;
   }
   function shown(node, owner) {
-    for (let e=node, i=0; e; e=e.parentElement, ++i) {
-      if (i >= 64) return false;
+    for (let e=node, i=0; e !== null; e=drawnBy(e, shadowRootOf), ++i) {
+      if (e === false || i >= 64) return false;
       const s=owner.defaultView.getComputedStyle(e);
       if (!supportedStyle(s, true, processor === 'stripe') || e.hasAttribute('inert')) return false;
     }
     return owner.visibilityState === 'visible';
   }
-  return {check(point) {
+  return {node() { return frame; }, check(point) {
     if (!point || window.top.location.href !== topURL || !frame.isConnected ||
         frame.ownerDocument !== doc || frame.getRootNode() !== doc ||
         frame.parentElement !== parent || frame.contentWindow !== childWindow ||
@@ -336,7 +363,8 @@ def check(cdp, state, request, secure_url, error):
         raise error()
     geometry=card_hit_test.input_point(cdp,state['session'],state['obj'],
         state['input_node'],request['frame_id'])
-    if geometry is None:
+    # The processor frame cannot see the merchant page: check its owner's ancestors there.
+    if geometry is None or card_hit_test.closed_shadow(cdp,state['top_session'],state['guard']):
         return False
     checked=cdp.call('Runtime.callFunctionOn',{'objectId':state['guard'],
         'functionDeclaration':'function(point) { return this.check(point); }',

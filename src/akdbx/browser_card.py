@@ -250,8 +250,8 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
   function shown(node, owner, forbidTransform=false) {
     const rect = node.getBoundingClientRect();
     let ancestor = node, flat = false;
-    for (let i = 0; ancestor; ++i, ancestor = ancestor.parentElement) {
-      if (i >= 64) return false;
+    for (let i = 0; ancestor !== null; ++i, ancestor = drawnBy(ancestor, shadowRootOf)) {
+      if (ancestor === false || i >= 64) return false;
       const style = owner.defaultView.getComputedStyle(ancestor), clipper = ancestor;
       let inset = false;
       const clipped = value => inset = insetContains(value, clipper, rect, style);

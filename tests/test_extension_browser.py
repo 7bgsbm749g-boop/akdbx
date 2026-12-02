@@ -2760,3 +2760,54 @@ def test_a_passkey_pin_in_a_browser_that_has_not_confirmed_the_broker_says_so(pa
     pin = passkey_pin(harness, url, 'create')
     assert pin['ok'] is False and pin['error'].startswith('passkey pin refused (untrusted): '), pin
     assert 'Trust this address' in pin['error']
+
+
+SLOTTED_PHONE = ("const n=document.getElementById('phone'),host=document.createElement('div');host.id='host';"
+                 "n.before(host);host.append(n);host.attachShadow({mode:'%s'}).innerHTML="
+                 "'<div style=\"%s\"><slot></slot></div>';")
+
+
+@pytest.mark.parametrize('mode,style,pins', [
+    ('closed', 'opacity:0', False), ('closed', 'filter:opacity(0)', False),
+    ('closed', 'mask-image:linear-gradient(transparent,transparent)', False),
+    ('open', 'opacity:0', False), ('closed', '', True), ('open', '', True)])
+def test_the_extension_checks_the_wrappers_of_a_closed_shadow_root(harness, mode, style, pins):
+    """Issue #69: the extension sees closed roots (chrome.dom), so it checks their wrappers and fills a visible one."""
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/phone')
+    lab.evaluate(SLOTTED_PHONE % (mode, style))
+    target = identity_pin(harness, url, '#phone', field_purpose='tel')
+    assert bool(target.get('ok')) is pins, target
+    if pins:
+        assert identity_fill(broker, target['target'])['ok']
+        assert lab.digest('phone') != EMPTY
+    else:
+        assert lab.untouched()
+
+
+@pytest.mark.parametrize('style,fills', [('opacity:0', False), ('', True)])
+def test_the_extension_checks_a_closed_shadow_wrapper_around_a_processor_frame(harness, style, fills):
+    """Issue #69 for processor frames on the extension route: the merchant's iframe owner is slotted."""
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/checkout')
+    lab.wait("document.readyState === 'complete'")
+    lab.evaluate("document.body.attachShadow({mode:'closed'}).innerHTML="
+                 f"'<div style=\"{style}\"><slot></slot></div>'")
+    session = harness.frame_session(STRIPE)
+    lab.observer.evaluate("document.getElementById('payment-numberInput').focus()", session)
+    frames = harness.frames(url)
+    stripe = {f['origin']: f for f in frames['frames']}['https://js.stripe.com']
+    for _ in range(8):  # The processor frame lays out again after the body is slotted (slower on macOS).
+        target = broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
+                                      frame_id=stripe['frame_id'], top_url=url, selector='#payment-numberInput',
+                                      field='cc-number', route='extension', processor='stripe', processor_protocol=1))
+        if target.get('ok') or not fills:
+            break
+        time.sleep(.25)
+    assert bool(target.get('ok')) is fills, target
+    if fills:
+        handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+        assert broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                    field='cc-number'))['ok']
+    expected = sha(CARD['number']) if fills else EMPTY
+    assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == expected

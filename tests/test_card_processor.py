@@ -755,3 +755,25 @@ def test_cli_refuses_old_or_malformed_broker_before_processor_pin(monkeypatch,ca
         '--field','cc-number','--processor','adyen'])==1
     assert calls==[{'action':'ping'}]
     assert 'pin request not sent' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('mode,style,fills', [('open', 'opacity:0', False), ('closed', 'opacity:0', False),
+                                              ('closed', '', False), ('open', '', True)])
+def test_a_processor_frame_slotted_into_a_shadow_root_is_checked_on_the_merchant_page(chrome, mode, style, fills):
+    """Issue #69 for processor frames: the merchant's iframe owner is drawn through the root's wrapper."""
+    request, session = prepare(chrome, '#payment-numberInput', merchant_path='/stripe',
+                               endpoint=STRIPE_CARD_FRAME, processor='stripe')
+    evaluate(chrome, f"document.body.attachShadow({{mode:'{mode}'}}).innerHTML="
+                     f"'<div style=\"{style}\"><slot></slot></div>'")
+    target = None
+    for _ in range(6):  # The processor frame lays out again after the body is slotted.
+        time.sleep(.25)
+        target = pin(chrome, 'cc-number', '#payment-numberInput', **request)
+        if target['ok'] or not fills:
+            break
+    assert target['ok'] is fills
+    if fills:
+        assert fill(chrome, target, 'cc-number')['ok']
+        assert child(chrome, session, "document.querySelector('#payment-numberInput').value") == CARD['number']
+    else:
+        assert child(chrome, session, "document.querySelector('#payment-numberInput').value") == ''
