@@ -12,7 +12,9 @@ publishes, for Linux, macOS and Windows.
 ## Install
 
 You need Node.js 18 or newer and Python 3.11 or newer with the `venv` module
-(on Debian and Ubuntu: `sudo apt install python3 python3-venv`).
+(on Debian and Ubuntu: `sudo apt install python3 python3-venv`). On Intel Macs,
+install the Xcode Command Line Tools, Rust and OpenSSL 3 before the first run.
+[macOS installation](https://github.com/7bgsbm749g-boop/akdbx/blob/main/docs/macos.md#install-and-run).
 
 ```sh
 npm install -g akdbx

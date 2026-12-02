@@ -148,50 +148,60 @@ def _history_bytes(node, pool):
 def _merge_entry(current, incoming, parent, transfer, history_limit, size_limit):
     left, right = current._element, incoming._element
     left_time, right_time = selection.modification_time(current), selection.modification_time(incoming)
-    left_location = selection.time_value(current, 'LocationChanged')
-    right_location = selection.time_value(incoming, 'LocationChanged')
-    moved = right_location > left_location and parent is not left.getparent()
-    # Use target history first on ties. The transaction separately checks for
-    # ambiguity or recovers every original from the preservation ledger.
-    history = {selection.modification_time(item): (item, False) for item in current.history}
-    added = False
+    # Older vaults may omit both move clocks. No ordering decision is needed
+    # for an edit in the same folder. Missing or invalid clocks on a move refuse.
+    same_folder = parent is left.getparent()
+    if same_folder and all(node.find('Times/LocationChanged') is None for node in (left, right)):
+        left_location = right_location = 0
+    else:
+        left_location = selection.time_value(current, 'LocationChanged')
+        right_location = selection.time_value(incoming, 'LocationChanged')
+    moved = right_location > left_location and not same_folder
+    imported = right_time > left_time
+    selected, other = (incoming, current) if imported else (current, incoming)
+
+    # A move backup can have the same modification time as the active record.
+    # Preserve distinct locations while keeping target preference on content ties.
+    def history_key(item):
+        value = item._element.findtext('Times/LocationChanged')
+        location = versions._time(value, item._kp.version) if value is not None else None
+        return selection.modification_time(item), location, item._element.findtext('PreviousParentGroup')
+
+    selected_key = history_key(selected)
+    location_entry = incoming if right_location > left_location else current
+    previous = selected._element.findtext('PreviousParentGroup')
+    if right_location > left_location:
+        previous = right.findtext('PreviousParentGroup')
+        if moved and not imported and selection._previous(incoming) is None:
+            previous = left.getparent().findtext('UUID')
+    elif left_location > right_location or not same_folder:
+        previous = left.findtext('PreviousParentGroup')
+    active_key = (selected_key[0], history_key(location_entry)[1], previous)
+
+    history = {history_key(item): (item, False) for item in current.history}
+    original_count = len(history)
     for item in incoming.history:
-        stamp = selection.modification_time(item)
-        if stamp not in history and stamp != max(left_time, right_time):
-            history[stamp] = (item, True)
-            added = True
-    if left_time != right_time:
-        loser, imported = (current, False) if left_time < right_time else (incoming, True)
-        stamp = min(left_time, right_time)
-        if stamp not in history:
-            history[stamp] = (loser, imported)
-            added = True
-    if not (added or right_location > left_location or right_time > left_time):
+        key = history_key(item)
+        if key != active_key:
+            history.setdefault(key, (item, True))
+    other_key = history_key(other)
+    if other_key != active_key:
+        history.setdefault(other_key, (other, not imported))
+    if selected_key != active_key:
+        history[selected_key] = (selected, imported)
+    if len(history) == original_count and not moved and not imported and selected_key == active_key:
         return False
 
-    imported = right_time > left_time
     winner = transfer.translate(_snapshot(right)) if imported else _snapshot(left)
-    times = winner.find('Times')
-    # A move can be newer than the selected content, including a move back
-    # to the same group. Keep its clock for the next synchronization.
-    clock = (transfer.date(right.findtext('Times/LocationChanged')) if right_location > left_location
-             else left.findtext('Times/LocationChanged'))
-    previous = winner.findtext('PreviousParentGroup')
-    if moved and not imported:
-        previous = left.getparent().findtext('UUID')
-    elif right_location > left_location:
-        previous = right.findtext('PreviousParentGroup')
-    elif left_location > right_location or parent is not left.getparent():
-        previous = left.findtext('PreviousParentGroup')
-    if times.findtext('LocationChanged') != clock or winner.findtext('PreviousParentGroup') != previous:
-        # Retain the exact selected original when synthesizing a new active record.
-        history[max(left_time, right_time)] = (incoming if imported else current, imported)
-        _set(times, 'LocationChanged', clock)
+    if selected_key != active_key:
+        if selected_key[1] != active_key[1]:
+            clock = location_entry._element.findtext('Times/LocationChanged')
+            _set(winner.find('Times'), 'LocationChanged', transfer.date(clock) if location_entry is incoming else clock)
         if previous is not None:
             _set(winner, 'PreviousParentGroup', previous)
         elif winner.find('PreviousParentGroup') is not None:
             winner.remove(winner.find('PreviousParentGroup'))
-    stamps = sorted(history)
+    stamps = sorted(history, key=lambda key: key[0])
     if history_limit >= 0:
         stamps = stamps[max(0, len(stamps) - history_limit):]
     kept = []

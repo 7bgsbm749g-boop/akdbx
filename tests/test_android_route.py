@@ -1049,6 +1049,13 @@ def run_cli(argv, responses, capsys, *, capabilities=None):
     return code, sent, capsys.readouterr()
 
 
+def test_cli_accepts_older_inspection_and_withholds_the_url(capsys):
+    safe = dict(ok=True, device='phone', site={'origin': 'https://example.test', 'source': 'chrome'}, fields=[])
+    private_url = 'https://example.test/reset?token=synthetic'
+    code, _, output = run_cli(['android', 'inspect', '--device', 'phone'], [dict(safe, page_url=private_url)], capsys)
+    assert code == 0 and json.loads(output.out) == safe and private_url not in output.err
+
+
 @pytest.mark.parametrize('android, sent_fill', [
     (dict(android_devices_configured=True, android_fill_modes=['login', 'sms']), True),
     (dict(android_devices_configured=False, android_fill_modes=['login', 'sms']), False),

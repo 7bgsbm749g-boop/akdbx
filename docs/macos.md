@@ -21,6 +21,12 @@ Install the same release wheel as Linux and Windows. The platform dependency
 markers select the PyObjC ApplicationServices bridge on macOS. This single
 framework package supplies managed Accessibility and Core Foundation references. Use a virtual environment:
 
+On Intel Macs (x86-64), pip builds the cryptography dependency from source.
+This also applies to the first run of the npm launcher. Install the Xcode
+Command Line Tools (`xcode-select --install`), Rust and OpenSSL 3 before
+installing akdbx. With Homebrew, run `brew install rust openssl@3`.
+[Upstream build instructions](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos).
+
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install /path/to/akdbx-VERSION-py3-none-any.whl

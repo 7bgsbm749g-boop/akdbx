@@ -986,12 +986,12 @@ class _Reset:
                     elif stat.S_ISREG(path.lstat().st_mode) and self.matcher.file(path, strict=True):
                         self.classify(path, hits, kept, mention)
         for root in ([self.profile] if not self.dirs or self.dirs == [self.profile] else self.dirs):
-            for current, dirs, files in os.walk(root):
+            for current, dirs, files in os.walk(root, onerror=unreadable):
                 here = Path(current)
                 rel = self.relpath(here)
                 for name in files:
                     reason = kept_reason(rel / name, self.browser)
-                    if reason and self.matcher.file(here / name):
+                    if reason and stat.S_ISREG((here / name).lstat().st_mode) and self.matcher.file(here / name, strict=True):
                         kept.append(dict(path=self.rel(here / name), reason=reason))
 
     def classify(self, path: Path, hits: list, kept: list, mention: str) -> None:

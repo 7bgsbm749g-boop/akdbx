@@ -95,6 +95,9 @@ def test_move_backup_coexists_with_active_record_on_repeat(pair):
     left, right = disk(target), disk(source)
     local = left.find_entries(title='Shared', first=True)
     remote = right.find_entries(uuid=local.uuid, first=True)
+    third = target.with_name('third.kdbx')
+    local._set_times_property('LocationChanged', BASE_TIME)
+    left.save(third)
     local.password = 'synthetic local update'
     local.mtime = BASE_TIME + timedelta(days=1)
     local._element.find('Times/LocationChanged').text = left._encode_time(BASE_TIME)
@@ -113,6 +116,12 @@ def test_move_backup_coexists_with_active_record_on_repeat(pair):
     saved = target.read_bytes()
     assert merge(pair)['state'] == 'unchanged' and target.read_bytes() == saved
 
+    recipient = Broker(open_vault_with_password(third, MASTER), RecordingTyper())
+    assert merge((recipient, third, target))['ok']
+    received = disk(third).find_entries(uuid=local.uuid, first=True)
+    assert received.group.is_root_group and received.password == local.password
+    assert received._get_times_property('LocationChanged') == BASE_TIME + timedelta(days=2)
+
     # A third copy has a newer password but an older move into a different group.
     folder = right.add_group(right.root_group, 'Intermediate')
     right.move_entry(remote, folder)
@@ -120,12 +129,52 @@ def test_move_backup_coexists_with_active_record_on_repeat(pair):
     remote.password = 'third synthetic value'
     remote.mtime = BASE_TIME + timedelta(days=3)
     right.save()
-    assert merge(pair, preserve_conflicts=True)['state'] == 'saved'
+    assert merge(pair)['state'] == 'saved'
     reopened = disk(target)
     result = reopened.find_entries(uuid=local.uuid, first=True)
     assert result.group == reopened.root_group and result.password == remote.password
     assert result._get_times_property('LocationChanged') == BASE_TIME + timedelta(days=2)
 
+
+def test_merge_keeps_recorded_recycle_bin_restore_folder(pair):
+    broker, target, incoming = pair
+    left, right = disk(target), disk(incoming)
+    a = left.find_entries(title='Shared', first=True)
+    b = right.find_entries(uuid=a.uuid, first=True)
+    a.password = 'synthetic edit'
+    a.mtime = BASE_TIME + timedelta(days=3)
+    a._set_times_property('LocationChanged', BASE_TIME)
+    intermediate = right.add_group(right.root_group, 'B')
+    right.move_entry(b, intermediate)
+    right.trash_entry(b)
+    b._set_times_property('LocationChanged', BASE_TIME + timedelta(days=2))
+    field = b._element.find('PreviousParentGroup')
+    if field is None:
+        field = etree.SubElement(b._element, 'PreviousParentGroup')
+    field.text = intermediate._element.findtext('UUID')
+    left.save()
+    right.save()
+    broker.vault = open_vault_with_password(target, MASTER)
+    assert merge(pair, preserve_conflicts=True)['ok']
+    got = disk(target).find_entries(uuid=a.uuid, first=True)
+    assert got._element.findtext('PreviousParentGroup') == field.text
+
+
+def test_same_group_without_move_clocks(pair):
+    broker, target, incoming = pair
+    for source in (target, incoming):
+        vault = disk(source)
+        entry = vault.find_entries(title='Shared', first=True)
+        times = entry._element.find('Times')
+        times.remove(times.find('LocationChanged'))
+        if source == incoming:
+            entry.title = 'updated'
+            entry.mtime = BASE_TIME + timedelta(days=1)
+        vault.save()
+    broker.vault = open_vault_with_password(target, MASTER)
+    result = merge(pair)
+    assert result['ok'], result.get('error')
+    assert disk(target).find_entries(title='updated', first=True)
 
 
 @pytest.mark.parametrize('ids,missing,in_target', [

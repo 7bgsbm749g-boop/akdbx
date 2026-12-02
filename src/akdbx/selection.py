@@ -252,7 +252,9 @@ def _expected(originals, merged):
             newer_content = stamp > modification_time(current.entry)
             if merged:
                 if location > current.location:
-                    current.previous = current.group if group != current.group and not newer_content else _previous(entry)
+                    current.previous = _previous(entry)
+                    if current.previous is None and group != current.group and not newer_content:
+                        current.previous = current.group
                     current.group, current.location = group, location
                 elif location == current.location and group == current.group and newer_content:
                     current.previous = _previous(entry)

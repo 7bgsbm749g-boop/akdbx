@@ -186,6 +186,8 @@ def _request(args, request, leases):
                 payload['mode'] = args.mode
         sent = True
         response = request(payload, timeout=TIMEOUTS[command])
+        if command == 'inspect' and isinstance(response, dict) and response.get('ok') is True:
+            response.pop('page_url', None)  # Older protocol-1 brokers included the full URL.
         if not valid(command, response):
             raise ValueError
     except AndroidError:
