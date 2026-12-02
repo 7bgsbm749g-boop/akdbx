@@ -42,6 +42,7 @@ import json
 import secrets
 import threading
 
+from .versions import live_entries
 from .passkeys import (CREDENTIAL_ID, DELIVERY, FLAG_BE, FLAG_BS, GENERATED_USER_ID, KPXC_USERNAME, MAX_REQUEST,
                        PRIVATE_KEY, PROTECTED, RELYING_PARTY, TAG, USER_HANDLE, USERNAME, B64URL, Refusal, assertion,
                        configured, parse_create, parse_get, pending, registration, stored, unb64url)
@@ -90,26 +91,6 @@ def _usable(entry):
     from .identities import is_identity
     from .secrets_capture import is_secret_record
     return not (is_card(entry) or is_identity(entry) or is_secret_record(entry))
-
-
-def _recycle_bin_uuid(vault):
-    try:
-        group = vault.recyclebin_group
-    except Exception:
-        return None
-    return group.uuid if group is not None and not group.is_root_group else None
-
-
-def _entries(vault):
-    """Live entries: not in the akdbx archive and not in the recycle bin."""
-    from .versions import active_entries
-    deleted = _recycle_bin_uuid(vault)
-    for entry in active_entries(vault):
-        group = getattr(entry, 'group', None)
-        while deleted is not None and group is not None and group.uuid != deleted:
-            group = getattr(group, 'parentgroup', None)
-        if deleted is None or group is None:
-            yield entry
 
 
 def _label(entry):
@@ -220,7 +201,7 @@ class PasskeyWindow:
 
     def _get(self, parsed):
         candidates = []
-        for entry in _entries(self.broker.vault):
+        for entry in live_entries(self.broker.vault):
             found = stored(entry) if _usable(entry) else None
             if found is None or found.rp_id != parsed['rp_id']:
                 continue
@@ -246,7 +227,7 @@ class PasskeyWindow:
         except WriteError:
             return []  # The window says akdbx cannot save now and offers the browser.
         candidates = []
-        for entry in _entries(self.broker.vault):
+        for entry in live_entries(self.broker.vault):
             if (_usable(entry) and not configured(entry) and not pending(entry)
                     and not any(_present(entry, key) for key in (CREDENTIAL_ID, PRIVATE_KEY, GENERATED_USER_ID))
                     and PasskeyManager._on_origin(entry, origin)):
@@ -308,10 +289,7 @@ class PasskeyWindow:
             if decision[0] != 'use':
                 return dict(ok=False, error='NotAllowedError')
 
-            def complete():
-                with self.broker._vault_lock:
-                    return self._complete(request, decision[1])
-            result = self.broker.session.run(complete, lambda: dict(ok=False, error='NotAllowedError'))
+            result = self.broker.use_vault(self._complete, request, decision[1])
             if result.get('ok') is not True:
                 return dict(ok=False, error=result.get('error') if result.get('error') in NAMES else 'NotAllowedError')
             facts = dict(request_id=request.id, tab_id=request.tab_id, document_id=request.document_id,
@@ -334,7 +312,7 @@ class PasskeyWindow:
 
     def _sign(self, request, index):
         _, uuid, credential_id = request.candidates[index]
-        found = [e for e in _entries(self.broker.vault) if e.uuid == uuid]
+        found = [e for e in live_entries(self.broker.vault) if e.uuid == uuid]
         current = stored(found[0]) if len(found) == 1 else None
         if current is None or current.credential_id != credential_id or current.rp_id != request.parsed['rp_id']:
             raise Refusal('the passkey changed; try again')
@@ -350,7 +328,7 @@ class PasskeyWindow:
         broker.writes._require_available()
         # After the person chose akdbx, as an authenticator checks it: the vault already holds a credential
         # that the site excluded (the account has it), so this one is not made.
-        for entry in _entries(broker.vault):
+        for entry in live_entries(broker.vault):
             found = stored(entry)
             if found is not None and found.rp_id == parsed['rp_id']:
                 try:
@@ -392,14 +370,14 @@ class PasskeyWindow:
                     created['uuid'] = entry.uuid
 
                 def verify(candidate):
-                    found = [e for e in _entries(candidate) if e.uuid == created.get('uuid')]
+                    found = [e for e in live_entries(candidate) if e.uuid == created.get('uuid')]
                     if len(found) != 1 or not saved(found[0]):
                         raise WriteError('passkey save verification failed; vault update not confirmed')
 
                 broker.vault = broker.vault._akdbx_store.commit(broker.vault, mutate, verify_candidate=verify)
                 broker.writes.invalidate_revision()
             else:
-                entries = [e for e in _entries(broker.vault) if e.uuid == uuid]
+                entries = [e for e in live_entries(broker.vault) if e.uuid == uuid]
                 if len(entries) != 1 or configured(entries[0]) or pending(entries[0]):
                     raise Refusal('the entry changed; try again')
 

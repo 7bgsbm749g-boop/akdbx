@@ -642,6 +642,8 @@ def test_chrome_page_fill_sets_the_value_only_after_chrome_shows_the_typed_check
     broker, scene = chrome_broker(device_file, cdp)
     inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
     assert inspected['site'] == {'origin': 'https://example.com', 'source': 'chrome'}
+    assert 'page_url' not in inspected and cdp.url not in json.dumps(inspected)
+    assert not android_cli.valid('inspect', dict(inspected, page_url=cdp.url))
     assert inspected['fields'][0]['field'] == '#app_totp'
     # Only the tab with the address bar's host is asked: frozen tabs answer nothing.
     assert ('Target.attachToTarget', {'targetId': 'T2', 'flatten': True}) not in cdp.calls

@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "akdbx"
-version = "0.60.6"
+version = "0.60.7"
 description = "A secret-withholding KeePass autofill broker for local agents"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
   "bcrypt>=4.1,<6",
-  "cryptography>=43,<47",
+  "cryptography>=51,<52",
   "idna>=3.7,<4",
   "pykeepass==4.2.0",
   "python-xlib>=0.33,<1; sys_platform == 'linux'",
@@ -48,4 +48,4 @@ akdbx = ["import_assets/*", "browser_extension/*", "fill_extension/*", "public_s
 testpaths = ["tests"]
 
 [project.optional-dependencies]
-test = ["pytest>=8,<10", "cryptography>=43,<47", "fido2>=2.0,<3"]
+test = ["pytest>=8,<10", "cryptography>=51,<52", "fido2>=2.0,<3"]

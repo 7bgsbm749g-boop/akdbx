@@ -79,8 +79,7 @@ def answer(broker, message: bytes) -> bytes:
     kind, body = message[0], message[1:]
     try:
         if kind == REQUEST_IDENTITIES and not body:
-            result = broker.session.run(lambda: {'ok': True, 'keys': broker.ssh.identities()},
-                                        lambda: {'ok': False}, activity=False)
+            result = broker.use_vault(lambda: {'ok': True, 'keys': broker.ssh.identities()}, activity=False)
             keys = result.get('keys', []) if result.get('ok') else []
             payload = struct.pack('>I', len(keys)) + b''.join(
                 ssh_string(blob) + ssh_string(comment.encode('utf-8')) for blob, comment in keys)
@@ -96,7 +95,7 @@ def answer(broker, message: bytes) -> bytes:
                 signature = broker.ssh.sign(blob, data, flags)
                 return {'ok': signature is not None, 'signature': signature}
 
-            result = broker.session.run(sign, lambda: {'ok': False})
+            result = broker.use_vault(sign)
             if result.get('ok'):
                 return _reply(SIGN_RESPONSE, ssh_string(result['signature']))
     except Exception:

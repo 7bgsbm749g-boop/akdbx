@@ -225,7 +225,7 @@ broker takes attached devices only (after 0.50.1).
 | Unlock with a security key or passkey after one unlock (WebAuthn PRF) (AL) | ✅ 0.61.0 · `linux`, `synthetic-password-fields` (virtual authenticator in Chromium) | ✅ 0.61.0 · `windows` (setup file and vault store) | ✅ 0.61.0 · same page code; no macOS CI |
 | Tailscale Serve to a Unix socket | ✅ | ◼ Tailscale Serve cannot proxy to a Unix socket on Windows | ✅ 0.43.0 |
 | akdbx relay | ✅ 0.26.0 | ✅ 0.26.0 | ✅ 0.43.0 · `macos-broker` |
-| Secret sinks (`deliver-secret`) | ✅ 0.20.0 files; root helper for other accounts | ✅ 0.48.0 private named pipe | ✅ same-user files · no CI; ◼ no root helper (needs systemd and Linux peer credentials) |
+| Secret sinks (`deliver-secret`) | ✅ 0.20.0 files; root helper for other accounts | ✅ 0.48.0 private named pipe | ✅ same-user files and ACL checks · `macos-broker`; ◼ no root helper (needs systemd and Linux peer credentials) |
 | Private authenticator QR importer | ✅ 0.12.0 Chromium, 0.48.0 Firefox · `linux-extension-browser`, `firefox-extension-browser` | ✅ 0.22.0 Chromium, 0.48.0 Firefox · `windows` (registration and pipe) | ✅ 0.48.0 · `macos-broker` (registration and socket) |
 | Merge and snapshot admission | ✅ 0.8.0 | ✅ 0.17.0 | ✅ 0.46.0 |
 | SSH agent for vault keys, `ssh-add -L` and `ssh-keygen -Y sign` (`serve --ssh-agent`, AK) | ✅ 0.59.0 · `linux` | ✅ 0.59.0, named pipe with the Windows OpenSSH client · `windows` | ✅ 0.59.0 · `macos-broker` |

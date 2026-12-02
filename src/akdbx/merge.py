@@ -73,10 +73,10 @@ def _check_ambiguity(*vaults, preserve=False):
         for entry in versions.active_entries(vault):
             for item in [entry, *entry.history]:
                 key = (item.uuid, selection.modification_time(item))
-                # A move may give the active record a different previous parent
+                # A move may give the active record a different location metadata
                 # than its same-time backup. Full history verification below
                 # still requires every original version, including its location.
-                signature = versions.entry_signature(item, binaries, ignore_previous_parent=True)
+                signature = versions.entry_signature(item, binaries, ignore_location=True)
                 if key in records and records[key] != signature:
                     raise MergeError('conflicting same-second records; merge refused; originals retained')
                 records[key] = signature

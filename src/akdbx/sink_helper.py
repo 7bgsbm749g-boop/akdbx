@@ -116,6 +116,55 @@ def sink_digest(sink):
     return hashlib.sha256(json.dumps(sink, sort_keys=True).encode('utf-8')).hexdigest()
 
 
+def require_private_acl(fd: int) -> None:
+    """Refuse extended allow ACEs, including inherited grants, on an open object.
+
+    Deny-only ACLs (such as the normal home-directory delete protection) are
+    accepted. This deliberately supports a narrower, auditable private-file
+    contract instead of trying to reproduce Darwin's group/ACL evaluator.
+    """
+    import ctypes
+    import errno
+    libc = ctypes.CDLL(None, use_errno=True)
+    signatures = {
+        'acl_get_fd_np': (ctypes.c_void_p, [ctypes.c_int, ctypes.c_int]),
+        'acl_get_entry': (ctypes.c_int, [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]),
+        'acl_get_tag_type': (ctypes.c_int, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]),
+        'acl_free': (ctypes.c_int, [ctypes.c_void_p]),
+    }
+    for name, (result, arguments) in signatures.items():
+        function = getattr(libc, name)
+        function.restype, function.argtypes = result, arguments
+    ctypes.set_errno(0)
+    acl = libc.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED
+    if not acl:
+        if ctypes.get_errno() == errno.ENOENT:  # This open object has no extended ACL.
+            return
+        raise PermissionError('cannot verify macOS ACL')
+    try:
+        entry, tag = ctypes.c_void_p(), ctypes.c_int()
+        # Darwin permits at most 169 ACEs. Unknown types and iteration errors refuse.
+        for index in range(170):
+            ctypes.set_errno(0)
+            if libc.acl_get_entry(acl, 0 if index == 0 else -1, ctypes.byref(entry)) != 0:
+                if ctypes.get_errno() == errno.EINVAL:
+                    return
+                raise PermissionError('cannot inspect macOS ACL')
+            if libc.acl_get_tag_type(entry, ctypes.byref(tag)) != 0 or tag.value != 2:  # ACL_EXTENDED_DENY
+                raise PermissionError('extended allow ACLs are not supported on private macOS paths')
+        raise PermissionError('macOS ACL exceeds the supported limit')
+    finally:
+        libc.acl_free(acl)
+
+
+def _check_acl(fd):
+    if sys.platform == 'darwin':
+        try:
+            require_private_acl(fd)
+        except PermissionError:
+            raise SinkError('sink path has an untrusted or unreadable ACL') from None
+
+
 def _trusted_file(path, trusted_uids):
     """Read a small regular file whose path no untrusted account can change."""
     if not _absolute(path):
@@ -124,12 +173,14 @@ def _trusted_file(path, trusted_uids):
     try:
         parts = path.strip('/').split('/')
         for part in parts[:-1]:
+            _check_acl(directory)
             info = os.fstat(directory)
             if info.st_uid not in trusted_uids | {0} or info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX):
                 raise SinkError('sink configuration directory is not trusted')
             following = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             os.close(directory)
             directory = following
+        _check_acl(directory)
         info = os.fstat(directory)
         if info.st_uid not in trusted_uids | {0} or info.st_mode & 0o022:
             raise SinkError('sink configuration directory is not trusted')
@@ -139,6 +190,7 @@ def _trusted_file(path, trusted_uids):
     finally:
         os.close(directory)
     try:
+        _check_acl(fd)
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid not in trusted_uids or info.st_mode & 0o022
                 or info.st_size > MAX_CONFIG):
@@ -234,6 +286,7 @@ def _open_parent(path, owner_uid):
         # other account can rename entries in it (a root-owned sticky ancestor
         # such as /tmp is allowed; the final directory must not be shared).
         info = os.fstat(directory)
+        _check_acl(directory)
         shared = info.st_mode & 0o022 and not (not final and info.st_uid == 0 and info.st_mode & stat.S_ISVTX)
         if info.st_uid not in {0, owner_uid} or shared:
             raise SinkError('sink directory path is not owned by the sink owner or root, or others can write it')
@@ -293,6 +346,7 @@ def write_sink(sink, value, after=None):
             raise SinkError('sink file is not a regular file') from None
         else:
             try:
+                _check_acl(fd)
                 info = os.fstat(fd)
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != uid or info.st_size > MAX_FILE:
                     raise SinkError('sink file is not a single-link regular file of the sink owner')
@@ -313,6 +367,7 @@ def write_sink(sink, value, after=None):
             with os.fdopen(fd, 'wb') as stream:
                 os.fchown(stream.fileno(), uid, gid)
                 os.fchmod(stream.fileno(), sink['mode'])
+                _check_acl(fd)
                 stream.write(updated)
                 stream.flush()
                 os.fsync(stream.fileno())

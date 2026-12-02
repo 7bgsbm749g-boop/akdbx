@@ -720,6 +720,10 @@ class ExtensionHub:
             digest = found[0]
         return pairing_code(digest)
 
+    def clear_selections(self):
+        with self._lock:
+            self.selections.clear()
+
     def clear_targets(self):
         with self._lock:
             pins, self.pins = self.pins, {}
@@ -909,10 +913,7 @@ class ExtensionHub:
                                                              else {}))
             if op == 'passkey':
                 # Not a popup request: the page's WebAuthn call for an agent's passkey pin, sealed by the extension.
-                def answer():
-                    with self.broker._vault_lock:
-                        return self.broker.passkeys.answer(channel, message)
-                return self.broker.session.run(answer, self.broker._locked_response)
+                return self.broker.use_vault(self.broker.passkeys.answer, channel, message)
             if op == 'passkey-note':
                 # A consumed passkey pin that failed in the browser before the broker answered (fill extension 0.23.1).
                 return self.broker.passkeys.note(channel, message)
@@ -921,10 +922,7 @@ class ExtensionHub:
             if op in {'match', 'release', 'restore'}:
                 handler = {'match': self._match, 'release': self._release, 'restore': self._restore}[op]
 
-                def perform():
-                    with self.broker._vault_lock:
-                        return handler(channel, message)
-                return self.broker.session.run(perform, self.broker._locked_response)
+                return self.broker.use_vault(handler, channel, message)
         except ExtensionError:
             pass
         except Exception:
@@ -947,8 +945,7 @@ class ExtensionHub:
             if set(message) != {'type', 'id', 'op', 'request_id'}:
                 raise ExtensionError()
             if op == 'passkey-window-details':
-                return self.broker.session.run(lambda: window.details(channel, message['request_id']),
-                                               self.broker._locked_response, activity=False)
+                return self.broker.use_vault(window.details, channel, message['request_id'], activity=False)
             return window.wait(channel, message['request_id'])
         if set(message) != {'type', 'id', 'op', 'request_id', 'sealed'}:
             raise ExtensionError()
@@ -965,7 +962,7 @@ class ExtensionHub:
         tab_id, document_id, top_url, chain = _facts(message)
         popup_route(chain)
         kind = message['kind']
-        from .versions import active_entries
+        from .versions import live_entries
         from .cards import is_card, metadata, read_card
         from .identities import is_identity, MARKER as IDENTITY_MARKER
         from .secrets_capture import is_secret_record
@@ -977,7 +974,7 @@ class ExtensionHub:
             if kind == 'totp' and (len(chain) != 1 or not channel.supports((0, 12, 0))):
                 raise ExtensionError()
             target = https_origin(login_origin(chain))
-            for entry in active_entries(vault):
+            for entry in live_entries(vault):
                 try:
                     if is_card(entry) or is_identity(entry) or is_secret_record(entry):
                         continue
@@ -995,7 +992,7 @@ class ExtensionHub:
             card_route(chain, processor_for(chain[-1]['url']) if len(chain) > 1 else None)
             from datetime import datetime, timezone
             now = datetime.fromtimestamp(self.broker.wall_clock(), timezone.utc)
-            for entry in active_entries(vault):
+            for entry in live_entries(vault):
                 try:
                     if not is_card(entry):
                         continue
@@ -1009,7 +1006,7 @@ class ExtensionHub:
                 entries.append((item, entry, kind))
         elif kind == 'identity':
             identity_route(chain)
-            for entry in active_entries(vault):
+            for entry in live_entries(vault):
                 try:
                     if not is_identity(entry) or entry.get_custom_property(IDENTITY_MARKER) != 'v1':
                         continue

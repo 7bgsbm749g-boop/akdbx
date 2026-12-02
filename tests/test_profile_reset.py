@@ -669,3 +669,30 @@ def test_other_sqlite_stores_such_as_edge_collections_are_kept(tmp_path):
     assert result['clean'] and result['kept'] == 1
     assert sqlite_rows(items, 'items') == [('1', '{"url":"https://www.npmjs.com/"}')]
     assert sqlite_rows(ud / 'Default' / 'Cookies', 'cookies') == []
+
+
+@pytest.mark.parametrize('unreadable', ['file', 'directory'])
+def test_incomplete_scan_never_reports_clean(tmp_path, monkeypatch, unreadable):
+    import builtins
+    (tmp_path / 'prefs.js').touch()
+    target = tmp_path / 'store'
+    if unreadable == 'file':
+        target.write_bytes(b'example.com')
+        original = builtins.open
+        def checked(path, *args, **kwargs):
+            if path == target:
+                raise PermissionError(13, 'cannot read', str(path))
+            return original(path, *args, **kwargs)
+        monkeypatch.setattr(R, 'open', checked, raising=False)
+    else:
+        target.mkdir()
+        original = os.scandir
+        def checked(path):
+            if Path(path) == target:
+                raise PermissionError(13, 'cannot read', str(path))
+            return original(path)
+        monkeypatch.setattr(os, 'scandir', checked)
+    events = []
+    result = R.scan_profile(tmp_path, ['example.com'], [], emit=events.append)
+    assert not result['ok'] and not result['clean']
+    assert any(row.get('path') == 'store' and row.get('read_error') for row in events)

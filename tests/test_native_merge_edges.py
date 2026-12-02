@@ -107,10 +107,25 @@ def test_move_backup_coexists_with_active_record_on_repeat(pair):
     assert merge(pair)['state'] == 'saved'
     entry = broker.vault.find_entries(uuid=local.uuid, first=True)
     assert entry.group == broker.vault.root_group and entry.password == local.password
+    assert entry._get_times_property('LocationChanged') == BASE_TIME + timedelta(days=2)
     assert disk(target).version == (4, 1)
     assert entry._element.findtext('PreviousParentGroup') == local.group._element.findtext('UUID')
     saved = target.read_bytes()
     assert merge(pair)['state'] == 'unchanged' and target.read_bytes() == saved
+
+    # A third copy has a newer password but an older move into a different group.
+    folder = right.add_group(right.root_group, 'Intermediate')
+    right.move_entry(remote, folder)
+    remote._element.find('Times/LocationChanged').text = right._encode_time(BASE_TIME + timedelta(days=1))
+    remote.password = 'third synthetic value'
+    remote.mtime = BASE_TIME + timedelta(days=3)
+    right.save()
+    assert merge(pair, preserve_conflicts=True)['state'] == 'saved'
+    reopened = disk(target)
+    result = reopened.find_entries(uuid=local.uuid, first=True)
+    assert result.group == reopened.root_group and result.password == remote.password
+    assert result._get_times_property('LocationChanged') == BASE_TIME + timedelta(days=2)
+
 
 
 @pytest.mark.parametrize('ids,missing,in_target', [

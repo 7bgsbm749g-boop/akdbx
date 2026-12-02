@@ -188,15 +188,15 @@ def binary_pool(vault):
     return pool
 
 
-def entry_signature(entry, binaries=None, *, ignore_previous_parent=False):
+def entry_signature(entry, binaries=None, *, ignore_location=False):
     node = copy.deepcopy(entry._element)
-    if ignore_previous_parent:
+    if ignore_location:
         for previous in node.findall('PreviousParentGroup'):
             node.remove(previous)
     timeinfo = node.find('Times')
     if timeinfo is not None:
         for child in list(timeinfo):
-            if child.tag in {'LastAccessTime', 'UsageCount'}:
+            if child.tag in {'LastAccessTime', 'UsageCount'} or (ignore_location and child.tag == 'LocationChanged'):
                 timeinfo.remove(child)
     if binaries is None:
         binaries = binary_pool(entry._kp)
@@ -217,6 +217,25 @@ def active_entries(vault):
         while group is not None and not is_archive_group(group):
             group = getattr(group, 'parentgroup', None)
         if group is None:
+            yield entry
+
+
+def _recycle_bin_uuid(vault):
+    try:
+        group = vault.recyclebin_group
+    except AttributeError:
+        return None
+    return group.uuid if group is not None and not group.is_root_group else None
+
+
+def live_entries(vault):
+    """Live entries: not in the akdbx archive and not in the recycle bin."""
+    deleted = _recycle_bin_uuid(vault)
+    for entry in active_entries(vault):
+        group = getattr(entry, 'group', None)
+        while deleted is not None and group is not None and group.uuid != deleted:
+            group = getattr(group, 'parentgroup', None)
+        if deleted is None or group is None:
             yield entry
 
 
@@ -410,4 +429,4 @@ def verify(vault, ledger):
 def verify_selection(vault, originals):
     """Verify native active semantics without changing capsule-v1 identity."""
     from .selection import verify
-    verify(vault, originals)
+    verify(vault, originals, merged=True)

@@ -170,7 +170,7 @@ def _messages(response, hide):
 
 
 # akdbx's runtime dependencies on every platform (pyproject.toml; a test keeps them equal).
-REBUILD_REQUIREMENTS = ('bcrypt>=4.1,<6', 'cryptography>=43,<47', 'idna>=3.7,<4', 'pykeepass==4.2.0', 'websocket-client>=1.8,<2')
+REBUILD_REQUIREMENTS = ('bcrypt>=4.1,<6', 'cryptography>=51,<52', 'idna>=3.7,<4', 'pykeepass==4.2.0', 'websocket-client>=1.8,<2')
 
 BUILD_NOTES = '''# Source of the akdbx Firefox add-on {version}
 

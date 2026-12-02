@@ -87,7 +87,7 @@ def valid(command, response):
     if command == 'devices':
         return set(response) == {'ok', 'devices'} and isinstance(response['devices'], list)
     if command == 'inspect':
-        return set(response) <= {'ok', 'device', 'app', 'speak_password', 'site', 'site_note', 'page_url', 'fields'}
+        return set(response) <= {'ok', 'device', 'app', 'speak_password', 'site', 'site_note', 'fields'}
     if command == 'pin':
         return (set(response) == {'ok', 'target', 'expires_in', 'android_delivery', 'mode', 'origin', 'site_source', 'package'}
                 and isinstance(response['target'], str) and TOKEN.fullmatch(response['target']) is not None

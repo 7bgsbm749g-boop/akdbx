@@ -148,7 +148,9 @@ def _history_bytes(node, pool):
 def _merge_entry(current, incoming, parent, transfer, history_limit, size_limit):
     left, right = current._element, incoming._element
     left_time, right_time = selection.modification_time(current), selection.modification_time(incoming)
-    moved = parent is not left.getparent() and selection.time_value(incoming, 'LocationChanged') > selection.time_value(current, 'LocationChanged')
+    left_location = selection.time_value(current, 'LocationChanged')
+    right_location = selection.time_value(incoming, 'LocationChanged')
+    moved = right_location > left_location and parent is not left.getparent()
     # Use target history first on ties. The transaction separately checks for
     # ambiguity or recovers every original from the preservation ledger.
     history = {selection.modification_time(item): (item, False) for item in current.history}
@@ -164,14 +166,31 @@ def _merge_entry(current, incoming, parent, transfer, history_limit, size_limit)
         if stamp not in history:
             history[stamp] = (loser, imported)
             added = True
-    if not (added or moved or right_time > left_time):
+    if not (added or right_location > left_location or right_time > left_time):
         return False
 
-    winner = transfer.translate(_snapshot(right)) if right_time > left_time else _snapshot(left)
-    if moved and right_time <= left_time:
-        _set(winner, 'PreviousParentGroup', left.getparent().findtext('UUID'))
-        # The location update changes the original active record's signature.
-        history[left_time] = (current, False)
+    imported = right_time > left_time
+    winner = transfer.translate(_snapshot(right)) if imported else _snapshot(left)
+    times = winner.find('Times')
+    # A move can be newer than the selected content, including a move back
+    # to the same group. Keep its clock for the next synchronization.
+    clock = (transfer.date(right.findtext('Times/LocationChanged')) if right_location > left_location
+             else left.findtext('Times/LocationChanged'))
+    previous = winner.findtext('PreviousParentGroup')
+    if moved and not imported:
+        previous = left.getparent().findtext('UUID')
+    elif right_location > left_location:
+        previous = right.findtext('PreviousParentGroup')
+    elif left_location > right_location or parent is not left.getparent():
+        previous = left.findtext('PreviousParentGroup')
+    if times.findtext('LocationChanged') != clock or winner.findtext('PreviousParentGroup') != previous:
+        # Retain the exact selected original when synthesizing a new active record.
+        history[max(left_time, right_time)] = (incoming if imported else current, imported)
+        _set(times, 'LocationChanged', clock)
+        if previous is not None:
+            _set(winner, 'PreviousParentGroup', previous)
+        elif winner.find('PreviousParentGroup') is not None:
+            winner.remove(winner.find('PreviousParentGroup'))
     stamps = sorted(history)
     if history_limit >= 0:
         stamps = stamps[max(0, len(stamps) - history_limit):]

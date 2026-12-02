@@ -480,6 +480,28 @@ def facts(document='TOP', top=LOGIN, chain=None, tab=3):
     return dict(tab_id=tab, document_id=document, top_url=top, chain=chain or [dict(document_id='TOP', url=top)])
 
 
+def test_popup_excludes_descendants_of_the_recycle_bin():
+    from types import SimpleNamespace
+    broker = make_broker()
+    channel, _ = attach(broker, {})
+    [entry] = broker.vault.entries
+    recycled = SimpleNamespace(uuid='bin', is_root_group=False)
+    broker.vault.recyclebin_group = recycled
+    entry.group = SimpleNamespace(uuid='nested', parentgroup=recycled)
+    assert popup(broker, channel, 'match', kind='login', **facts())['entries'] == []
+
+
+def test_popup_refuses_access_while_save_outcome_is_uncertain():
+    from types import SimpleNamespace
+    broker = make_broker()
+    channel, _ = attach(broker, {})
+    [row] = popup(broker, channel, 'match', kind='login', **facts())['entries']
+    broker.vault._akdbx_store = SimpleNamespace(recovery_required=True)
+    assert not popup(broker, channel, 'match', kind='login', **facts())['ok']
+    assert not popup(broker, channel, 'release', handle=row['handle'], roles=['password'], formats={}, **facts())['ok']
+    assert popup(broker, channel, 'state')['ok']
+
+
 def test_popup_match_returns_metadata_only_and_release_is_bound_to_the_document():
     broker = make_broker([Entry(username=USERNAME, password=PASSWORD, url=LOGIN),
                           Entry(username='other', password='x', url='https://other.example.org/')])
