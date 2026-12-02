@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from akdbx import card_hit_test
 from akdbx.broker import Broker
 from akdbx.browser_card import BrowserCards, CardTargetError, browser_endpoint, failure
 from akdbx.cards import value_for
@@ -414,6 +415,8 @@ class FakeCDP:
     def __init__(self, result='filled', fail_at=None):
         self.result, self.fail_at, self.closed, self.calls = result, fail_at, 0, []
     def close(self): self.closed += 1
+    def shadow_roots(self, element):
+        return [dict(shadowRootType='user-agent')] if element == 'a1' else []
     def call(self, method, params=None, session=None):
         self.calls.append(method)
         writing = method == 'Runtime.callFunctionOn' and 'this.fill(value' in params.get('functionDeclaration','')
@@ -423,6 +426,16 @@ class FakeCDP:
             return dict(frameTree=dict(frame=dict(id='frame', url='https://example.test/pay')))
         if method == 'DOM.getNodeForLocation':
             return dict(backendNodeId=1,frameId='frame')
+        # The closed-shadow-root check (card_hit_test.closed_shadow): two plain ancestors.
+        if method == 'Runtime.callFunctionOn' and params.get('functionDeclaration') == card_hit_test.ANCESTORS:
+            return dict(result=dict(objectId='hosts'))
+        if method == 'Runtime.getProperties':
+            return dict(result=[dict(name='0', value=dict(objectId='a0')), dict(name='1', value=dict(objectId='a1')),
+                                dict(name='length', value=dict(value=2))])
+        if method == 'DOM.describeNode':
+            return dict(node=dict(backendNodeId=2, shadowRoots=self.shadow_roots(params['objectId'])))
+        if method == 'Runtime.releaseObjectGroup':
+            return {}
         if method == 'Runtime.callFunctionOn' and not writing:
             return dict(result=dict(value=dict(x=10,y=10,rootX=10,rootY=10,width=100,height=100)))
         return dict(result=dict(value=self.result))
@@ -472,6 +485,36 @@ def test_native_hit_mismatch_blocks_dispatch_or_reports_uncertainty(covered_afte
     assert result==failure(covered_after_write)
     assert cdp.writes==int(covered_after_write) and cdp.closed
     assert '4111111111111111' not in str(result)
+
+
+@pytest.mark.parametrize('hosts', ['closed', 'null', 'no-object'])
+def test_a_closed_shadow_root_or_an_unchecked_chain_refuses_before_any_write(hosts):
+    """Issue #69: the page cannot see a closed root's wrappers, so CDP's view of the root decides."""
+    class Hosts(FakeCDP):
+        def shadow_roots(self, element):
+            return [dict(shadowRootType='closed')] if hosts == 'closed' and element == 'a1' else []
+        def call(self, method, params=None, session=None):
+            if hosts != 'closed' and method == 'Runtime.callFunctionOn' and \
+                    params.get('functionDeclaration') == card_hit_test.ANCESTORS:
+                self.calls.append(method)
+                return dict(result=dict(subtype='null')) if hosts == 'null' else dict(result=dict(value=None))
+            if hosts == 'no-object' and method == 'Runtime.getProperties':
+                raise AssertionError('no list to read')
+            return super().call(method, params, session)
+    cdp = Hosts()
+    result = BrowserCards(clock=lambda: 0).fill(target(cdp, lambda: 0), '4111111111111111', 'cc-number', lambda: True)
+    assert result == failure(False)
+    assert not any(c == 'DOM.getNodeForLocation' for c in cdp.calls)  # Refused before the hit test.
+    assert 'Runtime.releaseObjectGroup' in cdp.calls and cdp.closed
+
+
+def test_open_and_user_agent_shadow_roots_do_not_refuse_the_fill():
+    class Roots(FakeCDP):
+        def shadow_roots(self, element):
+            return [dict(shadowRootType='open' if element == 'a0' else 'user-agent')]
+    cdp = Roots()
+    result = BrowserCards(clock=lambda: 0).fill(target(cdp, lambda: 0), '4111111111111111', 'cc-number', lambda: True)
+    assert result['ok'] and cdp.calls.count('DOM.describeNode') == 4  # Two ancestors, before and after the write.
 
 
 @pytest.mark.parametrize('changes', [dict(card_protocol=True), dict(field='password'), dict(start_deadline=float('nan')),
