@@ -245,12 +245,21 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
   const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
   const getter = Object.getOwnPropertyDescriptor(proto, 'value').get;
   const selectIndex = identity && select && Object.getOwnPropertyDescriptor(proto, 'selectedIndex');
+  // The element that draws this one: its slot when it is slotted into an open shadow root,
+  // else its parent, and a shadow root's host. A closed root's slot is hidden (assignedSlot
+  // is null), so the walk passes its wrappers; the CDP route refuses such a host (issue #69).
+  function drawnBy(node) {
+    const up = node.assignedSlot ?? node.parentElement;
+    if (up) return up;
+    const root = node.parentNode;
+    return root && root.nodeType === 11 && root.host ? root.host : null;
+  }
   // An ancestor's clip-path inset that holds the node's whole border box is
   // accepted; from that ancestor up, nothing may scale, rotate or reparent it.
   function shown(node, owner, forbidTransform=false) {
     const rect = node.getBoundingClientRect();
     let ancestor = node, flat = false;
-    for (let i = 0; ancestor; ++i, ancestor = ancestor.parentElement) {
+    for (let i = 0; ancestor; ++i, ancestor = drawnBy(ancestor)) {
       if (i >= 64) return false;
       const style = owner.defaultView.getComputedStyle(ancestor), clipper = ancestor;
       let inset = false;

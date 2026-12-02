@@ -212,6 +212,18 @@ akdbx pin-identity-target --route extension --page-id PAGE_ID --frame-id FRAME_I
   --field tel --field-purpose tel
 ```
 
+### Field slotted into a shadow root (0.60.3)
+
+A field in the page can be drawn through a component's shadow tree (it is
+*slotted* into it). The style guard checks every element that draws the field,
+so from 0.60.3 (fill extension 0.23.2) it also checks the wrappers of an open
+shadow root: an `opacity: 0`, a mask, a filter or a clip there refuses the pin.
+The CDP route cannot see inside a closed shadow root, so it refuses a field when
+the field or one of its ancestors (also a frame element above it) hosts a closed
+shadow root, at the pin and again before and after the fill. Pin such a field
+with `--route extension`. The refusal is the same `target unavailable` as for
+any other hidden field (issue #69).
+
 The extension route still refuses:
 
 - an inset that cuts any part of the field, before the pin or after it;

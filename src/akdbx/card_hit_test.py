@@ -53,7 +53,63 @@ def own_part(cdp, session, obj, context, backend):
         cdp.call('Runtime.releaseObject', dict(objectId=resolved['objectId']), session)
 
 
+# Every element that draws the retained node, and each same-origin frame element above it,
+# up the light tree (a closed root's slot is not visible to the page, so its host is the next
+# element there). null when the chain is too long to check.
+ANCESTORS = '''function() {
+  const out = [];
+  let node = this.node();
+  for (let depth = 0; node; ++depth) {
+    if (depth > 16) return null;
+    for (let up = node.assignedSlot ?? node.parentElement ?? node.parentNode?.host; up;
+         up = up.assignedSlot ?? up.parentElement ?? up.parentNode?.host) {
+      if (out.length >= 1024) return null;
+      out.push(up);
+    }
+    const view = node.ownerDocument.defaultView;
+    let frame = null;
+    try { frame = view && view !== view.top ? view.frameElement : null; } catch { frame = null; }
+    node = frame;
+  }
+  return out;
+}'''
+
+
+def closed_shadow(cdp, session, obj):
+    """Whether a closed shadow root may draw the retained node, so the page cannot check it.
+
+    The pin script checks the style of every element that draws the field (opacity, masks,
+    filters, clips). A field slotted into a closed shadow root is drawn through wrappers that
+    neither the page nor an isolated world can reach. Only CDP sees that the root exists:
+    ``DOM.describeNode`` lists each element's shadow roots and their type. True also when the
+    check cannot finish, so an unchecked field never counts as shown (issue #69).
+    """
+    group = 'akdbx-shadow-hosts'
+    try:
+        result = cdp.call('Runtime.callFunctionOn', dict(objectId=obj, functionDeclaration=ANCESTORS,
+                          objectGroup=group, silent=True), session)
+        array = result.get('result', {})
+        if 'exceptionDetails' in result or not array.get('objectId'):
+            return True
+        props = cdp.call('Runtime.getProperties', dict(objectId=array['objectId'], ownProperties=True),
+                         session)['result']
+        for prop in props:
+            if not str(prop.get('name', '')).isdigit():
+                continue
+            element = prop.get('value', {}).get('objectId')
+            if not element:
+                return True
+            described = cdp.call('DOM.describeNode', dict(objectId=element, depth=0), session)['node']
+            if any(root.get('shadowRootType') == 'closed' for root in described.get('shadowRoots') or ()):
+                return True
+        return False
+    finally:
+        cdp.call('Runtime.releaseObjectGroup', dict(objectGroup=group), session)
+
+
 def input_point(cdp, session, obj, node, frame, context=None):
+    if closed_shadow(cdp, session, obj):
+        return None
     value = point(cdp, session, obj)
     part = None if context is None else lambda backend: own_part(cdp, session, obj, context, backend)
     return value if hit(cdp, session, value, node, frame, part) else None

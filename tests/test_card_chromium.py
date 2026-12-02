@@ -382,6 +382,59 @@ def test_a_clip_added_after_the_cdp_pin_refuses_the_fill(chrome):
     assert evaluate(chrome, "Array.from(document.querySelectorAll('input')).every(e=>e.value==='')")
 
 
+# Issue #69: wrap #number in a shadow host whose tree draws it through one wrapper. The field stays in
+# the document (slotted), and its centre still hit-tests to it under every one of these styles.
+SLOTTED = ("const n=document.getElementById('number'),host=document.createElement('div');host.id='host';"
+           "n.before(host);host.append(n);")
+HIDING = {'opacity': 'opacity:0', 'mask': 'mask-image:linear-gradient(transparent,transparent)',
+          'filter': 'filter:opacity(0)', 'polygon': 'clip-path:polygon(110px 10px,130px 10px,130px 25px,110px 25px)'}
+
+
+def shadow(mode, style=''):
+    return (SLOTTED + f"host.attachShadow({{mode:'{mode}'}}).innerHTML="
+            f"'<div style=\"{style}\"><slot></slot></div>';")
+
+
+def no_values(chrome):
+    return evaluate(chrome, "Array.from(document.querySelectorAll('input')).every(e=>e.value==='')")
+
+
+@pytest.mark.parametrize('style', [*HIDING.values(), ''], ids=[*HIDING, 'visible'])
+def test_the_cdp_route_refuses_a_field_slotted_into_a_closed_shadow_root(chrome, style):
+    """The page cannot see a closed root's wrappers; the broker sees the root over CDP and refuses."""
+    evaluate(chrome, shadow('closed', style))
+    hit = ("(()=>{const r=number.getBoundingClientRect();"
+           "return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===number})()")
+    assert evaluate(chrome, hit)  # The hit test alone would accept it.
+    assert pin(chrome)['ok'] is False
+    assert chrome.broker.card_targets.pins == {}
+    assert no_values(chrome)
+
+
+@pytest.mark.parametrize('style', HIDING.values(), ids=HIDING)
+def test_the_style_guard_checks_the_wrappers_of_an_open_shadow_root(chrome, style):
+    evaluate(chrome, shadow('open', style))
+    assert pin(chrome)['ok'] is False
+    assert no_values(chrome)
+
+
+def test_a_field_slotted_into_a_visible_open_shadow_root_still_fills(chrome):
+    evaluate(chrome, shadow('open'))
+    target = pin(chrome)
+    assert target['ok']
+    assert fill(chrome, target)['ok']
+    assert evaluate(chrome, "number.value") == CARD['number']
+
+
+def test_a_closed_shadow_root_attached_after_the_pin_refuses_the_fill(chrome):
+    evaluate(chrome, SLOTTED)
+    target = pin(chrome)
+    assert target['ok']
+    evaluate(chrome, "host.attachShadow({mode:'closed'}).innerHTML='<div style=\"opacity:0\"><slot></slot></div>'")
+    assert fill(chrome, target)['ok'] is False
+    assert no_values(chrome)
+
+
 @pytest.mark.parametrize('changes', [dict(selector='#address'), dict(selector='#password'), dict(selector='input'),
     dict(selector='#missing'), dict(field='cc-csc'), dict(top_url='https://wrong.test/'),
     dict(frame_url='https://wrong.test/'), dict(frame_id='wrong-frame'), dict(page_id='wrong-page'),
