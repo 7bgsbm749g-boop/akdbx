@@ -22,7 +22,7 @@ from .identities import FIELDS as IDENTITY_FIELDS, FIELD_LIMIT as IDENTITY_FIELD
 from . import cards
 from .extension_route import EXTENSION_ORIGIN
 from .portal import content_security_policy, field, render
-from .writes import expiry_text, group_paths
+from .writes import ENTRY_METADATA_FIELDS, expiry_text, group_paths
 from .quick_unlock import (ALGORITHMS, MAX_CREDENTIAL_ID, MAX_RECORDS, PRF_BYTES, BadAssertion, QuickUnlock,
                            MAX_STORED, QuickUnlockError, Stale, b64u, unb64u, vault_id)
 from .unlock_keys import (
@@ -820,6 +820,7 @@ def _page(title: str, body: str) -> bytes:
 
 
 CARD_FORM = {'name', 'number', 'month', 'year', 'csc', 'confirmed'}
+BLANK_ENTRY_FORM = {'password', 'confirmation', 'confirmed', *ENTRY_METADATA_FIELDS}
 CARD_GONE = dict(
     saved='This card was already saved. You may close this page.',
     cancelled='This card page was cancelled. Ask for a new card page.',
@@ -917,6 +918,18 @@ def _expiry_note(op) -> str:
     return (f'<p class="page-expiry" id="page-expiry">This page works until '
             f'<time datetime="{stamp}" data-local-time>{stamp[11:16]} UTC</time>. '
             'It stops sooner if the vault locks. After that, ask for a new save page.</p>')
+
+
+def _entry_fields(groups: list) -> str:
+    title = field('Title', 'title', kind='text', maxlength=4096)
+    username = field('Username', 'username', kind='text', maxlength=4096)
+    url = field('Site URL', 'url', kind='text', inputmode='url', maxlength=4096)
+    options = ''.join(f'<option value="{html.escape(path, quote=True)}">'
+                      f'{html.escape(_group_label(path))}</option>' for path in groups)
+    group = ('<div class="field"><label for="group">Group</label>'
+             '<select id="group" name="group" required>'
+             '<option value="" disabled selected>Choose a group</option>' + options + '</select></div>')
+    return title + username + url + group
 
 
 def _card_form(op, action: str, groups: list) -> str:
@@ -1100,14 +1113,21 @@ def handler_for(state: UnlockState):
                         body += '<p><a href="/totp/import?token=' + html.escape(op.token, quote=True) + '">Import QR images / Google export, or review a browser capture</a></p>'
                     else:
                         password_fields = field('Chosen password', 'password', autocomplete='new-password') + field('Repeat password', 'confirmation', autocomplete='new-password')
-                        body = f'<dl>{destination}</dl><p>Save only after the website has accepted this password. This changes AKDBX only.</p>' + _save_form(
-                            action, f'{password_fields}<label><input type="checkbox" name="confirmed" value="yes" required>I confirm this destination and password update</label>',
-                            'Save to AKDBX', 'Saving password\u2026')
+                        if op.needs_destination:
+                            body = '<p>Enter the current account details and choose a vault group.</p>' + _save_form(
+                                action, _entry_fields(group_paths(state.broker.vault)) + password_fields
+                                + '<label><input type="checkbox" name="confirmed" value="yes" required>I confirm this account and destination</label>',
+                                'Save entry to AKDBX', 'Saving entry\u2026')
+                        else:
+                            body = f'<dl>{destination}</dl><p>Save only after the website has accepted this password. This changes AKDBX only.</p>' + _save_form(
+                                action, f'{password_fields}<label><input type="checkbox" name="confirmed" value="yes" required>I confirm this destination and password update</label>',
+                                'Save to AKDBX', 'Saving password\u2026')
                     if kind in {'card', 'identity'}:
                         body = _expiry_note(op) + body
                     title = {'card': 'Update AKDBX card' if op.uuid else 'Save AKDBX card',
                              'identity': 'Update AKDBX identity' if op.uuid else 'Save AKDBX identity',
-                             'totp': 'Confirm AKDBX authenticator', 'password': 'Confirm AKDBX password'}[kind]
+                             'totp': 'Confirm AKDBX authenticator',
+                             'password': 'New AKDBX entry' if op.needs_destination else 'Confirm AKDBX password'}[kind]
                     self._send(HTTPStatus.OK, _page(title, body))
                     return True
             # Read outside the vault lock so a stalled user cannot block fills.
@@ -1117,13 +1137,21 @@ def handler_for(state: UnlockState):
                 # Each Unicode code point can use four percent-encoded UTF-8 bytes.
                 # A card title and group can each be 4096 UTF-8 bytes.
                 limit = 48 * 1024 if kind in {'identity', 'card'} else MAX_BODY
+                if op.needs_destination:
+                    # Four 4096-byte metadata fields may be percent-encoded.
+                    limit += 48 * 1024
                 too_long = length > limit
                 if self.headers.get('Content-Type', '').split(';')[0] != 'application/x-www-form-urlencoded' or not 0 < length <= limit:
                     raise ValueError
                 raw = self.rfile.read(length)
                 if len(raw) != length or self._expired():
                     return True
-                values = parse_qs(raw.decode('utf-8'), strict_parsing=True, keep_blank_values=True, errors='strict')
+                if op.needs_destination:
+                    values = parse_form(raw, keep_blank_values=True, max_num_fields=len(BLANK_ENTRY_FORM))
+                    if set(values) - BLANK_ENTRY_FORM:
+                        raise ValueError
+                else:
+                    values = parse_qs(raw.decode('utf-8'), strict_parsing=True, keep_blank_values=True, errors='strict')
                 if any(len(v) != 1 for v in values.values()):
                     raise ValueError
                 if kind == 'totp' and set(values) - {'setup', 'confirmed'}:
@@ -1171,7 +1199,10 @@ def handler_for(state: UnlockState):
             elif kind == 'totp':
                 return state.broker.writes.submit_totp(op, values.get('setup', [''])[0], values.get('confirmed') == ['yes'])
             else:
-                return state.broker.writes.submit(op, values.get('password', [''])[0], values.get('confirmation', [''])[0], values.get('confirmed') == ['yes'])
+                destination = ({key: values[key][0] for key in ENTRY_METADATA_FIELDS if key in values}
+                               if op.needs_destination else None)
+                return state.broker.writes.submit(op, values.get('password', [''])[0], values.get('confirmation', [''])[0],
+                                                  values.get('confirmed') == ['yes'], destination=destination)
 
         def _identity_route(self) -> bool:
             """``/.well-known/akdbx-identity``: the broker's public signed origin statement.

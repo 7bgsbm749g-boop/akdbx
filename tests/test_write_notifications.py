@@ -12,7 +12,7 @@ from test_broker import RecordingTyper, running_broker
 from test_import_totp import account, migration, nonce, private
 from test_totp import KEY, URI, post_setup, prepare
 from test_web_unlock import wait_for
-from test_writes import CHOSEN, begin as password_begin, deployed, private_post, template
+from test_writes import CHOSEN, begin as password_begin, blank_entry_post, deployed, private_post, template
 import test_cards
 import test_identities
 
@@ -52,6 +52,12 @@ def _password(broker, socket):
         lambda: private_post(socket, prepared)
 
 
+def _blank_entry(broker, socket):
+    prepared = broker.dispatch(dict(action='create-entry'))
+    return prepared, lambda: blank_entry_post(socket, prepared, group='missing'), \
+        lambda: blank_entry_post(socket, prepared)
+
+
 def _totp(broker, socket):
     prepared = prepare(broker)
     return prepared, lambda: post_setup(socket, prepared, setup='not a key'), lambda: post_setup(socket, prepared)
@@ -69,7 +75,7 @@ def _card(broker, socket):
         lambda: test_cards.post(socket, prepared)
 
 
-PAGES = dict(password=_password, totp=_totp, identity=_identity, card=_card)
+PAGES = dict(password=_password, blank_entry=_blank_entry, totp=_totp, identity=_identity, card=_card)
 SECRETS = (CHOSEN, KEY, URI, test_cards.CARD['number'], test_cards.CARD['name'],
            test_identities.IDENTITY['email'], test_identities.IDENTITY['address-line1'])
 

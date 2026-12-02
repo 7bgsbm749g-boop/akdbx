@@ -146,6 +146,83 @@ def test_create_user_confirmation_duplicates_and_group_safety(deployed):
     assert len(reopened(path).entries) == 4
 
 
+def blank_entry_post(socket, prepared, **fields):
+    values = dict(title='New synthetic', username='new-account', url='https://new.test/login',
+                  group='Web', password=CHOSEN, confirmation=CHOSEN, confirmed='yes')
+    values.update(fields)
+    parts = urlsplit(prepared['private_url'])
+    return call(socket, 'POST', parts.path + '?' + parts.query, urlencode(values))
+
+
+@pytest.mark.parametrize('group', ['Web', ''])
+def test_blank_entry_cli_and_private_save(deployed, capsys, caplog, group):
+    broker, _, path, socket = deployed
+    for fields in (dict(metadata={}), dict(metadata=None), dict(password=CHOSEN)):
+        assert not broker.dispatch(dict(action='create-entry', **fields))['ok']
+    assert not broker.writes.operations
+    rpc = socket.with_name('cli.sock')
+    command = ['--socket', str(rpc), '--unlock-origin', 'https://node.example:9443', 'create-entry']
+    with running_broker(rpc, broker):
+        assert cli.main(command) == 0
+        prepared = json.loads(capsys.readouterr().out)
+    assert set(prepared) == {'ok', 'state', 'write_handle', 'private_url'}
+    assert prepared['ok'] and prepared['state'] == 'pending'
+    parts = urlsplit(prepared['private_url'])
+    pagepath = parts.path + '?' + parts.query
+    code, headers, page = call(socket, 'GET', pagepath)
+    assert code == 200 and headers['Cache-Control'] == 'no-store'
+    assert all(f'name="{key}"'.encode() in page for key in ('title', 'username', 'url', 'group'))
+    assert b'Top level (no folder)' in page and b'<option value="Web">Web</option>' in page
+    assert b'synthetic-account' not in page and CHOSEN.encode() not in page
+    assert call(socket, 'GET', pagepath, identity=False)[0] == 404
+
+    before = path.read_bytes()
+    status = dict(action='write-status', write_handle=prepared['write_handle'])
+    for invalid in (dict(confirmed='no'), dict(confirmation='mismatch'), dict(username=''),
+                    dict(url='https://user:pass@new.test'), dict(group='missing'),
+                    dict(username='synthetic-account', url='https://example.test/other')):
+        code, _, body = blank_entry_post(socket, prepared, **invalid)
+        assert code == 409 and b'data-save-result="rejected"' in body
+        assert all(value not in body for value in (CHOSEN.encode(), b'user:pass', b'new-account'))
+        assert broker.dispatch(status) == {'ok': True, 'state': 'pending'}
+    assert path.read_bytes() == before
+
+    code, _, body = blank_entry_post(socket, prepared, group=group)
+    assert code == 200 and CHOSEN.encode() not in body and b'new-account' not in body
+    assert blank_entry_post(socket, prepared, group=group)[0] == 404
+    assert broker.dispatch(status) == {'ok': True, 'state': 'saved'}
+    entry = reopened(path).find_entries(title='New synthetic', first=True)
+    assert metadata(entry) == dict(title='New synthetic', username='new-account',
+                                   url='https://new.test/login', group=group)
+    assert entry.password == CHOSEN
+    assert entry._element.find('String[Key="Password"]/Value').get('Protected') == 'True'
+    assert CHOSEN.encode() not in path.read_bytes()
+    captured = capsys.readouterr()
+    assert all(value not in captured.out + captured.err + caplog.text
+               for value in (CHOSEN, prepared['private_url'], prepared['write_handle']))
+
+
+def test_blank_entry_requires_broker_support_and_preserves_prefilled_cli(monkeypatch, capsys):
+    requests = []
+
+    def older_broker(_socket, payload, **_kwargs):
+        requests.append(payload)
+        return {'ok': True}
+
+    monkeypatch.setattr(cli, 'request', older_broker)
+    command = ['--socket', 'synthetic.sock', 'create-entry']
+    with pytest.raises(SystemExit) as error:
+        cli.main([*command, '--title', 'Incomplete'])
+    assert error.value.code == 2 and not requests
+    assert cli.main(command) == 1
+    assert requests == [{'action': 'ping'}]
+    assert 'request not sent' in capsys.readouterr().out
+    assert cli.main([*command, '--title', 'Full', '--username', 'account',
+                     '--url', 'https://new.test', '--group', '']) == 0
+    assert requests[-1] == dict(action='create-entry', metadata=dict(
+        title='Full', username='account', url='https://new.test', group=''))
+
+
 @pytest.mark.parametrize('field,value', [('title', 'Wrong entry'), ('username', 'wrong-account'), ('url', 'https://wrong.test'), ('group', '')])
 def test_wrong_entry_metadata_rejected_and_handle_consumed(deployed, field, value):
     broker, _, path, _ = deployed
