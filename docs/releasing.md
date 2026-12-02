@@ -53,13 +53,15 @@ The `Release` workflow then:
 - runs the `Tests` (Linux, Windows and the native macOS broker), `Card safety`, `Password field
   safety` and `Private authenticator import` workflows on the tagged commit, except a workflow
   that CI already passed on exactly that code (`tools/release_ci.py`): the push run on `main`
-  for the tagged commit, or the pull request run for the merged head when that head already
-  contained `main`. The newest finished run decides, so a newer failure runs the workflow again.
-  Merge an up-to-date pull request and tag at once, and the release starts building in a minute;
+  for the tagged commit, or the pull request run for the merged head whose test merge (read from
+  its checkout log) has the tagged commit's tree. The newest such finished run decides, so a newer
+  failure runs the workflow again; if the lookup fails, every workflow runs. A failed, cancelled
+  or timed-out workflow stops the release. Merge an up-to-date pull request and tag at once, and
+  the release starts building in a minute;
 - builds one sdist and one universal wheel, writes `SHA256SUMS`, and installs
   the wheel into clean Linux, Windows and macOS environments
-  (`tools/check_install.sh`, which the `package` job of `Tests` also runs on every
-  pull request, so an install failure shows before the tag);
+  (`tools/check_install.sh`, which the `package` job of `Tests` also runs on Linux and
+  Windows for every pull request, so an install failure shows before the tag);
 - installs that wheel once more and writes the generic browser extension
   (fill extension 0.19.0+, the same files for every user) as release assets:
   `akdbx-extension-chrome-VERSION.zip` and the unsigned

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -43,69 +44,128 @@ def merge(repo, branch: str) -> str:
     return repo('rev-parse', 'HEAD')
 
 
-def test_an_up_to_date_pull_request_head_has_the_merge_commits_code(repo):
+def test_the_tagged_merge_commit_gives_its_tree_and_the_merged_head(repo):
     repo.commit('base')
     repo('switch', '-q', '-c', 'pr')
     head = repo.commit('fix')
     repo('switch', '-q', 'main')
     tagged = merge(repo, 'pr')
-    assert release_ci.same_code(tagged) == [tagged, head]
-
-
-def test_a_head_behind_main_or_a_plain_commit_has_only_itself(repo):
-    repo.commit('base')
-    repo('switch', '-q', '-c', 'pr')
-    head = repo.commit('fix')
-    repo('switch', '-q', 'main')
-    repo.commit('other')  # main moved; the pull request was not rebased.
-    tagged = merge(repo, 'pr')
-    assert release_ci.same_code(tagged) == [tagged]  # CI never ran the merged files.
-    assert head not in release_ci.same_code(tagged)
+    assert release_ci.tagged(tagged) == (tagged, repo('rev-parse', f'{tagged}^{{tree}}'), head)
     plain = repo.commit('plain')
-    assert release_ci.same_code(plain) == [plain]
+    assert release_ci.tagged(plain)[2] is None
 
 
 def test_an_unknown_commit_stops_the_release(repo):
     repo.commit('base')
     with pytest.raises(SystemExit):
-        release_ci.same_code('0' * 40)
+        release_ci.tagged('0' * 40)
 
 
-def run(path, sha, conclusion, updated, status='completed'):
-    return {'path': path, 'head_sha': sha, 'status': status, 'conclusion': conclusion, 'updated_at': updated}
+def run(path, sha, conclusion, updated, status='completed', event='pull_request', tested='tree'):
+    return {'path': path, 'head_sha': sha, 'status': status, 'conclusion': conclusion, 'updated_at': updated,
+            'event': event, 'tested': tested}
+
+
+def decide(runs, head='head'):
+    return release_ci.decide(runs, 'merge', 'tree', head, lambda run: run['tested'])
+
+
+def test_a_pull_request_run_counts_only_when_its_test_merge_had_the_tagged_tree():
+    passed = run(TESTS, 'head', 'success', '2026-12-02T09:00:00Z')
+    assert decide([passed])['tests'] is passed
+    # The run tested the head merged into another base (a retargeted or stacked PR): other files.
+    assert decide([run(TESTS, 'head', 'success', '2026-12-02T09:00:00Z', tested='other')])['tests'] is None
+    assert decide([run(TESTS, 'head', 'success', '2026-12-02T09:00:00Z', tested=None)])['tests'] is None
+    # No merged head (a plain tagged commit): pull request runs never count.
+    assert decide([passed], head=None)['tests'] is None
+    # A push run counts only for the tagged commit itself, and other events never.
+    pushed = run(TESTS, 'merge', 'success', '2026-12-02T09:00:00Z', event='push', tested=None)
+    assert decide([pushed])['tests'] is pushed
+    assert decide([run(TESTS, 'head', 'success', '2026-12-02T09:00:00Z', event='push')])['tests'] is None
+    assert decide([run(TESTS, 'merge', 'success', '2026-12-02T09:00:00Z', event='workflow_dispatch')])['tests'] is None
 
 
 def test_the_newest_finished_run_on_the_same_code_decides():
-    commits = ['merge', 'head']
     passed = run(TESTS, 'head', 'success', '2026-12-02T09:00:00Z')
-    decided = release_ci.decide([passed, run(CARDS, 'head', 'success', '2026-12-02T09:00:00Z')], commits)
+    decided = decide([passed, run(CARDS, 'head', 'success', '2026-12-02T09:00:00Z')])
     assert decided['tests'] is passed and decided['card-safety'] is not None
     assert decided['password-fields'] is None and decided['private-import'] is None  # No run: run it again.
     # A newer failure on the same code wins over the older pass (a flaky failure is rerun, never hidden).
-    failed = run(TESTS, 'merge', 'failure', '2026-12-02T10:00:00Z')
-    assert release_ci.decide([passed, failed], commits)['tests'] is None
-    # Running, cancelled and skipped runs decide nothing.
-    for other in (run(TESTS, 'merge', None, '2026-12-02T11:00:00Z', status='in_progress'),
-                  run(TESTS, 'merge', 'cancelled', '2026-12-02T11:00:00Z'),
-                  run(TESTS, 'merge', 'skipped', '2026-12-02T11:00:00Z')):
-        assert release_ci.decide([passed, other], commits)['tests'] is passed
+    failed = run(TESTS, 'merge', 'failure', '2026-12-02T10:00:00Z', event='push')
+    assert decide([passed, failed])['tests'] is None
+    # Running, cancelled and skipped runs, and runs of other code, decide nothing.
+    for other in (run(TESTS, 'merge', None, '2026-12-02T11:00:00Z', status='in_progress', event='push'),
+                  run(TESTS, 'merge', 'cancelled', '2026-12-02T11:00:00Z', event='push'),
+                  run(TESTS, 'merge', 'skipped', '2026-12-02T11:00:00Z', event='push'),
+                  run(TESTS, 'head', 'failure', '2026-12-02T11:00:00Z', tested='other'),
+                  run('.github/workflows/tests-copy.yml', 'merge', 'failure', '2026-12-02T11:00:00Z', event='push')):
+        assert decide([passed, other])['tests'] is passed
 
 
-def test_runs_of_other_code_or_other_workflows_are_never_reused():
-    assert release_ci.decide([run(TESTS, 'older', 'success', '2026-12-02T09:00:00Z'),
-                              run('.github/workflows/tests-copy.yml', 'merge', 'success', '2026-12-02T09:00:00Z')],
-                             ['merge', 'head'])['tests'] is None
+def test_the_test_merge_is_read_from_the_checkout_log():
+    log = ('[command]git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin '
+           '+46094bacaf6cbcebc759b3f33da2825f9cd0cb95:refs/remotes/pull/132/merge\n')
+    calls = []
+
+    class Fake(release_ci.GitHub):
+        def get(self, path, raw=False):
+            calls.append(path)
+            if path.endswith('/jobs?per_page=100'):
+                return {'jobs': [{'id': 1, 'conclusion': 'skipped'}, {'id': 2, 'conclusion': 'failure'},
+                                 {'id': 3, 'conclusion': 'success'}]}
+            if path == 'actions/jobs/2/logs':
+                return 'the job failed before its checkout\n'
+            if path == 'actions/jobs/3/logs':
+                return log
+            return {'tree': {'sha': 'tree-of-46094ba'}}
+
+    assert Fake('o/r', 't').tested_tree({'id': 7}) == 'tree-of-46094ba'
+    assert calls[-1] == 'git/commits/46094bacaf6cbcebc759b3f33da2825f9cd0cb95' and 'actions/jobs/1/logs' not in calls
+
+
+def test_a_failed_lookup_runs_every_suite(repo, monkeypatch, tmp_path, capsys):
+    tagged = repo.commit('base')
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'o/r')
+    monkeypatch.setenv('GITHUB_TOKEN', 't')
+    monkeypatch.setenv('GITHUB_OUTPUT', str(tmp_path / 'out'))
+
+    def down(self, sha):
+        raise OSError('HTTP Error 502')
+
+    monkeypatch.setattr(release_ci.GitHub, 'runs', down)
+    assert release_ci.main([tagged]) == 0
+    assert (tmp_path / 'out').read_text() == ''.join(f'{key}=false\n' for key in release_ci.SUITES)
+    assert 'runs every suite' in capsys.readouterr().out
 
 
 def test_the_release_workflow_skips_only_the_suites_that_passed():
     text = (ROOT / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8')
     assert 'python tools/release_ci.py "$GITHUB_SHA"' in text and 'actions: read' in text
+
+    def job(name):
+        body = text[text.index(f'\n  {name}:\n') + 1:]
+        end = re.search(r'\n  [a-z-]+:\n', body)
+        return body[:end.start()] if end else body
+
     for key in release_ci.SUITES:
-        job = text[text.index(f'\n  {key}:\n'):]
-        job = job[:job.index('\n\n')] if '\n\n' in job else job
-        assert f"if: needs.verify.outputs.{key} != 'true'" in job
+        assert f"if: needs.verify.outputs.{key} != 'true'" in job(key)
         assert f'{key}: ${{{{ steps.reuse.outputs.{key} }}}}' in text
-    # Jobs after a skipped suite still run, but never after a failed or cancelled one.
-    for job in ('build', 'install', 'extension', 'publish', 'npm'):
-        body = text[text.index(f'\n  {job}:\n'):]
-        assert body.index('if: ${{ !cancelled() && !failure() }}') < body.index('steps:')
+    # A skipped (reused) suite lets the build run; a failed, cancelled or timed-out one never does,
+    # and every later job needs each job before it to have succeeded.
+    assert ("if: ${{ !cancelled() && needs.verify.result == 'success' && !contains(needs.*.result, 'failure') "
+            "&& !contains(needs.*.result, 'cancelled') }}") in job('build')
+    for name, needed in (('install', ['build']), ('extension', ['build']),
+                         ('publish', ['build', 'install', 'extension']), ('npm', ['build', 'install', 'publish'])):
+        condition = re.search(r'\n    if: (.*)\n', job(name)).group(1)
+        assert condition.startswith('${{ !cancelled() && ')
+        assert sorted(re.findall(r"needs\.([a-z]+)\.result == 'success'", condition)) == sorted(needed)
+
+
+def test_the_token_is_not_sent_to_the_log_storage_redirect():
+    """GitHub answers a job-log request with a redirect to signed storage, which refuses (401) the token."""
+    import urllib.request
+    request = urllib.request.Request('https://api.github.com/repos/o/r/actions/jobs/1/logs',
+                                     headers={'Authorization': 'Bearer t', 'Accept': 'application/vnd.github+json'})
+    new = release_ci._NoTokenOnRedirect().redirect_request(
+        request, None, 302, 'Found', {}, 'https://productionresultssa0.blob.core.windows.net/log?sig=x')
+    assert new.full_url.startswith('https://productionresultssa0.') and not new.has_header('Authorization')

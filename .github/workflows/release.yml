@@ -87,8 +87,9 @@ jobs:
   build:
     name: Build sdist and wheel
     needs: [verify, tests, card-safety, password-fields, private-import]
-    # Runs after a suite that was skipped because it already passed; never after a failure.
-    if: ${{ !cancelled() && !failure() }}
+    # Runs after a suite that was skipped because it already passed; never after a failed, cancelled
+    # or timed-out one (cancelled() is true only when the whole run is cancelled).
+    if: ${{ !cancelled() && needs.verify.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,7 +137,7 @@ jobs:
   install:
     name: Install wheel (${{ matrix.os }})
     needs: [verify, build]
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
@@ -168,7 +169,7 @@ jobs:
   extension:
     name: Generic extension archives and Mozilla's signature
     needs: [verify, build]
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -227,7 +228,7 @@ jobs:
   publish:
     name: Publish GitHub release
     needs: [verify, build, install, extension]
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.install.result == 'success' && needs.extension.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -280,7 +281,7 @@ jobs:
   npm:
     name: Publish to npm
     needs: [verify, build, install, publish]
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.install.result == 'success' && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
