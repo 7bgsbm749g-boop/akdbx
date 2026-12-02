@@ -212,11 +212,11 @@ akdbx pin-identity-target --route extension --page-id PAGE_ID --frame-id FRAME_I
   --field tel --field-purpose tel
 ```
 
-### Field slotted into a shadow root (0.60.3)
+### Field slotted into a shadow root (0.60.4)
 
 A field in the page can be drawn through a component's shadow tree (it is
 *slotted* into it). The style guard checks every element that draws the field,
-so from 0.60.3 (fill extension 0.23.2) it also checks the wrappers of the shadow
+so from 0.60.4 (fill extension 0.23.2) it also checks the wrappers of the shadow
 root it is slotted into: an `opacity: 0`, a mask, a filter or a clip there
 refuses the pin. This covers same-origin frame elements above the field and,
 for a payment processor's card frame, the frame element on the merchant page.

@@ -160,7 +160,8 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           prefix="$RUNNER_TEMP/npm-global"
-          npm install --global --prefix "$prefix" "npm-dist/akdbx-${VERSION}.tgz"
+          # ./ makes it a file path: npm reads "npm-dist/akdbx-X.tgz" as the GitHub repository npm-dist/akdbx-X.tgz.
+          npm install --global --prefix "$prefix" "./npm-dist/akdbx-${VERSION}.tgz"
           if [ "$RUNNER_OS" = Windows ]; then package="$prefix/node_modules/akdbx"; else package="$prefix/lib/node_modules/akdbx"; fi
           export AKDBX_NPM_HOME="$RUNNER_TEMP/akdbx-npm"
           # The first run makes the environment and installs the wheel; the second reuses it.
@@ -306,4 +307,4 @@ jobs:
       - name: Publish
         env:
           VERSION: ${{ needs.verify.outputs.version }}
-        run: npm publish "npm-dist/akdbx-${VERSION}.tgz" --access public --provenance
+        run: npm publish "./npm-dist/akdbx-${VERSION}.tgz" --access public --provenance
