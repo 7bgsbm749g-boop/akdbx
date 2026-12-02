@@ -3,6 +3,7 @@
 .buildtmp/
 /build/
 /dist/
+/npm-dist/
 __pycache__/
 .pytest_cache/
 *.egg-info/

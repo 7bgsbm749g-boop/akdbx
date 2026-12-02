@@ -95,6 +95,23 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
+      # The npm package wraps this exact wheel; its launcher installs it with pip at the first run.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build the npm package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python tools/build_npm_package.py "dist/akdbx-${VERSION}-py3-none-any.whl" build/npm
+          mkdir npm-dist
+          npm pack ./build/npm --pack-destination npm-dist
+          test -f "npm-dist/akdbx-${VERSION}.tgz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm
+          path: npm-dist/
+          if-no-files-found: error
 
   install:
     name: Install wheel (${{ matrix.os }})
@@ -130,6 +147,28 @@ jobs:
           else
             "$py" -c "import Xlib, akdbx.target"
           fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm
+          path: npm-dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install the npm package and run it
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          prefix="$RUNNER_TEMP/npm-global"
+          npm install --global --prefix "$prefix" "npm-dist/akdbx-${VERSION}.tgz"
+          if [ "$RUNNER_OS" = Windows ]; then package="$prefix/node_modules/akdbx"; else package="$prefix/lib/node_modules/akdbx"; fi
+          export AKDBX_NPM_HOME="$RUNNER_TEMP/akdbx-npm"
+          # The first run makes the environment and installs the wheel; the second reuses it.
+          for run in first second; do
+            installed=$(node "$package/bin/akdbx.js" --version | tr -d '\r')
+            test "$installed" = "$VERSION"
+          done
+          node "$package/bin/akdbx-browser-import.js" --help > /dev/null
 
   extension:
     name: Generic extension archives and Mozilla's signature
@@ -240,3 +279,31 @@ jobs:
           gh release create "$TAG" dist/akdbx-* dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "akdbx $VERSION" --notes-file notes.md --generate-notes
+
+  npm:
+    name: Publish to npm
+    needs: [verify, build, install, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # npm trusted publishing: npm exchanges this workflow's OIDC token for a
+      # one-time publish token and adds a provenance statement. No npm token is stored.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm
+          path: npm-dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - name: npm supports trusted publishing (11.5.1+)
+        run: |
+          npm --version
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$(npm --version)" \
+            || npm install --global npm@11
+      - name: Publish
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: npm publish "npm-dist/akdbx-${VERSION}.tgz" --access public --provenance

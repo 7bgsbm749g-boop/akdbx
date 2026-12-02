@@ -13,8 +13,9 @@ secrets that a site shows once, and merging encrypted vaults.
 Source and issue tracker: [7bgsbm749g-boop/akdbx](https://github.com/7bgsbm749g-boop/akdbx).
 Releases are on [GitHub Releases](https://github.com/7bgsbm749g-boop/akdbx/releases):
 one wheel per version for Linux, macOS and Windows, with `SHA256SUMS` and a
-build-provenance attestation. See [Releasing akdbx](docs/releasing.md) to cut a
-release or upgrade a broker.
+build-provenance attestation. Each release is also on
+[npm](https://www.npmjs.com/package/akdbx) (`npm install -g akdbx`). See
+[Releasing akdbx](docs/releasing.md) to cut a release or upgrade a broker.
 
 **What works where:** the [support matrix](docs/support-matrix.md) lists every
 operation for each fill route (window pin, native field, CDP, extension,
@@ -23,12 +24,18 @@ shipped it, the CI job that proves it, and the reason for each gap.
 
 ## Quick start: akdbx setup
 
-Install akdbx (a release wheel or `pip install -e .` in a checkout), then run
-one guided command (0.27.0+; also available on macOS from 0.49.0):
+Install akdbx, then run one guided command (0.27.0+; also available on macOS
+from 0.49.0):
 
 ```sh
+npm install -g akdbx   # or a release wheel, or `pip install -e .` in a checkout
 akdbx setup
 ```
+
+The [npm package](https://www.npmjs.com/package/akdbx) holds the same release
+wheel. At its first run it makes a private Python environment and installs the
+wheel there; it needs Python 3.11 or newer with the `venv` module. See
+[npm/README.md](npm/README.md).
 
 It asks a few questions with defaults and takes you from install to a working
 broker. The broker is the only required part; every other stage is optional
