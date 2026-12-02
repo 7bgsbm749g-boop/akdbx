@@ -224,6 +224,7 @@ class Expected:
     entry: object
     group: uuid.UUID
     previous: uuid.UUID | None
+    location: datetime
 
 
 def _previous(entry):
@@ -233,7 +234,7 @@ def _previous(entry):
     return _uuid(_leaf(nodes[0])) if nodes else None
 
 
-def _expected(originals):
+def _expected(originals, merged):
     result = {}
     root = originals[0].root_group.uuid
     # Match the two native stages: location is resolved before whole active
@@ -246,17 +247,31 @@ def _expected(originals):
             location = time_value(entry, 'LocationChanged')
             current = result.get(entry.uuid)
             if current is None:
-                result[entry.uuid] = Expected(entry, group, _previous(entry))
+                result[entry.uuid] = Expected(entry, group, _previous(entry), location)
                 continue
-            if location > time_value(current.entry, 'LocationChanged') and group != current.group:
-                current.previous, current.group = current.group, group
-            if stamp > modification_time(current.entry):
-                current.entry, current.previous = entry, _previous(entry)
+            newer_content = stamp > modification_time(current.entry)
+            if merged:
+                if location > current.location:
+                    current.previous = _previous(entry)
+                    if current.previous is None and group != current.group and not newer_content:
+                        current.previous = current.group
+                    current.group, current.location = group, location
+                elif location == current.location and group == current.group and newer_content:
+                    current.previous = _previous(entry)
+            else:
+                # Admission of an externally merged image follows KeePassXC's
+                # whole-record clock behavior, independently of our own engine.
+                if location > current.location and group != current.group:
+                    current.previous, current.group = current.group, group
+                if newer_content:
+                    current.previous, current.location = _previous(entry), location
+            if newer_content:
+                current.entry = entry
     return result
 
 
-def verify(vault, originals):
-    expected = _expected(originals)
+def verify(vault, originals, *, merged=False):
+    expected = _expected(originals, merged)
     entries = list(versions.active_entries(vault))
     actual = {entry.uuid: entry for entry in entries}
     errors = Counter()
@@ -296,7 +311,7 @@ def verify(vault, originals):
             if _times(chosen) != _times(entry):
                 categories.add('times_metadata')
             if (chosen.group.uuid != selected.group or _previous(chosen) != selected.previous
-                    or time_value(chosen, 'LocationChanged') != time_value(entry, 'LocationChanged')):
+                    or time_value(chosen, 'LocationChanged') != selected.location):
                 categories.add('location')
             if _custom_data(chosen) != _custom_data(entry):
                 categories.add('custom_data')

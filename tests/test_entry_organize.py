@@ -99,6 +99,17 @@ def test_status_reports_entry_organize_protocol():
     assert Broker(Vault([]), RecordingTyper()).dispatch({'action': 'ping'})['entry_organize_protocol'] == 1
 
 
+def test_delete_invalidates_the_open_fill_popup(deployed):
+    from test_extension_route import attach, facts, popup
+    broker, _path, _socket = deployed
+    channel, _ = attach(broker, {})
+    document = facts(top='https://example.test/login')
+    [row] = popup(broker, channel, 'match', kind='login', **document)['entries']
+    assert organize(broker, action='delete-entry')['ok']
+    assert popup(broker, channel, 'match', kind='login', **document)['entries'] == []
+    assert not popup(broker, channel, 'release', handle=row['handle'], roles=['password'], formats={}, **document)['ok']
+
+
 def test_move_changes_only_the_group_and_location_time(deployed):
     broker, path, _ = deployed
     before = reopened(path).find_entries(title='Synthetic site', first=True)

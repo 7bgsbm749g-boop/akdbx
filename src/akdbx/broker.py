@@ -217,6 +217,19 @@ class Broker:
             notifications.publish_save(handle, state)
 
     @property
+    def recovery_required(self):
+        return bool(getattr(getattr(self.vault, '_akdbx_store', None), 'recovery_required', False))
+
+    def use_vault(self, operation, *args, activity=True):
+        """Admit credential use through the extension or SSH agent while the vault is usable."""
+        def run():
+            with self._vault_lock:
+                if self.recovery_required:
+                    return {"ok": False, "error": "save outcome uncertain; restart and unlock"}
+                return operation(*args)
+        return self.session.run(run, self._locked_response, activity=activity)
+
+    @property
     def locked(self) -> bool:
         with self._state_lock:
             return self.vault is None
@@ -555,7 +568,7 @@ class Broker:
                     **({"relay": self.relay.status()} if self.relay is not None else {}),
                     **({"active_origin": origin} if isinstance(origin, str) else {})}
         if action == "ping":
-            return {"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": bool(getattr(getattr(self.vault, "_akdbx_store", None), "recovery_required", False)), "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})}
+            return {"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})}
         if action == 'list-password-frames':
             # Read-only browser discovery: no vault access, credential or pin.
             try:
@@ -581,7 +594,7 @@ class Broker:
                 return {'ok': False, 'error': 'Android device unavailable'}
         if self.locked:
             return {"ok": False, "error": "vault locked", **self.unlock_fields()}
-        if getattr(getattr(self.vault, "_akdbx_store", None), "recovery_required", False):
+        if self.recovery_required:
             return {"ok": False, "error": "save outcome uncertain; restart and unlock"}
         if action == 'pin-password-target':
             try:

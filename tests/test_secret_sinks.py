@@ -68,6 +68,41 @@ def test_write_keeps_other_lines_replaces_key_and_is_atomic(tmp_path):
     assert sorted(p.name for p in path.parent.iterdir()) == ['app.env']  # No temporary file left.
 
 
+@pytest.mark.skipif(sys.platform != 'darwin', reason='requires Darwin file ACLs')
+@pytest.mark.parametrize('grant', ['directory', 'existing-file', 'config'])
+def test_macos_sink_refuses_extended_allow_grants(tmp_path, grant):
+    import subprocess
+    folder = tmp_path.resolve()
+    definition, path = sink(folder)
+    assert write_sink(definition, VALUE)
+    config = folder / 'sinks.json'
+    target = {'directory': path.parent, 'existing-file': path, 'config': config}[grant]
+    rights = 'list,readattr,file_inherit,directory_inherit' if grant == 'directory' else 'read'
+    subprocess.run(['chmod', '+a', 'everyone allow ' + rights, str(target)], check=True)
+    try:
+        with pytest.raises(SinkError):
+            if grant == 'config':
+                load_config(str(config), {os.getuid()})
+            else:
+                write_sink(definition, VALUE)  # Even an unchanged receipt requires trusted permissions.
+    finally:
+        subprocess.run(['chmod', '-N', str(target)], check=True)
+    assert path.read_bytes() == f'APP_CLIENT_SECRET={VALUE}\n'.encode()
+
+
+def test_staging_acl_is_checked_before_writing(tmp_path, monkeypatch):
+    definition, path = sink(tmp_path)
+    def check(fd):
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            assert os.fstat(fd).st_size == 0
+            raise PermissionError
+    monkeypatch.setattr(sink_helper.sys, 'platform', 'darwin')
+    monkeypatch.setattr(sink_helper, 'require_private_acl', check)
+    with pytest.raises(SinkError):
+        write_sink(definition, VALUE)
+    assert list(path.parent.iterdir()) == []
+
+
 def test_write_appends_missing_key_and_creates_missing_file(tmp_path):
     definition, path = sink(tmp_path)
     assert write_sink(definition, VALUE) is True

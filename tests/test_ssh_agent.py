@@ -234,6 +234,14 @@ def test_locked_vault_lists_nothing_and_signs_nothing(broker, keys):
     assert broker.dispatch({'action': 'ssh-list'})['error'] == 'vault locked'
 
 
+def test_agent_withholds_cached_keys_during_recovery(broker, keys):
+    from types import SimpleNamespace
+    assert identities(broker)
+    broker.vault._akdbx_store = SimpleNamespace(recovery_required=True)
+    assert identities(broker) == []
+    assert ssh_agent.answer(broker, sign_request(ssh_keys.public_blob(keys['ed']), b'x'))[4] == ssh_agent.FAILURE
+
+
 def test_signing_counts_as_vault_activity(broker, keys):
     import time
     blob = ssh_keys.public_blob(keys['ed'])

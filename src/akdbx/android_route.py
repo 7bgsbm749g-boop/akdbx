@@ -1175,7 +1175,7 @@ class AndroidTargets:
             clean.append({'field': selector if isinstance(selector, str) and len(selector) <= 1000 else None, 'kind': 'page',
                           **{key: _clip(item.get(key)) for key in ('type', 'id', 'name', 'autocomplete', 'placeholder', 'label')},
                           **{key: item.get(key) is True for key in ('focused', 'has_value', 'disabled')}})
-        return {'site': {'origin': serialize_origin(page['origin']), 'source': 'chrome'}, 'page_url': _clip(page['url'], 2048),
+        return {'site': {'origin': serialize_origin(page['origin']), 'source': 'chrome'},
                 'fields': clean}
 
     def _chrome_pin(self, request, mode, device, adb, context) -> dict:

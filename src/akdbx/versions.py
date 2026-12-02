@@ -188,15 +188,15 @@ def binary_pool(vault):
     return pool
 
 
-def entry_signature(entry, binaries=None, *, ignore_previous_parent=False):
+def entry_signature(entry, binaries=None, *, ignore_location=False):
     node = copy.deepcopy(entry._element)
-    if ignore_previous_parent:
+    if ignore_location:
         for previous in node.findall('PreviousParentGroup'):
             node.remove(previous)
     timeinfo = node.find('Times')
     if timeinfo is not None:
         for child in list(timeinfo):
-            if child.tag in {'LastAccessTime', 'UsageCount'}:
+            if child.tag in {'LastAccessTime', 'UsageCount'} or (ignore_location and child.tag == 'LocationChanged'):
                 timeinfo.remove(child)
     if binaries is None:
         binaries = binary_pool(entry._kp)
@@ -211,13 +211,43 @@ def is_archive_group(group):
     return group is not None and getattr(group, 'uuid', None) == ARCHIVE_UUID
 
 
+def _in_groups(entry, group_ids):
+    group = getattr(entry, 'group', None)
+    while group is not None:
+        if getattr(group, 'uuid', None) in group_ids:
+            return True
+        group = getattr(group, 'parentgroup', None)
+    return False
+
+
 def active_entries(vault):
     for entry in vault.entries:
-        group = getattr(entry, 'group', None)
-        while group is not None and not is_archive_group(group):
-            group = getattr(group, 'parentgroup', None)
-        if group is None:
+        if not _in_groups(entry, {ARCHIVE_UUID}):
             yield entry
+
+
+def _recycle_bin_uuid(vault):
+    try:
+        group = vault.recyclebin_group
+    except AttributeError:
+        return None
+    return group.uuid if group is not None and not group.is_root_group else None
+
+
+def live_entries(vault):
+    """Live entries: not in the akdbx archive and not in the recycle bin."""
+    excluded = {ARCHIVE_UUID, _recycle_bin_uuid(vault)} - {None}
+    for entry in vault.entries:
+        if not _in_groups(entry, excluded):
+            yield entry
+
+
+def verify_recycle_bins(candidate, originals):
+    """Destination settings stay authoritative. A foreign bin cannot become a live folder."""
+    source_bins = {_recycle_bin_uuid(original) for original in originals}
+    foreign_bins = source_bins - {None, _recycle_bin_uuid(candidate)}
+    if foreign_bins and any(_in_groups(entry, foreign_bins) for entry in live_entries(candidate)):
+        raise PreservationError('merge would expose entries in a different recycle bin; target not replaced')
 
 
 def _capsule(entry, group, binaries=None):
@@ -410,4 +440,4 @@ def verify(vault, ledger):
 def verify_selection(vault, originals):
     """Verify native active semantics without changing capsule-v1 identity."""
     from .selection import verify
-    verify(vault, originals)
+    verify(vault, originals, merged=True)

@@ -13,7 +13,9 @@ second precision, current-target preference on active ties, location resolved
 before whole active-record replacement at each stage. The active value and its
 actual group can come from different inputs. A newer history item never becomes
 active. Source-root entries map to the destination root while retaining entry
-UUIDs. Previous-parent changes from native moves are checked.
+UUIDs. From 0.60.7 the built-in merge carries the newest move time with the
+selected group across repeated merges. Verification of an external KeePassXC
+image continues to use that client's whole-record selection rules.
 
 After encrypted reopen, verify:
 

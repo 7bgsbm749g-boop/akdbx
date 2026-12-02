@@ -38,6 +38,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import stat
 import struct
 import sys
 from pathlib import Path
@@ -176,7 +177,7 @@ class Matcher:
     def raw(self, data) -> bool:
         return bool(self.regex.search(data))
 
-    def file(self, path: Path) -> bool:
+    def file(self, path: Path, *, strict=False) -> bool:
         """Raw match of a file's bytes, read in chunks; a mozLz4 file is also matched decompressed."""
         try:
             with open(path, 'rb') as handle:
@@ -195,6 +196,8 @@ class Matcher:
         except ValueError:
             return True  # A mozLz4 file that cannot be read cannot be proven clean.
         except OSError:
+            if strict:
+                raise
             return False
 
 
@@ -407,7 +410,7 @@ def _without_kept(walker, base: Path, browser: str):
         yield current, dirs, [f for f in files if not kept_reason(rel / f, browser)]
 
 
-def walk(profile: Path, browser: str, dirs: list[Path] | None = None) -> Iterator[tuple[str, list[str], list[str]]]:
+def walk(profile: Path, browser: str, dirs: list[Path] | None = None, *, onerror=None) -> Iterator[tuple[str, list[str], list[str]]]:
     """os.walk over what may hold traces, without the kept user data.
 
     A Chromium user-data folder: its root files and the chosen profile folders
@@ -415,17 +418,18 @@ def walk(profile: Path, browser: str, dirs: list[Path] | None = None) -> Iterato
     vendor domains as rules). Anything else: the whole folder.
     """
     if not dirs or dirs == [profile]:
-        yield from _without_kept(os.walk(profile), profile, browser)
+        yield from _without_kept(os.walk(profile, onerror=onerror), profile, browser)
         return
-    names = sorted(os.listdir(profile))
-    yield str(profile), [d.name for d in dirs], [f for f in names if (profile / f).is_file()
-                                                 and not kept_reason(Path(f), browser)]
+    with os.scandir(profile) as listing:
+        files = sorted(f.name for f in listing if not kept_reason(Path(f.name), browser)
+                       and f.is_file(follow_symlinks=False))
+    yield str(profile), [d.name for d in dirs], files
     for folder in dirs:
-        yield from _without_kept(os.walk(folder), profile, browser)
+        yield from _without_kept(os.walk(folder, onerror=onerror), profile, browser)
 
 
-def _leveldb_dirs(profile: Path, browser: str, dirs: list[Path] | None = None) -> list[Path]:
-    return sorted(Path(current) for current, _dirs, files in walk(profile, browser, dirs)
+def _leveldb_dirs(profile: Path, browser: str, dirs: list[Path] | None = None, *, onerror=None) -> list[Path]:
+    return sorted(Path(current) for current, _dirs, files in walk(profile, browser, dirs, onerror=onerror)
                   if 'CURRENT' in files and any(f.startswith('MANIFEST-') for f in files))
 
 
@@ -942,10 +946,13 @@ class _Reset:
     # The proof: every file raw, every LevelDB store record by record (live and deleted). A match the
     # reset leaves on purpose (another origin's data, the user's own data and settings, kept tables) is
     # reported as `kept`; any other match is `left`.
-    def scan(self) -> tuple[list[dict], list[dict]]:
-        hits, kept = [], []
+    def scan(self, hits: list[dict], kept: list[dict]) -> None:
         mention = 'another origin\'s data that mentions the site or a vendor'
-        stores = set(self.leveldb_dirs())
+
+        def unreadable(error):
+            raise error
+
+        stores = set(_leveldb_dirs(self.profile, self.browser, self.dirs, onerror=unreadable))
         for db in sorted(stores):
             try:
                 count = _leveldb_hits(db, self.matcher)
@@ -957,7 +964,13 @@ class _Reset:
                 hits.append(dict(path=self.rel(db), leveldb_records=traces))
             if count - traces:
                 kept.append(dict(path=self.rel(db), leveldb_records=count - traces, reason=mention))
-        walks = [self.walk()] + [os.walk(d) for d in self.extra_dirs if d.is_dir()]
+        walks = [walk(self.profile, self.browser, self.dirs, onerror=unreadable)]
+        for directory in self.extra_dirs:
+            try:
+                if stat.S_ISDIR(directory.stat().st_mode):
+                    walks.append(os.walk(directory, onerror=unreadable))
+            except FileNotFoundError:
+                continue  # A reset may have removed an extra cache directory.
         for walker in walks:
             for current, dirs, files in walker:
                 here = Path(current)
@@ -970,17 +983,16 @@ class _Reset:
                         hits.append(dict(path=self.rel(path), name=True))
                     elif here in stores:
                         continue  # Counted by the record scan above.
-                    elif not path.is_symlink() and path.is_file() and self.matcher.file(path):
+                    elif stat.S_ISREG(path.lstat().st_mode) and self.matcher.file(path, strict=True):
                         self.classify(path, hits, kept, mention)
         for root in ([self.profile] if not self.dirs or self.dirs == [self.profile] else self.dirs):
-            for current, dirs, files in os.walk(root):
+            for current, dirs, files in os.walk(root, onerror=unreadable):
                 here = Path(current)
                 rel = self.relpath(here)
                 for name in files:
                     reason = kept_reason(rel / name, self.browser)
-                    if reason and self.matcher.file(here / name):
+                    if reason and stat.S_ISREG((here / name).lstat().st_mode) and self.matcher.file(here / name, strict=True):
                         kept.append(dict(path=self.rel(here / name), reason=reason))
-        return hits, kept
 
     def classify(self, path: Path, hits: list, kept: list, mention: str) -> None:
         if self.owned(path):
@@ -1057,7 +1069,11 @@ def _prepare(profile, sites, vendors, extra_dirs, dry_run, emit, profile_directo
 
 
 def _finish(run: _Reset, dry_run: bool) -> dict:
-    hits, kept = run.scan()
+    hits, kept = [], []
+    try:
+        run.scan(hits, kept)
+    except OSError as error:
+        hits.append(dict(path=run.rel(error.filename or run.profile), read_error=type(error).__name__))
     steps = run.steps  # Actions only; the 'left' and 'kept' lines below are the proof's findings.
     for hit in hits:
         run.say(step='left', **hit)

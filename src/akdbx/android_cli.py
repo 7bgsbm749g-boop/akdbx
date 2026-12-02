@@ -87,7 +87,7 @@ def valid(command, response):
     if command == 'devices':
         return set(response) == {'ok', 'devices'} and isinstance(response['devices'], list)
     if command == 'inspect':
-        return set(response) <= {'ok', 'device', 'app', 'speak_password', 'site', 'site_note', 'page_url', 'fields'}
+        return set(response) <= {'ok', 'device', 'app', 'speak_password', 'site', 'site_note', 'fields'}
     if command == 'pin':
         return (set(response) == {'ok', 'target', 'expires_in', 'android_delivery', 'mode', 'origin', 'site_source', 'package'}
                 and isinstance(response['target'], str) and TOKEN.fullmatch(response['target']) is not None
@@ -186,6 +186,8 @@ def _request(args, request, leases):
                 payload['mode'] = args.mode
         sent = True
         response = request(payload, timeout=TIMEOUTS[command])
+        if command == 'inspect' and isinstance(response, dict) and response.get('ok') is True:
+            response.pop('page_url', None)  # Older protocol-1 brokers included the full URL.
         if not valid(command, response):
             raise ValueError
     except AndroidError:

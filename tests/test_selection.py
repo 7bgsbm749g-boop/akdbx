@@ -121,6 +121,11 @@ def test_native_legitimate_metadata_keeps_selected_values_and_exact_capsules(pai
     broker, target, source = pair
     left, right = disk(target), disk(source)
     selected = style(left, case)
+    if case.startswith('iso-'):
+        # Keep the ISO record's location selected too. The fixture's default
+        # creation date otherwise supplies a later move from the other input.
+        other = right.find_entries(uuid=selected.uuid, first=True)
+        other._set_times_property('LocationChanged', BASE_TIME - timedelta(seconds=1))
     original_uuid = selected.uuid
     password = selected.password or ''
     save_pair(pair, left, right)
@@ -163,7 +168,7 @@ def test_native_location_is_checked_independently_of_active_value(pair, newer):
     actual = broker.vault.find_entries(uuid=a.uuid, first=True)
     assert actual.group.uuid == destination.uuid
     assert actual.password == (b.password if newer == 'source' else a.password)
-    assert selection.time_value(actual, 'LocationChanged') == selection.time_value(b if newer == 'source' else a, 'LocationChanged')
+    assert selection.time_value(actual, 'LocationChanged') == selection.time_value(b, 'LocationChanged')
     assert_retained(disk(target), expected)
 
 
@@ -375,7 +380,7 @@ def test_real_cli_semantics_three_inputs_metadata_location_and_refresh(pair, tmp
         return json.loads(done.stdout)
     with running_broker(socket, broker):
         capabilities = command('status')
-        assert capabilities['version'] == '0.60.6' and capabilities['merge_active_verification'] == 'semantic-v1'
+        assert capabilities['version'] == '0.60.7' and capabilities['merge_active_verification'] == 'semantic-v1'
         assert capabilities['merge_diagnostics'] == 'categories-v1'
         selected = command('search', 'Shared')['entries'][0]['handle']
         checked = command('merge', str(source), '--refresh-target', '--preserve-conflicts', '--check')
@@ -389,7 +394,8 @@ def test_real_cli_semantics_three_inputs_metadata_location_and_refresh(pair, tmp
             assert command('search', title)['entries']
     vault = PyKeePass(target, password=MASTER, keyfile=str(keyfile) if keyfile else None)
     assert vault.find_entries(title='Shared', first=True).password == 'synthetic disk tie'
-    assert vault.find_entries(title='Shared', first=True).group.uuid == destination.uuid
+    assert vault.find_entries(title='Shared', first=True).group.uuid == a.group.uuid
+    assert selection.time_value(vault.find_entries(uuid=a.uuid, first=True), 'LocationChanged') == BASE_TIME + timedelta(days=6)
     assert_retained(vault, expected)
     assert source.read_bytes() == source_bytes
     assert (receipt_files(result) / 'broker.kdbx').read_bytes() == held_bytes

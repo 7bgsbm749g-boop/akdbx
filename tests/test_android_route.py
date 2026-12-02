@@ -642,6 +642,8 @@ def test_chrome_page_fill_sets_the_value_only_after_chrome_shows_the_typed_check
     broker, scene = chrome_broker(device_file, cdp)
     inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
     assert inspected['site'] == {'origin': 'https://example.com', 'source': 'chrome'}
+    assert 'page_url' not in inspected and cdp.url not in json.dumps(inspected)
+    assert not android_cli.valid('inspect', dict(inspected, page_url=cdp.url))
     assert inspected['fields'][0]['field'] == '#app_totp'
     # Only the tab with the address bar's host is asked: frozen tabs answer nothing.
     assert ('Target.attachToTarget', {'targetId': 'T2', 'flatten': True}) not in cdp.calls
@@ -1045,6 +1047,13 @@ def run_cli(argv, responses, capsys, *, capabilities=None):
         return responses.pop(0)
     code = android_cli.run(args, request)
     return code, sent, capsys.readouterr()
+
+
+def test_cli_accepts_older_inspection_and_withholds_the_url(capsys):
+    safe = dict(ok=True, device='phone', site={'origin': 'https://example.test', 'source': 'chrome'}, fields=[])
+    private_url = 'https://example.test/reset?token=synthetic'
+    code, _, output = run_cli(['android', 'inspect', '--device', 'phone'], [dict(safe, page_url=private_url)], capsys)
+    assert code == 0 and json.loads(output.out) == safe and private_url not in output.err
 
 
 @pytest.mark.parametrize('android, sent_fill', [

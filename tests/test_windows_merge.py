@@ -116,6 +116,20 @@ def test_status_reports_the_engine_and_every_merge_capability(pair):
     assert status['admission_policy'] == admission.POLICY and status['admission_group_protocol'] == 2
 
 
+def test_nested_source_recycle_bin_cannot_become_a_live_folder(pair):
+    _, target, source = pair
+    incoming = disk(source)
+    entry = incoming.find_entries(title='Right only', first=True)
+    incoming.trash_entry(entry)
+    folder = incoming.add_group(incoming.recyclebin_group, 'Nested')
+    incoming.move_entry(entry, folder)
+    write(source, incoming)
+    before = target.read_bytes()
+    result = merge(pair)
+    assert result['state'] == 'failed' and 'recycle bin' in result['error']
+    assert target.read_bytes() == before
+
+
 def test_diverged_round_trip_preview_repeat_and_receipt(pair, capsys, caplog):
     broker, target, source = pair
     original, incoming = target.read_bytes(), source.read_bytes()

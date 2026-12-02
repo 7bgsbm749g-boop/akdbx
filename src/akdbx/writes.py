@@ -560,6 +560,7 @@ class WriteManager:
 
     def invalidate_revision(self, current=None):
         self.revision += 1
+        self.broker.extension.clear_selections()
         for other in self.operations.values():
             if other is not current:
                 other.import_candidates = ()
