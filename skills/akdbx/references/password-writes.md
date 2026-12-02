@@ -188,6 +188,15 @@ become stale after any successful write. Search again for later login fills.
 
 ## Privately chosen passwords and new entries
 
+When the user should supply the current account details privately, require
+`blank_entry_protocol: 1` in broker `status` and run `akdbx create-entry` with
+no options. The user enters the title, username and site URL, chooses an
+existing vault group, enters and repeats the password, and confirms the
+destination. The group list includes the top level.
+
+When the destination is already known, supply all four metadata options for a
+prefilled confirmation page. An update also requires the selected entry handle.
+
 ```bash
 akdbx update-password SEARCH_HANDLE \
   --title 'SELECTED_TITLE' --username 'SELECTED_ACCOUNT' \

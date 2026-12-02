@@ -873,8 +873,10 @@ capability checks and recovery. In short:
   The field's origin must be the entry's main URL origin or one of its
   `additional_urls` (needs `generated_additional_urls: true`, 0.31.2+).
 - **User-chosen password:** `create-entry` or `update-password` return a private
-  page where the user types it. Register `subscribe-write WRITE_HANDLE` before
-  you share it and resume on the `akdbx.write-result` event.
+  page where the user types it. With `blank_entry_protocol: 1`, run `create-entry`
+  without options when the user should also enter the account details and choose
+  the vault group privately. Register `subscribe-write WRITE_HANDLE` before you
+  share the page and resume on the `akdbx.write-result` event.
 - **SSO account (Google/GitHub):** `create-sso-entry` saves the metadata with an
   empty password. **Email-code account:** `create-passwordless-entry
   --auth-method email_code`. Never invent a password, copy a provider password,

@@ -1371,7 +1371,7 @@ Password fills also require integer `password_fill_protocol: 1`,
 `password_fill_delivery: "chromium-password-dom-v1"`, and
 `password_browser_configured: true` in the running broker's status.
 
-- `create-entry --title TITLE --username ACCOUNT --url SITE --group GROUP`
+- `create-entry` or `create-entry --title TITLE --username ACCOUNT --url SITE --group GROUP`
 - `update-password SEARCH_HANDLE --title TITLE --username ACCOUNT --url SITE --group GROUP`
 - `generate-password SEARCH_HANDLE --title TITLE --username ACCOUNT --url SITE --group GROUP [--length 24] [--symbols '!@#$%*-_+=?'] [--single-field]`
 - `fill-generated --target-url VERIFIED_RESET_URL --target TARGET_FROM_FRESH_PIN -- SINGLE_USE_FILL_HANDLE`
@@ -1387,7 +1387,10 @@ Update/generation requires all exact search metadata and consumes the fresh
 search handle. Creation checks the destination group and rejects duplicate
 site/accounts. Create/update returns a private confirmation page where the user
 reviews metadata and enters/repeats a chosen password; secrets never pass
-through the CLI. Generated reset passwords remain in broker memory: two
+through the CLI. With `blank_entry_protocol: 1`, run `create-entry` without
+options to let the user enter the title, username and site URL, then choose an
+existing vault group on the private page. Supply all four options for a
+prefilled, read-only destination review. Generated reset passwords remain in broker memory: two
 single-use references fill password and confirmation fields on the verified
 broker desktop, then explicit site acceptance permits saving the same secret.
 With `--single-field` (0.31.0+, status `generated_single_field: true`), a form

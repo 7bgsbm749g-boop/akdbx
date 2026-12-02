@@ -21,6 +21,8 @@ from .versions import active_entries, is_archive_group
 from .totp import TotpError, configured as totp_configured, https_origin, parse_setup
 
 MAX_WRITES = 64
+BLANK_ENTRY_PROTOCOL = 1
+ENTRY_METADATA_FIELDS = ('title', 'username', 'url', 'group')
 # Private identity and card save pages: an optional lifetime in whole minutes
 # (``valid_minutes``). The page stays single use and revision bound.
 PAGE_LIFETIME_PROTOCOL = 1
@@ -177,6 +179,10 @@ def _inside(entry, group):
             return True
         ancestor = getattr(ancestor, 'parentgroup', None)
     return False
+
+
+def _recycle_destination(group, recycle_bin):
+    return recycle_bin is not None and (group.uuid == recycle_bin.uuid or _inside(group, recycle_bin))
 
 
 def _location_changed(entry):
@@ -367,7 +373,7 @@ def site_origin(url):
 def validate_metadata(values):
     from lxml import etree
     try:
-        if set(values) != {'title', 'username', 'url', 'group'} or any(
+        if set(values) != set(ENTRY_METADATA_FIELDS) or any(
             not isinstance(v, str) or len(v.encode('utf-8')) > 4096
             or any(ord(c) < 32 or ord(c) == 127 for c in v)
             for v in values.values()
@@ -402,18 +408,23 @@ def _group_path(group):
     return '/'.join(reversed(parts))
 
 
-def group_for(vault, path):
+def group_for(vault, path, *, exclude_recycle_bin=False):
     groups = [group for group in vault.groups if _group_path(group) == path]
     if len(groups) != 1:
         raise WriteError('destination group is missing or ambiguous')
-    return groups[0]
+    group = groups[0]
+    if exclude_recycle_bin and _recycle_destination(group, _recycle_bin(vault)[0]):
+        raise WriteError('choose a destination outside the recycle bin')
+    return group
 
 
-def group_paths(vault):
+def group_paths(vault, *, exclude_recycle_bin=False):
     """Existing groups that group_for resolves, in vault order. '' is the top level."""
-    paths = [_group_path(group) for group in vault.groups]
-    counts = Counter(paths)
-    return [path for path in dict.fromkeys(paths) if path is not None and counts[path] == 1]
+    paths = [(_group_path(group), group) for group in vault.groups]
+    counts = Counter(path for path, _ in paths)
+    recycle_bin = _recycle_bin(vault)[0] if exclude_recycle_bin else None
+    return [path for path, group in paths
+            if path is not None and counts[path] == 1 and not _recycle_destination(group, recycle_bin)]
 
 
 def duplicate(vault, values):
@@ -468,6 +479,11 @@ class Write:
     # False for a generated password: it has no page, and the agent commits
     # it. Only page writes take write-result subscriptions.
     private_page: bool = True
+
+    @property
+    def needs_destination(self):
+        """A blank password entry receives its metadata only from the private form."""
+        return self.kind == 'password' and self.uuid is None and not self.values
 
 
 def page_lifetime_capabilities():
@@ -1002,7 +1018,7 @@ class WriteManager:
             bin_group, recycling = _recycle_bin(candidate)
             if moving:
                 group = group_for(candidate, request['to_group'])
-                if bin_group is not None and (group.uuid == bin_group.uuid or _inside(group, bin_group)):
+                if _recycle_destination(group, bin_group):
                     raise WriteError('use delete-entry to move an entry into the recycle bin')
                 if current.group is not None and current.group.uuid == group.uuid:
                     raise WriteError('entry is already in that group')
@@ -1082,10 +1098,16 @@ class WriteManager:
             if not is_totp and passwordless_identity(entry):
                 raise WriteError('passwordless record has no separate password; use its sign-in method')
         self._require_available()
-        values = request.get('metadata')
-        if not isinstance(values, dict):
-            raise WriteError('invalid destination metadata')
-        validate_metadata(values)
+        blank_entry = request['action'] == 'create-entry' and 'metadata' not in request
+        if blank_entry:
+            if set(request) != {'action'}:
+                raise WriteError('blank entry accepts no destination metadata or password in the request')
+            values = {}
+        else:
+            values = request.get('metadata')
+            if not isinstance(values, dict):
+                raise WriteError('invalid destination metadata')
+            validate_metadata(values)
         if entry is not None:
             if metadata(entry) != values or sum(metadata(e) == values for e in active_entries(self.broker.vault)) != 1 or not any(e.uuid == entry.uuid for e in active_entries(self.broker.vault)):
                 raise WriteError('entry metadata mismatch; search again')
@@ -1095,7 +1117,7 @@ class WriteManager:
                 https_origin(values['url'])
                 if totp_configured(entry) and not request.get('replace', False):
                     raise WriteError('TOTP already configured; explicit --replace is required')
-        else:
+        elif not blank_entry:
             group_for(self.broker.vault, values['group'])
             if duplicate(self.broker.vault, values):
                 raise WriteError('duplicate site/account; select an existing entry')
@@ -1177,7 +1199,7 @@ class WriteManager:
                 return ('failed', op.error) if op.state == 'failed' else ('expired', None)
         return 'expired', None
 
-    def submit(self, op, password, confirmation, confirmed):
+    def submit(self, op, password, confirmation, confirmed, *, destination=None):
         if op.kind != 'password' or op.state != 'pending' or op.expires <= self.broker.clock():
             return {'ok': False, 'error': 'unknown or expired write; start again'}
         try:
@@ -1186,6 +1208,21 @@ class WriteManager:
                 raise WriteError('confirm destination and matching nonempty passwords')
         except Exception:
             return {'ok': False, 'error': 'confirm destination and matching safe nonempty passwords'}
+        values = op.values
+        blank_entry = op.needs_destination
+        if blank_entry:
+            try:
+                validate_metadata(destination)
+                if any(character.isspace() for character in destination['url']):
+                    raise WriteError('use a site URL without whitespace')
+                group_for(self.broker.vault, destination['group'], exclude_recycle_bin=True)
+                if duplicate(self.broker.vault, destination):
+                    raise WriteError('duplicate site/account; correct the account details or select an existing entry')
+            except WriteError as exc:
+                return {'ok': False, 'error': str(exc)}
+            except ValueError:
+                return {'ok': False, 'error': 'invalid destination metadata'}
+            values = destination
         # One save attempt consumes the private authorization, including failure.
         op.state = 'failed'
         try:
@@ -1205,9 +1242,10 @@ class WriteManager:
                     entry.password = password
                     entry.mtime = changed_at
                 else:
-                    if duplicate(candidate, op.values):
+                    if duplicate(candidate, values):
                         raise WriteError('duplicate site/account; select an existing entry')
-                    _append_entry(candidate, group_for(candidate, op.values['group']), op.values, password)
+                    group = group_for(candidate, values['group'], exclude_recycle_bin=blank_entry)
+                    _append_entry(candidate, group, values, password)
             self.broker.vault = vault._akdbx_store.commit(vault, mutate)
             self.invalidate_revision(op)
             op.state = 'saved'

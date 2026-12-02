@@ -24,6 +24,7 @@ from .merge import ID_PATTERN
 from .web_unlock import start_unlock_server
 from .local_https import is_loopback_origin, reload_certificate, start_local_unlock_server
 from .notifications import validate_webhook_url
+from .writes import BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
 from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, page_url, setup_cli, native_cli, write_cli
 from . import site_access_cli
@@ -492,6 +493,7 @@ def parser() -> argparse.ArgumentParser:
     browser_slots.add_argument(frames)
     for name in ('create-entry', 'generate-entry', *IDENTITY_CREATES, 'update-password', 'generate-password', 'setup-totp'):
         help_text = {
+            'create-entry': 'prepare a private new-entry form with either all destination fields or none',
             'create-sso-entry': 'save a Google/GitHub SSO identity (no password form)',
             'create-passwordless-entry': 'save an email-code identity (no password or saved code)',
             'generate-password': 'stage a broker-generated password for an existing entry',
@@ -501,8 +503,8 @@ def parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=help_text, description=help_text)
         if name not in ('create-entry', 'generate-entry', *IDENTITY_CREATES):
             command.add_argument('handle')
-        for field in ('title', 'username', 'url', 'group'):
-            command.add_argument('--' + field, required=True, help='exact selected/destination metadata')
+        for field in ENTRY_METADATA_FIELDS:
+            command.add_argument('--' + field, required=name != 'create-entry', help='exact selected/destination metadata')
         if name == 'create-sso-entry':
             command.add_argument('--auth-method', required=True, choices=('google', 'github'), help='verified SSO provider; no separate site password')
         if name == 'create-passwordless-entry':
@@ -823,7 +825,14 @@ def _free_loopback_port() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Run one CLI command and return its process exit status."""
-    args = parser().parse_args(argv)
+    command_parser = parser()
+    args = command_parser.parse_args(argv)
+    blank_entry = False
+    if args.command == 'create-entry':
+        supplied = [getattr(args, field) is not None for field in ENTRY_METADATA_FIELDS]
+        blank_entry = not any(supplied)
+        if not blank_entry and not all(supplied):
+            command_parser.error('create-entry requires all of --title, --username, --url and --group, or none')
     if args.command == site_access_cli.COMMAND:
         # The shared database needs no broker, vault or socket.
         return site_access_cli.run(args)
@@ -887,7 +896,7 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             if relay_lock is not None:
                 relay_lock.release()
-    return _command(args)
+    return _command(args, blank_entry=blank_entry)
 
 
 def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -> int:
@@ -1057,7 +1066,7 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
     return 0
 
 
-def _command(args) -> int:
+def _command(args, *, blank_entry: bool) -> int:
     if args.command in native_cli.COMMANDS:
         return native_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
                                                           expected_unlock_origin=args.unlock_origin))
@@ -1160,7 +1169,8 @@ def _command(args) -> int:
     elif args.command == 'merge-status':
         payload['operation_id'] = args.operation_id
     elif args.command in ('create-entry', 'generate-entry', *IDENTITY_CREATES, 'update-password', 'generate-password', 'setup-totp'):
-        payload['metadata'] = {field: getattr(args, field) for field in ('title', 'username', 'url', 'group')}
+        if not blank_entry:
+            payload['metadata'] = {field: getattr(args, field) for field in ENTRY_METADATA_FIELDS}
         if args.command not in ('create-entry', 'generate-entry', *IDENTITY_CREATES):
             payload['handle'] = args.handle
         if args.command in ('generate-password', 'generate-entry'):
@@ -1261,6 +1271,13 @@ def _command(args) -> int:
             if args.command == 'fill-totp' and args.pending and (
                     type(capabilities.get('totp_capture_protocol')) is not int or capabilities['totp_capture_protocol'] != 1):
                 print(json.dumps({'ok': False, 'error': 'broker lacks authenticator capture protocol 1; require broker 0.35.0 or newer; TOTP request not sent'}))
+                return 1
+        if blank_entry:
+            capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
+                                   expected_unlock_origin=args.unlock_origin)
+            protocol = capabilities.get('blank_entry_protocol')
+            if capabilities.get('ok') is not True or type(protocol) is not int or protocol != BLANK_ENTRY_PROTOCOL:
+                print(json.dumps({'ok': False, 'error': 'broker lacks blank entry protocol 1; request not sent'}))
                 return 1
         if args.command == 'generate-entry':
             capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
@@ -1484,6 +1501,12 @@ def _command(args) -> int:
             print('merge outcome uncertain: use merge-status ' + payload['operation_id'] + '; do not retry with a new ID', file=sys.stderr)
         else:
             print("broker request failed", file=sys.stderr)
+        return 2
+    if blank_entry and response.get('ok') and (
+            set(response) != {'ok', 'state', 'write_handle', 'private_url'} or response['state'] != 'pending'
+            or not isinstance(response['write_handle'], str) or not response['write_handle']
+            or urlsplit(response['private_url']).path != '/write'):
+        print('blank entry receipt rejected: unexpected broker response', file=sys.stderr)
         return 2
     if args.command in {'setup-totp', 'fill-totp'}:
         allowed = ({'ok', 'write_handle', 'private_url', 'state'} if args.command == 'setup-totp'
