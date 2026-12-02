@@ -42,7 +42,9 @@ CI jobs (all in `.github/workflows/`):
 | `linux-extension-browser` | `tests.yml` | Chrome for Testing 153 with the built extension: fills, TOTP, QR capture, passkey registration and sign-in checked by python-fido2's relying party, hidden-field and cover refusals; the generic build's first-use origin confirmation (a real popup click), Forget, one confirmation after the update from a per-deployment build, two brokers on one build |
 | `macos-extension-browser` | `tests.yml` | Chrome for Testing 153 (arm64) with the built extension on macOS 15: the extension suite, TOTP, and QR capture on the CDP and extension routes |
 | `firefox-extension-browser` | `tests.yml` | Firefox 161 on Ubuntu, Windows and macOS 15, and Firefox 153 on Ubuntu, with the built extension: fills, TOTP, secret reads, QR capture (also with `<all_urls>`), SMS codes, the generic build's first-use origin confirmation (a real popup click in every session), two brokers on one archive, the release archive that AMO signs; on Ubuntu with Firefox 161, Mozilla's `addons-linter` checks that archive |
-| `windows` | `tests.yml` | Named pipe, real Win32, WinForms and WPF apps, Chrome and Edge CDP, the extension in Edge, QR capture |
+| `windows` | `tests.yml` | Named pipe, real Win32, WinForms and WPF apps, Chrome and Edge CDP, QR capture |
+| `windows-extension-browser` | `tests.yml` | The extension suite in Edge, with Chrome CDP; TOTP delivery through Chrome CDP and Edge extension pins |
+| `package` | `tests.yml` | The wheel and the npm package, built as the release builds them, installed into clean Linux, Windows and macOS environments and run |
 | `macos-broker` | `tests.yml` | macOS 15: AppKit fields, Darwin IPC and TLS, Chrome CDP (logins, identities, SMS codes, cards on the page and in Adyen, Computop and Stripe frames) with a foreign-user listener, key-file and hardware-key unlock, guided setup and LaunchAgent, Android attach host checks with a simulated device |
 | `card-safety` | `card-safety.yml` | Real Chrome CDP: cards, processor frames, identities, SMS codes, agent desktop slots |
 | `synthetic-password-fields` | `password-fields.yml` | Real Chrome CDP: passwords, child frames, secret capture, TOTP, QR capture, slot window pins |
@@ -112,7 +114,7 @@ connection before the WebSocket handshake.
 | --- | --- | --- | --- |
 | Username, password, login | ✅ <0.16 · `synthetic-password-fields` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | Generated password | ✅ <0.16 · `synthetic-password-fields` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
-| TOTP | ✅ 0.45.0 · `synthetic-password-fields` | ✅ 0.45.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
+| TOTP | ✅ 0.45.0 · `synthetic-password-fields` | ✅ 0.45.0 · `windows`, `windows-extension-browser` | ✅ 0.50.1 · `macos-broker` |
 | Card | ✅ 0.14.0 · `card-safety` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | Card processor iframes | ✅ Adyen 0.14.0, Computop 0.14.2, Stripe 0.18.1, Stripe Card Element 0.24.0 · `card-safety` | ✅ 0.17.0 Adyen and Computop, 0.18.1 Stripe · `windows` (Edge) | ✅ 0.50.1 Adyen, Computop and Stripe Card Element · `macos-broker` |
 | Identity | ✅ 0.18.2 · `card-safety` | ✅ 0.18.2 · `windows` | ✅ 0.50.1 · `macos-broker` |
@@ -135,26 +137,26 @@ install from 0.49.0.
 
 | Operation | Linux (X11 or Wayland) | Windows | macOS |
 | --- | --- | --- | --- |
-| Username, password, login | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows` (Edge) | ✅ 0.43.0 · `macos-extension-browser` |
-| Generated password | ✅ 0.21.0 · `linux-extension-browser` (Q) | ✅ 0.21.0 · `windows` (Q) | ✅ 0.43.0 · `macos-extension-browser` (Q) |
-| TOTP | ✅ 0.45.0 (ext 0.10.0) · `linux-extension-browser` | ✅ 0.45.0 · `windows` | ✅ 0.45.0 · `macos-extension-browser` |
-| Card | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
-| Card processor iframes | ✅ 0.21.0 (Card Element: ext 0.2.0) · `linux-extension-browser` | ✅ 0.21.0 Stripe · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
-| Identity | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
-| Child-frame login | ✅ 0.32.0 (ext 0.4.0) · `linux-extension-browser` | ✅ 0.32.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
-| notify-page (identity) | ✅ 0.41.0 (ext 0.9.0) · `linux-extension-browser` | ✅ 0.41.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
-| Identity phone digit in a split box (`--phone-digit`) | ✅ 0.55.0 (ext 0.20.0) · `linux-extension-browser` | ✅ 0.55.0 · `windows` | ✅ 0.55.0 · `macos-extension-browser` |
-| Secret read, top document | ✅ 0.32.0 (ext 0.4.0) · `linux-extension-browser` | ✅ 0.32.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
+| Username, password, login | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows-extension-browser` (Edge) | ✅ 0.43.0 · `macos-extension-browser` |
+| Generated password | ✅ 0.21.0 · `linux-extension-browser` (Q) | ✅ 0.21.0 · `windows-extension-browser` (Q) | ✅ 0.43.0 · `macos-extension-browser` (Q) |
+| TOTP | ✅ 0.45.0 (ext 0.10.0) · `linux-extension-browser` | ✅ 0.45.0 · `windows-extension-browser` | ✅ 0.45.0 · `macos-extension-browser` |
+| Card | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
+| Card processor iframes | ✅ 0.21.0 (Card Element: ext 0.2.0) · `linux-extension-browser` | ✅ 0.21.0 Stripe · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
+| Identity | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
+| Child-frame login | ✅ 0.32.0 (ext 0.4.0) · `linux-extension-browser` | ✅ 0.32.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
+| notify-page (identity) | ✅ 0.41.0 (ext 0.9.0) · `linux-extension-browser` | ✅ 0.41.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
+| Identity phone digit in a split box (`--phone-digit`) | ✅ 0.55.0 (ext 0.20.0) · `linux-extension-browser` | ✅ 0.55.0 · `windows-extension-browser` | ✅ 0.55.0 · `macos-extension-browser` |
+| Secret read, top document | ✅ 0.32.0 (ext 0.4.0) · `linux-extension-browser` | ✅ 0.32.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
 | Secret read, child frame | ⛔ (O) | ⛔ (O) | ⛔ (O) |
-| `capture-totp`, text key (top document) | ✅ 0.35.0 (ext 0.6.0 for grouped keys) · `linux-extension-browser` | ✅ 0.35.0 · `windows` | ✅ 0.43.0 · `macos-extension-browser` |
+| `capture-totp`, text key (top document) | ✅ 0.35.0 (ext 0.6.0 for grouped keys) · `linux-extension-browser` | ✅ 0.35.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
 | `capture-totp`, QR code (top document) | ✅ 0.50.1 (ext 0.14.0) · `linux-extension-browser` | ✅ 0.50.1 · `windows` | ✅ 0.50.1 · `macos-extension-browser` |
-| SMS code | ✅ 0.50.1 (ext 0.13.0) · `linux-extension-browser` | ✅ 0.50.1 · `windows` | ✅ 0.50.1 · `macos-extension-browser` |
-| Passkey and security key (`pin-passkey`, top document) | ✅ 0.57.0 (ext 0.22.0) · `linux-extension-browser` (AJ) | ✅ 0.57.0 · `windows` (Edge) (AJ) | ✅ 0.57.0 · `macos-extension-browser` (AJ) |
-| Passkey window: the person registers or signs in with a click, no pin (AJ) | ✅ 0.60.0 (ext 0.23.0) · `linux-extension-browser` | ✅ 0.60.0 · `windows` (Edge) | ✅ 0.60.0 · `macos-extension-browser` |
+| SMS code | ✅ 0.50.1 (ext 0.13.0) · `linux-extension-browser` | ✅ 0.50.1 · `windows-extension-browser` | ✅ 0.50.1 · `macos-extension-browser` |
+| Passkey and security key (`pin-passkey`, top document) | ✅ 0.57.0 (ext 0.22.0) · `linux-extension-browser` (AJ) | ✅ 0.57.0 · `windows-extension-browser` (Edge) (AJ) | ✅ 0.57.0 · `macos-extension-browser` (AJ) |
+| Passkey window: the person registers or signs in with a click, no pin (AJ) | ✅ 0.60.0 (ext 0.23.0) · `linux-extension-browser` | ✅ 0.60.0 · `windows-extension-browser` (Edge) | ✅ 0.60.0 · `macos-extension-browser` |
 | Refuses a click-through cover over a field | ◼ (AG) | ◼ (AG) | ◼ (AG) |
-| Popup human click | ✅ login and card 0.21.0, TOTP 0.49.0 (ext 0.12.0); address with the identity pin's checks and texted (SMS) code from 0.52.0 (ext 0.15.0) · `linux-extension-browser` (R) | ✅ same · `windows` (S) | ✅ login and card 0.43.0, TOTP 0.49.0; address and texted code from 0.52.0 · `macos-extension-browser` (R) (S) |
+| Popup human click | ✅ login and card 0.21.0, TOTP 0.49.0 (ext 0.12.0); address with the identity pin's checks and texted (SMS) code from 0.52.0 (ext 0.15.0) · `linux-extension-browser` (R) | ✅ same · `windows-extension-browser` (S) | ✅ login and card 0.43.0, TOTP 0.49.0; address and texted code from 0.52.0 · `macos-extension-browser` (R) (S) |
 | Agent desktop slots | — (U) | — (U) | — (U) |
-| First use: the user confirms the broker origin; nothing opens before (generic build, AI) | ✅ 0.55.0 (ext 0.19.0) · `linux-extension-browser` | ✅ 0.55.0 · `windows` (Edge) | ✅ 0.55.0 · `macos-extension-browser` |
+| First use: the user confirms the broker origin; nothing opens before (generic build, AI) | ✅ 0.55.0 (ext 0.19.0) · `linux-extension-browser` | ✅ 0.55.0 · `windows-extension-browser` (Edge) | ✅ 0.55.0 · `macos-extension-browser` |
 | Release assets: generic Chrome ZIP, `SHA256SUMS`, attestation | ✅ 0.55.0 · Release workflow `extension` job; Chrome Web Store: ✗ not built (follow-up) | same | same |
 
 ## Extension route, Firefox
