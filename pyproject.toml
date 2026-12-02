@@ -18,7 +18,7 @@ dependencies = [
   "pyobjc-framework-ApplicationServices>=11,<14; sys_platform == 'darwin'",
   "comtypes>=1.4.8,<2; sys_platform == 'win32'",
   "pyobjc-framework-Cocoa>=10,<13; sys_platform == 'darwin'",
-  "pywin32>=308,<312; sys_platform == 'win32'",
+  "pywin32>=308,<313; sys_platform == 'win32'",
   "websocket-client>=1.8,<2",
 ]
 
