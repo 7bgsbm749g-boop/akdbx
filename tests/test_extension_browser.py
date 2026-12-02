@@ -2797,9 +2797,13 @@ def test_the_extension_checks_a_closed_shadow_wrapper_around_a_processor_frame(h
     lab.observer.evaluate("document.getElementById('payment-numberInput').focus()", session)
     frames = harness.frames(url)
     stripe = {f['origin']: f for f in frames['frames']}['https://js.stripe.com']
-    target = broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
-                                  frame_id=stripe['frame_id'], top_url=url, selector='#payment-numberInput',
-                                  field='cc-number', route='extension', processor='stripe', processor_protocol=1))
+    for _ in range(8):  # The processor frame lays out again after the body is slotted (slower on macOS).
+        target = broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
+                                      frame_id=stripe['frame_id'], top_url=url, selector='#payment-numberInput',
+                                      field='cc-number', route='extension', processor='stripe', processor_protocol=1))
+        if target.get('ok') or not fills:
+            break
+        time.sleep(.25)
     assert bool(target.get('ok')) is fills, target
     if fills:
         handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
