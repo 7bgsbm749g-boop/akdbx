@@ -423,6 +423,8 @@ class MergeManager:
                             os.replace('candidate-final.kdbx', 'candidate.kdbx', src_dir_fd=bundle_fd, dst_dir_fd=bundle_fd)
                             stage = _open(data, self.broker.vault)
                         versions.verify(stage, ledger)
+                        if final:
+                            versions.verify_recycle_bins(stage, originals)
                         if preserve:
                             if final:
                                 versions.verify_selection(stage, originals)

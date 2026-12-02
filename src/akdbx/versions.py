@@ -211,12 +211,18 @@ def is_archive_group(group):
     return group is not None and getattr(group, 'uuid', None) == ARCHIVE_UUID
 
 
+def _in_groups(entry, group_ids):
+    group = getattr(entry, 'group', None)
+    while group is not None:
+        if getattr(group, 'uuid', None) in group_ids:
+            return True
+        group = getattr(group, 'parentgroup', None)
+    return False
+
+
 def active_entries(vault):
     for entry in vault.entries:
-        group = getattr(entry, 'group', None)
-        while group is not None and not is_archive_group(group):
-            group = getattr(group, 'parentgroup', None)
-        if group is None:
+        if not _in_groups(entry, {ARCHIVE_UUID}):
             yield entry
 
 
@@ -230,13 +236,18 @@ def _recycle_bin_uuid(vault):
 
 def live_entries(vault):
     """Live entries: not in the akdbx archive and not in the recycle bin."""
-    deleted = _recycle_bin_uuid(vault)
-    for entry in active_entries(vault):
-        group = getattr(entry, 'group', None)
-        while deleted is not None and group is not None and group.uuid != deleted:
-            group = getattr(group, 'parentgroup', None)
-        if deleted is None or group is None:
+    excluded = {ARCHIVE_UUID, _recycle_bin_uuid(vault)} - {None}
+    for entry in vault.entries:
+        if not _in_groups(entry, excluded):
             yield entry
+
+
+def verify_recycle_bins(candidate, originals):
+    """Destination settings stay authoritative. A foreign bin cannot become a live folder."""
+    source_bins = {_recycle_bin_uuid(original) for original in originals}
+    foreign_bins = source_bins - {None, _recycle_bin_uuid(candidate)}
+    if foreign_bins and any(_in_groups(entry, foreign_bins) for entry in live_entries(candidate)):
+        raise PreservationError('merge would expose entries in a different recycle bin; target not replaced')
 
 
 def _capsule(entry, group, binaries=None):

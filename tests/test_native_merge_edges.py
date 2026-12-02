@@ -136,9 +136,15 @@ def test_move_backup_coexists_with_active_record_on_repeat(pair):
     assert result._get_times_property('LocationChanged') == BASE_TIME + timedelta(days=2)
 
 
-def test_merge_keeps_recorded_recycle_bin_restore_folder(pair):
+@pytest.mark.parametrize('shared_bin', [True, False])
+@pytest.mark.parametrize('preserve', [True, False])
+def test_merge_keeps_recycle_bin_and_recorded_restore_folder(pair, shared_bin, preserve):
     broker, target, incoming = pair
-    left, right = disk(target), disk(incoming)
+    left = disk(target)
+    if shared_bin:
+        left._create_or_get_recyclebin_group()
+        left.save(incoming)
+    right = disk(incoming)
     a = left.find_entries(title='Shared', first=True)
     b = right.find_entries(uuid=a.uuid, first=True)
     a.password = 'synthetic edit'
@@ -155,9 +161,38 @@ def test_merge_keeps_recorded_recycle_bin_restore_folder(pair):
     left.save()
     right.save()
     broker.vault = open_vault_with_password(target, MASTER)
-    assert merge(pair, preserve_conflicts=True)['ok']
-    got = disk(target).find_entries(uuid=a.uuid, first=True)
-    assert got._element.findtext('PreviousParentGroup') == field.text
+    before = target.read_bytes()
+    result = merge(pair, preserve_conflicts=preserve)
+    if shared_bin:
+        assert result['ok'], result.get('error')
+        saved = disk(target)
+        got = saved.find_entries(uuid=a.uuid, first=True)
+        assert got.group == saved.recyclebin_group
+        assert got._element.findtext('PreviousParentGroup') == field.text
+        assert got.uuid not in {entry.uuid for entry in versions.live_entries(saved)}
+    else:
+        assert result['state'] == 'failed' and 'recycle bin' in result['error']
+        assert target.read_bytes() == before
+
+
+def test_newer_restore_survives_a_different_source_bin(pair):
+    broker, target, source = pair
+    left, right = disk(target), disk(source)
+    local = left.find_entries(title='Shared', first=True)
+    remote = right.find_entries(uuid=local.uuid, first=True)
+    right.trash_entry(remote)
+    remote._set_times_property('LocationChanged', BASE_TIME + timedelta(days=1))
+    left._create_or_get_recyclebin_group()
+    left.move_entry(local, left.root_group)
+    local._set_times_property('LocationChanged', BASE_TIME + timedelta(days=2))
+    left.save()
+    right.save()
+    broker.vault = open_vault_with_password(target, MASTER)
+    result = merge(pair)
+    assert result['ok'], result.get('error')
+    saved = disk(target)
+    assert saved.find_entries(uuid=local.uuid, first=True).group == saved.root_group
+    assert local.uuid in {entry.uuid for entry in versions.live_entries(saved)}
 
 
 def test_same_group_without_move_clocks(pair):

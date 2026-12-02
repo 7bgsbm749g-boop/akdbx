@@ -217,6 +217,8 @@ class WindowsMergeManager(MergeManager):
                             replace(bundle / 'candidate-final.kdbx', bundle / 'candidate.kdbx')
                             stage = _open(data, self.broker.vault)
                         versions.verify(stage, ledger)
+                        if final:
+                            versions.verify_recycle_bins(stage, originals)
                         if preserve:
                             if final:
                                 versions.verify_selection(stage, originals)

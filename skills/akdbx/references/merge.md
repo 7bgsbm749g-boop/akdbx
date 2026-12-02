@@ -243,7 +243,9 @@ content, including native history-limit pruning. Such a failure leaves the
 target unchanged. Use the explicit preservation policy when complete original
 versions must survive native history limits or timestamp collisions. Its
 capsule verification replaces the default history-membership check; active
-selection and deletion checks still apply.
+selection and deletion checks still apply. In both modes the destination keeps its
+recycle-bin settings. The merge refuses if a surviving entry under another input’s
+recycle bin would become available for autofill in the destination.
 
 After merging all input branches, the broker reconciles their deletion records. It will
 union deletion UUIDs, use the earliest deletion time per UUID (KeePassXC
