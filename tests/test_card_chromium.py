@@ -26,7 +26,8 @@ from akdbx import cli
 from test_cards import CARD
 from test_writes import deployed, template
 from test_target import isolated_x11
-from card_form_fixtures import AMAZON_FRAME_PATH, AMAZON_FRAME_QUERY, AMAZON_REDIRECT_PATH, HINTLESS, amazon_page
+from card_form_fixtures import (AMAZON_FRAME_PATH, AMAZON_FRAME_QUERY, AMAZON_POST_PATH, AMAZON_REDIRECT_PATH, HINTLESS,
+                                amazon_page)
 
 HTML = b'''<!doctype html><title>Synthetic card destination test</title>
 <style>input,select{display:block;width:230px;height:25px;margin:5px}</style>
@@ -201,7 +202,7 @@ def chrome(tmp_path, request):
         def do_POST(self):
             # The synthetic form has no secrets or fields. A POST-navigation
             # keeps the iframe owner's src empty, matching hosted checkout.
-            assert self.path == '/payssl.aspx'
+            assert self.path == '/payssl.aspx' or urlsplit(self.path).path == AMAZON_POST_PATH
             self.do_GET()
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)

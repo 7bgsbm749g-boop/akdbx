@@ -271,15 +271,17 @@ GUARD = r'''function(frameURL, topURL, processor, shadowRootOf=null) {
   const childWindow = frame.contentWindow;
   const source = frame.src;
   const attributes = ['src','srcdoc','sandbox','name'].map(k => frame.getAttribute(k));
-  // Hosted Computop pages are POSTed into a named, initially blank iframe.
-  // The browser ancestry/URL proof still attests the loaded document. Also
-  // retain the unique merchant POST form rather than trusting a blank src.
+  // Hosted Computop pages, and Amazon's card frame, are POSTed into a named,
+  // initially blank iframe. The browser ancestry/URL proof still attests the
+  // loaded document. Also retain the unique merchant POST form (method post,
+  // target = the iframe's name, action = the exact frame URL) rather than
+  // trusting a blank src. An Amazon iframe with a src keeps the exact-src rule.
   function postForms() {
     if (!frame.name || doc.forms.length > 64) return [];
     return Array.from(doc.forms).filter(f => f.method === 'post' &&
       f.target === frame.name && f.action === frameURL);
   }
-  const posted = processor === 'computop' && (source === '' || source === 'about:blank');
+  const posted = ['computop', 'amazon'].includes(processor) && (source === '' || source === 'about:blank');
   const forms = posted ? postForms() : [];
   if (posted ? forms.length !== 1 : source !== frameURL) return null;
   const post = forms[0], postParent = post?.parentElement;

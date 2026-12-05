@@ -300,8 +300,9 @@ akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-exp --format MM/YY
 
 ### Amazon card frame
 
-Require broker 0.61.1 or newer, integer `card_processor_frames_protocol: 1`
-and `amazon` in `card_processors`. A new CLI refuses an older broker before it
+Require broker 0.61.2 or newer (0.61.1 refuses the live checkout's POSTed
+frame), integer `card_processor_frames_protocol: 1` and `amazon` in
+`card_processors`. A new CLI refuses an older broker before it
 sends the pin. On an Amazon checkout ("Add new payment method", then "Add a
 credit or debit card"), the card inputs are in an HTTPS
 `apx-security.amazon.<domain>` iframe. Use `--processor amazon` after you
@@ -318,12 +319,19 @@ The broker accepts the frame only when all of these are true:
 - The frame is a direct child of the top page's main frame. A frame inside
   another frame refuses.
 - The tab has exactly one frame with that exact frame URL, at any depth (the
-  extension route: exactly one iframe of the top page with that `src`). Two
-  refuse.
-- The merchant `<iframe>` owner's `src` is the exact frame URL, as for every
-  processor. Chrome usually draws this frame in the top page's own process (the
-  two hosts are one site); the CDP route accepts this and an out-of-process
-  frame.
+  extension route: exactly one iframe of the top page that passes the owner
+  rule below). Two refuse.
+- The merchant `<iframe>` owner passes one of two rules, as for Computop:
+  - Its `src` is the exact frame URL.
+  - It has no `src` (or `about:blank`) and a `name`, and the top page has
+    exactly one `<form method="post">` whose `target` is that name and whose
+    `action` is the exact frame URL. The live amazon.co.uk checkout loads the
+    card frame this way (frame URL `…/add-pm-page/start?isFormRequest=true`).
+    The broker retains that form: a changed method, target or action, a second
+    such form, a removed form, a form moved to another parent, or a changed
+    iframe name, `src`, `srcdoc` or `sandbox` refuses the fill.
+- Chrome usually draws this frame in the top page's own process (the two hosts
+  are one site); the CDP route accepts this and an out-of-process frame.
 
 Keep the exact top URL and frame URL, query included. Only these inputs are
 supported. Each binds by its exact `data-testid` and `autocomplete` pair; each
@@ -349,7 +357,7 @@ refuse. Spaces that the page adds to the card number are accepted. A translated
 pop-over is accepted; rotated, scaled or covered frames refuse. The broker never
 clicks "Add and continue". The user-click extension popup never fills this
 frame; use `pin-card-target` (CDP route, or `--route extension` with fill
-extension 0.24.0 or newer). All the processor frame checks below apply.
+extension 0.24.1 or newer). All the processor frame checks below apply.
 
 ```bash
 akdbx pin-card-target --page-id PAGE_ID --frame-id APX_FRAME_ID \
