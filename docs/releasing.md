@@ -110,12 +110,20 @@ signature:
 - Without the two secrets the signing step reports `state: "unsigned"`, and
   the release still publishes everything else with a line in its notes that
   it has no signed Firefox add-on.
-- AMO review can take minutes. The signing step stops after 20 minutes and
-  fails the run with the stage it reached. Re-run the failed jobs of the same
-  run: the step finds the version it created on AMO and waits for it again,
-  without a second upload. A version that AMO rejected, disabled or deleted
-  cannot be used again: bump the fill extension version and cut a new
-  release.
+- AMO review can take minutes, sometimes hours. The signing step stops after
+  20 minutes. If AMO has the version and only the review is still running,
+  the step reports `state: "pending"` and the release publishes everything
+  else, with a paragraph in its notes that the signed Firefox add-on is not
+  available yet. The `firefox-signature` job then waits up to 5.5 hours more
+  for the same version, adds the signed XPI (with its own `.xpi.sha256` file
+  and an attestation) and changes that paragraph. If that job also ends first,
+  re-run it (only it): it finds the version on AMO and waits again, without a
+  second upload. A time-out before AMO has the version still fails the run:
+  re-run the failed jobs.
+- A version that AMO rejected, disabled or deleted cannot be used again: bump
+  the fill extension version and cut a new release. If that happens after a
+  pending release was published, the `firefox-signature` job fails and
+  changes the notes to say that this release has no Mozilla-signed add-on.
 
 The owner sets the secrets in the repository's Actions settings
 (`AMO_JWT_ISSUER` is the AMO JWT issuer, `AMO_JWT_SECRET` the JWT secret, from

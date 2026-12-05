@@ -80,7 +80,8 @@ distributes the file.
 ```sh
 gh release download vX.Y.Z --repo 7bgsbm749g-boop/akdbx --pattern 'akdbx-extension-firefox-*' --pattern SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-sha256sum --check akdbx-extension-firefox-*.xpi.sha256 2>/dev/null || true  # an XPI that Mozilla signed after the release
+# An XPI that Mozilla signed after the release has its own checksum file instead of a SHA256SUMS line:
+for sum in akdbx-extension-firefox-*.xpi.sha256; do if [ -e "$sum" ]; then sha256sum --check "$sum"; fi; done
 gh attestation verify akdbx-extension-firefox-*.xpi --repo 7bgsbm749g-boop/akdbx
 ```
 

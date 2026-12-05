@@ -341,7 +341,10 @@ those same files, and every GitHub release attaches them: a Chrome ZIP
 (`akdbx-extension-chrome-VERSION.zip`, unzip it and load it unpacked), an
 unsigned Firefox ZIP and, when the release could sign it, the same Firefox
 build signed by Mozilla (`akdbx-extension-firefox-VERSION.xpi`, a permanent
-install), all in `SHA256SUMS` with build-provenance attestations. On first
+install), all in `SHA256SUMS` with build-provenance attestations. When
+Mozilla's review outlasts the release run, the release publishes first and
+says so in its notes; the signed XPI is added later with its own `.xpi.sha256`
+file and attestation. On first
 use the popup shows the broker address that the native host names and opens
 no pairing or unlock page until you confirm it; see
 [Browser extension trust](docs/private-pages.md#browser-extension-trust).

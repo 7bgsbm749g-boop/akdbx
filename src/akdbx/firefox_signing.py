@@ -44,7 +44,10 @@ only the AMO account that owns that ID can sign; any other account gets AMO's
 
 Exit status: 0 signed (prints the file name, version, size and SHA-256), 3 no
 API key in the environment (prints ``state: "unsigned"``; the release then
-ships no signed add-on and says so), 1 refused or timed out.
+ships no signed add-on and says so), 4 AMO has the version and is still
+reviewing it (prints ``state: "pending"``; the release publishes without the
+signed add-on and a later job adds it), 1 refused or timed out before AMO had
+the version.
 """
 from __future__ import annotations
 

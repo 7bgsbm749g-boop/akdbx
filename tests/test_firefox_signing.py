@@ -699,6 +699,10 @@ def test_the_release_workflow_signs_with_the_amo_secrets_and_publishes_the_exten
     assert 19800 / 60 < int(re.search(r'timeout-minutes: (\d+)', late).group(1)) <= 360
     assert 'gh release upload "$TAG" "$1" "$1.sha256"' in late and 'subject-path: ext/akdbx-extension-firefox-*.xpi' in late
     assert 'SHA256SUMS >' not in late  # A published SHA256SUMS is never rewritten (a deploy may be checking it).
+    # The code that runs with the AMO key comes from this run's build artifact, never from the (mutable) release.
+    assert 'gh release download' not in late and 'actions/download-artifact@v4' in late and 'name: dist' in late
+    assert late.index('name: dist') < late.index('pip install') < late.index('secrets.AMO_JWT_ISSUER')
+    assert '--clobber' in late  # A re-run after a partial upload replaces the same files.
     # Two steps see the key: the release's signing step and the late one, nothing else.
     assert text.count('secrets.AMO_JWT') == 4 and job.count('secrets.AMO_JWT') == late.count('secrets.AMO_JWT') == 2
     publish = text[text.index('\n  publish:\n'):]
@@ -711,6 +715,42 @@ def test_the_release_workflow_signs_with_the_amo_secrets_and_publishes_the_exten
     # The asset names that the workflow checks are the ones this akdbx writes.
     assert extension_host.archive_name('chrome').startswith('akdbx-extension-chrome-')
     assert extension_host.archive_name('firefox', signed=True).startswith('akdbx-extension-firefox-')
+
+
+def _notes_scripts():
+    """The two Python notes scripts of the firefox-signature job, as the runner sees them."""
+    import textwrap
+    text = (ROOT / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8')
+    late = text[text.index('\n  firefox-signature:\n'):text.index('\n  npm:\n')]
+    scripts = []
+    for part in late.split("<<'PY'\n")[1:]:
+        body = part[:part.index('\n          PY\n')]
+        scripts.append(textwrap.dedent(body))
+    assert len(scripts) == 2
+    return scripts
+
+
+def test_the_late_job_updates_the_pending_notes_once_and_a_rerun_accepts_them(tmp_path):
+    """The pending paragraph becomes the attached-XPI line; a re-run of the job does not fail on it (F2); a
+    Mozilla refusal turns it into the no-signed-add-on line (F4)."""
+    attached, refused = _notes_scripts()
+    pending = ('Notes.\n\n<!-- akdbx-firefox-signature -->\n**The Mozilla-signed Firefox add-on of this release is not '
+               'available yet.**\n<!-- /akdbx-firefox-signature -->\n\nGenerated notes.\n')
+    notes = tmp_path / 'notes.md'
+    notes.write_text(pending, encoding='utf-8')
+    name = 'akdbx-extension-firefox-0.24.1.1.xpi'
+    run = lambda script, *argv: subprocess.run([sys.executable, '-c', script, str(notes), *argv],  # noqa: E731
+                                               capture_output=True, text=True, timeout=30, check=False)
+    assert run(attached, name).returncode == 0
+    text = notes.read_text(encoding='utf-8')
+    assert 'not available yet' not in text and f'now attached** ({name}' in text and 'Generated notes.' in text
+    assert run(attached, name).returncode == 0 and notes.read_text(encoding='utf-8') == text  # A re-run.
+    notes.write_text('Notes without the paragraph.\n', encoding='utf-8')
+    assert run(attached, name).returncode != 0  # Never claims an XPI that the notes did not announce.
+    notes.write_text(pending, encoding='utf-8')
+    assert run(refused).returncode == 0
+    text = notes.read_text(encoding='utf-8')
+    assert 'not available yet' not in text and 'no Mozilla-signed Firefox add-on' in text
 
 
 def test_the_step_runs_as_the_workflow_runs_it_and_needs_no_key_to_publish_the_rest(tmp_path):
