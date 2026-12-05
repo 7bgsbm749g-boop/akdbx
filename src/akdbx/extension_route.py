@@ -40,7 +40,8 @@ Security model:
   same frame policies as the CDP route: logins need the exact credential
   origin in a same-site frame chain; cards go only to the merchant's own
   frames or to the supported processor frames (Adyen, Computop, Stripe) below
-  same-origin merchant frames; identities and verification codes go only to
+  same-origin merchant frames, or (agent pins only) to Amazon's own card frame
+  directly below the same storefront's checkout page; identities and verification codes go only to
   frames of the top origin.
   The user-click popup never serves Stripe's classic Card Element frame; only
   the agent pin route fills it.
@@ -111,6 +112,10 @@ FIELD_PURPOSE_VERSION = (0, 7, 0)
 PHONE_DIGIT_VERSION = (0, 20, 0)
 # Card pins with an explicit field purpose, and ARIA expiry dropdowns (pin-card-target --field-purpose).
 CARD_PURPOSE_VERSION = (0, 18, 0)
+# Amazon card frame pins (pin-card-target --processor amazon): the first build whose
+# pin script binds its exact data-testid/autocomplete pairs. An older one would
+# apply only the autocomplete token, so it is never asked for one.
+AMAZON_CARD_VERSION = (0, 24, 0)
 # The toolbar popup offers the inbox's texted codes for a focused one-time-code field.
 POPUP_SMS_VERSION = (0, 15, 0)
 MAX_POPUP_TEXTS = 8
@@ -309,8 +314,18 @@ def processor_for(url):
 
 
 def card_route(chain, processor):
-    """Merchant frames only, or one supported processor frame under them."""
+    """Merchant frames only, or one supported processor frame under them.
+
+    ``amazon`` is only for agent pins: its card frame must be a direct child of
+    the same storefront's top page. The user-click popup never names it
+    (``processor_for``), so a popup on that frame stays refused.
+    """
     top = _secure(chain[0]['url'])
+    if processor == 'amazon':
+        from . import card_processor
+        if len(chain) != 2 or not card_processor.amazon_pair(chain[0]['url'], chain[1]['url']):
+            raise ExtensionError()
+        return
     if processor is None:
         if any(_secure(hop['url']) != top for hop in chain):
             raise ExtensionError()
@@ -1501,8 +1516,8 @@ class ExtensionHub:
             # field purpose; an older one ignores it, and so refuses the field.
             spec.update(field_purpose=purpose, allow_autocomplete_off=allow_off)
         # An extension older than 0.13.0 has no code pin; it is never asked for one.
-        needs = (CODE_VERSION if kind == 'code' else None if purpose is False else
-                 CARD_PURPOSE_VERSION if kind == 'card' else FIELD_PURPOSE_VERSION)
+        needs = (CODE_VERSION if kind == 'code' else AMAZON_CARD_VERSION if processor == 'amazon' else
+                 None if purpose is False else CARD_PURPOSE_VERSION if kind == 'card' else FIELD_PURPOSE_VERSION)
         if digit is not None:
             # Fill extension 0.20.0 and newer pin one box of a split phone-digit challenge;
             # an older one is never asked for one.
@@ -1514,7 +1529,7 @@ class ExtensionHub:
             if kind == 'card':
                 card_route(chain, processor)
                 if processor is not None and not card_processor.supported_request(processor, chain[-1]['url'],
-                                                                                   request['field']):
+                                                                                   request['field'], chain[0]['url']):
                     raise ExtensionError()
             else:
                 identity_route(chain)  # Identities and codes: only frames of the top origin.

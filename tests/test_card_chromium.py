@@ -26,7 +26,7 @@ from akdbx import cli
 from test_cards import CARD
 from test_writes import deployed, template
 from test_target import isolated_x11
-from card_form_fixtures import HINTLESS
+from card_form_fixtures import HINTLESS, amazon_page
 
 HTML = b'''<!doctype html><title>Synthetic card destination test</title>
 <style>input,select{display:block;width:230px;height:25px;margin:5px}</style>
@@ -121,7 +121,10 @@ def chrome(tmp_path, request):
         def do_GET(self):
             requests.append(self.path)
             body = HTML
-            if self.path == '/hintless':
+            amazon = amazon_page(self.headers.get('Host'), self.path)
+            if amazon is not None:
+                body = amazon
+            elif self.path == '/hintless':
                 body = HINTLESS.encode()
             elif self.path == '/framed':
                 body = b'<!doctype html><iframe src="/frame" style="width:600px;height:600px"></iframe>'
@@ -215,6 +218,9 @@ def chrome(tmp_path, request):
         ensure_private_directory(profile)
     else:
         profile.mkdir(mode=0o700)
+    # A test may ask for origin isolation: same-site frames then become OOPIFs.
+    marker = request.node.get_closest_marker('isolate_origins')
+    isolate = ['--isolate-origins=' + ','.join(marker.args)] if marker else []
     log = (tmp_path / 'chrome.log').open('wb')
     environment = {**os.environ, 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/nonexistent/akdbx-card-test', 'NO_AT_BRIDGE': '1'}
     launch = {} if windows else dict(start_new_session=True, umask=0o077)
@@ -222,11 +228,13 @@ def chrome(tmp_path, request):
         '--no-default-browser-check', '--disable-background-networking', '--disable-component-update',
         '--disable-sync', '--disable-extensions', '--disable-gpu', '--disable-dev-shm-usage',
         '--renderer-process-limit=2', '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
-        '--site-per-process', '--no-proxy-server',
+        '--site-per-process', '--no-proxy-server', *isolate,
         '--host-resolver-rules=MAP checkoutshopper-live.adyen.com 127.0.0.1:' + str(server.server_port) +
         ',MAP www.computop-paygate.com 127.0.0.1:' + str(server.server_port) +
         ',MAP js.stripe.com 127.0.0.1:' + str(server.server_port) +
-        ',MAP login.example.test 127.0.0.1:' + str(server.server_port),
+        ',MAP login.example.test 127.0.0.1:' + str(server.server_port) +
+        ''.join(f',MAP {host}.amazon.{domain} 127.0.0.1:{server.server_port}'
+                for host in ('www', 'apx-security') for domain in ('co.uk', 'com', 'de')),
         '--ignore-certificate-errors', '--window-size=1000,1000', '--headless=new' if desktop is None else '--ozone-platform=x11', url],
         env=environment, stdout=subprocess.DEVNULL, stderr=log, **launch)
     cdp = None

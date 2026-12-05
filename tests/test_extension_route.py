@@ -445,6 +445,59 @@ def test_card_pin_refuses_frames_outside_the_merchant_and_processor_rules(case):
     assert not broker.extension.pins and not extension.pins
 
 
+AMAZON_TOP = 'https://www.amazon.co.uk/checkout/p/p-1/pay?pipelineType=Chewbacca&cartItemCount=1'
+AMAZON_FRAME = 'https://apx-security.amazon.co.uk/cpe/pm/register?widgetInstanceId=w-1'
+AMAZON = dict(processor='amazon', processor_protocol=1)
+
+
+def amazon_pin(broker, channel, document, field='cc-number', **extra):
+    return card_pin(broker, channel, document, field, **dict(dict(top_url=AMAZON_TOP, **AMAZON), **extra))
+
+
+def test_amazon_card_frame_fills_only_on_the_agent_pin_route():
+    broker = make_broker([CardEntry()])
+    channel, extension = attach(broker, {5: [Document('TOP', AMAZON_TOP), Document('APX', AMAZON_FRAME, 'TOP')]})
+    for field, options in (('cc-number', {}), ('cc-exp', {'format': 'MM/YY'}), ('cc-csc', {}), ('cc-name', {})):
+        handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+        pin = amazon_pin(broker, channel, 'APX', field)
+        assert pin == dict(ok=True, target=pin['target'], expires_in=30, field=field, card_delivery=route.DELIVERY)
+        receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=pin['target'],
+                                       field=field, **options))
+        assert receipt == dict(ok=True, filled=field, card_delivery=route.DELIVERY)
+    assert [v for f in extension.filled for v in f.values()] == [CARD['number'], '09/31', CARD['csc'], CARD['name']]
+    # The user-click popup never serves the Amazon frame.
+    chain = [dict(document_id='TOP', url=AMAZON_TOP), dict(document_id='APX', url=AMAZON_FRAME)]
+    assert popup(broker, channel, 'match', kind='card', **facts('APX', top=AMAZON_TOP, chain=chain, tab=5))['ok'] is False
+
+
+@pytest.mark.parametrize('case', ['not-claimed', 'nested', 'other-storefront', 'foreign-host', 'top-frame',
+                                  'merchant-frame', 'field', 'old-extension'])
+def test_amazon_pin_refuses_frames_outside_its_storefront_rule(case):
+    broker = make_broker([CardEntry()])
+    tabs = {5: [Document('TOP', AMAZON_TOP), Document('APX', AMAZON_FRAME, 'TOP'),
+                Document('SAME', 'https://www.amazon.co.uk/wrap', 'TOP'), Document('DEEP', AMAZON_FRAME, 'SAME'),
+                Document('COM', AMAZON_FRAME.replace('amazon.co.uk', 'amazon.com'), 'TOP'),
+                Document('EVIL', AMAZON_FRAME.replace('amazon.co.uk', 'amazon.co.uk.evil.test'), 'TOP')]}
+    extension = FakeExtension(tabs)
+    channel = FakeChannel(broker.extension, extension, version='0.23.2.1' if case == 'old-extension' else BUILT)
+    broker.extension.channels[channel.id] = channel
+    broker.extension.approved.append(channel.digest)
+    document, extra = {
+        'not-claimed': ('APX', dict(processor=None)),
+        'nested': ('DEEP', {}),
+        'other-storefront': ('COM', {}),
+        'foreign-host': ('EVIL', {}),
+        'top-frame': ('TOP', {}),
+        'merchant-frame': ('SAME', {}),
+        'field': ('APX', dict(field='cc-exp-month')),
+        'old-extension': ('APX', {}),
+    }[case]
+    field = extra.pop('field', 'cc-number')
+    request = dict(top_url=AMAZON_TOP) if extra.pop('processor', '') is None else dict(top_url=AMAZON_TOP, **AMAZON)
+    assert card_pin(broker, channel, document, field, **request) == card_failure()
+    assert not broker.extension.pins and not extension.pins
+
+
 def test_identity_goes_only_to_frames_of_the_top_origin():
     broker = make_broker([IdentityEntry(title='Home')])
     tabs = {5: [Document('TOP', TOP), Document('FOREIGN', 'https://maps.example.net/', 'TOP')]}

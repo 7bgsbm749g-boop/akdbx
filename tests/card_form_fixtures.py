@@ -96,3 +96,56 @@ for (const button of document.querySelectorAll('[data-options]')) {
 }
 </script>
 """
+
+
+# ----- Amazon's own card form (synthetic) ------------------------------------
+# A storefront checkout page and its `apx-security` card frame, as Amazon draws
+# "Add a credit or debit card": inputs with no id or name, bound by data-testid
+# and autocomplete, and a submit button in the same frame.
+AMAZON_TOP_PATH = '/checkout/p/p-0123456-7890123/pay'
+AMAZON_TOP_QUERY = '?pipelineType=Chewbacca&cartItemCount=1&hasWorkingJavascript=1'
+AMAZON_FRAME_PATH = '/cpe/pm/register'
+AMAZON_FRAME_QUERY = '?widgetInstanceId=synthetic-widget-1&locale=en_GB'
+AMAZON_FIELD_SELECTORS = {
+    'cc-number': 'input[data-testid="card-text-input"]',
+    'cc-exp': 'input[data-testid="date-expiration-text-input"]',
+    'cc-csc': 'input[data-testid="cvv-text-input"]',
+    'cc-name': 'input[data-testid="input-text-input"]',
+}
+AMAZON_FRAME = '''<!doctype html><title>Add a credit or debit card</title>
+<style>label{display:block;margin:8px}input{display:block;width:240px;height:24px}</style>
+<form id=card>
+<label>Card number<input type=tel data-testid="card-text-input" autocomplete="cc-number" maxlength=23></label>
+<label>Expiration (MM/YY)<input type=text data-testid="date-expiration-text-input" autocomplete="cc-exp" maxlength=7></label>
+<label>Security code (CVV)<input type=text data-testid="cvv-text-input" autocomplete="cc-csc" maxlength=4></label>
+<label>Name on card<input type=text data-testid="input-text-input" autocomplete="name"></label>
+<button type=submit>Add and continue</button>
+</form>
+<script>
+document.getElementById('card').addEventListener('submit', e => { e.preventDefault(); document.body.dataset.submitted = '1'; });
+const n = document.querySelector('[data-testid="card-text-input"]');
+n.addEventListener('input', () => { n.value = n.value.replace(/[^0-9]/g, '').replace(/([0-9]{4})(?=[0-9])/g, '$1 '); });
+</script>'''
+
+
+def amazon_page(host, target):
+    """The synthetic Amazon page for this request, or None.
+
+    The top page's frame host follows its own storefront unless ``frame=HOST``
+    names another; ``layout=nested`` puts the card frame inside a same-origin
+    merchant frame instead of directly under the top page.
+    """
+    from urllib.parse import parse_qs, urlsplit
+    parts = urlsplit(target)
+    host = (host or '').split(':')[0]
+    query = parse_qs(parts.query)
+    if parts.path == AMAZON_FRAME_PATH:
+        return AMAZON_FRAME.encode()
+    if parts.path not in (AMAZON_TOP_PATH, '/checkout/merchant-frame') or not host.startswith('www.'):
+        return None
+    frame_host = query.get('frame', ['apx-security.' + host[len('www.'):]])[0]
+    src = f'https://{frame_host}{AMAZON_FRAME_PATH}{AMAZON_FRAME_QUERY}'
+    if parts.path == AMAZON_TOP_PATH and query.get('layout') == ['nested']:
+        src = '/checkout/merchant-frame?frame=' + frame_host
+    return (f'<!doctype html><title>Checkout</title><div id=popover style="position:absolute;left:24px;top:24px">'
+            f'<iframe id=apx src="{src}" style="width:560px;height:480px;border:0"></iframe></div>').encode()

@@ -351,7 +351,9 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   is optional on this route: the broker uses the browser's own URL for the
   document. Cards go only to frames of the merchant's top origin, or with
   `--processor adyen|computop|stripe` to that processor's exact frame below
-  same-origin merchant frames. `stripe` covers the Payment Element and, with
+  same-origin merchant frames. `--processor amazon` (broker 0.61.1+, fill
+  extension 0.24.0+) fills Amazon's `apx-security` card frame directly below
+  the same storefront's checkout page; the popup never serves that frame. `stripe` covers the Payment Element and, with
   fill extension 0.2.0 or newer, the classic Card Element frame. Against a
   broker without `stripe_card_element: true`, give the exact Stripe
   `--frame-url`; without it the CLI refuses a `stripe` pin before it sends it.
