@@ -161,7 +161,9 @@ def amazon_page(host, target):
     layout = query.get('layout', [''])[0] if parts.path == AMAZON_TOP_PATH else ''
     if query.get('owner') == ['post']:
         action = f'https://{frame_host}{AMAZON_POST_PATH}{AMAZON_POST_QUERY}'
-        form = f'<form method="POST" target="apx-iframe-1" action="{action}"></form>'
+        # The live form carries its data as hidden inputs; names like these must not hide the form's own values.
+        form = (f'<form method="POST" target="apx-iframe-1" action="{action}"><input type=hidden name=action value=add>'
+                '<input type=hidden name=method value=card><input type=hidden id=target value=x></form>')
         return (f'<!doctype html><title>Checkout</title><div id=popover style="position:absolute;left:24px;top:24px">'
                 f'<iframe id=apx name="apx-iframe-1" aria-label="Add a card" style="width:560px;height:480px;border:0">'
                 f'</iframe></div>{form * int(query.get("forms", ["1"])[0])}'
