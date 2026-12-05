@@ -5,6 +5,7 @@ Chrome normally draws the frame in the merchant's own process; with origin isola
 Both shapes fill, and only the exact Amazon field bindings under the same storefront's top page do.
 """
 import json
+import re
 import time
 
 import pytest
@@ -94,8 +95,11 @@ def fills_every_field(chrome, request, frame):
         receipt = fill(chrome, target, field, **OPTIONS.get(field, {}))
         assert receipt == dict(ok=True, filled=field, card_delivery=DELIVERY)
         assert not fill(chrome, target, field, **OPTIONS.get(field, {}))['ok']   # Single use.
+        # The target is a random 64-hex token: it may contain a short test value such as CSC 123 by chance.
+        assert re.fullmatch('[0-9a-f]{64}', target['target'])
+        shown = json.dumps(dict(target, target=None)) + json.dumps(receipt)
         for secret in (CARD['number'], CARD['name'], CARD['csc']):
-            assert secret not in json.dumps(target) + json.dumps(receipt)
+            assert secret not in shown
     assert frame.values() == [EXPECTED[f] for f in ('cc-number', 'cc-exp', 'cc-csc', 'cc-name')]
     assert frame("document.body.dataset.submitted === undefined")   # Never submits.
     assert not chrome.broker.typer.events
