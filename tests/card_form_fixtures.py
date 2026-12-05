@@ -108,6 +108,9 @@ AMAZON_FRAME_PATH = '/cpe/pm/register'
 AMAZON_FRAME_QUERY = '?widgetInstanceId=synthetic-widget-1&locale=en_GB'
 # Redirects (302) to the card frame: the iframe's src then differs from its document URL.
 AMAZON_REDIRECT_PATH = '/cpe/pm/start'
+# The live checkout POSTs a form into a named iframe that has no src (observed on amazon.co.uk).
+AMAZON_POST_PATH = '/payments-portal/data/iris/eu-south-2/live/v1/ssr/register/pages/add-pm-page/start'
+AMAZON_POST_QUERY = '?isFormRequest=true'
 AMAZON_FIELD_SELECTORS = {
     'cc-number': 'input[data-testid="card-text-input"]',
     'cc-exp': 'input[data-testid="date-expiration-text-input"]',
@@ -138,12 +141,16 @@ def amazon_page(host, target):
     merchant frame instead of directly under the top page, and ``layout=both``
     adds that nested copy beside the direct one. ``owner=redirect`` gives the
     iframe a src on the card host that redirects to the card frame.
+    ``owner=post`` loads the card frame as the live checkout does: a unique
+    ``<form method=POST>`` whose target is the iframe's name and whose action is
+    the frame URL, submitted into an iframe with no src; ``forms=2`` adds a
+    second identical form.
     """
     from urllib.parse import parse_qs, urlsplit
     parts = urlsplit(target)
     host = (host or '').split(':')[0]
     query = parse_qs(parts.query)
-    if parts.path == AMAZON_FRAME_PATH:
+    if parts.path in (AMAZON_FRAME_PATH, AMAZON_POST_PATH):
         return AMAZON_FRAME.encode()
     if parts.path not in (AMAZON_TOP_PATH, '/checkout/merchant-frame') or not host.startswith('www.'):
         return None
@@ -152,6 +159,15 @@ def amazon_page(host, target):
     src = f'https://{frame_host}{path}{AMAZON_FRAME_QUERY}'
     nested = '/checkout/merchant-frame?frame=' + frame_host
     layout = query.get('layout', [''])[0] if parts.path == AMAZON_TOP_PATH else ''
+    if query.get('owner') == ['post']:
+        action = f'https://{frame_host}{AMAZON_POST_PATH}{AMAZON_POST_QUERY}'
+        # The live form carries its data as hidden inputs; names like these must not hide the form's own values.
+        form = (f'<form method="POST" target="apx-iframe-1" action="{action}"><input type=hidden name=action value=add>'
+                '<input type=hidden name=method value=card><input type=hidden id=target value=x></form>')
+        return (f'<!doctype html><title>Checkout</title><div id=popover style="position:absolute;left:24px;top:24px">'
+                f'<iframe id=apx name="apx-iframe-1" aria-label="Add a card" style="width:560px;height:480px;border:0">'
+                f'</iframe></div>{form * int(query.get("forms", ["1"])[0])}'
+                '<script>document.forms[0].submit()</script>').encode()
     extra = (f'<iframe id=wrapper src="{nested}" style="position:absolute;left:24px;top:540px;width:600px;'
              'height:500px;border:0"></iframe>') if layout == 'both' else ''
     return (f'<!doctype html><title>Checkout</title><div id=popover style="position:absolute;left:24px;top:24px">'

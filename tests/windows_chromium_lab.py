@@ -239,6 +239,11 @@ def chromium_lab(directory, certificate, key, *, pages=None, binary=None, extens
             self.end_headers()
             self.wfile.write(data)
 
+        def do_POST(self):
+            # A synthetic form POST (the Amazon card frame's own shape) carries no fields we read.
+            self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 65536))
+            self.do_GET()
+
         def log_message(self, *args):
             pass
 

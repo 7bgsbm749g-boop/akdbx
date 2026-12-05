@@ -864,8 +864,11 @@ iframe directly under the same storefront's `www.amazon.<domain>` page, from a
 fixed list of Amazon storefronts. Chrome usually draws it in the merchant's own
 process; both that and an out-of-process frame fill. Only the inputs with the
 exact `data-testid` and `autocomplete` pairs for card number, expiry (MM/YY),
-security code and name on card are accepted. The extension route needs fill
-extension 0.24.0; the popup refuses that frame.
+security code and name on card are accepted. The popup refuses that frame.
+Version 0.61.2 also accepts the live checkout's shape: an iframe with no `src`
+that one `<form method="post">` loads by its `name`, with the exact frame URL
+as `action` (as for Computop). From 0.61.2 every Amazon pin on the extension
+route needs fill extension 0.24.1.
 Other cross-origin frames, shadow DOM and unrecognised fields remain
 unsupported. Native applications use native field pins (0.44.0+). Merchant verification uses part of the pin's
 lifetime, while the four-second fill deadline starts with the fill request.

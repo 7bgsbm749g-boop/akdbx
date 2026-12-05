@@ -40,8 +40,8 @@ from akdbx.cards import FIELDS, MARKER
 from akdbx.identities import MARKER as IDENTITY_MARKER, property_key as identity_property
 from akdbx.target import failure
 from test_broker import Entry, Vault
-from card_form_fixtures import (AMAZON_FIELD_SELECTORS, AMAZON_FRAME, AMAZON_FRAME_PATH, AMAZON_TOP_PATH,
-                                AMAZON_TOP_QUERY, HINTLESS, amazon_page)
+from card_form_fixtures import (AMAZON_FIELD_SELECTORS, AMAZON_FRAME, AMAZON_FRAME_PATH, AMAZON_POST_PATH,
+                                AMAZON_TOP_PATH, AMAZON_TOP_QUERY, HINTLESS, amazon_page)
 from popup_fixtures import ADDRESS, ADDRESS_FORM, ADDRESS_TITLE, DECOYS, FILLED, AddressEntry
 from test_windows_unlock import certificates  # noqa: F401
 from windows_chromium_lab import FORM, ORIGIN, chromium_lab
@@ -889,13 +889,19 @@ def test_cards_go_only_to_the_supported_processor_frame_below_the_merchant(harne
 AMAZON_HOSTS = ('www.amazon.co.uk', 'apx-security.amazon.co.uk')
 PAGES[AMAZON_TOP_PATH] = amazon_page('www.amazon.co.uk', AMAZON_TOP_PATH + AMAZON_TOP_QUERY)
 PAGES[AMAZON_FRAME_PATH] = AMAZON_FRAME
+# The live checkout's shape: a form POSTed into a named iframe with no src.
+AMAZON_POSTED_TOP = '/checkout/p/p-posted/pay'
+PAGES[AMAZON_POSTED_TOP] = amazon_page('www.amazon.co.uk', AMAZON_TOP_PATH + AMAZON_TOP_QUERY + '&owner=post')
+PAGES[AMAZON_POST_PATH] = AMAZON_FRAME
 
 
-def test_amazon_card_frame_fills_its_four_inputs_on_the_extension_route(harness):
-    """`--processor amazon` on the extension route: the same field bindings and merchant owner guard as CDP."""
+@pytest.mark.parametrize('top_path', [AMAZON_TOP_PATH, AMAZON_POSTED_TOP])
+def test_amazon_card_frame_fills_its_four_inputs_on_the_extension_route(harness, top_path):
+    """`--processor amazon` on the extension route: the same field bindings and merchant owner guard as CDP,
+    for an iframe with the frame URL as src and for one that a unique POST form loads by name."""
     lab, broker = harness.lab, harness.broker
     observer = lab.observer
-    url = 'https://www.amazon.co.uk' + AMAZON_TOP_PATH + AMAZON_TOP_QUERY
+    url = 'https://www.amazon.co.uk' + top_path + AMAZON_TOP_QUERY
     observer.call('Page.navigate', {'url': url}, lab.session)
     lab.wait(f"location.href === {json.dumps(url)} && document.readyState === 'complete'")
     deadline = time.monotonic() + 8

@@ -113,9 +113,10 @@ PHONE_DIGIT_VERSION = (0, 20, 0)
 # Card pins with an explicit field purpose, and ARIA expiry dropdowns (pin-card-target --field-purpose).
 CARD_PURPOSE_VERSION = (0, 18, 0)
 # Amazon card frame pins (pin-card-target --processor amazon): the first build whose
-# pin script binds its exact data-testid/autocomplete pairs. An older one would
-# apply only the autocomplete token, so it is never asked for one.
-AMAZON_CARD_VERSION = (0, 24, 0)
+# pin script binds its exact data-testid/autocomplete pairs (0.24.0) and whose owner
+# guard accepts the live checkout's POSTed, named iframe (0.24.1). An older one is
+# never asked for one.
+AMAZON_CARD_VERSION = (0, 24, 1)
 # The toolbar popup offers the inbox's texted codes for a focused one-time-code field.
 POPUP_SMS_VERSION = (0, 15, 0)
 MAX_POPUP_TEXTS = 8

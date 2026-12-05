@@ -14,6 +14,7 @@ from akdbx import cli
 from akdbx.browser_card import DELIVERY
 from akdbx.card_processor import AMAZON_DOMAINS, amazon_pair, document_url, supported_request
 from card_form_fixtures import (AMAZON_FIELD_SELECTORS as SELECTORS, AMAZON_FRAME_PATH, AMAZON_FRAME_QUERY,
+                                AMAZON_POST_PATH, AMAZON_POST_QUERY,
                                 AMAZON_TOP_PATH, AMAZON_TOP_QUERY)
 from test_card_chromium import chrome, evaluate, fill, pin
 from test_cards import CARD
@@ -22,6 +23,9 @@ from test_target import isolated_x11
 AMAZON = dict(processor='amazon', processor_protocol=1)
 TOP = 'https://www.amazon.co.uk' + AMAZON_TOP_PATH + AMAZON_TOP_QUERY
 FRAME = 'https://apx-security.amazon.co.uk' + AMAZON_FRAME_PATH + AMAZON_FRAME_QUERY
+# The live checkout's shape: a form POSTed into a named iframe with no src.
+POSTED = TOP + '&owner=post'
+POST_FRAME = 'https://apx-security.amazon.co.uk' + AMAZON_POST_PATH + AMAZON_POST_QUERY
 EXPECTED = {'cc-number': '4111 1111 1111 1111', 'cc-exp': '09/31', 'cc-csc': CARD['csc'], 'cc-name': CARD['name']}
 OPTIONS = {'cc-exp': {'format': 'MM/YY'}}
 
@@ -122,6 +126,51 @@ def test_an_in_process_amazon_frame_fills_each_exact_field_once(chrome):
 def test_an_out_of_process_amazon_frame_fills_each_exact_field_once(chrome):
     request, frame = amazon(chrome, in_process=False)
     fills_every_field(chrome, request, frame)
+
+
+def test_a_frame_posted_into_a_named_iframe_fills_each_exact_field_once(chrome):
+    """The live amazon.co.uk checkout: the iframe has no src; a unique POST form targets its name."""
+    request, frame = amazon(chrome, POSTED)
+    assert request['frame_url'] == POST_FRAME
+    assert evaluate(chrome, "document.getElementById('apx').hasAttribute('src')") is False
+    fills_every_field(chrome, request, frame)
+
+
+@pytest.mark.isolate_origins('https://apx-security.amazon.co.uk')
+def test_a_frame_posted_into_a_named_out_of_process_iframe_fills(chrome):
+    request, frame = amazon(chrome, POSTED, in_process=False)
+    target = pin_amazon(chrome, request, 'cc-number')
+    assert fill(chrome, target) == dict(ok=True, filled='cc-number', card_delivery=DELIVERY)
+    assert frame.values()[0] == EXPECTED['cc-number']
+
+
+def test_two_post_forms_for_the_named_iframe_are_ambiguous(chrome):
+    request, frame = amazon(chrome, POSTED + '&forms=2')
+    assert evaluate(chrome, 'document.forms.length') == 2
+    for field in SELECTORS:
+        assert pin_amazon(chrome, request, field)['delivery'] == 'not-started'
+    assert frame.values() == ['', '', '', '']
+
+
+@pytest.mark.parametrize('mutation,valid_after', [
+    ("document.forms[0].remove()", False),                                      # No form.
+    ("document.body.append(document.forms[0].cloneNode())", False),              # Two forms.
+    ("document.forms[0].action = document.forms[0].action + '&other=1'", False), # Action is not the frame URL.
+    ("document.forms[0].target = 'other-iframe'", False),                        # Target is not the iframe's name.
+    ("document.forms[0].method = 'get'", False),
+    ("document.getElementById('apx').name = 'other-iframe'", False),             # The iframe's name changed.
+    # Still one valid binding, so a new pin may take it; the pinned one must not.
+    ("document.getElementById('apx').setAttribute('sandbox', 'allow-scripts')", True),
+    ("document.getElementById('popover').append(document.forms[0])", True),      # The form moved.
+])
+def test_post_form_changes_after_the_pin_refuse_the_fill(chrome, mutation, valid_after):
+    request, frame = amazon(chrome, POSTED)
+    target = pin_amazon(chrome, request, 'cc-number')
+    assert target['ok']
+    evaluate(chrome, mutation)
+    assert fill(chrome, target)['delivery'] == 'not-started'
+    assert frame.values() == ['', '', '', '']
+    assert pin_amazon(chrome, request, 'cc-number')['ok'] is valid_after
 
 
 @pytest.mark.parametrize('domain', ['com', 'de'])
