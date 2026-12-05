@@ -1,4 +1,4 @@
-"""Explicit production processor OOPIF pins; no card values or keyboard here."""
+"""Explicit production processor frame pins; no card values or keyboard here."""
 import json
 import re
 from urllib.parse import urlsplit
@@ -7,7 +7,7 @@ from . import card_hit_test
 
 
 PROTOCOL = 1
-PROCESSORS = ('adyen', 'computop', 'stripe')
+PROCESSORS = ('adyen', 'amazon', 'computop', 'stripe')
 COMPUTOP_FIELDS = ('cc-name', 'cc-number', 'cc-exp', 'cc-csc')
 # Stripe serves two card iframes under the one `stripe` processor. The broker
 # tells them apart by the frame path alone; each path has its own exact inputs.
@@ -32,6 +32,27 @@ STRIPE_ELEMENTS = {
 # The same table for the in-frame scripts (CDP pin script and extension).
 STRIPE_ELEMENTS_JSON = json.dumps({name: {'path': '^' + path + '$', 'fields': fields}
                                    for name, (path, fields) in STRIPE_ELEMENTS.items()})
+
+
+# Amazon's own card form: an `apx-security.amazon.<domain>` frame placed by the
+# checkout page of the same storefront `www.amazon.<domain>`. Only these retail
+# domains; never a lookalike or another Amazon host.
+AMAZON_DOMAINS = (
+    'amazon.ae', 'amazon.ca', 'amazon.co.jp', 'amazon.co.uk', 'amazon.com', 'amazon.com.au',
+    'amazon.com.be', 'amazon.com.br', 'amazon.com.mx', 'amazon.com.tr', 'amazon.de', 'amazon.eg',
+    'amazon.es', 'amazon.fr', 'amazon.ie', 'amazon.in', 'amazon.it', 'amazon.nl', 'amazon.pl',
+    'amazon.sa', 'amazon.se', 'amazon.sg',
+)
+# Its inputs have no id or name: each is bound by its exact (data-testid,
+# autocomplete) pair, both unique in the frame. The name on card has the plain
+# `name` token, so only this pair and the card number beside it admit it.
+AMAZON_FIELDS = {
+    'cc-number': ('card-text-input', 'cc-number'),
+    'cc-exp': ('date-expiration-text-input', 'cc-exp'),
+    'cc-csc': ('cvv-text-input', 'cc-csc'),
+    'cc-name': ('input-text-input', 'name'),
+}
+AMAZON_FIELDS_JSON = json.dumps(AMAZON_FIELDS)
 
 
 # Shared by the merchant iframe guard and the input's isolated-world checks.
@@ -205,9 +226,35 @@ def stripe_url(url):
     return stripe_element(url) is not None
 
 
-def supported_request(processor, url, field):
+def amazon_domain(url, host):
+    """The retail domain of an HTTPS ``host.amazon.<domain>`` URL on port 443, else None."""
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    if (parsed.scheme != 'https' or port not in (None, 443) or parsed.username is not None
+            or parsed.password is not None or not isinstance(parsed.hostname, str)):
+        return None
+    name = parsed.hostname
+    return next((d for d in AMAZON_DOMAINS if name == host + '.' + d), None)
+
+
+def amazon_url(url):
+    return amazon_domain(url, 'apx-security') is not None
+
+
+def amazon_pair(top_url, frame_url):
+    """An Amazon card frame under the checkout of the same storefront."""
+    domain = amazon_domain(frame_url, 'apx-security')
+    return domain is not None and amazon_domain(top_url, 'www') == domain
+
+
+def supported_request(processor, url, field, top_url=None):
     if processor == 'adyen':
         return adyen_url(url)
+    if processor == 'amazon':
+        return field in AMAZON_FIELDS and isinstance(top_url, str) and amazon_pair(top_url, url)
     if processor == 'stripe':
         element = stripe_element(url)
         return element is not None and field in STRIPE_ELEMENTS[element][1]
@@ -252,7 +299,8 @@ GUARD = r'''function(frameURL, topURL, processor, shadowRootOf=null) {
     for (let e=node, i=0; e !== null; e=drawnBy(e, shadowRootOf), ++i) {
       if (e === false || i >= 64) return false;
       const s=owner.defaultView.getComputedStyle(e);
-      if (!supportedStyle(s, true, processor === 'stripe') || e.hasAttribute('inert')) return false;
+      if (!supportedStyle(s, true, processor === 'stripe' || processor === 'amazon') ||
+          e.hasAttribute('inert')) return false;
     }
     return owner.visibilityState === 'visible';
   }
@@ -321,13 +369,63 @@ def route(cdp, top_session, request, secure_url, error):
     raise error()
 
 
-def pin(cdp, top_session, request, pin_script, secure_url, error, clock):
-    proof = route(cdp, top_session, request, secure_url, error)
-    session = cdp.call('Target.attachToTarget', {'targetId':request['frame_id'],'flatten':True})['sessionId']
-    frame = cdp.call('Page.getFrameTree', session=session)['frameTree']['frame']
-    if (frame['id'] != request['frame_id'] or document_url(frame) != request['frame_url']
-            or frame.get('parentId') != proof['parent_id']):
+def amazon_route(cdp, top_session, request, secure_url, error):
+    """Prove the Amazon card frame is the tab's one such frame, a child of the main frame.
+
+    The storefront and the card host are one site, so the browser usually draws
+    the frame in the merchant's own process (it is then only in the tab's frame
+    tree); with stricter site isolation it is an OOPIF target. Either way exactly
+    one frame of the tab may have the frame URL: two would be ambiguous. The
+    in-process count covers the whole frame tree, nested frames included.
+    """
+    tree = cdp.call('Page.getFrameTree', session=top_session)['frameTree']
+    root = tree['frame']
+    if document_url(root) != request['top_url']:
         raise error()
+    local, pending = [], [tree]
+    for _ in range(256):
+        if not pending:
+            break
+        node = pending.pop()
+        children = node.get('childFrames') or []
+        if not isinstance(children, list):
+            raise error()
+        local += [c['frame'] for c in children if document_url(c['frame']) == request['frame_url']]
+        pending.extend(children)
+    if pending:
+        raise error()
+    remote = [t for t in cdp.call('Target.getTargets')['targetInfos']
+              if t.get('type') == 'iframe' and t.get('url') == request['frame_url']
+              and t.get('parentId') == request['page_id']]
+    if len(local) + len(remote) != 1:
+        raise error()
+    if local:
+        if local[0]['id'] != request['frame_id'] or local[0].get('parentId') != root['id']:
+            raise error()
+        return {'parent_id':root['id'], 'chain':[(root['id'],request['top_url'])], 'in_process':True}
+    proof = route(cdp, top_session, request, secure_url, error)
+    if len(proof['chain']) != 1:
+        raise error()
+    return proof
+
+
+def prove(cdp, top_session, request, secure_url, error):
+    if request['processor'] == 'amazon':
+        return amazon_route(cdp, top_session, request, secure_url, error)
+    return route(cdp, top_session, request, secure_url, error)
+
+
+def pin(cdp, top_session, request, pin_script, secure_url, error, clock):
+    proof = prove(cdp, top_session, request, secure_url, error)
+    if proof.get('in_process'):
+        # The frame shares the tab's renderer: the tab's own session reaches it.
+        session = top_session
+    else:
+        session = cdp.call('Target.attachToTarget', {'targetId':request['frame_id'],'flatten':True})['sessionId']
+        frame = cdp.call('Page.getFrameTree', session=session)['frameTree']['frame']
+        if (frame['id'] != request['frame_id'] or document_url(frame) != request['frame_url']
+                or frame.get('parentId') != proof['parent_id']):
+            raise error()
     parent_context = cdp.call('Page.createIsolatedWorld',
         {'frameId':proof['parent_id'],'worldName':'akdbx-card-parent-v1'},top_session)['executionContextId']
     owner = cdp.call('DOM.getFrameOwner',{'frameId':request['frame_id']},top_session)['backendNodeId']
@@ -355,8 +453,10 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock):
 
 
 def check(cdp, state, request, secure_url, error):
-    if route(cdp,state['top_session'],request,secure_url,error) != state['proof']:
+    if prove(cdp,state['top_session'],request,secure_url,error) != state['proof']:
         raise error()
+    if state['proof'].get('in_process'):
+        return _check_in_process(cdp, state, request)
     frame=cdp.call('Page.getFrameTree',session=state['session'])['frameTree']['frame']
     if (frame['id'] != request['frame_id'] or document_url(frame) != request['frame_url']
             or frame.get('parentId') != state['proof']['parent_id']):
@@ -371,3 +471,24 @@ def check(cdp, state, request, secure_url, error):
         'arguments':[{'value':geometry}],'returnByValue':True,'silent':True},state['top_session'])
     return ('exceptionDetails' not in checked and card_hit_test.hit(cdp,state['top_session'],
         checked.get('result',{}).get('value'),state['owner_node'],state['proof']['parent_id']))
+
+
+def _check_in_process(cdp, state, request):
+    """An in-process processor frame: one native hit test in the tab's coordinates.
+
+    The frame's own point is in its viewport. The merchant guard maps it through
+    the retained <iframe> owner to the top document, and the browser's hit test
+    there must land on the retained input itself, inside this frame.
+    """
+    session, top = state['session'], state['top_session']
+    if (card_hit_test.closed_shadow(cdp,session,state['obj'])
+            or card_hit_test.closed_shadow(cdp,top,state['guard'])):
+        return False
+    geometry=card_hit_test.point(cdp,session,state['obj'])
+    if geometry is None:
+        return False
+    checked=cdp.call('Runtime.callFunctionOn',{'objectId':state['guard'],
+        'functionDeclaration':'function(point) { return this.check(point); }',
+        'arguments':[{'value':geometry}],'returnByValue':True,'silent':True},top)
+    return ('exceptionDetails' not in checked and card_hit_test.hit(cdp,top,
+        checked.get('result',{}).get('value'),state['input_node'],request['frame_id']))

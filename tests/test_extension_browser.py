@@ -40,7 +40,8 @@ from akdbx.cards import FIELDS, MARKER
 from akdbx.identities import MARKER as IDENTITY_MARKER, property_key as identity_property
 from akdbx.target import failure
 from test_broker import Entry, Vault
-from card_form_fixtures import HINTLESS
+from card_form_fixtures import (AMAZON_FIELD_SELECTORS, AMAZON_FRAME, AMAZON_FRAME_PATH, AMAZON_TOP_PATH,
+                                AMAZON_TOP_QUERY, HINTLESS, amazon_page)
 from popup_fixtures import ADDRESS, ADDRESS_FORM, ADDRESS_TITLE, DECOYS, FILLED, AddressEntry
 from test_windows_unlock import certificates  # noqa: F401
 from windows_chromium_lab import FORM, ORIGIN, chromium_lab
@@ -479,7 +480,7 @@ def extension_session(private_dir, certificates, mode=None, *, host_name=None, p
     server.start()
     try:
         with chromium_lab(private_dir, *certificates, pages=PAGES, binary=binary, extension=extension,
-                          hosts=('js.stripe.com',), native_hosts=native_hosts) as lab:
+                          hosts=('js.stripe.com', *AMAZON_HOSTS), native_hosts=native_hosts) as lab:
             deadline = time.monotonic() + 60
             while not broker.extension.channels:
                 assert time.monotonic() < deadline, 'the extension host did not attach to the broker'
@@ -883,6 +884,59 @@ def test_cards_go_only_to_the_supported_processor_frame_below_the_merchant(harne
                                    field='cc-number'))
     assert receipt == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
     assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
+
+
+AMAZON_HOSTS = ('www.amazon.co.uk', 'apx-security.amazon.co.uk')
+PAGES[AMAZON_TOP_PATH] = amazon_page('www.amazon.co.uk', AMAZON_TOP_PATH + AMAZON_TOP_QUERY)
+PAGES[AMAZON_FRAME_PATH] = AMAZON_FRAME
+
+
+def test_amazon_card_frame_fills_its_four_inputs_on_the_extension_route(harness):
+    """`--processor amazon` on the extension route: the same field bindings and merchant owner guard as CDP."""
+    lab, broker = harness.lab, harness.broker
+    observer = lab.observer
+    url = 'https://www.amazon.co.uk' + AMAZON_TOP_PATH + AMAZON_TOP_QUERY
+    observer.call('Page.navigate', {'url': url}, lab.session)
+    lab.wait(f"location.href === {json.dumps(url)} && document.readyState === 'complete'")
+    deadline = time.monotonic() + 8
+    while True:
+        children = observer.call('Page.getFrameTree', session=lab.session)['frameTree'].get('childFrames', [])
+        frame_ids = [c['frame']['id'] for c in children if c['frame']['url'].startswith('https://apx-security.')]
+        if frame_ids:
+            break
+        assert time.monotonic() < deadline, 'the synthetic Amazon card frame did not load'
+        time.sleep(.05)
+    world = observer.call('Page.createIsolatedWorld', dict(frameId=frame_ids[0], worldName='synthetic-test'),
+                          lab.session)['executionContextId']
+
+    def in_frame(expression):
+        return observer.call('Runtime.evaluate', dict(expression=expression, returnByValue=True, contextId=world),
+                             lab.session)['result'].get('value')
+    for _ in range(100):
+        if in_frame("document.readyState === 'complete' && document.querySelectorAll('input').length") == 4:
+            break
+        time.sleep(.05)
+    frames = harness.frames(url)
+    frame = {f['origin']: f for f in frames['frames']}['https://apx-security.amazon.co.uk']
+
+    def pin(field, selector=None, **extra):
+        return broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
+                                    frame_id=frame['frame_id'], top_url=url, field=field, route='extension',
+                                    selector=selector or AMAZON_FIELD_SELECTORS[field], **extra))
+    amazon = dict(processor='amazon', processor_protocol=1)
+    assert pin('cc-number') == card_failure()                                        # Not claimed.
+    assert pin('cc-number', AMAZON_FIELD_SELECTORS['cc-csc'], **amazon) == card_failure()   # Another field.
+    assert pin('cc-name', AMAZON_FIELD_SELECTORS['cc-number'], **amazon) == card_failure()
+    for field, options in (('cc-number', {}), ('cc-exp', {'format': 'MM/YY'}), ('cc-csc', {}), ('cc-name', {})):
+        target = pin(field, **amazon)
+        assert target['ok'] and target['card_delivery'] == route.DELIVERY, (field, target)
+        handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+        receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                       field=field, **options))
+        assert receipt == dict(ok=True, filled=field, card_delivery=route.DELIVERY), field
+    assert in_frame("Array.from(document.querySelectorAll('input'), e => e.value)") == [
+        '4111 1111 1111 1111', '09/31', CARD['csc'], CARD['name']]
+    assert in_frame('document.body.dataset.submitted === undefined')
 
 
 def test_card_element_fills_its_three_inputs_and_never_a_decoy(harness):

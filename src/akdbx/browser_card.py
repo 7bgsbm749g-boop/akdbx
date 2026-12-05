@@ -197,7 +197,26 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
     return hits.length === 1 ? hits[0].fields : null;
   }
   const stripeFields = stripe ? stripeTable() : null;
+  // Amazon's card frame: no id or name. Each field is bound by its exact
+  // data-testid and autocomplete pair, both unique in the frame. The name on
+  // card (autocomplete "name") must also have the same form owner as that card
+  // number (both may have none: the live frame does not show a <form>).
+  const amazon = processor === 'amazon', amazonFields = __AMAZON_FIELDS__;
   const id = el.id, name = el.getAttribute('name');
+  function knownAmazonField() {
+    if (!amazon || !Object.hasOwn(amazonFields, field)) return false;
+    const [testId, token] = amazonFields[field];
+    const one = attr => document.querySelectorAll(attr).length === 1;
+    if (!(input && (field === 'cc-name' ? type === 'text' : ['text','tel','password'].includes(type)) &&
+          el.getAttribute('data-testid') === testId && el.getAttribute('autocomplete') === token &&
+          one('[data-testid="' + testId + '"]') && one('[autocomplete="' + token + '"]'))) return false;
+    if (field !== 'cc-name') return true;
+    const [numberId, numberToken] = amazonFields['cc-number'];
+    const number = document.querySelector('[data-testid="' + numberId + '"]');
+    return number instanceof HTMLInputElement && ['text','tel','password'].includes(number.type) &&
+      one('[data-testid="' + numberId + '"]') && number.getAttribute('autocomplete') === numberToken &&
+      one('[autocomplete="' + numberToken + '"]') && number.form === el.form;
+  }
   function knownComputopField() {
     return input && type === 'text' && form !== null && autocomplete === 'off' &&
       Object.hasOwn(ids,field) && id === ids[field] && name === ids[field] &&
@@ -235,7 +254,7 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
   if (identity) {
     if (input && !(type === 'text' || type === 'email' && field === 'email' ||
                    type === 'tel' && field === 'tel')) return null;
-  } else if (computop ? !knownComputopField() : !cardAttested && (
+  } else if (computop ? !knownComputopField() : amazon ? !knownAmazonField() : !cardAttested && (
       tokens[tokens.length - 1] !== field ||
       tokens.slice(0,-1).some(t => t !== 'billing' && !/^section-[a-z0-9_-]+$/.test(t)))) return null;
   if (stripe && !knownStripeField()) return null;
@@ -275,6 +294,7 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
         el.type !== type || el.getAttribute('autocomplete') !== autocomplete ||
         (computop && !knownComputopField()) ||
         (stripe && !knownStripeField()) ||
+        (amazon && !knownAmazonField()) ||
         (aria && ariaList() !== listId) ||
         el.disabled || el.matches(':disabled') || el.readOnly || el.hidden || el.closest('[inert]') ||
         document.querySelectorAll(selector).length !== 1 || document.querySelector(selector) !== el ||
@@ -390,7 +410,7 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
   fill(value, maxAgeMs, notifyPage) {
     if (performance.now() - pinnedAt >= Math.min(30000, maxAgeMs) || !valid()) return 'refused';
     if (aria) return choose(value, maxAgeMs);
-    if ((computop || stripe) && field === 'cc-exp' && !/^[0-9]{2}\/[0-9]{2}$/.test(value)) return 'refused';
+    if ((computop || stripe || amazon) && field === 'cc-exp' && !/^[0-9]{2}\/[0-9]{2}$/.test(value)) return 'refused';
     if (identity && input && value.includes('\n')) return 'refused';
     if ((input || textarea) && el.maxLength >= 0 && value.length > el.maxLength) return 'refused';
     let actual = value, option;
@@ -427,7 +447,8 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
     return accepted === actual || equivalent ? 'filled' : 'uncertain';
   }};
 }'''.replace('__STYLE_GUARD__', card_processor.STYLE_GUARD).replace(
-    '__STRIPE_ELEMENTS__', card_processor.STRIPE_ELEMENTS_JSON)
+    '__STRIPE_ELEMENTS__', card_processor.STRIPE_ELEMENTS_JSON).replace(
+    '__AMAZON_FIELDS__', card_processor.AMAZON_FIELDS_JSON)
 
 
 # Card fields that take an explicit purpose (pin-card-target --field-purpose).
@@ -546,7 +567,8 @@ class BrowserCards:
             secure_url(request['frame_url'])
             if (processor not in card_processor.PROCESSORS or type(request.get('processor_protocol')) is not int
                     or request['processor_protocol'] != card_processor.PROTOCOL
-                    or not card_processor.supported_request(processor, request['frame_url'], request['field'])
+                    or not card_processor.supported_request(processor, request['frame_url'], request['field'],
+                                                            request['top_url'])
                     or secure_url(request['top_url']) == secure_url(request['frame_url'])):
                 raise CardTargetError()
         elif 'processor' in request:

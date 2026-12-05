@@ -70,8 +70,8 @@ payment field through the browser's DOM tools. Get page/frame IDs and a unique
 CSS selector without reading any filled values. Do not infer these identifiers
 from an X11 window ID. Bring the actual field into view. Main frames and
 same-origin iframes with matching `autocomplete="cc-…"` fields use the default
-route. For Adyen, Computop or Stripe card iframes, use the explicit processor
-routes below. In Firefox, choose `--route extension` and use the document ID
+route. For Adyen, Computop or Stripe card iframes, and Amazon's own card
+frame, use the explicit processor routes below. In Firefox, choose `--route extension` and use the document ID
 from `list-password-frames`. The extension checks the actual processor URL.
 The native hit tests and Chrome out-of-process iframe checks described below
 apply to the CDP route. The extension uses the DOM checks only: it does not see
@@ -296,6 +296,66 @@ akdbx pin-card-target --page-id MERCHANT_PAGE_ID --frame-id STRIPE_FRAME_ID \
   --top-url EXACT_MERCHANT_HTTPS_URL --frame-url EXACT_STRIPE_CARD_FRAME_URL \
   --selector 'input[name="exp-date"]' --field cc-exp --processor stripe
 akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-exp --format MM/YY
+```
+
+### Amazon card frame
+
+Require broker 0.61.1 or newer, integer `card_processor_frames_protocol: 1`
+and `amazon` in `card_processors`. A new CLI refuses an older broker before it
+sends the pin. On an Amazon checkout ("Add new payment method", then "Add a
+credit or debit card"), the card inputs are in an HTTPS
+`apx-security.amazon.<domain>` iframe. Use `--processor amazon` after you
+verify the checkout and the card form. The merchant route refuses that frame:
+its origin is not the top page's origin.
+
+The broker accepts the frame only when all of these are true:
+
+- The top page is `https://www.amazon.<domain>/…` and the frame is
+  `https://apx-security.amazon.<domain>/…` with the same `<domain>`, from a
+  fixed list of Amazon storefronts (`amazon.com`, `amazon.co.uk`, `amazon.de`,
+  `amazon.fr`, `amazon.it`, `amazon.es`, `amazon.ca`, `amazon.co.jp` and the
+  others in `card_processor.AMAZON_DOMAINS`). Port 443 only, no user name.
+- The frame is a direct child of the top page's main frame. A frame inside
+  another frame refuses.
+- The tab has exactly one frame with that exact frame URL, at any depth (the
+  extension route: exactly one iframe of the top page with that `src`). Two
+  refuse.
+- The merchant `<iframe>` owner's `src` is the exact frame URL, as for every
+  processor. Chrome usually draws this frame in the top page's own process (the
+  two hosts are one site); the CDP route accepts this and an out-of-process
+  frame.
+
+Keep the exact top URL and frame URL, query included. Only these inputs are
+supported. Each binds by its exact `data-testid` and `autocomplete` pair; each
+of the two values must be unique in the frame:
+
+| `data-testid` | `autocomplete` | Field |
+| --- | --- | --- |
+| `card-text-input` | `cc-number` | `cc-number` |
+| `date-expiration-text-input` | `cc-exp` | `cc-exp` |
+| `cvv-text-input` | `cc-csc` | `cc-csc` |
+| `input-text-input` | `name` | `cc-name` |
+
+The form requires the name on card. Its input has the generic `name` token
+(not `cc-name`) and a generic `data-testid`, so the broker accepts it only as
+a type=text input with the same form owner as the unique, editable-type
+card-number input above (both may be outside a `<form>`: the observed Amazon
+frame does not show which). A second `name` input, a second card-number input,
+or a changed binding refuses.
+The label text is not checked, so other storefront languages work.
+
+Use `--format MM/YY` for the expiry ("Expiration (MM/YY)"); other formats
+refuse. Spaces that the page adds to the card number are accepted. A translated
+pop-over is accepted; rotated, scaled or covered frames refuse. The broker never
+clicks "Add and continue". The user-click extension popup never fills this
+frame; use `pin-card-target` (CDP route, or `--route extension` with fill
+extension 0.24.0 or newer). All the processor frame checks below apply.
+
+```bash
+akdbx pin-card-target --page-id PAGE_ID --frame-id APX_FRAME_ID \
+  --top-url-file TOP_URL_FILE --frame-url-file FRAME_URL_FILE \
+  --selector 'input[data-testid="card-text-input"]' --field cc-number --processor amazon
+akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-number
 ```
 
 ### Processor frame checks

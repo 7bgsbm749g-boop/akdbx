@@ -146,6 +146,8 @@ jobs:
             tests/test_card_chromium.py::test_real_transport_fills_only_pinned_field_and_reports_no_values \
             tests/test_card_processor.py::test_attested_oopif_fills_retained_field_without_secret_receipts \
             tests/test_card_computop.py::test_computop_fills_only_the_attested_field \
+            tests/test_card_amazon.py::test_an_in_process_amazon_frame_fills_each_exact_field_once \
+            tests/test_card_amazon.py::test_an_out_of_process_amazon_frame_fills_each_exact_field_once \
             tests/test_card_target.py::test_foreign_uid_endpoint_receives_no_websocket_bytes \
             tests/test_password_endpoint.py::test_real_connected_peer_uid_before_accept \
             --basetemp="$HOME/cdp" --junitxml="$RUNNER_TEMP/macos-cdp.xml"
@@ -490,6 +492,8 @@ jobs:
           tests/test_card_processor.py::test_attested_oopif_fills_retained_field_without_secret_receipts
           tests/test_card_processor.py::test_stripe_fills_three_exact_fields_and_handles_spaced_expiry
           tests/test_card_computop.py::test_computop_fills_only_the_attested_field
+          tests/test_card_amazon.py::test_an_in_process_amazon_frame_fills_each_exact_field_once
+          tests/test_card_amazon.py::test_an_out_of_process_amazon_frame_fills_each_exact_field_once
           tests/test_sms_chromium.py::test_code_fills_only_the_pinned_focused_input_and_returns_no_code
           --basetemp="$env:LOCALAPPDATA/akdbx-edge" --junitxml="$env:RUNNER_TEMP/edge-cdp.xml"
       - name: Windows authenticator QR capture on the CDP and extension routes

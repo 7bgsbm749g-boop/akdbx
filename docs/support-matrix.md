@@ -116,7 +116,7 @@ connection before the WebSocket handshake.
 | Generated password | ✅ <0.16 · `synthetic-password-fields` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | TOTP | ✅ 0.45.0 · `synthetic-password-fields` | ✅ 0.45.0 · `windows`, `windows-extension-browser` | ✅ 0.50.1 · `macos-broker` |
 | Card | ✅ 0.14.0 · `card-safety` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
-| Card processor iframes | ✅ Adyen 0.14.0, Computop 0.14.2, Stripe 0.18.1, Stripe Card Element 0.24.0 · `card-safety` | ✅ 0.17.0 Adyen and Computop, 0.18.1 Stripe · `windows` (Edge) | ✅ 0.50.1 Adyen, Computop and Stripe Card Element · `macos-broker` |
+| Card processor iframes | ✅ Adyen 0.14.0, Computop 0.14.2, Stripe 0.18.1, Stripe Card Element 0.24.0, Amazon 0.61.1 · `card-safety` | ✅ 0.17.0 Adyen and Computop, 0.18.1 Stripe, 0.61.1 Amazon · `windows` (Edge) | ✅ 0.50.1 Adyen, Computop and Stripe Card Element, 0.61.1 Amazon · `macos-broker` |
 | Identity | ✅ 0.18.2 · `card-safety` | ✅ 0.18.2 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | Child-frame login | ✅ 0.16.0 · `synthetic-password-fields` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | notify-page (identity) | ✅ 0.41.0 · `card-safety` | ✅ 0.41.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
@@ -141,7 +141,7 @@ install from 0.49.0.
 | Generated password | ✅ 0.21.0 · `linux-extension-browser` (Q) | ✅ 0.21.0 · `windows-extension-browser` (Q) | ✅ 0.43.0 · `macos-extension-browser` (Q) |
 | TOTP | ✅ 0.45.0 (ext 0.10.0) · `linux-extension-browser` | ✅ 0.45.0 · `windows-extension-browser` | ✅ 0.45.0 · `macos-extension-browser` |
 | Card | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
-| Card processor iframes | ✅ 0.21.0 (Card Element: ext 0.2.0) · `linux-extension-browser` | ✅ 0.21.0 Stripe · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
+| Card processor iframes | ✅ 0.21.0 (Card Element: ext 0.2.0; Amazon: 0.61.1, ext 0.24.0) · `linux-extension-browser` | ✅ 0.21.0 Stripe · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
 | Identity | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
 | Child-frame login | ✅ 0.32.0 (ext 0.4.0) · `linux-extension-browser` | ✅ 0.32.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
 | notify-page (identity) | ✅ 0.41.0 (ext 0.9.0) · `linux-extension-browser` | ✅ 0.41.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |

@@ -42,3 +42,7 @@ def no_agent_desktop_slot(monkeypatch):
 def no_android_devices(tmp_path_factory, monkeypatch):
     """The host's own Android device file must not reach a test broker."""
     monkeypatch.setenv("AKDBX_ANDROID_DEVICES", str(tmp_path_factory.mktemp("android") / "android-devices.json"))
+
+
+def pytest_configure(config):
+    config.addinivalue_line('markers', 'isolate_origins(*origins): the synthetic card Chrome isolates these origins')
