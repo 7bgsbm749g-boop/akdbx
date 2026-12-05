@@ -80,8 +80,16 @@ distributes the file.
 ```sh
 gh release download vX.Y.Z --repo 7bgsbm749g-boop/akdbx --pattern 'akdbx-extension-firefox-*' --pattern SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
+# An XPI that Mozilla signed after the release has its own checksum file instead of a SHA256SUMS line:
+for sum in akdbx-extension-firefox-*.xpi.sha256; do if [ -e "$sum" ]; then sha256sum --check "$sum"; fi; done
 gh attestation verify akdbx-extension-firefox-*.xpi --repo 7bgsbm749g-boop/akdbx
 ```
+
+A release can publish before Mozilla signs its Firefox add-on (see
+[How the release signs](#how-the-release-signs)). Its notes then say that the
+signed add-on is not available yet, and the release has no `.xpi` asset until
+Mozilla signs it; the signed XPI then comes with its own `.sha256` file
+instead of a line in `SHA256SUMS`.
 
 To install, open `about:addons` in Firefox, choose the gear menu, **Install
 Add-on From File…**, and select the XPI (or drop the file on the Firefox
@@ -129,10 +137,18 @@ API key in the GitHub Actions secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`
 AMO accepts every version string only once per add-on. A re-run of the same
 tag, or a later release with the same extension contents, finds that version
 on AMO and resumes it (source archive if missing, review, download); nothing
-is uploaded twice. AMO review can take minutes: the whole step is bounded
-(20 minutes in the workflow) and then fails with the stage it reached and
-"re-run the failed release jobs to resume this version"; nothing is
-published until it passes. When the secrets are not set, the step prints
+is uploaded twice. AMO review can take minutes, sometimes hours: the step is
+bounded (20 minutes in the workflow). If AMO has the version and only the
+review is still running then, the step exits 4 (`state: "pending"`) and the
+release publishes the wheel, the sdist, both ZIPs and the npm package anyway.
+Its notes then say that the signed Firefox add-on is not available yet, and
+the `firefox-signature` job waits up to 5.5 hours more for the same version.
+When Mozilla signs it, the job adds `akdbx-extension-firefox-VERSION.xpi`
+with its own `….xpi.sha256` file (the published `SHA256SUMS` is not
+rewritten) and a build-provenance attestation, and changes that paragraph of
+the notes. If that job also ends first, re-run it. Any other failure (a
+refusal, or a time-out in any stage but the review of a version that AMO has)
+publishes nothing: re-run the failed release jobs. When the secrets are not set, the step prints
 `state: "unsigned"` and exits 3, and the release still publishes the wheel,
 the sdist and both ZIPs, with a release-notes line that it has no signed
 Firefox add-on. A version that AMO disabled, rejected or deleted can never be
