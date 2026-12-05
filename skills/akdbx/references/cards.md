@@ -317,10 +317,13 @@ The broker accepts the frame only when all of these are true:
   others in `card_processor.AMAZON_DOMAINS`). Port 443 only, no user name.
 - The frame is a direct child of the top page's main frame. A frame inside
   another frame refuses.
-- The tab has exactly one frame with that exact frame URL. Two refuse.
-- The merchant `<iframe>` owner names the frame's origin. Chrome usually draws
-  this frame in the top page's own process (the two hosts are one site); the
-  CDP route accepts this and an out-of-process frame.
+- The tab has exactly one frame with that exact frame URL, at any depth (the
+  extension route: exactly one iframe of the top page with that `src`). Two
+  refuse.
+- The merchant `<iframe>` owner's `src` is the exact frame URL, as for every
+  processor. Chrome usually draws this frame in the top page's own process (the
+  two hosts are one site); the CDP route accepts this and an out-of-process
+  frame.
 
 Keep the exact top URL and frame URL, query included. Only these inputs are
 supported. Each binds by its exact `data-testid` and `autocomplete` pair; each
@@ -335,8 +338,10 @@ of the two values must be unique in the frame:
 
 The form requires the name on card. Its input has the generic `name` token
 (not `cc-name`) and a generic `data-testid`, so the broker accepts it only as
-a type=text input in the same form as the unique card-number input above. A
-second `name` input, a second card-number input, or a changed binding refuses.
+a type=text input with the same form owner as the unique, editable-type
+card-number input above (both may be outside a `<form>`: the observed Amazon
+frame does not show which). A second `name` input, a second card-number input,
+or a changed binding refuses.
 The label text is not checked, so other storefront languages work.
 
 Use `--format MM/YY` for the expiry ("Expiration (MM/YY)"); other formats

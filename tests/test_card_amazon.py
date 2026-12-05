@@ -168,6 +168,7 @@ DECOY = "document.getElementById('card').append(Object.assign(document.createEle
     ('cc-name', "document.body.append(document.querySelector('[data-testid=\"input-text-input\"]'))"),  # Other form.
     ('cc-name', "document.querySelector('[data-testid=\"card-text-input\"]').remove()"),
     ('cc-name', "document.querySelector('[data-testid=\"input-text-input\"]').type = 'tel'"),
+    ('cc-name', "document.querySelector('[data-testid=\"card-text-input\"]').type = 'hidden'"),
 ])
 def test_decoys_and_changed_bindings_refuse_pin_and_fill(chrome, field, mutation):
     request, frame = amazon(chrome)
@@ -195,6 +196,32 @@ def test_the_expiry_takes_only_mm_yy(chrome):
     target = pin_amazon(chrome, request, 'cc-exp')
     assert fill(chrome, target, 'cc-exp', format='MM/YYYY')['delivery'] == 'not-started'
     assert frame.values() == ['', '', '', '']
+
+
+def test_an_owner_whose_src_is_not_the_frame_url_refuses(chrome):
+    """The owner's src must be the exact frame URL, as for every processor; the same origin is not enough."""
+    request, frame = amazon(chrome, TOP + '&owner=redirect')
+    assert request['frame_url'] == FRAME   # The redirect's target, while the iframe src is the redirect.
+    assert evaluate(chrome, "document.getElementById('apx').src").startswith(
+        'https://apx-security.amazon.co.uk/cpe/pm/start?')
+    for field in SELECTORS:
+        assert pin_amazon(chrome, request, field)['delivery'] == 'not-started'
+    assert frame.values() == ['', '', '', '']
+
+
+def test_a_nested_frame_with_the_same_url_is_ambiguous(chrome):
+    request, frame = amazon(chrome, TOP + '&layout=both', in_process=None)
+    tree = chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']
+    direct = [c['frame'] for c in tree['childFrames'] if c['frame']['url'].startswith('https://apx-')]
+    deadline = time.monotonic() + 8
+    while not any(g['frame']['url'].startswith('https://apx-') for c in tree['childFrames']
+                  for g in c.get('childFrames', [])):
+        assert time.monotonic() < deadline, 'nested card frame did not load'
+        time.sleep(.05)
+        tree = chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']
+    request = dict(request, frame_id=direct[0]['id'], frame_url=document_url(direct[0]))
+    assert pin_amazon(chrome, request, 'cc-number')['delivery'] == 'not-started'
+    assert Frame(chrome, direct[0]['id'], True).values() == ['', '', '', '']
 
 
 def test_a_second_card_frame_with_the_same_url_is_ambiguous(chrome):

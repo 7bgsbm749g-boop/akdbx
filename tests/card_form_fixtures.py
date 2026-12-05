@@ -106,6 +106,8 @@ AMAZON_TOP_PATH = '/checkout/p/p-0123456-7890123/pay'
 AMAZON_TOP_QUERY = '?pipelineType=Chewbacca&cartItemCount=1&hasWorkingJavascript=1'
 AMAZON_FRAME_PATH = '/cpe/pm/register'
 AMAZON_FRAME_QUERY = '?widgetInstanceId=synthetic-widget-1&locale=en_GB'
+# Redirects (302) to the card frame: the iframe's src then differs from its document URL.
+AMAZON_REDIRECT_PATH = '/cpe/pm/start'
 AMAZON_FIELD_SELECTORS = {
     'cc-number': 'input[data-testid="card-text-input"]',
     'cc-exp': 'input[data-testid="date-expiration-text-input"]',
@@ -133,7 +135,9 @@ def amazon_page(host, target):
 
     The top page's frame host follows its own storefront unless ``frame=HOST``
     names another; ``layout=nested`` puts the card frame inside a same-origin
-    merchant frame instead of directly under the top page.
+    merchant frame instead of directly under the top page, and ``layout=both``
+    adds that nested copy beside the direct one. ``owner=redirect`` gives the
+    iframe a src on the card host that redirects to the card frame.
     """
     from urllib.parse import parse_qs, urlsplit
     parts = urlsplit(target)
@@ -144,8 +148,12 @@ def amazon_page(host, target):
     if parts.path not in (AMAZON_TOP_PATH, '/checkout/merchant-frame') or not host.startswith('www.'):
         return None
     frame_host = query.get('frame', ['apx-security.' + host[len('www.'):]])[0]
-    src = f'https://{frame_host}{AMAZON_FRAME_PATH}{AMAZON_FRAME_QUERY}'
-    if parts.path == AMAZON_TOP_PATH and query.get('layout') == ['nested']:
-        src = '/checkout/merchant-frame?frame=' + frame_host
+    path = AMAZON_REDIRECT_PATH if query.get('owner') == ['redirect'] else AMAZON_FRAME_PATH
+    src = f'https://{frame_host}{path}{AMAZON_FRAME_QUERY}'
+    nested = '/checkout/merchant-frame?frame=' + frame_host
+    layout = query.get('layout', [''])[0] if parts.path == AMAZON_TOP_PATH else ''
+    extra = (f'<iframe id=wrapper src="{nested}" style="position:absolute;left:24px;top:540px;width:600px;'
+             'height:500px;border:0"></iframe>') if layout == 'both' else ''
     return (f'<!doctype html><title>Checkout</title><div id=popover style="position:absolute;left:24px;top:24px">'
-            f'<iframe id=apx src="{src}" style="width:560px;height:480px;border:0"></iframe></div>').encode()
+            f'<iframe id=apx src="{nested if layout == "nested" else src}" style="width:560px;height:480px;border:0">'
+            f'</iframe></div>{extra}').encode()

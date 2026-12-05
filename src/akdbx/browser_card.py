@@ -199,7 +199,8 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
   const stripeFields = stripe ? stripeTable() : null;
   // Amazon's card frame: no id or name. Each field is bound by its exact
   // data-testid and autocomplete pair, both unique in the frame. The name on
-  // card (autocomplete "name") must also share its form with that card number.
+  // card (autocomplete "name") must also have the same form owner as that card
+  // number (both may have none: the live frame does not show a <form>).
   const amazon = processor === 'amazon', amazonFields = __AMAZON_FIELDS__;
   const id = el.id, name = el.getAttribute('name');
   function knownAmazonField() {
@@ -212,9 +213,9 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
     if (field !== 'cc-name') return true;
     const [numberId, numberToken] = amazonFields['cc-number'];
     const number = document.querySelector('[data-testid="' + numberId + '"]');
-    return number instanceof HTMLInputElement && one('[data-testid="' + numberId + '"]') &&
-      number.getAttribute('autocomplete') === numberToken && one('[autocomplete="' + numberToken + '"]') &&
-      number.form === el.form;
+    return number instanceof HTMLInputElement && ['text','tel','password'].includes(number.type) &&
+      one('[data-testid="' + numberId + '"]') && number.getAttribute('autocomplete') === numberToken &&
+      one('[autocomplete="' + numberToken + '"]') && number.form === el.form;
   }
   function knownComputopField() {
     return input && type === 'text' && form !== null && autocomplete === 'off' &&

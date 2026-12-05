@@ -281,14 +281,7 @@ GUARD = r'''function(frameURL, topURL, processor, shadowRootOf=null) {
   }
   const posted = processor === 'computop' && (source === '' || source === 'about:blank');
   const forms = posted ? postForms() : [];
-  // Amazon's card widget may move within its own origin after it loads. The
-  // browser's frame tree attests the loaded document; the owner must still
-  // name that origin, and keep the same src until the fill.
-  function sameOrigin(a, b) {
-    try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
-  }
-  const amazon = processor === 'amazon' && source !== frameURL && sameOrigin(source, frameURL);
-  if (posted ? forms.length !== 1 : source !== frameURL && !amazon) return null;
+  if (posted ? forms.length !== 1 : source !== frameURL) return null;
   const post = forms[0], postParent = post?.parentElement;
   const postAttributes = post ? ['method','target','action'].map(k=>post.getAttribute(k)) : null;
   const ancestors = [];
@@ -382,16 +375,25 @@ def amazon_route(cdp, top_session, request, secure_url, error):
     The storefront and the card host are one site, so the browser usually draws
     the frame in the merchant's own process (it is then only in the tab's frame
     tree); with stricter site isolation it is an OOPIF target. Either way exactly
-    one frame of the tab may have the frame URL: two would be ambiguous.
+    one frame of the tab may have the frame URL: two would be ambiguous. The
+    in-process count covers the whole frame tree, nested frames included.
     """
     tree = cdp.call('Page.getFrameTree', session=top_session)['frameTree']
     root = tree['frame']
     if document_url(root) != request['top_url']:
         raise error()
-    children = tree.get('childFrames') or []
-    if not isinstance(children, list) or len(children) > 256:
+    local, pending = [], [tree]
+    for _ in range(256):
+        if not pending:
+            break
+        node = pending.pop()
+        children = node.get('childFrames') or []
+        if not isinstance(children, list):
+            raise error()
+        local += [c['frame'] for c in children if document_url(c['frame']) == request['frame_url']]
+        pending.extend(children)
+    if pending:
         raise error()
-    local = [c['frame'] for c in children if document_url(c['frame']) == request['frame_url']]
     remote = [t for t in cdp.call('Target.getTargets')['targetInfos']
               if t.get('type') == 'iframe' and t.get('url') == request['frame_url']
               and t.get('parentId') == request['page_id']]

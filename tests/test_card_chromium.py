@@ -26,7 +26,7 @@ from akdbx import cli
 from test_cards import CARD
 from test_writes import deployed, template
 from test_target import isolated_x11
-from card_form_fixtures import HINTLESS, amazon_page
+from card_form_fixtures import AMAZON_FRAME_PATH, AMAZON_FRAME_QUERY, AMAZON_REDIRECT_PATH, HINTLESS, amazon_page
 
 HTML = b'''<!doctype html><title>Synthetic card destination test</title>
 <style>input,select{display:block;width:230px;height:25px;margin:5px}</style>
@@ -120,6 +120,12 @@ def chrome(tmp_path, request):
             pass
         def do_GET(self):
             requests.append(self.path)
+            if urlsplit(self.path).path == AMAZON_REDIRECT_PATH:
+                self.send_response(302)
+                self.send_header('Location', AMAZON_FRAME_PATH + AMAZON_FRAME_QUERY)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
             body = HTML
             amazon = amazon_page(self.headers.get('Host'), self.path)
             if amazon is not None:
