@@ -27,8 +27,11 @@ a per-deployment build with an AMO key from the vault.
   deadline. This process signs a JSON Web Token (HS256, one minute, unique
   ``jti``) for each request; only that token goes to the child, never the
   secret. No output, log or error text holds the issuer or the secret.
-- Review can take minutes. The whole run is bounded by ``--timeout`` and then
-  fails with a message that says how to resume (re-run the failed jobs).
+- Review can take minutes, sometimes hours. The whole run is bounded by
+  ``--timeout`` and then fails with a message that says how to resume (re-run
+  the failed jobs). When AMO has the version and only the review is still
+  running, it exits 4 with ``state: "pending"``: the Release workflow then
+  publishes everything else and a later job adds the signed add-on.
 - Each version gets a source archive (``source_archive``): the akdbx package
   that generated the files, BUILD.md and rebuild.py, because Mozilla asks for
   the source of generated code (content.js is filled in from Python modules).
@@ -94,6 +97,11 @@ RESUME = 're-run the failed release jobs to resume this version'
 
 class SigningError(Exception):
     """A fixed, secret-free refusal."""
+
+
+class ReviewPending(SigningError):
+    """AMO has the version and is still reviewing it when the run ends: exit 4, so the release can publish the
+    rest and a later job (or run) resumes the same version."""
 
 
 def _b64url(data):
@@ -305,8 +313,9 @@ class Signer:
         version = version or self.version
         where = ('the version stays on AMO; ' + RESUME if self.on_amo
                  else f'AMO has no version {version} from this run; re-run the failed release jobs')
-        return SigningError(f'AMO has not signed {version} within {int(self.timeout)} seconds '
-                            f'(stage {self.stage}); {where}')
+        error = ReviewPending if self.on_amo and self.stage == 'review' else SigningError
+        return error(f'AMO has not signed {version} within {int(self.timeout)} seconds '
+                     f'(stage {self.stage}); {where}')
 
     def _budget(self, limit):
         """A request timeout that ends, with the child's one-second stop margin, by the run's deadline."""
@@ -606,6 +615,10 @@ def main(argv=None, *, environ=None, api_base=API_BASE, ca_file=None, runner=run
     try:
         data = signer.sign(build)
         target = _save(args.output, name, data)
+    except ReviewPending as exc:
+        print(json.dumps(dict(ok=False, state='pending', version=build.version, stage=signer.stage,
+                              error=_clean(str(exc), signer.hide))))
+        return 4
     except SigningError as exc:
         print(json.dumps(dict(ok=False, version=build.version, stage=signer.stage, error=_clean(str(exc), signer.hide))))
         return 1

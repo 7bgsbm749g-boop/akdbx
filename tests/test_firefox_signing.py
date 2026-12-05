@@ -464,11 +464,13 @@ def test_the_release_step_uploads_the_generic_build_unlisted_and_saves_the_signe
 
 
 def test_a_rerun_of_the_tag_resumes_the_same_version_and_uploads_nothing(lab, capsys):
-    """Review outlasts the first run; the re-run waits for the same version, and a third run downloads it again."""
+    """Review outlasts the first run (exit 4, pending: the release publishes the rest); the re-run, or the later
+    firefox-signature job, waits for the same version, and a third run downloads it again."""
     build = firefox_signing.Build.current()
     lab.amo.review_polls = 10_000
     code, printed = release(lab, '--timeout', '60', capsys=capsys)
-    assert code == 1 and printed['stage'] == 'review' and printed['version'] == build.version
+    assert code == 4 and printed['state'] == 'pending' and printed['stage'] == 'review'
+    assert printed['version'] == build.version
     assert printed['error'] == (f'AMO has not signed {build.version} within 60 seconds (stage review); the version stays '
                                 'on AMO; re-run the failed release jobs to resume this version')
     assert not (lab.tmp / 'ext').exists() or not any((lab.tmp / 'ext').iterdir())
@@ -491,7 +493,7 @@ def test_a_rerun_finds_the_version_in_the_authors_list_when_the_lookup_by_number
     lab.amo.by_number = False
     lab.amo.review_polls = 10_000
     code, printed = release(lab, '--timeout', '60', capsys=capsys)
-    assert code == 1 and printed['stage'] == 'review'
+    assert code == 4 and printed['state'] == 'pending' and printed['stage'] == 'review'
     # 59 newer versions first (AMO lists newest first, 50 a page): the build's version is on the second page.
     lab.amo.versions = {f'0.0.{n}': dict(id=1000 + n, xpi=b'', polls=0) for n in range(1, 60)} | lab.amo.versions
     lab.amo.review_polls = 0
@@ -519,7 +521,8 @@ def test_no_request_outlasts_the_run(lab, capsys):
         return real(request, stop)
     code, printed = release(lab, '--timeout', '60', clock=clock, runner=slow, capsys=capsys)
     version = firefox_signing.Build.current().version
-    assert code == 1 and printed['error'] == (f'AMO has not signed {version} within 60 seconds (stage lookup); AMO has '
+    assert code == 1 and 'state' not in printed  # Not pending: AMO may not have the version.
+    assert printed['error'] == (f'AMO has not signed {version} within 60 seconds (stage lookup); AMO has '
                                               f'no version {version} from this run; re-run the failed release jobs')
     assert clock.now - start <= 60
     assert all(asked + 1 == stop <= left for asked, stop, left in calls) and len(calls) == 3
@@ -679,7 +682,8 @@ def test_an_existing_file_with_other_contents_is_never_replaced(lab, capsys):
 # ----- the release workflow ------------------------------------------------
 def test_the_release_workflow_signs_with_the_amo_secrets_and_publishes_the_extension_archives():
     """The Release workflow runs exactly this step, with the two secrets, after the tests; exit 3 publishes the
-    rest and says that the signed add-on is missing, any other failure publishes nothing."""
+    rest and says that the signed add-on is missing, exit 4 publishes the rest and says that it is not available
+    yet (the firefox-signature job adds it later), any other failure publishes nothing."""
     text = (ROOT / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8')
     job = text[text.index('\n  extension:\n'):text.index('\n  publish:\n')]
     assert 'needs: [verify, build]' in job  # build needs every test workflow.
@@ -688,12 +692,22 @@ def test_the_release_workflow_signs_with_the_amo_secrets_and_publishes_the_exten
     assert 'pip install "dist/akdbx-${VERSION}-py3-none-any.whl"' in job  # The released wheel builds the archives.
     assert 'extension pack --browser "$browser" --output "ext/$name"' in job
     assert '"$status" -eq 3' in job and 'echo signed=false' in job and 'exit 1' in job
-    assert text.count('secrets.AMO_JWT') == 2  # No other step sees the key.
+    assert '"$status" -eq 4' in job and 'echo signed=pending' in job
+    late = text[text.index('\n  firefox-signature:\n'):text.index('\n  npm:\n')]
+    assert "needs.extension.outputs.signed == 'pending'" in late and "needs.publish.result == 'success'" in late
+    assert 'clean/bin/python -m akdbx.firefox_signing --output ext --timeout 19800' in late
+    assert 19800 / 60 < int(re.search(r'timeout-minutes: (\d+)', late).group(1)) <= 360
+    assert 'gh release upload "$TAG" "$1" "$1.sha256"' in late and 'subject-path: ext/akdbx-extension-firefox-*.xpi' in late
+    assert 'SHA256SUMS >' not in late  # A published SHA256SUMS is never rewritten (a deploy may be checking it).
+    # Two steps see the key: the release's signing step and the late one, nothing else.
+    assert text.count('secrets.AMO_JWT') == 4 and job.count('secrets.AMO_JWT') == late.count('secrets.AMO_JWT') == 2
     publish = text[text.index('\n  publish:\n'):]
     assert 'needs: [verify, build, install, extension]' in publish
     assert 'sha256sum akdbx-* > SHA256SUMS' in publish and 'subject-path: dist/akdbx-*' in publish
     assert publish.index('sha256sum akdbx-* > SHA256SUMS') < publish.index('attest-build-provenance')
     assert 'no Mozilla-signed Firefox add-on' in publish
+    assert 'not available yet' in publish and '<!-- akdbx-firefox-signature -->' in publish
+    assert '<!-- akdbx-firefox-signature -->.*?<!-- /akdbx-firefox-signature -->' in late
     # The asset names that the workflow checks are the ones this akdbx writes.
     assert extension_host.archive_name('chrome').startswith('akdbx-extension-chrome-')
     assert extension_host.archive_name('firefox', signed=True).startswith('akdbx-extension-firefox-')

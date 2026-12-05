@@ -73,6 +73,11 @@ The `Release` workflow then:
   them; see [Firefox: how the release signs](firefox.md#how-the-release-signs));
 - adds the extension files to `SHA256SUMS` and records a GitHub
   build-provenance attestation for every file;
+- if Mozilla is still reviewing the Firefox build after 20 minutes, publishes
+  without the signed XPI, says so in the release notes, and lets the
+  `firefox-signature` job add the XPI (with its own `.sha256` file and an
+  attestation) and update the notes when Mozilla signs it; re-run that job if
+  it also ends first;
 - publishes the release with the platform table from
   `.github/release-notes.md` and generated change notes.
 - builds the npm package around the same wheel

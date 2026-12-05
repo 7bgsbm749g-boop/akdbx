@@ -633,7 +633,16 @@ generic Firefox build that Mozilla signed (AMO, unlisted channel) in the
 Release workflow, in `SHA256SUMS` and with a build-provenance attestation. A
 release without it says so in its notes (the owner's AMO key was not set);
 then the unsigned `akdbx-extension-firefox-VERSION.zip` loads as a temporary
-add-on. Tell the user to install the XPI: `about:addons`, gear menu,
+add-on. A release can also publish while Mozilla is still reviewing the add-on
+(from 0.61.3): its notes say **the Mozilla-signed Firefox add-on of this
+release is not available yet**, and it has no `.xpi` asset until Mozilla signs
+it (later, with its own `.xpi.sha256` file). Before you tell a user to install
+the XPI, check that the release lists it:
+`gh release view vX.Y.Z --repo 7bgsbm749g-boop/akdbx --json assets --jq '.assets[].name'`.
+If it is not there yet, tell the user that the updated Firefox add-on is not
+available yet; the broker update itself is complete, and an older signed
+add-on keeps working where its version still meets the broker's needs (for
+example, Amazon card pins need fill extension 0.24.1). Tell the user to install the XPI: `about:addons`, gear menu,
 **Install Add-on From File…**, after removing a temporary akdbx add-on. Then
 confirm the broker address once (first use) and pair as usual. After an akdbx
 update that changes the extension (`version_status: "outdated"`), install the

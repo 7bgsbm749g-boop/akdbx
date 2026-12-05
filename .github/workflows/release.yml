@@ -9,6 +9,10 @@ name: Release
 # generic browser extension (one build for every user, fill extension 0.19.0+):
 # a Chrome ZIP, an unsigned Firefox ZIP and, when the AMO_JWT_ISSUER and
 # AMO_JWT_SECRET secrets are set, the same Firefox build signed by Mozilla.
+# Mozilla's review can take hours: when it is still running after 20 minutes,
+# the release publishes without the signed add-on, its notes say that the
+# signed add-on is not available yet, and the firefox-signature job adds it
+# (with its own .sha256 file) once Mozilla signs it.
 on:
   push:
     tags: ['v*']
@@ -199,6 +203,7 @@ jobs:
           ls -l ext
       # The upload is the unsigned Firefox ZIP above, byte for byte, at the build's own version. A re-run
       # of this tag finds that version on AMO and resumes it (review, then download); nothing is uploaded twice.
+      # Exit 4: AMO has the version and is still reviewing it; the release publishes without it (pending).
       - name: Mozilla signs the Firefox build (AMO, unlisted)
         id: sign
         env:
@@ -215,6 +220,9 @@ jobs:
           elif [ "$status" -eq 3 ]; then
             echo signed=false >> "$GITHUB_OUTPUT"
             echo "::warning::AMO_JWT_ISSUER and AMO_JWT_SECRET are not set: this release has no signed Firefox add-on"
+          elif [ "$status" -eq 4 ]; then
+            echo signed=pending >> "$GITHUB_OUTPUT"
+            echo "::warning::Mozilla is still reviewing the Firefox build: the release publishes without the signed add-on, and the firefox-signature job adds it later"
           else
             echo "::error::Mozilla did not sign the Firefox build; nothing is published. Re-run the failed jobs to resume."
             exit 1
@@ -271,12 +279,83 @@ jobs:
           SIGNED: ${{ needs.extension.outputs.signed }}
         run: |
           sed "s/{{VERSION}}/${VERSION}/g" .github/release-notes.md > notes.md
-          if [ "$SIGNED" != true ]; then
+          if [ "$SIGNED" = pending ]; then
+            set -- dist/akdbx-extension-firefox-*.zip; test "$#" -eq 1
+            extension=$(basename "$1" .zip); extension=${extension#akdbx-extension-firefox-}
+            # The firefox-signature job replaces the paragraph between the markers when Mozilla signs the add-on.
+            printf '\n<!-- akdbx-firefox-signature -->\n**The Mozilla-signed Firefox add-on of this release is not available yet.** Mozilla is still reviewing fill extension %s; `akdbx-extension-firefox-%s.xpi` is added to this release when Mozilla signs it. Until then, keep the signed add-on you have (Firefox shows it as outdated), or load the unsigned Firefox ZIP as a temporary add-on (docs/firefox.md). The wheel, the Chrome ZIP and the npm package are complete.\n<!-- /akdbx-firefox-signature -->\n' "$extension" "$extension" >> notes.md
+          elif [ "$SIGNED" != true ]; then
             printf '\n**This release has no Mozilla-signed Firefox add-on** (the AMO API key was not set). Load the unsigned Firefox ZIP as a temporary add-on (docs/firefox.md), or use the signed XPI of an earlier release with the same extension version.\n' >> notes.md
           fi
           gh release create "$TAG" dist/akdbx-* dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "akdbx $VERSION" --notes-file notes.md --generate-notes
+
+  firefox-signature:
+    name: Add Mozilla's late signature
+    needs: [verify, extension, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.extension.outputs.signed == 'pending' }}
+    runs-on: ubuntu-latest
+    # Mozilla's review can take hours. If this job also ends first, re-run it: it resumes the same version.
+    timeout-minutes: 345
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install the released wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D dist \
+            --pattern "akdbx-${VERSION}-py3-none-any.whl" --pattern SHA256SUMS
+          (cd dist && grep " akdbx-${VERSION}-py3-none-any.whl\$" SHA256SUMS | sha256sum --check)
+          python -m venv clean
+          clean/bin/python -m pip install "dist/akdbx-${VERSION}-py3-none-any.whl"
+      - name: Mozilla signs the Firefox build (AMO, unlisted)
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: clean/bin/python -m akdbx.firefox_signing --output ext --timeout 19800
+      # The release's SHA256SUMS stays as published (a deploy may be reading it); the XPI gets its own file.
+      - name: Checksum
+        working-directory: ext
+        run: |
+          set -- akdbx-extension-firefox-*.xpi; test "$#" -eq 1 && test -f "$1"
+          sha256sum "$1" > "$1.sha256"
+          cat "$1.sha256"
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ext/akdbx-extension-firefox-*.xpi
+      - name: Add the signed add-on and update the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -- ext/akdbx-extension-firefox-*.xpi; test "$#" -eq 1
+          gh release upload "$TAG" "$1" "$1.sha256" --repo "$GITHUB_REPOSITORY"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          python3 - notes.md "$(basename "$1")" <<'PY'
+          import re, sys
+          path, name = sys.argv[1], sys.argv[2]
+          text = open(path, encoding='utf-8').read()
+          done = (f'**The Mozilla-signed Firefox add-on is now attached** ({name}, with {name}.sha256 and a '
+                  'build-provenance attestation): Mozilla finished its review after the release was published.')
+          text, count = re.subn(r'<!-- akdbx-firefox-signature -->.*?<!-- /akdbx-firefox-signature -->', done, text,
+                                flags=re.S)
+          if count != 1:
+              sys.exit('the release notes have no pending-signature paragraph')
+          open(path, 'w', encoding='utf-8').write(text)
+          PY
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
 
   npm:
     name: Publish to npm
