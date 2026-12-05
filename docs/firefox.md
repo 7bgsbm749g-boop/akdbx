@@ -146,9 +146,9 @@ the `firefox-signature` job waits up to 5.5 hours more for the same version.
 When Mozilla signs it, the job adds `akdbx-extension-firefox-VERSION.xpi`
 with its own `….xpi.sha256` file (the published `SHA256SUMS` is not
 rewritten) and a build-provenance attestation, and changes that paragraph of
-the notes. If that job also ends first, re-run it. Any other failure (before
-AMO has the version, or a refusal) publishes nothing: re-run the failed
-release jobs. When the secrets are not set, the step prints
+the notes. If that job also ends first, re-run it. Any other failure (a
+refusal, or a time-out in any stage but the review of a version that AMO has)
+publishes nothing: re-run the failed release jobs. When the secrets are not set, the step prints
 `state: "unsigned"` and exits 3, and the release still publishes the wheel,
 the sdist and both ZIPs, with a release-notes line that it has no signed
 Firefox add-on. A version that AMO disabled, rejected or deleted can never be

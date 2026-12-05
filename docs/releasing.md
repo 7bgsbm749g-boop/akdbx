@@ -118,8 +118,9 @@ signature:
   for the same version, adds the signed XPI (with its own `.xpi.sha256` file
   and an attestation) and changes that paragraph. If that job also ends first,
   re-run it (only it): it finds the version on AMO and waits again, without a
-  second upload. A time-out before AMO has the version still fails the run:
-  re-run the failed jobs.
+  second upload. Any other time-out (before AMO has the version, or while
+  the step attaches the source archive or downloads the signed file) still
+  fails the run: re-run the failed jobs.
 - A version that AMO rejected, disabled or deleted cannot be used again: bump
   the fill extension version and cut a new release. If that happens after a
   pending release was published, the `firefox-signature` job fails and

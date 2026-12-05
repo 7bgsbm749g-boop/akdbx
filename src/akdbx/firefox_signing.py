@@ -46,8 +46,8 @@ Exit status: 0 signed (prints the file name, version, size and SHA-256), 3 no
 API key in the environment (prints ``state: "unsigned"``; the release then
 ships no signed add-on and says so), 4 AMO has the version and is still
 reviewing it (prints ``state: "pending"``; the release publishes without the
-signed add-on and a later job adds it), 1 refused or timed out before AMO had
-the version.
+signed add-on and a later job adds it), 1 any other refusal or time-out (in
+any stage other than the review of a version that AMO has).
 """
 from __future__ import annotations
 
