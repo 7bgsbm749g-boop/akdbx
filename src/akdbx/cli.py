@@ -294,7 +294,7 @@ def _request_timeout(payload: dict) -> int:
         timeout = payload.get('timeout', 0)
         return (timeout if type(timeout) is int and 0 <= timeout <= 300 else 0) + 10
     slow = slow or action in {'pin-code-target', 'sms-add-source'}
-    return 240 if action in (*IDENTITY_CREATES, *URL_CHANGES, *ENTRY_MOVES, *ENTRY_EDITS, 'commit-password', secret_cli.COMMAND, *capture_cli.COMMANDS) else 15 if slow else 5
+    return 240 if action in (*IDENTITY_CREATES, *URL_CHANGES, *ENTRY_MOVES, *ENTRY_EDITS, 'edit-card', 'commit-password', secret_cli.COMMAND, *capture_cli.COMMANDS) else 15 if slow else 5
 
 
 def request(

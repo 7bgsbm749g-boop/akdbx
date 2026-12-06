@@ -748,9 +748,9 @@ put them in command arguments, agent messages or notes. `update-card HANDLE
 the previous entry in KDBX History. To fix only the cardholder name, broker
 0.61.5 adds `edit-card HANDLE --title EXACT_TITLE --group EXACT_GROUP --name
 "NEW NAME"` (`card_edit_protocol: 1`), with no private page: the name is
-printed on the card, so the agent may send it. It never reads, returns or
-changes the number, expiry or security code, and its receipt does not repeat
-the name. `write-status`, `cancel-write` and
+printed on the card, so the agent may send it. It never returns or changes
+the number, expiry or security code (the broker reads them only to check that
+the save kept them), and its receipt does not repeat the name. `write-status`, `cancel-write` and
 `subscribe-write` (0.53.0) apply to these saves. Persistence reopens and verifies every protected field before
 replacing the encrypted vault. A private page expires after five minutes.
 From 0.51.0, `--valid-minutes N` (1 to 30, and not longer than the vault

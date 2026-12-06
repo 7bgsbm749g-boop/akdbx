@@ -74,13 +74,16 @@ older broker before it sends the request. The name is printed on the card, so
 it is not a secret and may be an argument. The broker:
 
 - changes only `akdbx.card.name` and keeps it a protected string; it never
-  reads into output, returns or changes the number, expiry or security code,
-  and the command accepts no other card field;
+  returns or changes the number, expiry or security code (it reads them only
+  to check that the save kept them), and the command accepts no other card
+  field. A card from another client without the optional security-code field
+  keeps it absent; a card field that is not a protected string refuses;
 - uses the private page's name rules: at most 128 characters, no control or
   format characters, not blank. The same name as now refuses;
 - spends the handle on every request, also on a refusal, and refuses a wrong
   title or group, a login or identity entry, a locked vault, a vault that needs
-  recovery and unavailable private writes;
+  recovery, unavailable private writes and a future-dated entry (synchronize
+  the clock);
 - saves the previous version to the entry's KDBX History, sets a new
   modification time and verifies every card field before it replaces the vault.
 

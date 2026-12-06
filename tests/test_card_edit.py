@@ -172,3 +172,49 @@ def test_cli_withholds_a_receipt_that_repeats_the_name(monkeypatch, capsys):
     assert cli.main(['edit-card', 'a' * 64, '--title', 'Synthetic Visa', '--group', 'Web', '--name', NEW]) == 2
     output = capsys.readouterr()
     assert NEW not in output.out + output.err
+
+
+def test_the_cli_waits_as_long_as_for_other_vault_edits():
+    """Encrypting and reopening a vault with a slow key derivation takes longer than five seconds."""
+    assert cli._request_timeout({'action': 'edit-card'}) == cli._request_timeout({'action': 'edit-entry'}) == 240
+
+
+def change_stored_card(broker, change):
+    def mutate(candidate):
+        change(next(e for e in candidate.entries if e.title == 'Synthetic Visa'))
+    broker.vault = broker.vault._akdbx_store.commit(broker.vault, mutate)
+
+
+def test_a_card_without_the_optional_security_code_field_keeps_it_absent(deployed):
+    """Another client may save a card with no akdbx.card.csc string at all."""
+    save(deployed)
+    broker, _, path, _ = deployed
+    change_stored_card(broker, lambda e: e._element.remove(
+        e._element.find('./String[Key="' + FIELDS['csc'] + '"]')))
+    result = edit(broker, search(broker)['entries'][0])
+    assert result == dict(ok=True, state='saved', title='Synthetic Visa', group='Web', name_changed=True)
+    entry = stored(path)
+    assert read_card(entry) == dict(CARD, name=NEW, csc='')
+    assert entry._element.find('./String[Key="' + FIELDS['csc'] + '"]') is None
+
+
+def test_an_unprotected_card_field_refuses_before_any_write(deployed):
+    save(deployed)
+    broker, _, path, _ = deployed
+    change_stored_card(broker, lambda e: e._element.find(
+        './String[Key="' + FIELDS['month'] + '"]/Value').attrib.pop('Protected'))
+    before = path.read_bytes()
+    assert edit(broker, search(broker)['entries'][0]) == dict(ok=False, error='invalid or unsupported card record')
+    assert path.read_bytes() == before
+
+
+def test_a_future_dated_card_reports_the_clock_and_writes_nothing(deployed):
+    from datetime import timedelta
+    save(deployed)
+    broker, _, path, _ = deployed
+    live = next(e for e in broker.vault.entries if e.title == 'Synthetic Visa')
+    live.mtime += timedelta(days=2)
+    before = path.read_bytes()
+    assert edit(broker, search(broker)['entries'][0]) == dict(
+        ok=False, error='entry or history is future-dated; synchronize the clock before updating the entry')
+    assert path.read_bytes() == before

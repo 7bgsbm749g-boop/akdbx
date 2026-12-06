@@ -25,7 +25,27 @@ EDIT_ERRORS = dict(
     unavailable='private writes unavailable; check activation, vault/key changes and path safety',
     duplicate='card changed; search again',
     failed='card edit failed; vault update not confirmed',
+    # writes._entry_write_clock and _entry_changed_at refuse before any write.
+    clock='invalid write clock; entry not saved',
+    future='entry or history is future-dated; synchronize the clock before updating the entry',
+    stalled='clock did not advance beyond the entry timestamp; retry the update later',
 )
+
+
+def protected_fields(entry):
+    """The card fields the entry stores, or None when one of them is not a protected string.
+
+    A card from another client may omit the optional security code.
+    """
+    present = set()
+    for key, field in FIELDS.items():
+        value = entry._element.find('./String[Key="' + field + '"]/Value')
+        if value is None:
+            continue
+        if value.get('Protected') != 'True':
+            return None
+        present.add(key)
+    return present
 
 
 def card_edit_capabilities():
@@ -299,8 +319,11 @@ class CardManager:
         try:
             saved = metadata(entry)
             values = read_card(entry)
+            present = protected_fields(entry)
         except Exception:
             raise WriteError(EDIT_ERRORS['record']) from None
+        if present is None or 'name' not in present:
+            raise WriteError(EDIT_ERRORS['record'])
         if any(destination[k] != saved[k] for k in destination):
             raise WriteError(EDIT_ERRORS['mismatch'])
         if values['name'] == name:
@@ -332,9 +355,7 @@ class CardManager:
         def verify(candidate):
             matches = [e for e in active_entries(candidate) if e.uuid == uuid]
             if (len(matches) != 1 or metadata(matches[0]) != saved or read_card(matches[0]) != updated
-                    or matches[0].mtime != changed_at or any(
-                        matches[0]._element.find('./String[Key="' + key + '"]/Value').get('Protected') != 'True'
-                        for key in FIELDS.values())):
+                    or matches[0].mtime != changed_at or protected_fields(matches[0]) != present):
                 raise SaveError('card edit verification failed')
 
         try:
