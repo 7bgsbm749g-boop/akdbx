@@ -53,6 +53,39 @@ AMAZON_FIELDS = {
     'cc-name': ('input-text-input', 'name'),
 }
 AMAZON_FIELDS_JSON = json.dumps(AMAZON_FIELDS)
+# Amazon draws each card input's outline as a sibling `outline-inner` div over the
+# input: transparent, content-free and pointer-events:none (observed on
+# amazon.co.uk, 2026-12-06). The browser's own hit test (CDP DOM.getNodeForLocation)
+# lands on it; the page's elementFromPoint does not. Only this decoration may stand
+# in for the retained input in that hit test: run on the hit node (this) in the pin's
+# isolated world, with the retained input. Anything that could hide or paint over
+# the field refuses: a background, an image, text, a child, a pseudo-element, a
+# shadow or effect, other opacity, or a box that is not the input's own outline.
+AMAZON_OUTLINE = r'''function(input) {
+  const o = this;
+  if (!(o instanceof HTMLDivElement) || !(input instanceof HTMLInputElement) || o === input ||
+      o.parentElement === null || o.parentElement !== input.parentElement || !o.isConnected ||
+      o.getRootNode() !== input.getRootNode() || o.getAttribute('data-testid') !== 'outline-inner' ||
+      o.childNodes.length !== 0 || o.shadowRoot !== null) return false;
+  const view = o.ownerDocument.defaultView, s = view.getComputedStyle(o);
+  const value = k => s.getPropertyValue(k).trim();
+  const clear = c => c === 'transparent' || /^rgba\(\d+, \d+, \d+, 0\)$/.test(c);
+  if (value('pointer-events') !== 'none' || value('position') !== 'absolute' || value('opacity') !== '1' ||
+      value('visibility') !== 'visible' || !clear(value('background-color')) ||
+      !['', 'none'].includes(value('border-image-source')) ||
+      !['', 'normal'].includes(value('mix-blend-mode'))) return false;
+  const none = ['background-image','box-shadow','filter','backdrop-filter','mask-image','-webkit-mask-image',
+                'clip-path','transform','rotate','scale','translate','text-shadow'];
+  if (none.some(k => !['', 'none'].includes(value(k)))) return false;
+  for (const pseudo of ['::before', '::after']) {
+    if (!['none', 'normal'].includes(view.getComputedStyle(o, pseudo).getPropertyValue('content').trim())) return false;
+  }
+  // The outline's box holds the input's and is at most 16 px larger on each side.
+  const a = o.getBoundingClientRect(), b = input.getBoundingClientRect(), slack = 16;
+  return b.width > 0 && b.height > 0 &&
+    a.left <= b.left && a.right >= b.right && a.top <= b.top && a.bottom >= b.bottom &&
+    b.left - a.left <= slack && a.right - b.right <= slack && b.top - a.top <= slack && a.bottom - b.bottom <= slack;
+}'''
 
 
 # Shared by the merchant iframe guard and the input's isolated-world checks.
@@ -454,7 +487,7 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock):
     obj = _object(result,error)
     input_node = card_hit_test.retained_node(cdp,session,obj)
     state={'session':session,'obj':obj,'top_session':top_session,'guard':guard,
-           'proof':proof,'created':created,'input_node':input_node,'owner_node':owner}
+           'proof':proof,'created':created,'input_node':input_node,'owner_node':owner,'context':context}
     if not check(cdp,state,request,secure_url,error):
         raise error()
     return state
@@ -470,7 +503,7 @@ def check(cdp, state, request, secure_url, error):
             or frame.get('parentId') != state['proof']['parent_id']):
         raise error()
     geometry=card_hit_test.input_point(cdp,state['session'],state['obj'],
-        state['input_node'],request['frame_id'])
+        state['input_node'],request['frame_id'],part=_outline_part(cdp,state,request,state['session']))
     # The processor frame cannot see the merchant page: check its owner's ancestors there.
     if geometry is None or card_hit_test.closed_shadow(cdp,state['top_session'],state['guard']):
         return False
@@ -499,4 +532,23 @@ def _check_in_process(cdp, state, request):
         'functionDeclaration':'function(point) { return this.check(point); }',
         'arguments':[{'value':geometry}],'returnByValue':True,'silent':True},top)
     return ('exceptionDetails' not in checked and card_hit_test.hit(cdp,top,
-        checked.get('result',{}).get('value'),state['input_node'],request['frame_id']))
+        checked.get('result',{}).get('value'),state['input_node'],request['frame_id'],
+        _outline_part(cdp,state,request,top)))
+
+
+def _outline_part(cdp, state, request, session):
+    """For an Amazon pin: whether a hit node is the retained input's own outline decoration."""
+    if request.get('processor') != 'amazon' or state.get('context') is None:
+        return None
+
+    def part(backend):
+        resolved = cdp.call('DOM.resolveNode', {'backendNodeId':backend,'executionContextId':state['context']},
+                            session)['object']
+        try:
+            result = cdp.call('Runtime.callFunctionOn', {'objectId':state['obj'],
+                'functionDeclaration':'function(node) { return (' + AMAZON_OUTLINE + ').call(node, this.node()) === true; }',
+                'arguments':[{'objectId':resolved['objectId']}],'returnByValue':True,'silent':True}, session)
+            return 'exceptionDetails' not in result and result.get('result', {}).get('value') is True
+        finally:
+            cdp.call('Runtime.releaseObject', {'objectId':resolved['objectId']}, session)
+    return part

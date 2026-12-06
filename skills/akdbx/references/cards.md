@@ -356,7 +356,15 @@ The label text is not checked, so other storefront languages work.
 
 Use `--format MM/YY` for the expiry ("Expiration (MM/YY)"); other formats
 refuse. Spaces that the page adds to the card number are accepted. A translated
-pop-over is accepted; rotated, scaled or covered frames refuse. The broker never
+pop-over is accepted; rotated, scaled or covered frames refuse. Amazon draws
+each input's outline as a sibling `<div data-testid="outline-inner">` over the
+input. From 0.61.4 the CDP route accepts a hit on that outline, and on nothing
+else that covers the field: the outline must be the input's sibling, have
+`pointer-events: none`, no background, image, text, child, pseudo-element,
+shadow, filter, mask or transform, opacity 1, and a box that holds the input's
+box and is at most 16 px larger on each side. Any other cover refuses. (0.61.2
+and 0.61.3 refused every live Amazon field on the CDP route for this reason.)
+The extension route was not affected. The broker never
 clicks "Add and continue". The user-click extension popup never fills this
 frame; use `pin-card-target` (CDP route, or `--route extension` with fill
 extension 0.24.1 or newer). All the processor frame checks below apply.

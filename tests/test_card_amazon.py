@@ -139,9 +139,7 @@ def test_a_frame_posted_into_a_named_iframe_fills_each_exact_field_once(chrome):
 @pytest.mark.isolate_origins('https://apx-security.amazon.co.uk')
 def test_a_frame_posted_into_a_named_out_of_process_iframe_fills(chrome):
     request, frame = amazon(chrome, POSTED, in_process=False)
-    target = pin_amazon(chrome, request, 'cc-number')
-    assert fill(chrome, target) == dict(ok=True, filled='cc-number', card_delivery=DELIVERY)
-    assert frame.values()[0] == EXPECTED['cc-number']
+    fills_every_field(chrome, request, frame)
 
 
 def test_two_post_forms_for_the_named_iframe_are_ambiguous(chrome):
@@ -231,6 +229,50 @@ def test_decoys_and_changed_bindings_refuse_pin_and_fill(chrome, field, mutation
     assert fill(chrome, target, field, **OPTIONS.get(field, {}))['delivery'] == 'not-started'
     assert pin_amazon(chrome, request, field)['delivery'] == 'not-started'
     assert all(v == '' for v in frame.values())
+
+
+OUTLINE = "document.querySelector('[data-testid=\"card-wrapper\"] [data-testid=\"outline-inner\"]')"
+
+
+@pytest.mark.parametrize('mutation', [
+    OUTLINE + ".style.backgroundColor = 'white'",                     # Opaque: it hides the field.
+    OUTLINE + ".style.backgroundColor = 'rgba(255, 255, 255, 0.5)'",
+    OUTLINE + ".style.backgroundImage = 'linear-gradient(white, white)'",
+    OUTLINE + ".textContent = '4111 1111 1111 1111'",                   # Text drawn over the field.
+    OUTLINE + ".append(document.createElement('span'))",               # A child.
+    OUTLINE + ".style.boxShadow = 'inset 0 0 0 40px white'",
+    OUTLINE + ".style.opacity = '0.99'",
+    OUTLINE + ".style.filter = 'blur(1px)'",
+    OUTLINE + ".dataset.testid = 'cover'",                               # Not Amazon's outline.
+    OUTLINE + ".style.pointerEvents = 'auto'",                           # Takes the field's clicks.
+    OUTLINE + ".style.left = '-40px'",                                    # Larger than the input's outline.
+    OUTLINE + ".style.top = '-20px'",
+    """(() => { const s = document.createElement('style');
+        s.textContent = '[data-testid=\"outline-inner\"]::before { content: \"4111\" }'; document.head.append(s); })()""",
+    """(() => { const o = OUTLINE, r = o.getBoundingClientRect();  // Not the input's sibling, same place.
+        document.body.append(o); Object.assign(o.style, {position: 'fixed', left: r.left + 'px', top: r.top + 'px',
+        width: r.width + 'px', height: r.height + 'px', right: 'auto', bottom: 'auto'}); })()""".replace('OUTLINE', OUTLINE),
+])
+def test_only_amazons_own_outline_may_stand_over_the_input(chrome, mutation):
+    """The CDP hit test may land on the input's transparent, content-free outline sibling and nothing else; a
+    change after the pin refuses the fill, and the changed page refuses the next pin."""
+    request, frame = amazon(chrome)
+    target = pin_amazon(chrome, request, 'cc-number')
+    assert target['ok']
+    frame(mutation)
+    assert fill(chrome, target)['delivery'] == 'not-started'
+    assert pin_amazon(chrome, request, 'cc-number')['delivery'] == 'not-started'
+    assert frame.values() == ['', '', '', '']
+
+
+@pytest.mark.isolate_origins('https://apx-security.amazon.co.uk')
+def test_an_opaque_outline_also_refuses_in_an_out_of_process_frame(chrome):
+    request, frame = amazon(chrome, in_process=False)
+    target = pin_amazon(chrome, request, 'cc-number')
+    assert target['ok']
+    frame(OUTLINE + ".style.backgroundColor = 'white'")
+    assert fill(chrome, target)['delivery'] == 'not-started'
+    assert frame.values() == ['', '', '', '']
 
 
 @pytest.mark.parametrize('field,selector', [
