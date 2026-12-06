@@ -59,6 +59,34 @@ for older brokers; it still works). Require the advertised notification
 protocol; installing a CLI alone does not update a running broker. Do not poll
 `write-status`, create a polling schedule or give the subscription a waiting TTL.
 
+### Fix the cardholder name (0.61.5)
+
+To correct only the name on a saved card (for example a typo), do not open an
+update page: run `search-cards`, then
+
+```bash
+akdbx edit-card HANDLE --title EXACT_TITLE --group EXACT_GROUP --name "NEW NAME"
+```
+
+with the fresh handle and the card's exact `title` and `group` from that
+search. Check `card_edit_protocol: 1` in `akdbx status`; the CLI refuses an
+older broker before it sends the request. The name is printed on the card, so
+it is not a secret and may be an argument. The broker:
+
+- changes only `akdbx.card.name` and keeps it a protected string; it never
+  reads into output, returns or changes the number, expiry or security code,
+  and the command accepts no other card field;
+- uses the private page's name rules: at most 128 characters, no control or
+  format characters, not blank. The same name as now refuses;
+- spends the handle on every request, also on a refusal, and refuses a wrong
+  title or group, a login or identity entry, a locked vault, a vault that needs
+  recovery and unavailable private writes;
+- saves the previous version to the entry's KDBX History, sets a new
+  modification time and verifies every card field before it replaces the vault.
+
+The receipt is `{"ok": true, "state": "saved", "title": ..., "group": ...,
+"name_changed": true}`. No receipt, error or log repeats the old or new name.
+
 ## Choose a card and destination
 
 `search-cards QUERY` returns title, group, brand, last four digits and a

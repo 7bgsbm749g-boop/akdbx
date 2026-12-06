@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .browser_card import CARD_PURPOSE_FIELDS, CARD_PURPOSE_PROTOCOL, DELIVERY, failure
-from .cards import FILL_FIELDS
+from .cards import CARD_EDIT_PROTOCOL, EDIT_ERRORS, FILL_FIELDS
 from .card_notifications import RESULTS
 from . import browser_slots, card_processor, page_lifetime, page_url
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES
@@ -18,7 +18,7 @@ from .native_fields import DELIVERY as NATIVE_DELIVERY
 NOTIFICATIONS = {'subscribe-card-save', 'card-save-subscription-status', 'unsubscribe-card-save'}
 CARD_BROWSER_REFUSAL = ('broker has no card browser profile (card_browser_configured is false); '
                         'the operator starts it with --card-browser-profile; card request not sent')
-COMMANDS = {'create-card', 'update-card', 'search-cards', 'pin-card-target', 'fill-card'} | NOTIFICATIONS
+COMMANDS = {'create-card', 'update-card', 'edit-card', 'search-cards', 'pin-card-target', 'fill-card'} | NOTIFICATIONS
 ERRORS = {'vault locked', 'save outcome uncertain; restart and unlock', 'request failed',
           'card operation refused; check selection and destination', 'card operation failed',
           failure()['error'], failure(True)['error']}
@@ -27,6 +27,7 @@ ERRORS |= {'unknown or expired card write', 'unknown or expired card-save subscr
            'webhook must be an HTTPS URL without credentials or fragment',
            'card-save notifications stopped', 'card-save subscription limit reached',
            'notification could not be saved; subscription not registered'}
+ERRORS |= set(EDIT_ERRORS.values())
 
 
 def add_parsers(commands):
@@ -43,6 +44,14 @@ def add_parsers(commands):
         p.add_argument('--title', required=True)
         p.add_argument('--group', required=True)
         page_lifetime.add_argument(p)
+    p = commands.add_parser('edit-card', help="change only a saved card's cardholder name; never the number, expiry or code",
+                            description="Change only the cardholder name of the card that a fresh search-cards handle selects. "
+                                        'The number, expiry and security code are never read into output or changed. '
+                                        'The receipt never repeats the name.')
+    p.add_argument('handle')
+    p.add_argument('--title', required=True, help="the card's exact title from search-cards")
+    p.add_argument('--group', required=True, help="the card's exact group from search-cards")
+    p.add_argument('--name', required=True, help='the new cardholder name, as printed on the card')
     p = commands.add_parser('search-cards', help='find cards by non-secret label, brand or last four digits')
     p.add_argument('query', nargs='?', default='')
     p = commands.add_parser('pin-card-target', help='pin one exact HTTPS DOM payment field; no keyboard delivery')
@@ -107,6 +116,9 @@ def valid_receipt(command, response, args):
         return (page_lifetime.valid_receipt(args, response) and response.get('state') == 'pending'
                 and isinstance(response.get('write_handle'), str) and re.fullmatch('[a-f0-9]{64}', response['write_handle'])
                 and urlsplit(response.get('private_url', '')).path == '/card')
+    if command == 'edit-card':
+        return (set(response) == {'ok', 'state', 'title', 'group', 'name_changed'} and response['state'] == 'saved'
+                and response['name_changed'] is True and response['title'] == args.title and response['group'] == args.group)
     if command == 'fill-card':
         return (set(response) == {'ok', 'filled', 'card_delivery'}
                 and response.get('card_delivery') in {DELIVERY, EXTENSION_DELIVERY, NATIVE_DELIVERY, ANDROID_DELIVERY, ANDROID_CHROME_DELIVERY} and response.get('filled') == args.field)
@@ -154,6 +166,10 @@ def run(args, request):
                 or caps.get('card_delivery') != DELIVERY):
             print(json.dumps(dict(ok=False, error='broker lacks card protocol 1; card request not sent')))
             return 1
+        if args.command == 'edit-card' and (type(caps.get('card_edit_protocol')) is not int
+                                            or caps['card_edit_protocol'] != CARD_EDIT_PROTOCOL):
+            print(json.dumps(dict(ok=False, error='broker lacks card edit protocol 1 (akdbx 0.61.5+); card request not sent')))
+            return 1
         refusal = page_lifetime.refusal(args, caps)
         if refusal is not None:
             print(json.dumps(dict(ok=False, error=refusal + '; card request not sent')))
@@ -188,6 +204,9 @@ def run(args, request):
             if args.command == 'update-card':
                 payload['handle'] = args.handle
             page_lifetime.add_request(args, payload)
+        elif args.command == 'edit-card':
+            payload.update(card_edit_protocol=CARD_EDIT_PROTOCOL, handle=args.handle,
+                           metadata=dict(title=args.title, group=args.group), name=args.name)
         elif args.command == 'search-cards':
             payload['query'] = args.query
         elif args.command == 'pin-card-target':

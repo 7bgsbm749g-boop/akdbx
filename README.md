@@ -478,6 +478,8 @@ Broker 0.18.0 adds KeePassXC/KeePass2Android additional URLs (`additional_urls_p
 
 Broker 0.38.0 adds `akdbx move-entry` and `akdbx delete-entry` (`entry_organize_protocol: 1`). With a fresh search handle, `move-entry --to-group GROUP` moves a login entry into another existing group, and `delete-entry` moves it into the vault's existing KeePass recycle bin (never a permanent delete). Both are metadata-only: they keep the password and fields, save the previous version to history and set new modification and `LocationChanged` times, so a later `akdbx merge` keeps the newer location. On KDBX 4.1 the previous group is recorded for KeePassXC's Restore. See [move or delete an entry](skills/akdbx/references/password-writes.md#move-or-delete-an-entry-0380).
 
+Broker 0.61.5 adds `akdbx edit-card` (`card_edit_protocol: 1`). `edit-card HANDLE --title EXACT_TITLE --group EXACT_GROUP --name "NEW NAME"` changes only the cardholder name of the card that a fresh `search-cards` handle selects. It uses the private card page's name rules (at most 128 characters, no control or format characters, not blank), keeps the previous version in KDBX History, refuses when the vault is locked, writes are unavailable or the title and group do not match, and returns only `ok`, `state`, `title`, `group` and `name_changed: true`. See [fix the cardholder name](skills/akdbx/references/cards.md#fix-the-cardholder-name-0615).
+
 Broker 0.39.0 adds `akdbx edit-entry` (`entry_edit_protocol: 1`) and `akdbx create-group` (`group_create_protocol: 1`). `edit-entry --title/--username/--url -- HANDLE` changes a login entry's title, username or main URL and never its password; a new URL must be HTTPS on the same site as the saved URL, the `add-url` rule. `create-group --parent PATH --name NAME` makes one empty group. See [edit an entry or create a group](skills/akdbx/references/password-writes.md#edit-an-entry-or-create-a-group-0390).
 
 Broker 0.19.0 adds `save-secret` (`secret_save_protocol: 1`, `secret_save_field: "password"`) to store a secret that already exists in a file, such as a service key, without anyone seeing it: `sudo cat KEYFILE | akdbx save-secret --stdin --title T --username U --url URL --group G` (or `--file PATH`; add `-- HANDLE` to replace a selected entry's password). The CLI checks the capability, lock state and write availability before it reads input, removes exactly one trailing line ending, and sends the value only over the private broker socket. The broker stores it in the protected Password field through the normal verified encrypted save; receipts and errors never contain it. See [secret save](skills/akdbx/references/password-writes.md#save-an-existing-secret-from-a-file-or-stdin-0190).
@@ -743,7 +745,12 @@ akdbx conventions; other clients can display them as custom fields.
 workflow. Enter card values only on the returned private HTTPS page. Never
 put them in command arguments, agent messages or notes. `update-card HANDLE
 --title EXACT_TITLE --group EXACT_GROUP` prepares an update. Updates preserve
-the previous entry in KDBX History. `write-status`, `cancel-write` and
+the previous entry in KDBX History. To fix only the cardholder name, broker
+0.61.5 adds `edit-card HANDLE --title EXACT_TITLE --group EXACT_GROUP --name
+"NEW NAME"` (`card_edit_protocol: 1`), with no private page: the name is
+printed on the card, so the agent may send it. It never reads, returns or
+changes the number, expiry or security code, and its receipt does not repeat
+the name. `write-status`, `cancel-write` and
 `subscribe-write` (0.53.0) apply to these saves. Persistence reopens and verifies every protected field before
 replacing the encrypted vault. A private page expires after five minutes.
 From 0.51.0, `--valid-minutes N` (1 to 30, and not longer than the vault

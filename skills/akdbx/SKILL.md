@@ -782,7 +782,11 @@ verified DOM element: no keyboard, Tab or clipboard, and never the login fill
 commands. Save a new card with `create-card` (the user types the card on a
 private page; register a [write-result notification](references/write-notifications.md)
 first, or a [card-save notification](references/card-save-notifications.md) on
-a broker before 0.53.0), and change one with `update-card`. For a user who needs more time,
+a broker before 0.53.0), and change one with `update-card`. To fix only the
+cardholder name (a typo), use `edit-card HANDLE --title EXACT_TITLE --group
+EXACT_GROUP --name "NEW NAME"` with a fresh `search-cards` handle (0.61.5+,
+`card_edit_protocol: 1`; no private page, and the receipt does not repeat the
+name; [cards](references/cards.md#fix-the-cardholder-name-0615)). For a user who needs more time,
 add `--valid-minutes N` (1 to 30, default 5; 0.51.0) to any card or identity
 save command, and give the `expires_at` time with the link.
 
