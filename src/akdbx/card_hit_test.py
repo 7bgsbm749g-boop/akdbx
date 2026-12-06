@@ -1,4 +1,4 @@
-"""Pointer-independent browser hit tests. Never reads an input value."""
+"""Browser-native hit tests that need no mouse and skip click-through layers. Never reads an input value."""
 import math
 
 

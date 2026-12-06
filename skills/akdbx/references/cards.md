@@ -300,12 +300,14 @@ akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-exp --format MM/YY
 
 ### Amazon card frame
 
-Require broker 0.61.2 or newer (0.61.1 refuses the live checkout's POSTed
-frame), integer `card_processor_frames_protocol: 1` and `amazon` in
-`card_processors`. A new CLI refuses, before it sends the pin, a broker that
-does not list `amazon`. Broker 0.61.1 lists it, so the CLI sends the pin, and
-that broker then refuses the POSTed frame: check `akdbx status` for version
-0.61.2 or newer. On an Amazon checkout ("Add new payment method", then "Add a
+Require broker 0.61.4 or newer on the CDP route (0.61.1 refuses the live
+checkout's POSTed frame, and 0.61.2 and 0.61.3 refuse its click-through input
+outlines), or 0.61.2 or newer with fill extension 0.24.1 or newer on the
+extension route. Also require integer `card_processor_frames_protocol: 1` and
+`amazon` in `card_processors`. A new CLI refuses, before it sends the pin, a
+broker that does not list `amazon`. Brokers 0.61.1 to 0.61.3 list it, so the
+CLI sends the pin, and the broker then refuses the live form: check
+`akdbx status` for the version. On an Amazon checkout ("Add new payment method", then "Add a
 credit or debit card"), the card inputs are in an HTTPS
 `apx-security.amazon.<domain>` iframe. Use `--processor amazon` after you
 verify the checkout and the card form. The merchant route refuses that frame:
