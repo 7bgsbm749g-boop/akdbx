@@ -270,9 +270,9 @@ code fields also refuse a clip and a cover that takes pointer events at the
 field centre, and a read pin refuses a cover over its text; password pins have
 no hit test. The DOM hit test
 (`elementFromPoint`) skips a click-through cover (`pointer-events: none`,
-`inert`, a popover `::backdrop`). Firefox has no browser-native hit test for
-an extension (see WebDriver BiDi below), so no Firefox route refuses such a
-cover. See [Visibility checks](../README.md#visibility-checks-what-they-stop).
+`inert`, a popover `::backdrop`), as the Chromium CDP route does from 0.61.4,
+so no route refuses such a cover. See
+[Visibility checks](../README.md#visibility-checks-what-they-stop).
 
 Fill extension 0.5.0 to 0.15.x had an experimental Enhanced security pixel
 check with tab screenshots. Fill extension 0.16.0 (after akdbx 0.52.0) removes
@@ -288,7 +288,7 @@ Firefox can expose browsing contexts and navigation events over WebDriver BiDi.
 A controller could locate an element, keep its node reference, and run DOM checks
 in a sandboxed realm. This would require a debugging session for the profile.
 BiDi has no command equivalent to the CDP card check that hit-tests a screen
-point while ignoring pointer-event exclusions and returns a backend node ID.
+point in the browser's own coordinates and returns a backend node ID.
 A BiDi node reference identifies an element but cannot prove what is painted
 over it. akdbx therefore uses the paired extension for Firefox. See the
 [WebDriver BiDi specification](https://www.w3.org/TR/webdriver-bidi/) and

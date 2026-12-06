@@ -418,8 +418,9 @@ So:
 - If the extension is paired, use it for logins, cards and identities.
 - Both routes refuse a field the user cannot see: hidden, transparent, zero
   size, off-screen or inert. Card, address and code pins also refuse a clipped
-  field or one under a cover that takes pointer events, and only the CDP route
-  also refuses a click-through cover over them. Password pins have no hit test:
+  field or one under a cover that takes pointer events. From 0.61.4 no route
+  refuses a click-through cover (`pointer-events: none`) over them: it takes no
+  clicks, and the page gets the value anyway. Password pins have no hit test:
   a cover over a password field does not stop its fill. No route keeps a value
   from the page at the pinned origin, so check the site and the field yourself
   before a fill
@@ -767,7 +768,7 @@ group, brand and last four. Pin each card field with `pin-card-target` (fields
 fill with `fill-card`, using a fresh handle and pin per field. Combined expiry
 needs `--format MM/YY` or `MM/YYYY`. Processor iframes need `--processor
 adyen|amazon|computop|stripe` and the exact supported inputs (`amazon`: Amazon's
-own `apx-security` card frame at checkout, broker 0.61.2+; extension route: fill extension 0.24.1+). A main-frame card field
+own `apx-security` card frame at checkout, broker 0.61.4+ on CDP; extension route: broker 0.61.2+ and fill extension 0.24.1+). A main-frame card field
 with no autocomplete hint (or only `on`) needs `--field-purpose FIELD` after
 you verify its purpose on the page (`autocomplete="off"` also needs
 `--allow-autocomplete-off`); a hint for another detail still refuses. An expiry

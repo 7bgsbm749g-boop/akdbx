@@ -139,9 +139,7 @@ def test_a_frame_posted_into_a_named_iframe_fills_each_exact_field_once(chrome):
 @pytest.mark.isolate_origins('https://apx-security.amazon.co.uk')
 def test_a_frame_posted_into_a_named_out_of_process_iframe_fills(chrome):
     request, frame = amazon(chrome, POSTED, in_process=False)
-    target = pin_amazon(chrome, request, 'cc-number')
-    assert fill(chrome, target) == dict(ok=True, filled='cc-number', card_delivery=DELIVERY)
-    assert frame.values()[0] == EXPECTED['cc-number']
+    fills_every_field(chrome, request, frame)
 
 
 def test_two_post_forms_for_the_named_iframe_are_ambiguous(chrome):
@@ -231,6 +229,65 @@ def test_decoys_and_changed_bindings_refuse_pin_and_fill(chrome, field, mutation
     assert fill(chrome, target, field, **OPTIONS.get(field, {}))['delivery'] == 'not-started'
     assert pin_amazon(chrome, request, field)['delivery'] == 'not-started'
     assert all(v == '' for v in frame.values())
+
+
+OUTLINE = "document.querySelector('[data-testid=\"card-wrapper\"] [data-testid=\"outline-inner\"]')"
+
+
+def painted_on_top(frame, field):
+    """The test id of the element that the browser paints on top at the field's centre, click-through or not.
+
+    This is the hit test that akdbx 0.61.1 to 0.61.3 used (pointer-events:none counted), so it shows that the
+    live shape's outline covers each input."""
+    box = frame(f"""(() => {{ const r = document.querySelector({json.dumps(SELECTORS[field])}).getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2]; }})()""")
+    if frame.in_process:
+        offset = evaluate(frame.chrome, "(() => { const r = document.getElementById('apx').getBoundingClientRect();"
+                                         " return [r.left + document.getElementById('apx').clientLeft,"
+                                         " r.top + document.getElementById('apx').clientTop]; })()")
+        box = [box[0] + offset[0], box[1] + offset[1]]
+    hit = frame.chrome.cdp.call('DOM.getNodeForLocation', dict(x=round(box[0]), y=round(box[1]),
+                                ignorePointerEventsNone=True), frame.session)
+    described = frame.chrome.cdp.call('DOM.describeNode', dict(backendNodeId=hit['backendNodeId']), frame.session)
+    attributes = described['node'].get('attributes', [])
+    return dict(zip(attributes[::2], attributes[1::2])).get('data-testid')
+
+
+@pytest.mark.parametrize('in_process', [
+    True, pytest.param(False, marks=pytest.mark.isolate_origins('https://apx-security.amazon.co.uk'))],
+    ids=['in-process', 'out-of-process'])
+def test_the_live_shape_with_click_through_outlines_pins_and_fills_all_four_fields(chrome, in_process):
+    """The live form: a backdrop and its pressable target, then each input under two pointer-events:none outline
+    siblings. The browser paints outline-inner over every input; akdbx skips click-through layers, so each of
+    the four fields pins and fills (0.61.2 and 0.61.3 refused every live field on the CDP route)."""
+    request, frame = amazon(chrome, POSTED, in_process=in_process)
+    assert frame("!!document.querySelector('[data-testid=\"WebModal-pressable\"]')")
+    assert frame("document.querySelectorAll('[data-testid=outline-outer],[data-testid=outline-inner]').length") == 8
+    for field in SELECTORS:
+        assert painted_on_top(frame, field) == 'outline-inner', field
+    fills_every_field(chrome, request, frame)
+
+
+@pytest.mark.parametrize('where', ['merchant', 'frame'])
+def test_an_opaque_click_through_cover_does_not_refuse(chrome, where):
+    """A pointer-events:none cover takes no clicks and cannot keep the value from the page, so it does not refuse."""
+    request, frame = amazon(chrome)
+    cover = """{ const c = document.createElement('div');
+        c.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:white;pointer-events:none';
+        document.documentElement.append(c); }"""
+    (evaluate if where == 'merchant' else (lambda _chrome, expression: frame(expression)))(chrome, cover)
+    fills_every_field(chrome, request, frame)
+
+
+def test_an_outline_that_takes_clicks_refuses(chrome):
+    """Only click-through layers are skipped: the same outline with pointer events is a cover."""
+    request, frame = amazon(chrome)
+    target = pin_amazon(chrome, request, 'cc-number')
+    assert target['ok']
+    frame(OUTLINE + ".style.pointerEvents = 'auto'")
+    assert fill(chrome, target)['delivery'] == 'not-started'
+    assert pin_amazon(chrome, request, 'cc-number')['delivery'] == 'not-started'
+    assert frame.values() == ['', '', '', '']
 
 
 @pytest.mark.parametrize('field,selector', [

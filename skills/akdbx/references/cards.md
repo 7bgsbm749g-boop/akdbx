@@ -74,8 +74,8 @@ route. For Adyen, Computop or Stripe card iframes, and Amazon's own card
 frame, use the explicit processor routes below. In Firefox, choose `--route extension` and use the document ID
 from `list-password-frames`. The extension checks the actual processor URL.
 The native hit tests and Chrome out-of-process iframe checks described below
-apply to the CDP route. The extension uses the DOM checks only: it does not see
-a click-through cover over a field ([Firefox covers](../../../docs/firefox.md#covers),
+apply to the CDP route. The extension uses the DOM checks only. Neither route
+refuses a click-through cover over a field from 0.61.4 ([Firefox covers](../../../docs/firefox.md#covers),
 [visibility checks](../../../README.md#visibility-checks-what-they-stop)).
 Other cross-origin frames, shadow DOM and unannotated fields must be refused,
 except a main-frame or same-origin field whose purpose you verified (see
@@ -300,12 +300,14 @@ akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-exp --format MM/YY
 
 ### Amazon card frame
 
-Require broker 0.61.2 or newer (0.61.1 refuses the live checkout's POSTed
-frame), integer `card_processor_frames_protocol: 1` and `amazon` in
-`card_processors`. A new CLI refuses, before it sends the pin, a broker that
-does not list `amazon`. Broker 0.61.1 lists it, so the CLI sends the pin, and
-that broker then refuses the POSTed frame: check `akdbx status` for version
-0.61.2 or newer. On an Amazon checkout ("Add new payment method", then "Add a
+Require broker 0.61.4 or newer on the CDP route (0.61.1 refuses the live
+checkout's POSTed frame, and 0.61.2 and 0.61.3 refuse its click-through input
+outlines), or 0.61.2 or newer with fill extension 0.24.1 or newer on the
+extension route. Also require integer `card_processor_frames_protocol: 1` and
+`amazon` in `card_processors`. A new CLI refuses, before it sends the pin, a
+broker that does not list `amazon`. Brokers 0.61.1 to 0.61.3 list it, so the
+CLI sends the pin, and on the CDP route the broker then refuses the live form
+(0.61.1 also on the extension route): check `akdbx status` for the version. On an Amazon checkout ("Add new payment method", then "Add a
 credit or debit card"), the card inputs are in an HTTPS
 `apx-security.amazon.<domain>` iframe. Use `--processor amazon` after you
 verify the checkout and the card form. The merchant route refuses that frame:
@@ -356,7 +358,11 @@ The label text is not checked, so other storefront languages work.
 
 Use `--format MM/YY` for the expiry ("Expiration (MM/YY)"); other formats
 refuse. Spaces that the page adds to the card number are accepted. A translated
-pop-over is accepted; rotated, scaled or covered frames refuse. The broker never
+pop-over is accepted; rotated, scaled or covered frames refuse. Amazon draws
+each input's outline as two click-through divs over the input
+(`outline-outer`, `outline-inner`, `pointer-events: none`). 0.61.2 and 0.61.3
+refused every live field on the CDP route for this reason; from 0.61.4 the hit
+test skips click-through layers, so these fields fill. The broker never
 clicks "Add and continue". The user-click extension popup never fills this
 frame; use `pin-card-target` (CDP route, or `--route extension` with fill
 extension 0.24.1 or newer). All the processor frame checks below apply.
@@ -374,8 +380,9 @@ The broker retains the actual input and the merchant's iframe owner in separate
 isolated worlds. It checks the processor input in the write's JavaScript task,
 and checks the exact merchant URLs, browser ancestry, retained iframe identity
 and browser-native hit testing before and after dispatch. The native hit tests
-include covers with `pointer-events:none` and require the retained input and
-iframe-owner nodes. Even a transparent overlay can cause a conservative refusal.
+skip click-through layers (`pointer-events:none`, from 0.61.4) and require the
+retained input and iframe-owner nodes. A cover that takes pointer events, even a
+transparent one, refuses.
 Mask-box images and other unsupported CSS effects are refused. From 0.36.3 the
 extension route (Firefox needs fill extension 0.11.1+) accepts an ancestor `clip-path: inset(...)` that holds the whole
 input ([clipped drawer or modal](identities.md#field-inside-a-clipped-drawer-or-modal-0363));

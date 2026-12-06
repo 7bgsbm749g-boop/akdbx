@@ -174,8 +174,8 @@ require a unique enabled option whose value matches the stored text exactly.
 An absent saved value or missing or conflicting autocomplete token refuses,
 unless you give an explicit field purpose (below).
 The broker also refuses a hidden, unfocused, covered, ambiguous, or changed
-field. A cover means one that takes pointer events at the field centre; only the
-CDP route also refuses a click-through cover
+field. A cover means one that takes pointer events at the field centre; from
+0.61.4 no route refuses a click-through cover (`pointer-events: none`)
 ([visibility checks](../../../README.md#visibility-checks-what-they-stop)). It uses the retained DOM element and sends no keys, focus changes,
 clipboard data or form submission. By default the fill sends no events.
 For a form that tracks edits, use

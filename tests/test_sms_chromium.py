@@ -61,17 +61,23 @@ def test_unfocused_wrong_type_and_too_short_inputs_are_refused(page):
 
 COVER = ("document.body.insertAdjacentHTML('beforeend', '<div id=\"cover\" style=\"position:fixed;inset:0;"
          "background:white;z-index:2147483647;pointer-events:none\"></div>'); true")
+OPAQUE = COVER.replace(';pointer-events:none', '')
 
 
-def test_a_click_through_cover_refuses_the_code_pin_and_a_later_fill(page):
-    """The native hit test sees a cover that elementFromPoint skips: no pin, and no fill after the pin."""
+def test_a_click_through_cover_does_not_refuse_the_code_pin(page):
+    """Like elementFromPoint, the native hit test skips a cover that takes no clicks (0.61.4)."""
     evaluate(page, COVER)
+    assert pin(page, '#otp')['ok'] is True
+
+
+def test_an_opaque_cover_that_takes_clicks_refuses_the_code_pin_and_a_later_fill(page):
+    evaluate(page, OPAQUE)
     assert pin(page, '#otp')['ok'] is False
     evaluate(page, "document.getElementById('cover').remove(); true")
     target = pin(page, '#otp')
     assert target['ok'] is True
     message_id = message(page)
-    evaluate(page, COVER)
+    evaluate(page, OPAQUE)
     refused = page.broker.dispatch(dict(action='fill-sms-code', sms_protocol=1, message=message_id,
                                         target=target['target'], target_protocol=1))
     assert refused['ok'] is False and evaluate(page, 'document.querySelector("#otp").value') == ''

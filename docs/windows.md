@@ -84,8 +84,7 @@ Serve and the [browser native host for authenticator capture](#authenticator-cap
   agent-desktop slot window pins require a Linux desktop.
 - The extension route (0.32.0+, fill extension 0.4.0) holds child-frame
   `<iframe>` owners and captures secrets in the top document, as the CDP route
-  does. It has no browser-native hit test: only the CDP route refuses a card,
-  address or code field under a click-through cover. The experimental Enhanced
+  does. Neither route refuses a click-through cover (from 0.61.4). The experimental Enhanced
   security pixel check of fill extension 0.5.0 to 0.15.x is removed after
   0.52.0 ([visibility checks](../README.md#visibility-checks-what-they-stop)).
   Pairing is held in memory only: a

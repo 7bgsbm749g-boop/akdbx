@@ -1,4 +1,4 @@
-"""Pointer-independent browser hit tests. Never reads an input value."""
+"""Browser-native hit tests that need no mouse and skip click-through layers. Never reads an input value."""
 import math
 
 
@@ -31,11 +31,14 @@ def hit(cdp, session, point, node, frame, part=None):
         return False
     # DOM.getNodeForLocation uses the CDP target's root document coordinates.
     # The frame guards also retain local viewport coordinates for their mapping.
+    # Like elementFromPoint (and the extension route), the test skips click-through
+    # layers (pointer-events: none, inert): they take no clicks, and a cover cannot keep
+    # a value from the page that holds the field. Opaque covers that take clicks refuse.
     x, y = point.get('rootX', point.get('x')), point.get('rootY', point.get('y'))
     if any(type(v) not in (int, float) or not math.isfinite(v) or abs(v) >= 2**30 for v in (x,y)):
         return False
     result = cdp.call('DOM.getNodeForLocation', dict(x=round(x), y=round(y),
-        includeUserAgentShadowDOM=False, ignorePointerEventsNone=True), session)
+        includeUserAgentShadowDOM=False, ignorePointerEventsNone=False), session)
     if type(result.get('backendNodeId')) is not int or result.get('frameId') != frame:
         return False
     return result['backendNodeId'] == node or part is not None and part(result['backendNodeId'])
