@@ -12,6 +12,54 @@ from .writes import WriteError, group_for, _entry_changed_at, page_lifetime, pre
 MARKER = 'akdbx.card'
 FIELDS = {key: 'akdbx.card.' + key for key in ('name', 'number', 'month', 'year', 'csc')}
 FILL_FIELDS = ('cc-name', 'cc-number', 'cc-exp-month', 'cc-exp-year', 'cc-exp', 'cc-csc')
+CARD_EDIT_PROTOCOL = 1
+# edit-card refusals; none includes a submitted or saved value.
+EDIT_ERRORS = dict(
+    request='edit-card accepts only a fresh handle, the exact title and group, and a new cardholder name',
+    handle='unknown or expired handle; search again',
+    unsupported='invalid cardholder name: ' + 'Card details contain unsupported characters or are too long.',
+    name='invalid cardholder name: ' + 'Enter the cardholder name.',
+    mismatch='card metadata mismatch; search again',
+    record='invalid or unsupported card record',
+    same='card already has that cardholder name',
+    unavailable='private writes unavailable; check activation, vault/key changes and path safety',
+    duplicate='card changed; search again',
+    failed='card edit failed; vault update not confirmed',
+    # writes._entry_write_clock and _entry_changed_at refuse before any write.
+    clock='invalid write clock; entry not saved',
+    future='entry or history is future-dated; synchronize the clock before updating the entry',
+    stalled='clock did not advance beyond the entry timestamp; retry the update later',
+)
+
+
+def protected_fields(entry):
+    """The card fields the entry stores, or None when one of them is not a protected string.
+
+    A card from another client may omit the optional security code.
+    """
+    present = set()
+    for key, field in FIELDS.items():
+        value = entry._element.find('./String[Key="' + field + '"]/Value')
+        if value is None:
+            continue
+        if value.get('Protected') != 'True':
+            return None
+        present.add(key)
+    return present
+
+
+def card_edit_capabilities():
+    """edit-card: change only a saved card's cardholder name."""
+    return dict(card_edit_protocol=CARD_EDIT_PROTOCOL)
+
+
+def check_name(name):
+    """The private card page's cardholder name rules (portal.CARD_CHECK, check_new)."""
+    if not isinstance(name, str) or len(name) > 128 or any(unicodedata.category(c).startswith('C') for c in name):
+        raise WriteError(EDIT_ERRORS['unsupported'])
+    if not name.strip():
+        raise WriteError(EDIT_ERRORS['name'])
+    return name
 
 
 def is_card(entry):
@@ -179,6 +227,13 @@ class CardManager:
     def dispatch(self, request, ready):
         from .browser_card import CardTargetError, failure
         from .browser_slots import SlotError
+        if request['action'] == 'edit-card':
+            try:
+                return self.edit_name(request)
+            except WriteError as exc:
+                return dict(ok=False, error=str(exc) if str(exc) in EDIT_ERRORS.values() else EDIT_ERRORS['failed'])
+            except Exception:
+                return dict(ok=False, error=EDIT_ERRORS['failed'])
         try:
             if request['action'] == 'fill-card':
                 # Consume both authorizations even on malformed requests.
@@ -238,6 +293,79 @@ class CardManager:
             return failure() if request['action'] in {'fill-card', 'pin-card-target'} else dict(ok=False, error='card operation refused; check selection and destination')
         except Exception:
             return failure() if request['action'] in {'fill-card', 'pin-card-target'} else dict(ok=False, error='card operation failed')
+
+    def edit_name(self, request):
+        """Change only the cardholder name of one selected card; never the number, expiry or code.
+
+        The name is printed on the card, so it may come from the agent, but no
+        receipt or error repeats it. The handle is spent first, also on a refusal.
+        """
+        try:
+            entry = self.broker._resolve(request.get('handle'))
+        except ValueError:
+            entry = None
+        if (set(request) != {'action', 'card_protocol', 'card_edit_protocol', 'handle', 'metadata', 'name'}
+                or any(type(request.get(k)) is not int or request[k] != 1 for k in ('card_protocol', 'card_edit_protocol'))):
+            raise WriteError(EDIT_ERRORS['request'])
+        if entry is None:
+            raise WriteError(EDIT_ERRORS['handle'])
+        try:
+            destination = check_destination(request.get('metadata'))
+        except WriteError:
+            raise WriteError(EDIT_ERRORS['request']) from None
+        name = check_name(request.get('name'))
+        if not is_card(entry):
+            raise WriteError(EDIT_ERRORS['mismatch'])
+        try:
+            saved = metadata(entry)
+            values = read_card(entry)
+            present = protected_fields(entry)
+        except Exception:
+            raise WriteError(EDIT_ERRORS['record']) from None
+        if present is None or 'name' not in present:
+            raise WriteError(EDIT_ERRORS['record'])
+        if any(destination[k] != saved[k] for k in destination):
+            raise WriteError(EDIT_ERRORS['mismatch'])
+        if values['name'] == name:
+            raise WriteError(EDIT_ERRORS['same'])
+        try:
+            self.broker.writes._require_available()
+        except WriteError:
+            raise WriteError(EDIT_ERRORS['unavailable']) from None
+        vault = self.broker.vault
+        uuid = entry.uuid
+        if sum(e.uuid == uuid for e in active_entries(vault)) != 1:
+            raise WriteError(EDIT_ERRORS['mismatch'])
+        updated = dict(values, name=name)
+        changed_at = _entry_changed_at(entry, self.broker.wall_clock)
+
+        def selected(candidate):
+            matches = [e for e in active_entries(candidate) if e.uuid == uuid]
+            if (len(matches) != 1 or not is_card(matches[0]) or metadata(matches[0]) != saved
+                    or read_card(matches[0]) != values):
+                raise WriteError(EDIT_ERRORS['duplicate'])
+            return matches[0]
+
+        def mutate(candidate):
+            current = selected(candidate)
+            current.save_history()
+            current.set_custom_property(FIELDS['name'], name, protect=True)
+            current.mtime = changed_at
+
+        def verify(candidate):
+            matches = [e for e in active_entries(candidate) if e.uuid == uuid]
+            if (len(matches) != 1 or metadata(matches[0]) != saved or read_card(matches[0]) != updated
+                    or matches[0].mtime != changed_at or protected_fields(matches[0]) != present):
+                raise SaveError('card edit verification failed')
+
+        try:
+            self.broker.vault = vault._akdbx_store.commit(vault, mutate, verify_candidate=verify)
+        except Exception:
+            raise WriteError(EDIT_ERRORS['failed']) from None
+        finally:
+            values = updated = name = None
+        self.broker.writes.invalidate_revision()
+        return dict(ok=True, state='saved', title=saved['title'], group=saved['group'], name_changed=True)
 
     def begin(self, request):
         update = request['action'] == 'update-card'
