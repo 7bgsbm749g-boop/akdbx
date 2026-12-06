@@ -97,7 +97,7 @@ def test_stripe_translated_merchant_keeps_native_hit_tests(chrome):
         const y = box.top + f.clientTop + point.y;
         const cover = document.createElement('div');
         cover.id = 'cover';
-        cover.style.cssText = 'position:fixed;z-index:3;pointer-events:none;width:8px;height:8px;background:white';
+        cover.style.cssText = 'position:fixed;z-index:3;width:8px;height:8px;background:white';
         cover.style.left = (x - 4) + 'px';
         cover.style.top = (y - 4) + 'px';
         document.documentElement.append(cover);
@@ -221,7 +221,7 @@ def test_stripe_card_element_covered_input_refuses_pin_and_fill(chrome, location
     target = pin(chrome, 'cc-number', CARD_ELEMENT['cc-number'], **request)
     assert target['ok']
     cover = """(() => { const c = document.createElement('div');
-      c.style.cssText = 'position:fixed;inset:0;background:white;z-index:2147483647;pointer-events:none';
+      c.style.cssText = 'position:fixed;inset:0;background:white;z-index:2147483647';
       document.body.append(c); })()"""
     if location == 'processor':
         child(chrome, session, cover)
@@ -469,12 +469,30 @@ def test_unsupported_owner_and_ancestor_effects_never_receive_card(chrome,owner,
 
 
 @pytest.mark.parametrize('location',['top','merchant','processor'])
-def test_pointer_transparent_opaque_covers_refuse_pin_and_fill(chrome,location):
+def test_opaque_click_through_covers_do_not_refuse_pin_or_fill(chrome,location):
+    """A pointer-events:none cover takes no clicks and cannot keep the value from the page (0.61.4)."""
+    request,session=prepare(chrome)
+    expression='''(()=>{
+      const d=DOCUMENT, cover=d.createElement('div');
+      cover.style.cssText='position:fixed;inset:0;background:magenta;z-index:2147483647;pointer-events:none';
+      d.body.append(cover);
+    })()'''
+    if location=='processor':
+        child(chrome,session,expression.replace('DOCUMENT','document'))
+    else:
+        evaluate(chrome,expression.replace('DOCUMENT','merchant.contentDocument' if location=='merchant' else 'document'))
+    target=pin(chrome,**request);assert target['ok']
+    assert fill(chrome,target)==dict(ok=True,filled='cc-number',card_delivery=DELIVERY)
+    assert child(chrome,session,'number.value')==CARD['number']
+
+
+@pytest.mark.parametrize('location',['top','merchant','processor'])
+def test_opaque_covers_that_take_clicks_refuse_pin_and_fill(chrome,location):
     request,session=prepare(chrome)
     target=pin(chrome,**request);assert target['ok']
     expression='''(()=>{
       const d=DOCUMENT, cover=d.createElement('div');
-      cover.style.cssText='position:fixed;inset:0;background:magenta;z-index:2147483647;pointer-events:none';
+      cover.style.cssText='position:fixed;inset:0;background:magenta;z-index:2147483647';
       d.body.append(cover);
     })()'''
     if location=='processor':
@@ -541,11 +559,11 @@ def test_blended_processor_inputs_owners_and_ancestors_never_report_success(chro
     assert not chrome.broker.card_targets.pins
 
 
-def test_pointer_transparent_cover_after_write_is_uncertain(chrome):
+def test_cover_after_write_is_uncertain(chrome):
     request,session=prepare(chrome)
     child(chrome,session,"""number.addEventListener('input',()=>{
       const cover=document.createElement('div');
-      cover.style.cssText='position:fixed;inset:0;background:magenta;z-index:2147483647;pointer-events:none';
+      cover.style.cssText='position:fixed;inset:0;background:magenta;z-index:2147483647';
       document.body.append(cover);
     })""")
     target=pin(chrome,**request);assert target['ok']

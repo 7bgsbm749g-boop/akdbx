@@ -469,7 +469,8 @@ focused field itself must stay the page's active element. So, as for
   enabled and editable, and pass the hit test at its centre, through every
   frame up to the top. A field outside the visible part of the page, or under
   a cover that takes pointer events, stays empty: scroll to it, focus it and
-  open akdbx again. The hit test does not see a click-through cover.
+  open akdbx again. The hit test skips a click-through cover, as the CDP
+  route's does from 0.61.4.
 - Only documents whose frames up to the top all have the top page's origin.
   The popup keeps each field's element from when it opened. Just before it
   writes a field, it pins that element again with all these checks, and the
@@ -561,7 +562,7 @@ type, autocomplete token, unique name, merchant iframe owner and hit test.
   `elementFromPoint` in the isolated world, which skips click-through covers
   (`pointer-events: none`, `inert` content, a popover's `::backdrop`). For card,
   address and code fields the CDP route also runs `DOM.getNodeForLocation`,
-  which sees them; use the CDP route where a page may cover such a field. Read
+  which from 0.61.4 skips them too. Read
   pins use the same `elementFromPoint` check on both routes, and password pins
   have no hit test on either. What each check stops, and what it cannot stop:
   [Visibility checks](../../../README.md#visibility-checks-what-they-stop).

@@ -155,8 +155,8 @@ PAGES = {
     # An opaque cover that takes pointer events: the DOM hit test refuses it on both routes.
     '/secret-opaque-cover': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<code id="secret" tabindex="0">{SECRET}</code>'
                              f'<div style="{OPAQUE}"></div>'),
-    # A click-through cover: elementFromPoint ignores it, so a read pin (on both routes) and an
-    # extension card pin pass it. Only the CDP route's native hit test refuses it for a field.
+    # A click-through cover: elementFromPoint ignores it, so a read pin and a card pin pass it on
+    # both routes (the CDP route's native hit test skips it too from akdbx 0.61.4).
     '/secret-covered': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<code id="secret" tabindex="0">{SECRET}</code>'
                         f'<div style="{COVER}"></div>'),
     '/card-covered': ('<!doctype html><meta charset="utf-8"><form><input id="number" autocomplete="cc-number" '
@@ -1220,7 +1220,7 @@ def test_an_opaque_cover_added_after_the_pin_refuses_the_read(harness):
 def test_only_the_dom_checks_run_also_with_a_stored_enhanced_security_setting(harness, stored):
     """Fill extension 0.16.0 has no pixel check and ignores the setting that 0.5.0 to 0.15.x stored.
     The DOM hit test refuses a cover that takes pointer events. A click-through cover passes it, as it
-    passes the CDP route's read pin; only the CDP route's native hit test refuses one over a field."""
+    passes the CDP route's hit tests."""
     lab, broker = harness.lab, harness.broker
     if stored:
         store_enhanced_security(harness)

@@ -96,17 +96,17 @@ def test_computop_replacement_requires_a_fresh_pin(chrome, after_pin):
 
 
 @pytest.mark.parametrize('location', ['top', 'merchant', 'processor'])
-def test_computop_opaque_pointer_ignoring_covers_refuse(chrome, location):
+def test_computop_opaque_covers_that_take_clicks_refuse(chrome, location):
     request, session = prepare(chrome)
     target = pin(chrome, 'cc-number', '#_KKnr', **request)
     assert target['ok']
-    cover = "const c=document.createElement('div');c.style='position:fixed;inset:0;background:black;pointer-events:none;z-index:999999';document.body.append(c)"
+    cover = "const c=document.createElement('div');c.style='position:fixed;inset:0;background:black;z-index:999999';document.body.append(c)"
     if location == 'processor':
         child(chrome, session, cover)
     elif location == 'top':
         evaluate(chrome, cover)
     else:
-        evaluate(chrome, "const d=merchant.contentDocument,c=d.createElement('div');c.style='position:fixed;inset:0;background:black;pointer-events:none;z-index:999999';d.body.append(c)")
+        evaluate(chrome, "const d=merchant.contentDocument,c=d.createElement('div');c.style='position:fixed;inset:0;background:black;z-index:999999';d.body.append(c)")
     result = fill(chrome, target)
     assert not result['ok'] and result['delivery'] == 'not-started'
     assert child(chrome, session, '_KKnr.value') == ''

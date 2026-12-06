@@ -31,11 +31,14 @@ def hit(cdp, session, point, node, frame, part=None):
         return False
     # DOM.getNodeForLocation uses the CDP target's root document coordinates.
     # The frame guards also retain local viewport coordinates for their mapping.
+    # Like elementFromPoint (and the extension route), the test skips click-through
+    # layers (pointer-events: none, inert): they take no clicks, and a cover cannot keep
+    # a value from the page that holds the field. Opaque covers that take clicks refuse.
     x, y = point.get('rootX', point.get('x')), point.get('rootY', point.get('y'))
     if any(type(v) not in (int, float) or not math.isfinite(v) or abs(v) >= 2**30 for v in (x,y)):
         return False
     result = cdp.call('DOM.getNodeForLocation', dict(x=round(x), y=round(y),
-        includeUserAgentShadowDOM=False, ignorePointerEventsNone=True), session)
+        includeUserAgentShadowDOM=False, ignorePointerEventsNone=False), session)
     if type(result.get('backendNodeId')) is not int or result.get('frameId') != frame:
         return False
     return result['backendNodeId'] == node or part is not None and part(result['backendNodeId'])
@@ -117,17 +120,9 @@ def closed_shadow(cdp, session, obj):
         cdp.call('Runtime.releaseObjectGroup', dict(objectGroup=group), session)
 
 
-def input_point(cdp, session, obj, node, frame, context=None, part=None):
-    """The retained node's point if the browser's hit test there lands on it (or on a ``part`` of it).
-
-    ``context``: the pin's isolated world, whose ``part()`` may claim the hit node (a dropdown button's
-    text). ``part``: another callable(backend) that may claim it (an Amazon card input's outline).
-    """
+def input_point(cdp, session, obj, node, frame, context=None):
     if closed_shadow(cdp, session, obj):
         return None
     value = point(cdp, session, obj)
-    if context is not None:
-        extra = part
-        part = lambda backend: own_part(cdp, session, obj, context, backend) or (  # noqa: E731
-            extra is not None and extra(backend))
+    part = None if context is None else lambda backend: own_part(cdp, session, obj, context, backend)
     return value if hit(cdp, session, value, node, frame, part) else None

@@ -133,11 +133,10 @@ From 0.32.0 (fill extension 0.4.0) the extension route also captures
 shown-once secrets shown in the top document, and it holds a child frame's
 `<iframe>` owner with the CDP route's owner guard (found with a nonce
 handshake). Top-document read pins and child-frame password pins require fill
-extension 0.4.0 or newer. Use CDP for supported same-site child-frame reads. One check
-is weaker: the extension has no browser-native hit test, so only
-the CDP route refuses a card, address or code field under a click-through cover
-(`pointer-events: none`, `inert` or a popover backdrop). Read pins use the same
-DOM hit test on both routes. See [Visibility checks](#visibility-checks-what-they-stop).
+extension 0.4.0 or newer. Use CDP for supported same-site child-frame reads. Both
+routes skip a click-through cover (`pointer-events: none`, `inert` or a popover
+backdrop) in their hit tests, as the CDP route does from 0.61.4. See
+[Visibility checks](#visibility-checks-what-they-stop).
 
 Fill extension 0.5.0 to 0.15.x (akdbx 0.34.0 to 0.52.0) had an experimental,
 opt-in **Enhanced security** setting: a pixel check with tab screenshots for
@@ -294,8 +293,9 @@ field that the agent chose, and that field must be one the user can see.
 
 | Check | Route | What it stops | Can a page that targets it get past it? |
 | --- | --- | --- | --- |
-| DOM checks. Every pin: `display: none`, `visibility`, `opacity: 0`, zero size, off-screen, `inert`; focus (every pin except card pins); visible owners of child frames. Card, address and code pins: the style guard (filter, mask, clip, blend; only an ancestor `clip-path: inset()` that holds the whole field) and the `elementFromPoint` hit test at the field centre, through each parent frame. Read pins: the hit test at the start, centre and end of each line of the secret's text (of the box for a text input), or a 5 x 5 grid over a QR code. | CDP and extension | Hidden, transparent, zero-size, off-screen and inert targets; for card, address and code fields also clipped fields and an opaque cover that takes pointer events; a hidden login frame | Yes: a cover with a hole at the tested points. On the extension route, also a click-through cover. |
-| CDP native hit test (`DOM.getNodeForLocation`, which ignores `pointer-events: none`) for card, address and code fields, at the pin and before and after the write | CDP | A click-through cover at the field centre: `pointer-events: none`, `inert`, a popover `::backdrop` | Yes: a cover with a hole at the tested point. |
+| DOM checks. Every pin: `display: none`, `visibility`, `opacity: 0`, zero size, off-screen, `inert`; focus (every pin except card pins); visible owners of child frames. Card, address and code pins: the style guard (filter, mask, clip, blend; only an ancestor `clip-path: inset()` that holds the whole field) and the `elementFromPoint` hit test at the field centre, through each parent frame. Read pins: the hit test at the start, centre and end of each line of the secret's text (of the box for a text input), or a 5 x 5 grid over a QR code. | CDP and extension | Hidden, transparent, zero-size, off-screen and inert targets; for card, address and code fields also clipped fields and an opaque cover that takes pointer events; a hidden login frame | Yes: a cover with a hole at the tested points, or a click-through cover. |
+| CDP native hit test (`DOM.getNodeForLocation`) for card, address and code fields, at the pin and before and after the write, in the browser's own coordinates through every frame | CDP | A cover that takes pointer events at the field centre, also over an out-of-process frame | Yes: a cover with a hole at the tested point, or a click-through cover. |
+| Click-through cover refusal (removed in 0.61.4) | CDP | An opaque `pointer-events: none` cover at the field centre | It refused real checkouts (Amazon draws each card input's outline as a click-through layer over the input), a cover with a hole beat it, the extension route never had it, and the page that holds the field gets the value anyway. |
 | `IntersectionObserver` v2 occlusion test (removed in 0.53.0) | Extension, Chromium, with Enhanced security | Any box over the element | It refused ordinary pages (5 of 9 test pages: a floating label, a copy button, a cookie banner elsewhere), Firefox has no such test, and it ran only beside the pixel check. |
 | Pixel check with tab screenshots (removed in 0.53.0) | Extension, with Enhanced security (opt-in) | A cover over the sampled points | Yes: a page can read the check's colour from its own style and remove its cover while the check runs, or cover the text between the sampled points. It needed the `<all_urls>` permission. |
 
@@ -774,9 +774,9 @@ and cannot direct input into the browser address bar through keyboard focus.
 The broker checks the exact HTTPS page/frame URLs, unique selector, matching
 `autocomplete` card token, element identity, editability, visibility and
 occlusion. It repeats input identity and local DOM checks in the same JavaScript
-task as the native value setter. Separate browser-native hit tests include
-pointer-transparent covers before and after dispatch and require the exact
-retained input/iframe owner at the point. A focus change cannot select a different destination. Replacement,
+task as the native value setter. Separate browser-native hit tests before and
+after dispatch skip click-through layers (`pointer-events: none`, from 0.61.4)
+and require the exact retained input/iframe owner at the point. A focus change cannot select a different destination. Replacement,
 navigation, expiry or unsupported markup refuses the fill. An interrupted
 delivery is reported as uncertain and must not be retried automatically.
 The extension, native field and Android routes have their own checks; see the
@@ -872,9 +872,12 @@ Version 0.61.2 also accepts the live checkout's shape: an iframe with no `src`
 that one `<form method="post">` loads by its `name`, with the exact frame URL
 as `action` (as for Computop). From 0.61.2 every Amazon pin on the extension
 route needs fill extension 0.24.1. Version 0.61.4 fixes the CDP route on the
-live form: the browser's hit test lands on each input's transparent outline
-(`outline-inner`, `pointer-events: none`), which is now accepted only when it
-cannot hide the field.
+live form, which 0.61.2 and 0.61.3 refused: Amazon draws each input's outline
+as two click-through divs over the input (`outline-outer`, `outline-inner`,
+`pointer-events: none`). From 0.61.4 every CDP hit test (card, address and code
+fields, processor frames, Android) skips click-through layers, as
+`elementFromPoint` and the extension route do, so no click-through cover
+refuses a pin or a fill. A cover that takes pointer events still refuses.
 Other cross-origin frames, shadow DOM and unrecognised fields remain
 unsupported. Native applications use native field pins (0.44.0+). Merchant verification uses part of the pin's
 lifetime, while the four-second fill deadline starts with the fill request.

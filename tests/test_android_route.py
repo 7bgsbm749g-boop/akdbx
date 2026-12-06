@@ -557,7 +557,7 @@ class FakeCDP:
         if method == 'DOM.describeNode':
             return {'node': {'backendNodeId': 7}}
         if method == 'DOM.getNodeForLocation':
-            assert params['ignorePointerEventsNone'] is True
+            assert params['ignorePointerEventsNone'] is False
             return {'backendNodeId': 8 if params['x'] == self.covered_x else self.hit_node, 'frameId': 'F1'}
         if method == 'Runtime.releaseObject':
             return {}

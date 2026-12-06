@@ -117,26 +117,39 @@ AMAZON_FIELD_SELECTORS = {
     'cc-csc': 'input[data-testid="cvv-text-input"]',
     'cc-name': 'input[data-testid="input-text-input"]',
 }
-# Each live input sits in a wrapper with a sibling `outline-inner` div: a transparent, content-free,
-# pointer-events:none border (the field's visible outline), 12 px wider on each side and drawn over the
-# input (observed on amazon.co.uk, 2026-12-06). The browser's own hit test (CDP) lands on that div.
-AMAZON_OUTLINE = ('<div data-testid="outline-inner" class="css-g5y9jx" style="position:absolute;z-index:1;'
-                  'left:-12px;right:-12px;top:0;bottom:0;border:1px solid #6f7373;border-radius:8px;'
-                  'background-color:rgba(0,0,0,0);pointer-events:none"></div>')
+# The live form's shape (amazon.co.uk, 2026-12-06), in DOM order: a modal backdrop (click-taking,
+# semi-transparent, below the dialog) holding a "pressable" click target, then the dialog. Each input's
+# wrapper holds two pointer-events:none sibling outlines drawn over the input, `outline-outer` (a
+# transparent focus ring, 4 px outside the wrapper) and `outline-inner` (the visible 1 px border, the
+# wrapper's box), then the input (12 px in from the wrapper's left) and a 12 px padding element. The
+# browser paints outline-inner over the input; akdbx's hit test skips click-through layers (0.61.4).
+AMAZON_OUTLINE = ('<div data-testid="outline-outer" class="css-g5y9jx" style="position:absolute;z-index:1;'
+                  'inset:-4px;border:1px solid rgba(0,0,0,0);border-radius:12px;background-color:rgba(0,0,0,0);'
+                  'pointer-events:none"></div>'
+                  '<div data-testid="outline-inner" class="css-g5y9jx" style="position:absolute;z-index:1;'
+                  'inset:0;border:1px solid rgb(136,140,140);border-radius:8px;background-color:rgba(0,0,0,0);'
+                  'outline-width:3px;pointer-events:none"></div>')
 AMAZON_FRAME = '''<!doctype html><title>Add a credit or debit card</title>
-<style>label{display:block;margin:8px 20px 0}.wrap{position:relative;width:240px;margin:4px 32px}
-input{display:block;box-sizing:border-box;width:240px;height:40px;border:0}</style>
-<form id=card>
-<label>Card number</label><div class=wrap data-testid="card-wrapper">
-<input type=tel data-testid="card-text-input" autocomplete="cc-number" maxlength=23>OUTLINE</div>
-<label>Expiration (MM/YY)</label><div class=wrap data-testid="date-expiration-wrapper">
-<input type=text data-testid="date-expiration-text-input" autocomplete="cc-exp" maxlength=7>OUTLINE</div>
-<label>Security code (CVV)</label><div class=wrap data-testid="cvv-wrapper">
-<input type=text data-testid="cvv-text-input" autocomplete="cc-csc" maxlength=4>OUTLINE</div>
-<label>Name on card</label><div class=wrap data-testid="input-wrapper">
-<input type=text data-testid="input-text-input" autocomplete="name">OUTLINE</div>
+<style>html,body{margin:0}
+#backdrop{position:absolute;inset:0;z-index:0;background-color:rgba(15,17,17,0.6)}
+#backdrop>div{position:relative;width:100%;height:100%}
+#dialog{position:relative;z-index:1;background:#fff;width:600px;margin:20px auto;padding:8px 0 16px}
+label{display:block;margin:8px 32px 0}
+.wrap{position:relative;display:flex;width:489px;height:40px;margin:4px 32px}
+.wrap input{display:block;box-sizing:border-box;flex:none;width:465px;height:40px;margin-left:12px;border:0;padding:0}
+.wrap .pad{flex:none;width:12px;height:40px}</style>
+<div id=backdrop><div data-testid="WebModal-pressable"></div></div>
+<div id=dialog><form id=card>
+<label>Card number</label><div class=wrap data-testid="card-wrapper">OUTLINE
+<input type=tel data-testid="card-text-input" autocomplete="cc-number" maxlength=23><div class=pad></div></div>
+<label>Expiration (MM/YY)</label><div class=wrap data-testid="date-expiration-wrapper">OUTLINE
+<input type=text data-testid="date-expiration-text-input" autocomplete="cc-exp" maxlength=7><div class=pad></div></div>
+<label>Security code (CVV)</label><div class=wrap data-testid="cvv-wrapper">OUTLINE
+<input type=text data-testid="cvv-text-input" autocomplete="cc-csc" maxlength=4><div class=pad></div></div>
+<label>Name on card</label><div class=wrap data-testid="input-wrapper">OUTLINE
+<input type=text data-testid="input-text-input" autocomplete="name"><div class=pad></div></div>
 <button type=submit>Add and continue</button>
-</form>
+</form></div>
 <script>
 document.getElementById('card').addEventListener('submit', e => { e.preventDefault(); document.body.dataset.submitted = '1'; });
 const n = document.querySelector('[data-testid="card-text-input"]');

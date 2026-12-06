@@ -55,10 +55,9 @@ Security model:
 * A child frame's ``<iframe>`` owner is found with a nonce handshake between
   the parent's and the child's isolated worlds, then held by the CDP route's
   owner guard and checked again before a value moves.
-* Hit tests use ``elementFromPoint`` in the extension's isolated world. Unlike
-  CDP's ``DOM.getNodeForLocation`` it skips click-through covers
-  (``pointer-events: none``, ``inert``, a popover's ``::backdrop``), so only the
-  CDP route refuses a field under such a cover.
+* Hit tests use ``elementFromPoint`` in the extension's isolated world. It skips
+  click-through covers (``pointer-events: none``, ``inert``, a popover's
+  ``::backdrop``), as the CDP route's ``DOM.getNodeForLocation`` does from 0.61.4.
 * Pairing and unlock links open only on the origin that the extension trusts.
   The broker's ``attached`` and ``state`` messages carry its signed origin
   statement (``broker_identity``); the extension learns the signing key when it

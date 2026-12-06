@@ -418,8 +418,9 @@ So:
 - If the extension is paired, use it for logins, cards and identities.
 - Both routes refuse a field the user cannot see: hidden, transparent, zero
   size, off-screen or inert. Card, address and code pins also refuse a clipped
-  field or one under a cover that takes pointer events, and only the CDP route
-  also refuses a click-through cover over them. Password pins have no hit test:
+  field or one under a cover that takes pointer events. From 0.61.4 no route
+  refuses a click-through cover (`pointer-events: none`) over them: it takes no
+  clicks, and the page gets the value anyway. Password pins have no hit test:
   a cover over a password field does not stop its fill. No route keeps a value
   from the page at the pinned origin, so check the site and the field yourself
   before a fill

@@ -74,8 +74,8 @@ route. For Adyen, Computop or Stripe card iframes, and Amazon's own card
 frame, use the explicit processor routes below. In Firefox, choose `--route extension` and use the document ID
 from `list-password-frames`. The extension checks the actual processor URL.
 The native hit tests and Chrome out-of-process iframe checks described below
-apply to the CDP route. The extension uses the DOM checks only: it does not see
-a click-through cover over a field ([Firefox covers](../../../docs/firefox.md#covers),
+apply to the CDP route. The extension uses the DOM checks only. Neither route
+refuses a click-through cover over a field from 0.61.4 ([Firefox covers](../../../docs/firefox.md#covers),
 [visibility checks](../../../README.md#visibility-checks-what-they-stop)).
 Other cross-origin frames, shadow DOM and unannotated fields must be refused,
 except a main-frame or same-origin field whose purpose you verified (see
@@ -357,14 +357,10 @@ The label text is not checked, so other storefront languages work.
 Use `--format MM/YY` for the expiry ("Expiration (MM/YY)"); other formats
 refuse. Spaces that the page adds to the card number are accepted. A translated
 pop-over is accepted; rotated, scaled or covered frames refuse. Amazon draws
-each input's outline as a sibling `<div data-testid="outline-inner">` over the
-input. From 0.61.4 the CDP route accepts a hit on that outline, and on nothing
-else that covers the field: the outline must be the input's sibling, have
-`pointer-events: none`, no background, image, text, child, pseudo-element,
-shadow, filter, mask or transform, opacity 1, and a box that holds the input's
-box and is at most 16 px larger on each side. Any other cover refuses. (0.61.2
-and 0.61.3 refused every live Amazon field on the CDP route for this reason.)
-The extension route was not affected. The broker never
+each input's outline as two click-through divs over the input
+(`outline-outer`, `outline-inner`, `pointer-events: none`). 0.61.2 and 0.61.3
+refused every live field on the CDP route for this reason; from 0.61.4 the hit
+test skips click-through layers, so these fields fill. The broker never
 clicks "Add and continue". The user-click extension popup never fills this
 frame; use `pin-card-target` (CDP route, or `--route extension` with fill
 extension 0.24.1 or newer). All the processor frame checks below apply.
@@ -382,8 +378,9 @@ The broker retains the actual input and the merchant's iframe owner in separate
 isolated worlds. It checks the processor input in the write's JavaScript task,
 and checks the exact merchant URLs, browser ancestry, retained iframe identity
 and browser-native hit testing before and after dispatch. The native hit tests
-include covers with `pointer-events:none` and require the retained input and
-iframe-owner nodes. Even a transparent overlay can cause a conservative refusal.
+skip click-through layers (`pointer-events:none`, from 0.61.4) and require the
+retained input and iframe-owner nodes. A cover that takes pointer events, even a
+transparent one, refuses.
 Mask-box images and other unsupported CSS effects are refused. From 0.36.3 the
 extension route (Firefox needs fill extension 0.11.1+) accepts an ancestor `clip-path: inset(...)` that holds the whole
 input ([clipped drawer or modal](identities.md#field-inside-a-clipped-drawer-or-modal-0363));
