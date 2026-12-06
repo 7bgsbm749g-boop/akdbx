@@ -117,20 +117,31 @@ AMAZON_FIELD_SELECTORS = {
     'cc-csc': 'input[data-testid="cvv-text-input"]',
     'cc-name': 'input[data-testid="input-text-input"]',
 }
+# Each live input sits in a wrapper with a sibling `outline-inner` div: a transparent, content-free,
+# pointer-events:none border (the field's visible outline), 12 px wider on each side and drawn over the
+# input (observed on amazon.co.uk, 2026-12-06). The browser's own hit test (CDP) lands on that div.
+AMAZON_OUTLINE = ('<div data-testid="outline-inner" class="css-g5y9jx" style="position:absolute;z-index:1;'
+                  'left:-12px;right:-12px;top:0;bottom:0;border:1px solid #6f7373;border-radius:8px;'
+                  'background-color:rgba(0,0,0,0);pointer-events:none"></div>')
 AMAZON_FRAME = '''<!doctype html><title>Add a credit or debit card</title>
-<style>label{display:block;margin:8px}input{display:block;width:240px;height:24px}</style>
+<style>label{display:block;margin:8px 20px 0}.wrap{position:relative;width:240px;margin:4px 32px}
+input{display:block;box-sizing:border-box;width:240px;height:40px;border:0}</style>
 <form id=card>
-<label>Card number<input type=tel data-testid="card-text-input" autocomplete="cc-number" maxlength=23></label>
-<label>Expiration (MM/YY)<input type=text data-testid="date-expiration-text-input" autocomplete="cc-exp" maxlength=7></label>
-<label>Security code (CVV)<input type=text data-testid="cvv-text-input" autocomplete="cc-csc" maxlength=4></label>
-<label>Name on card<input type=text data-testid="input-text-input" autocomplete="name"></label>
+<label>Card number</label><div class=wrap data-testid="card-wrapper">
+<input type=tel data-testid="card-text-input" autocomplete="cc-number" maxlength=23>OUTLINE</div>
+<label>Expiration (MM/YY)</label><div class=wrap data-testid="date-expiration-wrapper">
+<input type=text data-testid="date-expiration-text-input" autocomplete="cc-exp" maxlength=7>OUTLINE</div>
+<label>Security code (CVV)</label><div class=wrap data-testid="cvv-wrapper">
+<input type=text data-testid="cvv-text-input" autocomplete="cc-csc" maxlength=4>OUTLINE</div>
+<label>Name on card</label><div class=wrap data-testid="input-wrapper">
+<input type=text data-testid="input-text-input" autocomplete="name">OUTLINE</div>
 <button type=submit>Add and continue</button>
 </form>
 <script>
 document.getElementById('card').addEventListener('submit', e => { e.preventDefault(); document.body.dataset.submitted = '1'; });
 const n = document.querySelector('[data-testid="card-text-input"]');
 n.addEventListener('input', () => { n.value = n.value.replace(/[^0-9]/g, '').replace(/([0-9]{4})(?=[0-9])/g, '$1 '); });
-</script>'''
+</script>'''.replace('OUTLINE', AMAZON_OUTLINE)
 
 
 def amazon_page(host, target):

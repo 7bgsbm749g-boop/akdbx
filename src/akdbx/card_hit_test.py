@@ -117,9 +117,17 @@ def closed_shadow(cdp, session, obj):
         cdp.call('Runtime.releaseObjectGroup', dict(objectGroup=group), session)
 
 
-def input_point(cdp, session, obj, node, frame, context=None):
+def input_point(cdp, session, obj, node, frame, context=None, part=None):
+    """The retained node's point if the browser's hit test there lands on it (or on a ``part`` of it).
+
+    ``context``: the pin's isolated world, whose ``part()`` may claim the hit node (a dropdown button's
+    text). ``part``: another callable(backend) that may claim it (an Amazon card input's outline).
+    """
     if closed_shadow(cdp, session, obj):
         return None
     value = point(cdp, session, obj)
-    part = None if context is None else lambda backend: own_part(cdp, session, obj, context, backend)
+    if context is not None:
+        extra = part
+        part = lambda backend: own_part(cdp, session, obj, context, backend) or (  # noqa: E731
+            extra is not None and extra(backend))
     return value if hit(cdp, session, value, node, frame, part) else None
