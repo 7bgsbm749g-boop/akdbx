@@ -78,8 +78,18 @@ focus and the retained element must remain stable through assignment. The site
 may then consume the code and advance its form during notification. Leading
 zeros stay intact;
 `maxlength` must admit all six/eight digits. Supported patterns are `\d+`,
-`[0-9]+`, or those digit classes with `{6}`, `{8}` or `{6,8}`. Explicit `min`,
-`max` or `step` constraints and an empty `pattern` refuse. A public digit-count
+`[0-9]+`, or those digit classes with `{6}`, `{8}` or `{6,8}`. From 0.61.7
+(fill extension 0.25.1 on the extension route,
+`extension_totp_alternation_min_version`), a pattern with top-level `|`
+alternatives is also supported when one alternative is exactly such a digit
+pattern for the code's length, alone or in one group: GitHub's sudo box
+`([0-9]{6})|([0-9a-fA-F]{5}-?[0-9a-fA-F]{5})` (a TOTP or a recovery code)
+takes a 6-digit code. A browser matches the pattern as `^(?:pattern)$`, so that
+alternative admits the code; akdbx only parses the pattern and never runs it
+against a code. A pattern over 128 characters, an unbalanced group or class, a
+nested group, a lookaround, a named group, a modifier or a backreference
+refuses. Explicit `min`, `max` or `step` constraints and an empty `pattern`
+refuse. A public digit-count
 preflight checks field format before dispatch; the renderer repeats the checks
 at the setter.
 Password pins cannot accept TOTP, and TOTP pins cannot accept saved/generated

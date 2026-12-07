@@ -151,6 +151,20 @@ From 0.35.0 (fill extension 0.6.0) read pins on both routes also accept an
 authenticator setup key printed in space-separated Base32 groups, for
 `capture-totp`. `capture-secret` still refuses any value with a space.
 
+From 0.61.7 (fill extension 0.25.1, `extension_totp_alternation_min_version`)
+`fill-totp` fills a field whose `pattern` has top-level `|` alternatives when
+one of them is exactly a supported whole-code digit pattern for the code's
+length (`\d+`, `[0-9]+`, or those with `{6}`, `{8}` or `{6,8}`), alone or in one
+group. GitHub's sudo authenticator box,
+`pattern="([0-9]{6})|([0-9a-fA-F]{5}-?[0-9a-fA-F]{5})"` (a TOTP or a recovery
+code), refused before. A browser matches a pattern as `^(?:pattern)$`, so that
+alternative admits the code whatever the others are; akdbx only parses the
+pattern and never runs it against a code. A pattern over 128 characters, an
+unbalanced group or class, a nested group, a lookaround, a named group, a
+modifier or a backreference still refuses. The same check runs on the CDP
+route, the extension route and the extension popup (which offers codes only
+for `autocomplete="one-time-code"` fields). See [TOTP](skills/akdbx/references/totp.md).
+
 From 0.61.6 (fill extension 0.25.0, `extension_read_focus_min_version`) an
 extension read pin, text or QR, focuses its element itself before its checks,
 as the agent's script does on the CDP route. A setup key `<div>` or a QR

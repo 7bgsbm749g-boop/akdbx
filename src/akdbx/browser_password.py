@@ -192,8 +192,40 @@ TOTP_FIELD = r'''(function(e, digits = null) {
   if ((e.maxLength >= 0 && e.maxLength < digits) || e.minLength > digits) return false;
   if (pattern !== null) {
     // Do not evaluate arbitrary page patterns against a secret or support split codes.
-    const match = /^(?:\\d|\[0-9\])(?:\+|\{(6|8)(?:,(6|8))?\})$/.exec(pattern);
-    if (!match || match[1] && (digits < +match[1] || digits > +(match[2] || match[1]))) return false;
+    // HTML matches a pattern as ^(?:pattern)$ (v flag), so a top-level alternative
+    // that is exactly a whole-code digit pattern, alone or in one group, admits the
+    // code whatever the other alternatives are (GitHub: a TOTP or a recovery code).
+    // The pattern is only parsed; anything this parser cannot split refuses.
+    if (pattern.length > 128) return false;
+    const branches = [];
+    let start = 0, depth = 0, classes = 0;
+    for (let i = 0; i < pattern.length; i++) {
+      const c = pattern[i];
+      if (c === '\\') {
+        // Backreferences (\1-\9, \k<name>) outside a class refuse.
+        if (++i >= pattern.length || !classes && /[1-9k]/.test(pattern[i])) return false;
+      } else if (classes) {
+        // v-flag classes nest: [[a-z]--[aeiou]].
+        if (c === '[') classes++;
+        else if (c === ']') classes--;
+      } else if (c === '[') classes = 1;
+      else if (c === '(') {
+        // One group level, plain or (?:...); lookarounds, named groups and modifiers refuse.
+        if (depth++ || pattern[i + 1] === '?' && pattern[i + 2] !== ':') return false;
+      } else if (c === ')') {
+        if (!depth--) return false;
+      } else if (c === '|' && !depth) {
+        branches.push(pattern.slice(start, i));
+        start = i + 1;
+      }
+    }
+    if (depth || classes) return false;
+    branches.push(pattern.slice(start));
+    if (!branches.some(branch => {
+      const group = /^\((?:\?:)?([^()]*)\)$/.exec(branch);
+      const match = /^(?:\\d|\[0-9\])(?:\+|\{(6|8)(?:,(6|8))?\})$/.exec(group ? group[1] : branch);
+      return match && !(match[1] && (digits < +match[1] || digits > +(match[2] || match[1])));
+    })) return false;
   }
   return true;
 })'''

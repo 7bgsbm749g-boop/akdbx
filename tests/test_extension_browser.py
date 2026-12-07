@@ -1983,6 +1983,33 @@ def test_popup_totp_binds_the_account_field_and_single_use_selection(harness):
     assert not fill(session)['ok'] and lab.digest('otp') == EMPTY
 
 
+def test_popup_totp_fills_a_pattern_that_also_takes_a_recovery_code(harness):
+    """GitHub's sudo box pattern: a 6-digit code or a recovery code.
+
+    The popup offers a code only for autocomplete=one-time-code (GitHub's own box says off;
+    agents fill it with a TOTP pin), so this field keeps that token with GitHub's pattern.
+    """
+    from totp_vectors import URI
+    lab, broker = harness.lab, harness.broker
+    lab.navigate('/login')
+    broker.wall_clock = lambda: 1111111111
+    lab.evaluate("password.type='text';password.name='sudo_app_otp';password.autocomplete='one-time-code';"
+                 "password.inputMode='numeric';password.pattern='([0-9]{6})|([0-9a-fA-F]{5}-?[0-9a-fA-F]{5})';"
+                 "password.id='otp'")
+    harness.focus('otp')
+    tab = "(await chrome.tabs.query({url: 'https://signup.example.com/*'}))[0].id"
+    def popup(digits):
+        for entry in broker.vault.entries:
+            if entry.url and not isinstance(entry, (CardEntry, IdentityEntry)):
+                entry.otp = URI + f'&digits={digits}'
+        found = harness.worker_call(f'(async () => popupProbe({{tab_id: {tab}}}))()')
+        assert found['ok'] and found['kind'] == 'totp' and len(found['entries']) == 1, found
+        return harness.worker_call(f'popupFill({{session: {json.dumps(found["session"])}, index: 0}})')
+    assert popup(8)['ok'] is False and lab.digest('otp') == EMPTY  # Only a 6-digit branch.
+    assert popup(6) == {'ok': True}
+    assert lab.digest('otp') == sha('050471') and lab.evaluate('otp.checkValidity()')
+
+
 @pytest.mark.parametrize('digits', [6, 8])
 def test_open_toolbar_popup_checks_totp_length_before_closing(harness, digits):
     from totp_vectors import URI
