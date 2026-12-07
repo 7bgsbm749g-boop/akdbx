@@ -102,6 +102,10 @@ TOTP_VERSION = (0, 10, 0)
 CODE_VERSION = (0, 13, 0)
 # QR read pins (capture-totp --qr): the extension decodes the pinned image itself.
 QR_VERSION = (0, 14, 0)
+# Read pins (text and QR) that focus their element themselves before the capture checks,
+# so a setup key or QR code that is not focusable needs no script focus step. An older
+# build still pins an element that is already focused.
+READ_FOCUS_VERSION = (0, 25, 0)
 # Firefox QR read pins: the first build that decodes only from an origin-clean canvas
 # (convertToBlob), which a content script with <all_urls> host access cannot skip.
 FIREFOX_QR_VERSION = (0, 14, 2)
@@ -656,6 +660,7 @@ class ExtensionHub:
                      extension_code_protocol=1, extension_code_min_version='.'.join(map(str, CODE_VERSION)),
                      extension_qr_capture_min_version='.'.join(map(str, QR_VERSION)),
                      extension_qr_capture_firefox_min_version='.'.join(map(str, FIREFOX_QR_VERSION)),
+                     extension_read_focus_min_version='.'.join(map(str, READ_FOCUS_VERSION)),
                      extension_capture_protocol=CAPTURE_PROTOCOL, extension_capture_delivery=CAPTURE_DELIVERY,
                      fill_routes=list(ROUTES),
                      default_fill_route=self.default_route,

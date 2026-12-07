@@ -115,6 +115,73 @@
   }
 
   // ----- agent route: retained pins --------------------------------------
+  // A read pin focuses its element itself (fill extension 0.25.0), as the agent's
+  // script does on the CDP route: a setup QR code or key is often not focusable, a
+  // click does not focus it, and nobody can run a script in the person's own
+  // browser. Only on the pinned page's exact URL, in a focused, visible secure
+  // document, for exactly one match that is not focused yet and can be what the
+  // pin reads (QR: an <img>, <canvas> or outermost <svg>; text: a non-editable
+  // leaf element), and not a shadow host. Never a form control: focusing a
+  // read-only input can select its text (a select-on-focus handler, or the
+  // input's own kept selection), which X11 publishes to PRIMARY before any check
+  // could refuse; it still needs the person's focus. Not while any text is selected, in the document or in the
+  // focused control, nor while a child frame has the focus. An element that takes
+  // focus as it is, or has its own tabindex, is focused as it is; only one that
+  // cannot gets tabindex -1. This runs before the capture installs its focus and
+  // mutation listeners, so neither the tabindex write nor the focus move taints
+  // the pin; the capture then makes all of its checks as before. Returns the
+  // element only when this call added its tabindex, so a refused pin can remove
+  // it again.
+  const inputSelection = (() => {
+    const start = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "selectionStart").get;
+    const end = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "selectionEnd").get;
+    const areaStart = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "selectionStart").get;
+    const areaEnd = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "selectionEnd").get;
+    return el => el instanceof HTMLInputElement ? start.call(el) !== end.call(el) :
+      el instanceof HTMLTextAreaElement && areaStart.call(el) !== areaEnd.call(el);
+  })();
+  function focusReadTarget(selector, url, qr) {
+    try {
+      if (!isSecureContext || location.href !== url || !document.hasFocus() || document.visibilityState !== "visible") {
+        return null;
+      }
+      const found = document.querySelectorAll(selector);
+      if (found.length !== 1) return null;
+      const el = found[0];
+      if (el === document.activeElement) return null;
+      // A shadow host could pass focus on to a control inside it (delegatesFocus).
+      // Only an HTML element can host a shadow root.
+      const readable = !(el instanceof HTMLElement && shadowRootOf(el)) && (qr ?
+        el instanceof HTMLImageElement || el instanceof HTMLCanvasElement ||
+          el instanceof SVGSVGElement && el.ownerSVGElement === null && el.parentElement instanceof HTMLElement :
+        el instanceof HTMLElement && !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ||
+          el instanceof HTMLSelectElement || el instanceof HTMLButtonElement) && !el.isContentEditable &&
+          el.childElementCount === 0);
+      if (!readable) return null;
+      // A selection in a child frame's document does not show here: leave a focused frame alone,
+      // also one inside a shadow tree (the document's active element is then its host).
+      let active = document.activeElement;
+      for (let depth = 0; depth < 32; ++depth) {
+        const root = active instanceof HTMLElement && shadowRootOf(active);
+        if (!root || !root.activeElement) break;
+        active = root.activeElement;
+      }
+      const selection = getSelection();
+      if (selection && !selection.isCollapsed || inputSelection(active) || active instanceof HTMLIFrameElement ||
+          active instanceof HTMLFrameElement || active instanceof HTMLObjectElement || active instanceof HTMLEmbedElement) {
+        return null;
+      }
+      // An element that takes focus as it is (a link) keeps its place in the tab order.
+      el.focus({preventScroll: true});
+      if (el === document.activeElement || el.hasAttribute("tabindex")) return null;
+      el.tabIndex = -1;
+      el.focus({preventScroll: true});
+      return el;
+    } catch {
+      return null;
+    }
+  }
+
   async function pin(kind, spec, frameURL, topURL) {
     for (const [id, item] of pins) {
       if (performance.now() - item.created >= PIN_MS) release(id);
@@ -122,15 +189,17 @@
     if (pins.size >= MAX_PINS) return null;
     if (kind === "read" && (typeof spec.selector !== "string" || spec.selector.length > MAX_READ_SELECTOR ||
         !READ_SELECTOR.test(spec.selector) || spec.read_kind !== undefined && spec.read_kind !== "qr")) return null;
-    let state;
+    let state, focused = null;
     try {
       if (kind === "password") {
         state = CAPTURE(spec.selector, spec.username_selector, spec.mode, frameURL, spec.password_purpose,
           spec.allow_autocomplete_off === true, spec.frame_origin);
       } else if (kind === "read") {
         // The CDP route's read pin: a focused, visible, single-line text, never a
-        // selection. The extension reads only in the top document.
+        // selection. The extension reads only in the top document, and focuses
+        // the element itself first.
         if (window !== window.top) return null;
+        focused = focusReadTarget(spec.selector, frameURL, spec.read_kind === "qr");
         state = spec.read_kind === "qr" ? await QR_CAPTURE(globalThis.jsQR, spec.selector, frameURL, null) :
           READ_CAPTURE(spec.selector, frameURL, null);
       } else if (kind === "identity" && (spec.phone_digit !== undefined || spec.of_last !== undefined)) {
@@ -153,11 +222,23 @@
     } catch {
       state = null;
     }
-    if (!state) return null;
+    // A refused read pin takes back the tabindex that it added.
+    const unfocus = () => {
+      try {
+        if (focused && focused.getAttribute("tabindex") === "-1") focused.removeAttribute("tabindex");
+      } catch {
+        // The page changed the element.
+      }
+    };
+    if (!state) {
+      unfocus();
+      return null;
+    }
     const id = randomId();
     // A pin added while this one awaited its QR decode may have filled the map.
     if (pins.size >= MAX_PINS) {
       if (state.dispose) state.dispose();
+      unfocus();
       return null;
     }
     pins.set(id, {kind, mode: kind === "password" ? spec.mode : kind === "read" ? "read" : spec.field, state,

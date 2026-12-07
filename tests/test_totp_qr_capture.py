@@ -185,6 +185,9 @@ picture.src = 'https://evil.example.net/qr/key.png';'''),
     '/qr-covered': enrollment('<img id=qr src="/qr/key.png" alt="QR code"><div style="position:absolute;left:40px;top:60px;'
                               'width:60px;height:60px;background:#fff"></div>'),
     '/qr-text': enrollment('<code id=qr>' + KEY + '</code>'),
+    # The element's own tabindex: a self-focusing extension pin keeps it.
+    '/qr-img-tabindex': enrollment('<img id=qr tabindex=0 src="/qr/key.png" alt="QR code">'),
+    '/qr-img-two': enrollment('<img class=qr src="/qr/key.png" alt="QR code"><img class=qr src="/qr/key.png" alt="QR code">'),
     # An inline setup key whose text box ends below a half pixel: Chromium hit-tests the box only up to
     # round(right) - 1, so a check point at right - 1 misses it. The page tunes the font size to get there.
     # The same at a fractional device scale (Windows 125 %): Chromium snaps boxes in device pixels. The page looks
@@ -509,6 +512,53 @@ def test_an_inline_text_key_that_ends_below_a_half_pixel_captures_as_text(qr):
     assert text['ok'], text
     assert capture(qr, text['target'], read_kind=None) == receipt(qr)
     assert 'secret=' + KEY in stored(qr)[1]
+
+
+def unfocused_pin(q, url, selector='#qr', **extra):
+    """A read pin with no focus step: the extension focuses the element itself (fill extension 0.25.0)."""
+    request = dict(action='pin-password-target', password_protocol=1, top_url=url, selector=selector, mode='read',
+                   capture_protocol=1, read_kind='qr', **q.where(url))
+    request.update(extra)
+    return q.broker.dispatch({k: v for k, v in request.items() if v is not None})
+
+
+ACTIVE = 'document.activeElement === document.querySelector({})'
+TABINDEX = 'document.querySelector({}).getAttribute("tabindex")'
+
+
+@pytest.mark.parametrize('qr', ['extension'], indirect=True)
+@pytest.mark.parametrize('page', ['/qr-img', '/qr-svg', '/qr-canvas', '/qr-text', '/qr-img-tabindex'])
+def test_an_extension_read_pin_focuses_a_qr_code_or_key_itself(qr, page):
+    """GitHub's setup QR code and key are not focusable, and in the person's own browser nobody can focus them
+    by script. The extension's read pin focuses the element itself and keeps a tabindex the element has."""
+    url = open_page(qr, page)
+    selector = json.dumps('#qr')
+    assert qr.lab.evaluate(f'!({ACTIVE.format(selector)})')
+    text = page == '/qr-text'
+    pinned = unfocused_pin(qr, url, read_kind=None if text else 'qr')
+    assert pinned['ok'], pinned
+    expected = '"0"' if page == '/qr-img-tabindex' else '"-1"'
+    assert qr.lab.evaluate(f'{ACTIVE.format(selector)} && {TABINDEX.format(selector)} === {expected}')
+    assert capture(qr, pinned['target'], read_kind=None if text else 'qr') == receipt(qr)
+    assert 'secret=' + KEY in stored(qr)[1]
+
+
+@pytest.mark.parametrize('qr', ['extension'], indirect=True)
+def test_a_self_focusing_qr_pin_still_refuses_a_selection_a_cover_and_two_matches(qr):
+    lab, selector = qr.lab, json.dumps('#qr')
+    url = open_page(qr, '/qr-img')
+    lab.evaluate("getSelection().selectAllChildren(document.querySelector('p'))")
+    assert unfocused_pin(qr, url) == failure()
+    assert lab.evaluate(f'!({ACTIVE.format(selector)}) && {TABINDEX.format(selector)} === null')
+    lab.evaluate('getSelection().removeAllRanges()')
+    url = open_page(qr, '/qr-covered')
+    assert unfocused_pin(qr, url) == failure()
+    assert lab.evaluate(f'{TABINDEX.format(selector)} === null')  # The refused pin took its tabindex back.
+    url = open_page(qr, '/qr-img-two')
+    assert unfocused_pin(qr, url, selector='.qr') == failure()
+    assert lab.evaluate("document.activeElement === document.body && "
+                        "[...document.querySelectorAll('.qr')].every(e => !e.hasAttribute('tabindex'))")
+    assert nothing_saved(qr)
 
 
 @pytest.mark.parametrize('qr', ['cdp'], indirect=True)  # The extension reads only in the top document, by design.

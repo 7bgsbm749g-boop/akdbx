@@ -149,6 +149,30 @@ LOGIN_FRAME = ('<!doctype html><meta charset="utf-8"><h1>Outer page</h1>'
                '</iframe>')
 PAGES = {
     '/secret': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<p>Copy it now.</p><code id="secret" tabindex="0">{SECRET}</code>',
+    # A setup key in an element that is not focusable (GitHub shows its key in a <div>): the
+    # extension's read pin focuses it itself (fill extension 0.25.0). Two matches and an opaque cover refuse.
+    '/secret-plain': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<p>Copy it now.</p><div id="secret">{SECRET}</div>',
+    '/secret-plain-two': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="secret">{SECRET}</div>'
+                          f'<div id="secret">{SECRET}</div>'),
+    # A read-only input is never focused by the pin (a select-on-focus handler would put the secret on
+    # PRIMARY), and a selection in the focused input stops the pin from moving focus.
+    '/secret-input': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<input id="secret" readonly value="{SECRET}" '
+                      'style="width:600px"><script>secret.addEventListener("focus", () => secret.select());</script>'),
+    # A shadow host that would pass focus on to a read-only input inside it.
+    '/secret-shadow-input': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="secret" style="height:30px"></div>'
+                             '<script>const root = secret.attachShadow({mode: "closed", delegatesFocus: true}); '
+                             f'root.innerHTML = \'<input readonly value="{SECRET}" style="width:600px">\'; '
+                             'root.querySelector("input").addEventListener("focus", e => e.target.select());</script>'),
+    # An input with selected text inside a shadow tree: the document's active element is its host.
+    '/secret-plain-shadow-note': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="host"></div>'
+                                  f'<div id="secret">{SECRET}</div><script>const root = host.attachShadow({{mode: "closed"}}); '
+                                  'root.innerHTML = \'<input value="a note">\'; window.note = root.querySelector("input");'
+                                  '</script>'),
+    '/secret-link': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<a id="secret" href="#key">{SECRET}</a>',
+    '/secret-plain-note': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<input id="note" value="a note">'
+                           f'<div id="secret">{SECRET}</div>'),
+    '/secret-plain-covered': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="secret">{SECRET}</div>'
+                              f'<div style="{OPAQUE}"></div>'),
     # An authenticator setup key printed in groups, and prose that has only Base32 letters.
     '/totp-grouped': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<code id="secret" tabindex="0">{GROUPED_KEY}</code>',
     '/totp-prose': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<code id="secret" tabindex="0">you will not see this again</code>',
@@ -1163,10 +1187,9 @@ def test_secret_capture_reads_the_focused_secret_through_the_extension(harness):
     assert harness.broker.extension.take(pin['target'], 'read') is None
 
 
-def test_secret_capture_refuses_unfocused_selected_and_changed_secrets(harness):
+def test_secret_capture_refuses_selected_and_changed_secrets(harness):
     lab = harness.lab
     url = lab.navigate('/secret')
-    assert read_pin(harness, url) == failure()  # Not focused.
     harness.focus('secret')
     lab.evaluate("getSelection().selectAllChildren(document.getElementById('secret'))")
     assert read_pin(harness, url) == failure()  # A selection would reach PRIMARY on X11.
@@ -1176,6 +1199,82 @@ def test_secret_capture_refuses_unfocused_selected_and_changed_secrets(harness):
     assert pin['ok'], pin
     lab.evaluate("document.getElementById('secret').textContent = 'SynthOther-replaced'")
     assert read_value(harness, pin) is None
+
+
+ACTIVE = "document.activeElement === document.getElementById('secret')"
+TABINDEX = "document.getElementById('secret').getAttribute('tabindex')"
+
+
+def test_a_read_pin_focuses_an_element_that_is_not_focusable(harness):
+    """Fill extension 0.25.0: the pin focuses its element itself, as the agent's script does on the CDP route.
+    A person's own browser has no script to do it, and GitHub's setup key is in a <div>."""
+    lab = harness.lab
+    url = lab.navigate('/secret-plain')
+    assert lab.evaluate(f'!({ACTIVE}) && {TABINDEX} === null')
+    pin = read_pin(harness, url)
+    assert pin['ok'], pin
+    assert lab.evaluate(f'{ACTIVE} && {TABINDEX} === "-1"')
+    assert read_value(harness, pin) == sha(SECRET)  # The tabindex write and the focus did not taint the pin.
+    # An element's own tabindex is kept.
+    url = lab.navigate('/secret')
+    assert lab.evaluate(f'!({ACTIVE})')
+    pin = read_pin(harness, url)
+    assert pin['ok'], pin
+    assert lab.evaluate(f'{ACTIVE} && {TABINDEX} === "0"')
+    assert read_value(harness, pin) == sha(SECRET)
+    # A link takes focus as it is and keeps its place in the tab order.
+    url = lab.navigate('/secret-link')
+    pin = read_pin(harness, url)
+    assert pin['ok'], pin
+    assert lab.evaluate(f'{ACTIVE} && {TABINDEX} === null')
+    assert read_value(harness, pin) == sha(SECRET)
+
+
+def test_a_self_focusing_read_pin_still_refuses_a_selection_a_cover_and_two_matches(harness):
+    lab = harness.lab
+    # Any text selected: no focus, no tabindex, and the pin refuses.
+    url = lab.navigate('/secret-plain')
+    lab.evaluate("getSelection().selectAllChildren(document.querySelector('p'))")
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f'!({ACTIVE}) && {TABINDEX} === null && !getSelection().isCollapsed')
+    lab.evaluate('getSelection().removeAllRanges()')
+    # An opaque cover: the pin focuses the element, the hit test refuses, and the tabindex goes again.
+    url = lab.navigate('/secret-plain-covered')
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f'{TABINDEX} === null')
+    # Two matches: nothing is focused or changed.
+    url = lab.navigate('/secret-plain-two')
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate("document.activeElement === document.body && "
+                        "[...document.querySelectorAll('#secret')].every(e => !e.hasAttribute('tabindex'))")
+
+
+def test_a_read_pin_never_focuses_a_form_control_or_moves_focus_from_a_selection(harness):
+    lab = harness.lab
+    # A read-only input with a select-on-focus handler: the pin does not focus it, so nothing is selected.
+    url = lab.navigate('/secret-input')
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f'!({ACTIVE}) && {TABINDEX} === null && getSelection().isCollapsed')
+    url = lab.navigate('/secret-shadow-input')  # A shadow host is not focused either.
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f'document.activeElement === document.body && {TABINDEX} === null')
+    # Text selected in the focused input: the pin leaves the focus where it is and refuses.
+    url = lab.navigate('/secret-plain-note')
+    lab.evaluate("note.focus(); note.select()")
+    lab.wait("document.activeElement.id === 'note' && note.selectionEnd > note.selectionStart")
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f"document.activeElement.id === 'note' && {TABINDEX} === null")
+    # The same with the input in a closed shadow tree.
+    url = lab.navigate('/secret-plain-shadow-note')
+    lab.evaluate("note.focus(); note.select()")
+    lab.wait("document.activeElement.id === 'host' && note.selectionEnd > note.selectionStart")
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f"document.activeElement.id === 'host' && {TABINDEX} === null")
+    # With the selection gone, the same pin focuses the key and reads it.
+    lab.evaluate('note.setSelectionRange(0, 0)')
+    pin = read_pin(harness, url)
+    assert pin['ok'], pin
+    assert read_value(harness, pin) == sha(SECRET)
 
 
 def open_page(harness, page):

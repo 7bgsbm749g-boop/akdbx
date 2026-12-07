@@ -39,7 +39,11 @@ element, stop and report that blocker.
 
 Focus the element that shows the secret: a read-only text input, or an element
 with `tabindex`. For an element that cannot take focus, a structural script may
-set `element.tabIndex = -1` and call `element.focus()`, returning nothing. Do not
+set `element.tabIndex = -1` and call `element.focus()`, returning nothing. On
+the extension route, fill extension 0.25.0 or newer
+(`extension_read_focus_min_version`) focuses a non-editable text element
+itself when it pins, so skip the focus step there. It never focuses a
+read-only input (focusing one can select its text); the person focuses that. Do not
 select, double-click or drag over the text: on X11, Chromium publishes any
 selected text (also a scripted selection) to the PRIMARY selection, where other
 programs can read it. Pins accept focus only and refuse while any text is selected, also inside the
