@@ -511,6 +511,18 @@ def test_edit_entry_moves_an_sso_entry_to_apple(deployed):
     assert typer.events == []
 
 
+def test_provider_only_edit_ignores_an_entry_with_the_same_metadata(deployed):
+    """A provider-only edit changes no title, username, URL or group, so a look-alike made elsewhere does not block it."""
+    broker, _, path, _ = deployed
+    assert create(broker, values=VALUES)['ok']
+    held = broker.vault.find_entries(title=VALUES['title'], first=True)
+    # A KeePassXC-made entry with the same four fields (set in the held vault, as above).
+    broker.vault.add_entry(held.group, VALUES['title'], VALUES['username'], 'unrelated', url=VALUES['url'], force_creation=True)
+    result = edit_method(broker, 'apple')
+    assert result['ok'] and result['auth_method'] == 'apple', result
+    assert reopened(path).find_entries(title=VALUES['title'], first=True).get_custom_property('akdbx.auth-method') == 'apple'
+
+
 @pytest.mark.parametrize('case,error', [
     ('same', 'already has'), ('login', 'only an SSO entry'), ('email', 'only an SSO entry'),
     ('email_code', 'SSO auth_method must be google, github or apple'), ('Apple', 'SSO auth_method must be'),

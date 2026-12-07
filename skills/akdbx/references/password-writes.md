@@ -502,7 +502,7 @@ Rules:
 ## Edit an entry or create a group (0.39.0)
 
 `edit-entry` changes a login entry's title, username or main URL, or (0.61.9+)
-an SSO entry's provider ([change an SSO entry's provider](#change-an-sso-entrys-provider-0617));
+an SSO entry's provider ([change an SSO entry's provider](#change-an-sso-entrys-provider-0619));
 it never changes the password. `create-group` makes one empty group under an existing
 group. Require integer `entry_edit_protocol: 1` or `group_create_protocol: 1`
 in `status`; the CLI refuses an older broker before it sends. Make only the
@@ -518,7 +518,8 @@ akdbx move-entry --to-group 'Work' -- FRESH_HANDLE
 
 Rules:
 
-- Give one or more of `--title`, `--username` and `--url`, with a fresh handle
+- Give one or more of `--title`, `--username`, `--url` and (SSO entries only)
+  `--auth-method`, with a fresh handle
   from a search result you checked. Only the values you give are checked:
   they are not empty, have no surrounding spaces or control characters, and a
   title has at most 256 bytes. Saved fields you do not change stay as they are.

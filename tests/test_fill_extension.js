@@ -1576,6 +1576,13 @@ test("a password or read pin names only the top document's missing focus; other 
     if (source.includes("hasFocus")) {
       // Only the tab's top document, before any frame lookup, pin script or injected file.
       assert.deepEqual(JSON.parse(JSON.stringify(details.target)), {tabId: 7, frameIds: [0]});
+      assert.deepEqual(JSON.parse(JSON.stringify(details.args)), [chain[0].url]);
+      // Run in the top document: a page that replaced the pinned one answers null (no named reason).
+      const page = (href, focus) => vm.runInNewContext(`(${source})(url)`, {url: chain[0].url, location: {href},
+        document: {hasFocus: () => focus, visibilityState: focus ? "visible" : "hidden"}});
+      assert.equal(page(chain[0].url, false), false);
+      assert.equal(page(chain[0].url, true), true);
+      assert.equal(page("https://other.example/", false), null);
       if (focused === "throw") throw new Error("no access");
       return [{result: focused}];
     }
@@ -1606,7 +1613,14 @@ test("a password or read pin names only the top document's missing focus; other 
     plain(await pin("password", password), {ok: false});
     plain(await pin("read", read), {ok: false});
   }
+  // A frozen tab (Chrome 132+) runs no script until it is shown: no-focus without a script.
   focused = true;
+  chrome.tabs.get = async () => ({id: 7, url: chain[0].url, active: false, windowId: 1, frozen: true});
+  scripts.length = 0;
+  plain(await pin("password", password), {ok: false, reason: "no-focus"});
+  plain(await pin("read", read), {ok: false, reason: "no-focus"});
+  assert.equal(scripts.length, 0);
+  chrome.tabs.get = async () => ({id: 7, url: chain[0].url, active: true, windowId: 1, frozen: false});
   pinAnswer = "p".repeat(32);
   assert.equal((await pin("password", password)).ok, true);
 });

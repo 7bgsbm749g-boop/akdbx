@@ -725,7 +725,8 @@ QR_CAPTURE = r'''(async function(jsQR, selector, url, frameOrigin) {
 })'''
 # The one pin precondition whose refusal names itself (target.PageFocusError). It reads
 # only the top document's focus and visibility; no selector, frame or element is involved.
-FOCUS_STATE = "document.hasFocus() && document.visibilityState === 'visible'"
+# null when the top document is not the pinned page any more (a navigation after the URL check).
+FOCUS_STATE = "(url => location.href === url ? document.hasFocus() && document.visibilityState === 'visible' : null)"
 READ = r'''function(deadline) {
   if (this.mode !== 'read' || !this.check() || performance.now() >= deadline) return null;
   const value = this.value();
@@ -876,7 +877,7 @@ class BrowserPasswords:
             if page['type'] != 'page' or page['url'] != request['top_url']:
                 raise TargetError()
             session = connection.call('Target.attachToTarget', {'targetId': request['page_id'], 'flatten': True})['sessionId']
-            self._require_focus(connection, session)
+            self._require_focus(connection, session, request['top_url'])
             route, guards, origin = None, (), request.get('frame_origin')
             if origin is None:
                 frame = connection.call('Page.getFrameTree', session=session)['frameTree']['frame']
@@ -928,7 +929,7 @@ class BrowserPasswords:
             raise (PageFocusError() if isinstance(exc, PageFocusError) else TargetError()) from None
 
     @staticmethod
-    def _require_focus(connection, session):
+    def _require_focus(connection, session, top_url):
         """Window focus and tab visibility of the page's top document, before any frame or selector.
 
         The one refusal that names its reason (target.PageFocusError). The top document has
@@ -941,7 +942,7 @@ class BrowserPasswords:
             top = connection.call('Page.getFrameTree', session=session, timeout=1)['frameTree']['frame']
             world = connection.call('Page.createIsolatedWorld', {'frameId': top['id'], 'worldName': 'akdbx-focus-v1'},
                                     session, timeout=1)['executionContextId']
-            result = connection.call('Runtime.evaluate', {'contextId': world, 'expression': FOCUS_STATE,
+            result = connection.call('Runtime.evaluate', {'contextId': world, 'expression': FOCUS_STATE + '(' + json.dumps(top_url) + ')',
                                                           'returnByValue': True}, session, timeout=1)
             shown = None if 'exceptionDetails' in result else result.get('result', {}).get('value')
         except Exception:

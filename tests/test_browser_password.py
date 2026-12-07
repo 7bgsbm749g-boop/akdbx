@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from akdbx.broker import Broker
-from akdbx.browser_password import BrowserPasswords, DELIVERY, endpoint
+from akdbx.browser_password import BrowserPasswords, DELIVERY, FOCUS_STATE, endpoint
 from akdbx.target import X11Typer, failure, focus_failure, FOCUS_REFUSAL
 from test_broker import Entry, Vault
 from test_target import isolated_x11
@@ -384,6 +384,9 @@ def test_pin_without_page_focus_names_its_reason_before_any_selector(synthetic_c
                 assert result == focus_failure() and result['error'] == FOCUS_REFUSAL, (pin, selector)
                 assert 'focus' in result['error'] and selector not in result['error']
         assert cdp.evaluate("Array.from(document.querySelectorAll('input')).every(e=>!e.value)", session)
+        # The focus state names only the pinned page: a page that replaced it answers null (generic).
+        assert cdp.evaluate(FOCUS_STATE + '(' + json.dumps(request['top_url']) + ')', session) is False
+        assert cdp.evaluate(FOCUS_STATE + '("https://other.example/")', session) is None
     finally:
         broker.passwords.close()
 

@@ -571,10 +571,14 @@ async function pin(message) {
   // never the target, the selection or the content, so it says nothing about the page. A check
   // that cannot run leaves the refusal to the later checks; every other refusal stays generic.
   if (message.kind === "password" || message.kind === "read") {
+    // A frozen tab (Chrome 132+) is a background tab that runs no script until it is shown.
+    if (tab.frozen === true) return {ok: false, reason: "no-focus"};
     let shown = null;
     try {
+      // A page that replaced the pinned one answers null: no named reason for another page.
       const [result] = await akdbxBrowser.scripting.executeScript({target: {tabId: message.tab_id, frameIds: [0]},
-        func: () => document.hasFocus() && document.visibilityState === "visible"});
+        func: url => location.href === url ? document.hasFocus() && document.visibilityState === "visible" : null,
+        args: [message.top_url]});
       shown = result ? result.result : null;
     } catch {
       shown = null;

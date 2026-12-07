@@ -937,8 +937,9 @@ class WriteManager:
             raise WriteError('entry metadata mismatch; search again')
 
         def unique(candidate):
-            # Password writes select an entry by these four fields; keep them distinct.
-            if any(e.uuid != uuid and metadata(e) == updated for e in active_entries(candidate)):
+            # Password writes select an entry by these four fields; keep them distinct. A provider-only
+            # edit changes none of them, so it does not need (or check) that they are distinct.
+            if updated != values and any(e.uuid != uuid and metadata(e) == updated for e in active_entries(candidate)):
                 raise WriteError('another entry already has that title, username, URL and group')
 
         unique(vault)
