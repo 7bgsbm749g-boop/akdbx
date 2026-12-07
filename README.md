@@ -156,9 +156,12 @@ extension read pin, text or QR, focuses its element itself before its checks,
 as the agent's script does on the CDP route. A setup key `<div>` or a QR
 `<img>`, `<canvas>` or `<svg>` is often not focusable, and in the person's own
 browser nobody can run that script, so these pins could not be made there
-before. The pin focuses only one exact match in a focused, visible top document
-with no selection, adds `tabindex="-1"` only to an element with no tabindex,
-and then makes every check as before. See
+before. The pin focuses only one exact match that it could read (a QR `<img>`,
+`<canvas>` or `<svg>`, or a non-editable text leaf, never a form control) in a
+focused, visible top document with no selection, adds `tabindex="-1"` only to an
+element with no tabindex, and then makes every check as before. A read-only
+input still needs the person's focus: focusing it could select its text, which
+X11 publishes to PRIMARY. See
 [the extension route](skills/akdbx/references/extension.md).
 
 From 0.44.0, native apps can use **native field pins** for passwords, combined logins,

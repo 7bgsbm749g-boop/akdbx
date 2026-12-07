@@ -135,7 +135,8 @@ boxes, never text. Do not select or drag over the text.
    script (for a non-focusable element: `element.tabIndex = -1;
    element.focus()`, returning nothing). On the extension route, fill extension
    0.25.0 or newer (`extension_read_focus_min_version`) focuses the element
-   itself before its checks, as that script does, so no focus step is needed;
+   itself before its checks, as that script does, so no focus step is needed
+   (except for a read-only input, which the extension never focuses);
    this is how a person enrolls in their own browser, where nobody can run a
    script. An older extension needs the element already focused. Then pin it:
 

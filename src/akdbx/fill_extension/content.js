@@ -119,12 +119,27 @@
   // script does on the CDP route: a setup QR code or key is often not focusable, a
   // click does not focus it, and nobody can run a script in the person's own
   // browser. Only on the pinned page's exact URL, in a focused, visible secure
-  // document, for exactly one match that is not focused yet, and with no
-  // selection. A tabindex that the element already has is kept. This runs before the capture installs its focus and mutation
-  // listeners, so neither the tabindex write nor the focus move taints the pin;
-  // the capture then makes all of its checks as before. Returns the element only
-  // when this call added its tabindex, so a refused pin can remove it again.
-  function focusReadTarget(selector, url) {
+  // document, for exactly one match that is not focused yet and can be what the
+  // pin reads (QR: an <img>, <canvas> or outermost <svg>; text: a non-editable
+  // leaf element). Never a form control: focusing a read-only input can select its
+  // text (a select-on-focus handler, or the input's own kept selection), which
+  // X11 publishes to PRIMARY before any check could refuse; it still needs the
+  // person's focus. Not while any text is selected, in the document or in the
+  // focused control. An element's own tabindex is kept; only an element without
+  // one gets tabindex -1. This runs before the capture installs its focus and
+  // mutation listeners, so neither the tabindex write nor the focus move taints
+  // the pin; the capture then makes all of its checks as before. Returns the
+  // element only when this call added its tabindex, so a refused pin can remove
+  // it again.
+  const inputSelection = (() => {
+    const start = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "selectionStart").get;
+    const end = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "selectionEnd").get;
+    const areaStart = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "selectionStart").get;
+    const areaEnd = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "selectionEnd").get;
+    return el => el instanceof HTMLInputElement ? start.call(el) !== end.call(el) :
+      el instanceof HTMLTextAreaElement && areaStart.call(el) !== areaEnd.call(el);
+  })();
+  function focusReadTarget(selector, url, qr) {
     try {
       if (!isSecureContext || location.href !== url || !document.hasFocus() || document.visibilityState !== "visible") {
         return null;
@@ -132,16 +147,19 @@
       const found = document.querySelectorAll(selector);
       if (found.length !== 1) return null;
       const el = found[0];
-      if (el === document.activeElement || !(el instanceof HTMLElement || el instanceof SVGElement)) return null;
+      if (el === document.activeElement) return null;
+      const readable = qr ? el instanceof HTMLImageElement || el instanceof HTMLCanvasElement ||
+          el instanceof SVGSVGElement && el.ownerSVGElement === null :
+        el instanceof HTMLElement && !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ||
+          el instanceof HTMLSelectElement || el instanceof HTMLButtonElement) && !el.isContentEditable &&
+          el.childElementCount === 0;
+      if (!readable) return null;
       const selection = getSelection();
-      if (selection && !selection.isCollapsed) return null;
-      // A focusable element (a read-only input, or one with its own tabindex) is
-      // focused as it is; only an element without a tabindex gets tabindex -1.
+      if (selection && !selection.isCollapsed || inputSelection(document.activeElement)) return null;
+      const added = !el.hasAttribute("tabindex");
+      if (added) el.tabIndex = -1;
       el.focus({preventScroll: true});
-      if (el === document.activeElement || el.hasAttribute("tabindex")) return null;
-      el.tabIndex = -1;
-      el.focus({preventScroll: true});
-      return el;
+      return added ? el : null;
     } catch {
       return null;
     }
@@ -164,7 +182,7 @@
         // selection. The extension reads only in the top document, and focuses
         // the element itself first.
         if (window !== window.top) return null;
-        focused = focusReadTarget(spec.selector, frameURL);
+        focused = focusReadTarget(spec.selector, frameURL, spec.read_kind === "qr");
         state = spec.read_kind === "qr" ? await QR_CAPTURE(globalThis.jsQR, spec.selector, frameURL, null) :
           READ_CAPTURE(spec.selector, frameURL, null);
       } else if (kind === "identity" && (spec.phone_digit !== undefined || spec.of_last !== undefined)) {

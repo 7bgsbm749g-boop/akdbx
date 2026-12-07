@@ -154,6 +154,12 @@ PAGES = {
     '/secret-plain': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<p>Copy it now.</p><div id="secret">{SECRET}</div>',
     '/secret-plain-two': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="secret">{SECRET}</div>'
                           f'<div id="secret">{SECRET}</div>'),
+    # A read-only input is never focused by the pin (a select-on-focus handler would put the secret on
+    # PRIMARY), and a selection in the focused input stops the pin from moving focus.
+    '/secret-input': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<input id="secret" readonly value="{SECRET}" '
+                      'style="width:600px"><script>secret.addEventListener("focus", () => secret.select());</script>'),
+    '/secret-plain-note': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<input id="note" value="a note">'
+                           f'<div id="secret">{SECRET}</div>'),
     '/secret-plain-covered': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="secret">{SECRET}</div>'
                               f'<div style="{OPAQUE}"></div>'),
     # An authenticator setup key printed in groups, and prose that has only Base32 letters.
@@ -1224,6 +1230,25 @@ def test_a_self_focusing_read_pin_still_refuses_a_selection_a_cover_and_two_matc
     assert read_pin(harness, url) == failure()
     assert lab.evaluate("document.activeElement === document.body && "
                         "[...document.querySelectorAll('#secret')].every(e => !e.hasAttribute('tabindex'))")
+
+
+def test_a_read_pin_never_focuses_a_form_control_or_moves_focus_from_a_selection(harness):
+    lab = harness.lab
+    # A read-only input with a select-on-focus handler: the pin does not focus it, so nothing is selected.
+    url = lab.navigate('/secret-input')
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f'!({ACTIVE}) && {TABINDEX} === null && getSelection().isCollapsed')
+    # Text selected in the focused input: the pin leaves the focus where it is and refuses.
+    url = lab.navigate('/secret-plain-note')
+    lab.evaluate("note.focus(); note.select()")
+    lab.wait("document.activeElement.id === 'note' && note.selectionEnd > note.selectionStart")
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f"document.activeElement.id === 'note' && {TABINDEX} === null")
+    # With the selection gone, the same pin focuses the key and reads it.
+    lab.evaluate('note.setSelectionRange(0, 0)')
+    pin = read_pin(harness, url)
+    assert pin['ok'], pin
+    assert read_value(harness, pin) == sha(SECRET)
 
 
 def open_page(harness, page):

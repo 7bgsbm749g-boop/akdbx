@@ -380,10 +380,15 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   secret shown in a child frame. From fill extension 0.25.0
   (`extension_read_focus_min_version`) a read pin, text or QR, focuses its
   element itself before those checks, as the agent's script does on the CDP
-  route: when the selector matches exactly one element that is not focused yet,
-  in a focused, visible top document with no selection, the pin focuses it
-  (`preventScroll`), and gives it `tabindex="-1"` first only when it has no
-  tabindex and cannot take focus as it is. This happens before the pin starts
+  route: when the selector matches exactly one element that is not focused yet
+  and can be what the pin reads (QR: an `<img>`, `<canvas>` or outermost
+  `<svg>`; text: a non-editable leaf element), in a focused, visible top
+  document with no selection (also none in the focused input), the pin focuses
+  it (`preventScroll`), giving it `tabindex="-1"` first only when it has no
+  tabindex. It never focuses a form control: focusing a read-only input can
+  select its text (some sites select a token on focus), and X11 publishes a
+  selection to PRIMARY before any check could refuse, so a read-only input still
+  needs the person's focus. This happens before the pin starts
   watching for focus and DOM changes, so neither change taints it; a refused pin
   removes the tabindex it added. So a setup key `<div>` or a QR `<img>`,
   `<canvas>` or `<svg>` pins with no script focus step, also in the person's own
