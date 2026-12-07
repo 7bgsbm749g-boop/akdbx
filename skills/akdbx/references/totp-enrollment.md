@@ -138,7 +138,12 @@ boxes, never text. Do not select or drag over the text.
    itself before its checks, as that script does, so no focus step is needed
    (except for a read-only input, which the extension never focuses);
    this is how a person enrolls in their own browser, where nobody can run a
-   script. An older extension needs the element already focused. Then pin it:
+   script. An older extension needs the element already focused. If the pin
+   says `the page does not have focus (bring the browser window to the front and
+   show the tab)` (0.61.9+; extension route: fill extension 0.26.0+), the
+   person's browser is behind another app or the tab is hidden: ask them to
+   bring it to the front (or bring your slot's window to the front), then pin
+   again. That message never depends on the selector. Then pin it:
 
    ```bash
    akdbx pin-password-target --mode read --page-id PAGE_ID --frame-id MAIN_FRAME_ID \

@@ -312,14 +312,15 @@ non-secret check owned by the parent; a vault receipt does not prove sign-in.
 ## Passwordless SSO identity records (0.8.1)
 
 Use this only for an authorized save after the site/account and actual sign-in
-method are verified. Google or GitHub SSO does not supply a separate site
+method are verified. Google, GitHub or Apple SSO does not supply a separate site
 password. Never invent one, generate one, or copy the provider's password.
 `create-entry` is still the private nonempty-password workflow; it cannot save
 a passwordless identity. No existing metadata-only command in 0.8.0 does so.
 
 Check `akdbx --version` and `akdbx status`. Require CLI/broker 0.8.1 or newer,
 `sso_identity_supported: true`, integer `sso_identity_protocol: 1`, and the chosen
-provider in `sso_auth_methods` (currently `google` and `github`). Also require
+provider in `sso_auth_methods` (`google` and `github`; `apple`, Sign in with
+Apple, from 0.61.9). Also require
 `locked: false`, `writes_available: true`, `recovery_required: false`.
 The CLI checks the running broker's SSO capability before sending creation;
 CLI help or an editable install alone does not establish broker activation.
@@ -344,14 +345,34 @@ duplicate, including existing password logins and SSO through another provider.
 Title/group/path changes cannot bypass that check. Inspect the existing record;
 there is no implicit overwrite or conversion command.
 
+### Change an SSO entry's provider (0.61.9)
+
+An SSO entry saved with the wrong provider (for example `github` for an account
+that signs in with Apple, before `apple` existed) changes with `edit-entry
+--auth-method google|github|apple -- HANDLE`. Require integer
+`sso_auth_method_edit_protocol: 1` and the method in `sso_auth_methods`; the CLI
+refuses an older broker before it sends. It changes only `akdbx.auth-method` of
+an entry that `create-sso-entry` saved (marker `akdbx.passwordless-sso: "v1"`).
+It refuses an ordinary login and an email-code entry, so it never makes an SSO
+entry of a password login. The notes follow only while they are the exact text
+`create-sso-entry` wrote; the user's own notes stay. The previous version goes
+to the entry's history. The receipt adds `previous_auth_method` and
+`auth_method`. It can go with `--title`, `--username` or `--url` in one edit.
+
+```bash
+akdbx search 'github.com'
+akdbx edit-entry --auth-method apple -- HANDLE_FROM_SEARCH
+```
+
 This explicit command saves immediately using the held broker credentials and
 the same verified atomic encrypted persistence, backup and conflict checks as
 password saves. There is no password form, secret argument, generated secret,
 pending write handle, or keyboard action. A successful response is only
 `ok: true`, `state: "saved"`, the supplied `metadata`, `auth_method`, and
 `passwordless: true`. The encrypted entry has an empty Password field,
-`akdbx.passwordless-sso: "v1"`, `akdbx.auth-method: "google"` (or `"github"`), and
-notes such as `Sign-in method: Google SSO. No separate site password.`
+`akdbx.passwordless-sso: "v1"`, `akdbx.auth-method: "google"` (or `"github"` or
+`"apple"`), and notes such as `Sign-in method: Google SSO. No separate site
+password.` (`Apple SSO` for `apple`).
 Search also exposes only the provider/passwordless flags, not custom properties
 in general. Login/password fills and update/generation refuse an SSO record
 before typing; username-only fills still consume a fresh single-use handle.
@@ -479,8 +500,9 @@ Rules:
 
 ## Edit an entry or create a group (0.39.0)
 
-`edit-entry` changes a login entry's title, username or main URL; it never
-changes the password. `create-group` makes one empty group under an existing
+`edit-entry` changes a login entry's title, username or main URL, or (0.61.9+)
+an SSO entry's provider ([change an SSO entry's provider](#change-an-sso-entrys-provider-0617));
+it never changes the password. `create-group` makes one empty group under an existing
 group. Require integer `entry_edit_protocol: 1` or `group_create_protocol: 1`
 in `status`; the CLI refuses an older broker before it sends. Make only the
 change the user asked for.

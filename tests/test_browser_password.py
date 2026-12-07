@@ -8,7 +8,7 @@ import pytest
 
 from akdbx.broker import Broker
 from akdbx.browser_password import BrowserPasswords, DELIVERY, endpoint
-from akdbx.target import X11Typer, failure
+from akdbx.target import X11Typer, failure, focus_failure, FOCUS_REFUSAL
 from test_broker import Entry, Vault
 from test_target import isolated_x11
 from test_target_chromium import synthetic_chromium, wait_for
@@ -154,8 +154,8 @@ def test_reproduce_old_transport_in_real_omnibox_then_refuse_it(synthetic_chromi
         pin = broker.dispatch(dict(action='pin-target', pid=process.pid, window=window.id, target_protocol=1))
         assert pin['ok']
         assert fill(broker, pin) == failure()
-        # DOM pins also refuse while the omnibox owns input focus.
-        assert broker.dispatch(request) == failure()
+        # DOM pins also refuse while the omnibox owns input focus, and say so.
+        assert broker.dispatch(request) == focus_failure()
         print(json.dumps(dict(browser=version, old_window_pin_accepted_omnibox=True,
                               repaired_x11_password_refused=True, dom_pin_in_omnibox_refused=True)))
     finally:
@@ -349,5 +349,55 @@ def test_renderer_refuses_fill_queued_past_start_deadline(synthetic_chromium, tm
                                       target_protocol=1, start_deadline=time.monotonic()+0.2))
         assert not result['ok'], result
         assert cdp.evaluate('password.value', session) == ''
+    finally:
+        broker.passwords.close()
+
+
+def focus_requests(request):
+    """pin-password-target in every mode, also text and QR read pins."""
+    read = {k: v for k, v in request.items() if k != 'mode'} | dict(mode='read', capture_protocol=1)
+    return [request | dict(mode='password'), request | dict(mode='username', selector='#username'),
+            request | dict(mode='login', username_selector='#username'), request | dict(mode='totp'),
+            read, read | dict(read_kind='qr')]
+
+
+@pytest.mark.parametrize('away', ['omnibox', 'tab'])
+def test_pin_without_page_focus_names_its_reason_before_any_selector(synthetic_chromium, tmp_path, away):
+    """The page has no focus (omnibox) or is hidden (another tab): every mode names that, and only that.
+
+    The selector does not count: a missing, ambiguous or valid selector gets the same refusal, so it
+    tells nothing about the page. With focus back, a wrong selector stays generic.
+    """
+    broker, entry, request = prepare(synthetic_chromium, tmp_path)
+    _, _, cdp, session, _, _ = synthetic_chromium
+    try:
+        if away == 'omnibox':
+            subprocess.run(['xdotool', 'key', 'ctrl+l'], check=True, timeout=5)
+        else:
+            other = cdp.call('Target.createTarget', {'url': 'about:blank'})['targetId']
+            cdp.call('Target.activateTarget', {'targetId': other})
+            wait_for(cdp, session, "document.visibilityState === 'hidden'")
+        wait_for(cdp, session, '!document.hasFocus()')
+        for pin in focus_requests(request):
+            for selector in (pin['selector'], '#missing', 'input'):
+                result = broker.dispatch(pin | dict(selector=selector))
+                assert result == focus_failure() and result['error'] == FOCUS_REFUSAL, (pin, selector)
+                assert 'focus' in result['error'] and selector not in result['error']
+        assert cdp.evaluate("Array.from(document.querySelectorAll('input')).every(e=>!e.value)", session)
+    finally:
+        broker.passwords.close()
+
+
+def test_pin_with_page_focus_and_a_wrong_selector_stays_generic(synthetic_chromium, tmp_path):
+    broker, entry, request = prepare(synthetic_chromium, tmp_path)
+    _, _, cdp, session, _, _ = synthetic_chromium
+    try:
+        wait_for(cdp, session, "document.hasFocus() && document.visibilityState === 'visible'")
+        for pin in focus_requests(request):
+            for selector in ('#missing', 'input', 'label'):
+                assert broker.dispatch(pin | dict(selector=selector)) == failure(), (pin, selector)
+        # The focused field, but a pin that does not fit it: generic too.
+        assert broker.dispatch(request | dict(mode='username', selector='#password')) == failure()
+        assert broker.dispatch(request)['ok']
     finally:
         broker.passwords.close()

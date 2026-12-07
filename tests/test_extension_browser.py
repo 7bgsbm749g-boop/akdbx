@@ -38,7 +38,7 @@ from akdbx.local_https import start_local_unlock_server
 from akdbx.browser_card import failure as card_failure
 from akdbx.cards import FIELDS, MARKER
 from akdbx.identities import MARKER as IDENTITY_MARKER, property_key as identity_property
-from akdbx.target import failure
+from akdbx.target import failure, focus_failure
 from test_broker import Entry, Vault
 from card_form_fixtures import (AMAZON_FIELD_SELECTORS, AMAZON_FRAME, AMAZON_FRAME_PATH, AMAZON_POST_PATH,
                                 AMAZON_TOP_PATH, AMAZON_TOP_QUERY, HINTLESS, amazon_page)
@@ -830,6 +830,43 @@ def test_agent_route_refuses_wrong_origin_wrong_frame_and_hidden_fields(harness)
                                 frame_id=listing['main_frame_id'], top_url=url, selector='#password', mode='password',
                                 route='extension')) == failure()
     assert lab.digest('password') == EMPTY
+
+
+def test_an_extension_pin_without_page_focus_names_its_reason_and_only_that(harness):
+    """Fill extension 0.26.0: a pin in a hidden tab (no focus) says so, before any selector query.
+
+    Every pin-password-target mode, also text and QR read pins, gets the same focus refusal for a valid,
+    a missing and an ambiguous selector: it depends only on the tab, never on the page's elements. With
+    the focus back, a wrong selector stays generic.
+    """
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/login')
+    listing = harness.frames(url)
+    base = dict(action='pin-password-target', password_protocol=1, page_id=listing['page_id'],
+                frame_id=listing['main_frame_id'], top_url=url, route='extension')
+    pins = [dict(mode='password', selector='#password'), dict(mode='username', selector='#username'),
+            dict(mode='login', selector='#password', username_selector='#username'),
+            dict(mode='totp', selector='#password'), dict(mode='read', selector='#password', capture_protocol=1),
+            dict(mode='read', selector='#password', capture_protocol=1, read_kind='qr')]
+    harness.focus('password')
+    for pin in pins:
+        for selector in ('#missing', 'input'):
+            assert broker.dispatch(base | pin | dict(selector=selector)) == failure(), (pin, selector)
+    other = lab.observer.call('Target.createTarget', dict(url='about:blank'))['targetId']
+    try:
+        lab.observer.call('Target.activateTarget', dict(targetId=other))
+        lab.wait("document.visibilityState === 'hidden' && !document.hasFocus()")
+        for pin in pins:
+            for selector in (pin['selector'], '#missing', 'input'):
+                assert broker.dispatch(base | pin | dict(selector=selector)) == focus_failure(), (pin, selector)
+    finally:
+        lab.observer.call('Target.closeTarget', dict(targetId=other))
+    lab.observer.call('Target.activateTarget', dict(targetId=lab.page_id))
+    lab.wait("document.visibilityState === 'visible' && document.hasFocus()")
+    harness.focus('password')
+    pin = broker.dispatch(base | pins[0])
+    assert pin['ok'], pin
+    assert lab.untouched()
 
 
 # The classic hidden-field autofill harvest: a page asks for one value and hides other fields, or the

@@ -375,6 +375,20 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   page route (on macOS from 0.50.1, with a configured profile). See [SMS](sms.md).
 - Identities: `pin-identity-target --route extension`, same rules as the CDP
   route; only frames of the top origin.
+- No focus (0.61.9+, fill extension 0.26.0, `extension_focus_refusal_min_version`):
+  a `pin-password-target` pin in any mode (`password`, `username`, `login`,
+  `totp`, `read`, `read --qr`) in a tab whose page has no focus or is hidden
+  refuses with `autofill not started: the page does not have focus (bring the
+  browser window to the front and show the tab); pin again`. The extension
+  checks the tab's top document (`document.hasFocus()`, true while the focus is
+  anywhere in the page, also in a child frame, and `document.visibilityState`)
+  first, before any selector query, so the message depends only on the browser
+  window and the tab, never on the page's elements or a secret. Typical causes:
+  the person's browser is behind another app, another tab is in front, or the
+  focus is in the address bar. Every other refusal stays generic (`target unavailable, changed or
+  unsupported`): a wrong selector with focus gives that message, not this one.
+  An older extension gives the generic message for this case too. Card,
+  identity and code pins keep the generic message.
 - Secret capture (0.32.0+, fill extension 0.4.0): `pin-password-target --mode read
   --route extension`, then `capture-secret` as on the CDP route. The read pin
   has the CDP read pin's rules (structural selector only, focus and no

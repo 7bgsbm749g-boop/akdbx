@@ -579,6 +579,22 @@ async function pin(message) {
   if (message.kind === "read" && chain.length !== 1) return {ok: false};
   const qr = message.kind === "read" && spec.read_kind === "qr";
   if (message.kind === "read" && spec.read_kind !== undefined && !qr) return {ok: false};
+  // Password and read pins name one refusal (fill extension 0.26.0): the tab's top document
+  // has no focus (the window is not in front, or the address bar has the focus) or is hidden.
+  // It runs before any selector query and reads only the top document's focus and visibility,
+  // which is true while the focus is anywhere in the page, also in a child frame; never the
+  // target, the selection or the content, so it says nothing about the page. A failed check
+  // gives the generic refusal later; every other refusal stays generic.
+  if (message.kind === "password" || message.kind === "read") {
+    let shown = null;
+    try {
+      shown = await run(message.tab_id, chain[0].document_id,
+        () => document.hasFocus() && document.visibilityState === "visible");
+    } catch {
+      shown = null;
+    }
+    if (shown === false) return {ok: false, reason: "no-focus"};
+  }
   // Password pins in a child frame need the frame owners, as on the CDP route.
   let owners = [];
   if (message.kind === "password" && chain.length > 1) {

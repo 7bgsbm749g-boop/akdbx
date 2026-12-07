@@ -24,7 +24,7 @@ import time
 import threading
 from urllib.parse import urlsplit
 
-from .target import TargetError, DeliveryError
+from .target import TargetError, DeliveryError, PageFocusError
 from .totp import https_origin
 from . import password_frames
 from . import cdp_peer
@@ -723,6 +723,9 @@ QR_CAPTURE = r'''(async function(jsQR, selector, url, frameOrigin) {
   };
   return {mode: 'read', kind: 'qr', check, dispose, value: () => same() ? decoded : null};
 })'''
+# The one pin precondition whose refusal names itself (target.PageFocusError). It reads
+# only the top document's focus and visibility; no selector, frame or element is involved.
+FOCUS_STATE = "document.hasFocus() && document.visibilityState === 'visible'"
 READ = r'''function(deadline) {
   if (this.mode !== 'read' || !this.check() || performance.now() >= deadline) return null;
   const value = this.value();
@@ -873,6 +876,7 @@ class BrowserPasswords:
             if page['type'] != 'page' or page['url'] != request['top_url']:
                 raise TargetError()
             session = connection.call('Target.attachToTarget', {'targetId': request['page_id'], 'flatten': True})['sessionId']
+            self._require_focus(connection, session)
             route, guards, origin = None, (), request.get('frame_origin')
             if origin is None:
                 frame = connection.call('Page.getFrameTree', session=session)['frameTree']['frame']
@@ -914,14 +918,35 @@ class BrowserPasswords:
                     raise TargetError()
                 self.pins[token] = self.clock() + TTL, pin
             return dict(ok=True, target=token, expires_in=TTL, target_delivery=DELIVERY)
-        except Exception:
+        except Exception as exc:
             if pin is not None:
                 pin.close()
             else:
                 # Remove owner-tracking listeners from a failed child-frame pin.
                 password_frames.release_guards(connection, retained)
                 connection.close()
-            raise TargetError() from None
+            raise (PageFocusError() if isinstance(exc, PageFocusError) else TargetError()) from None
+
+    @staticmethod
+    def _require_focus(connection, session):
+        """Window focus and tab visibility of the page's top document, before any frame or selector.
+
+        The one refusal that names its reason (target.PageFocusError). The top document has
+        focus while the focus is anywhere in the page, also in a child frame, so the check
+        reads nothing about the target, the selection or the content. A check that could
+        not run leaves the reason to the pin's own checks, which refuse generically.
+        """
+        try:
+            top = connection.call('Page.getFrameTree', session=session)['frameTree']['frame']
+            world = connection.call('Page.createIsolatedWorld', {'frameId': top['id'], 'worldName': 'akdbx-focus-v1'},
+                                    session)['executionContextId']
+            result = connection.call('Runtime.evaluate', {'contextId': world, 'expression': FOCUS_STATE,
+                                                          'returnByValue': True}, session, timeout=3)
+            shown = None if 'exceptionDetails' in result else result.get('result', {}).get('value')
+        except Exception:
+            return
+        if shown is False:
+            raise PageFocusError()
 
     def frames(self, request):
         """Read-only frame discovery for one exact top-level page; no pin or value.

@@ -27,7 +27,7 @@ from akdbx.browser_card import failure as card_failure
 from akdbx.cards import FIELDS as CARD_FIELDS, MARKER as CARD_MARKER
 from akdbx.identities import MARKER as IDENTITY_MARKER, property_key
 from akdbx.protocol import MAX_MESSAGE, receive_message, send_message
-from akdbx.target import failure
+from akdbx.target import failure, focus_failure
 from test_broker import Entry, RecordingTyper, Vault
 
 PASSWORD = 'Synthetic-only password 42!'
@@ -118,6 +118,7 @@ class FakeExtension:
         self.fill_state = 'filled'
         self.secret = None         # What a read pin's element shows.
         self.read_reply = None     # Optional override of the read reply, for forgery tests.
+        self.pin_reason = None     # A refusal reason the pin answers with, as background.js sends it.
 
     def chain(self, tab, document):
         documents = {d.id: d for d in self.tabs.get(tab, [])}
@@ -136,6 +137,8 @@ class FakeExtension:
                     and payload['tab_id'] in (None, t)]
             return dict(ok=True, tabs=tabs)
         if op == 'pin':
+            if self.pin_reason is not None:
+                return dict(ok=False, reason=self.pin_reason)
             chain = self.chain(payload['tab_id'], payload['document_id'])
             if not chain or chain[0]['url'] != payload['top_url'] or payload['spec']['selector'] == '#missing':
                 return dict(ok=False)
@@ -1908,6 +1911,8 @@ def test_a_qr_read_pin_reaches_a_chromium_or_firefox_extension_from_its_minimum_
     assert status['extension_qr_capture_firefox_min_version'] == '0.14.2'
     assert status['extension_read_focus_min_version'] == '0.25.0'  # Read pins focus their element (0.61.6).
     assert status['extension_totp_alternation_min_version'] == '0.25.1'  # GitHub's sudo TOTP box (0.61.7).
+    assert status['extension_focus_refusal_min_version'] == '0.26.0'  # Pins say the page has no focus (0.61.9).
+    assert status['pin_focus_refusal_protocol'] == 1
 
 
 def test_cli_reads_through_the_extension_with_route_or_default(monkeypatch, capsys, capture_broker):
@@ -2408,3 +2413,26 @@ def test_a_phone_digit_pin_goes_only_to_an_extension_that_applies_it():
     assert receipt == dict(ok=True, filled='tel', identity_delivery=route.DELIVERY)
     # The pinned box's own script picks its digit of these; the whole number never goes to the page.
     assert extension.filled == [dict(value='0128')]
+
+
+# ----- the one named pin refusal: the page has no focus (fill extension 0.26.0) -----
+def test_a_password_or_read_pin_names_only_the_no_focus_refusal():
+    broker = make_broker([Entry(username=USERNAME, password=PASSWORD, url=LOGIN), CardEntry()])
+    channel, extension = attach(broker, {7: [Document('TOP', LOGIN)], 5: [Document('TOP', TOP)]})
+    extension.pin_reason = 'no-focus'
+    for mode in ('password', 'username', 'totp'):
+        assert pin_password(broker, channel, 7, 'TOP', LOGIN, mode=mode) == focus_failure()
+    assert pin_password(broker, channel, 7, 'TOP', LOGIN, mode='login', username_selector='#username') == focus_failure()
+    assert read_pin(broker, channel, 7, 'TOP', LOGIN) == focus_failure()
+    assert read_pin(broker, channel, 7, 'TOP', LOGIN, read_kind='qr') == focus_failure()
+    assert 'focus' in focus_failure()['error'] and focus_failure()['delivery'] == 'not-started'
+    # A card pin never takes it: only password and read pins name a reason.
+    assert card_pin(broker, channel, 'TOP') == card_failure()
+    # Every other refusal stays generic, also a reason the broker does not know.
+    for reason in ('tab-url', 'document', 'busy', 'no-focus-x', 'selector'):
+        extension.pin_reason = reason
+        assert pin_password(broker, channel, 7, 'TOP', LOGIN) == failure(), reason
+        assert read_pin(broker, channel, 7, 'TOP', LOGIN) == failure(), reason
+    extension.pin_reason = None
+    assert pin_password(broker, channel, 7, 'TOP', LOGIN, selector='#missing') == failure()
+    assert pin_password(broker, channel, 7, 'TOP', LOGIN)['ok']

@@ -151,6 +151,21 @@ From 0.35.0 (fill extension 0.6.0) read pins on both routes also accept an
 authenticator setup key printed in space-separated Base32 groups, for
 `capture-totp`. `capture-secret` still refuses any value with a space.
 
+From 0.61.9 (fill extension 0.26.0, `extension_focus_refusal_min_version`;
+`pin_focus_refusal_protocol: 1`) a `pin-password-target` pin in any mode,
+also `--mode read [--qr]` and `--mode totp`, says when it refused because the
+page has no focus or is hidden: `autofill not started: the page does not have
+focus (bring the browser window to the front and show the tab); pin again`. Both
+the CDP route and the extension route check the tab's top document first
+(`document.hasFocus()`, true while the focus is anywhere in the page, also in a
+child frame, and `document.visibilityState`), before any frame or selector
+query, so this message
+depends only on the window and the tab, never on the page's elements, the
+selection or a secret. Every other refusal stays generic. The Android route
+already refused such a page with its own message (`no single visible, focused
+Chrome tab; bring the page to the front and try again`). Card, identity and code
+pins keep the generic message.
+
 From 0.61.8 (fill extension 0.25.2), a security key or passkey that the akdbx
 extension answers keeps writable methods (`toJSON`, `getClientExtensionResults`,
 and the response's `getTransports`, `getAuthenticatorData`, `getPublicKey`,
@@ -1413,7 +1428,11 @@ See [email-code save and parent activation](skills/akdbx/references/password-wri
 `create-sso-entry --title TITLE --username ACCOUNT --url SITE --group GROUP
 --auth-method google` saves an explicitly authorized Google SSO account with
 an empty Password field and clear provider/no-separate-password markers.
-`--auth-method github` is also supported. It never generates, copies, accepts
+`--auth-method github` is also supported, and from 0.61.9 `--auth-method apple`
+(Sign in with Apple; an older broker refuses it before the CLI sends). From
+0.61.9, `edit-entry --auth-method PROVIDER -- HANDLE`
+(`sso_auth_method_edit_protocol: 1`) moves an entry that `create-sso-entry`
+saved to another SSO provider; it refuses ordinary logins and email-code entries. It never generates, copies, accepts
 or exports a password, opens a password form, or types credentials. Require
 CLI/broker 0.8.1 or newer, `sso_identity_supported: true`, integer
 `sso_identity_protocol: 1` and the selected provider in `sso_auth_methods`.

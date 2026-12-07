@@ -49,7 +49,11 @@ selected text (also a scripted selection) to the PRIMARY selection, where other
 programs can read it. Pins accept focus only and refuse while any text is selected, also inside the
 focused input; focus by script rather than with Tab, which can select an input's
 text. Then pin it, like a password
-field, with the new read mode:
+field, with the new read mode. If the pin says `the page does not have focus
+(bring the browser window to the front and show the tab)` (0.61.9+; extension
+route: fill extension 0.26.0+), the window is behind another app, the tab is
+hidden or the address bar has the focus: fix that and pin again. That message
+never depends on the selector, so do not change the selector for it:
 
 ```bash
 akdbx pin-password-target --mode read --page-id PAGE_ID --frame-id MAIN_FRAME_ID \
