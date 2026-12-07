@@ -57,7 +57,7 @@ def test_create_passwordless_sso_round_trip(deployed, capsys, caplog):
     assert selected['passwordless'] is True and selected['auth_method'] == 'google'
 
 
-@pytest.mark.parametrize('provider', ['google', 'github'])
+@pytest.mark.parametrize('provider', ['google', 'github', 'apple'])
 def test_installed_cli_and_synthetic_socket(deployed, provider):
     broker, typer, path, socket = deployed
     executable = str(Path(sys.executable).with_name('akdbx'))
@@ -248,7 +248,7 @@ def test_explicit_supported_auth_method_required(deployed, method):
     broker, _, path, _ = deployed
     before = path.read_bytes()
     result = broker.dispatch(dict(action='create-sso-entry', metadata=VALUES, auth_method=method))
-    assert result == dict(ok=False, error='SSO auth_method must be google or github')
+    assert result == dict(ok=False, error='SSO auth_method must be google, github or apple')
     assert path.read_bytes() == before
 
 
@@ -452,3 +452,143 @@ serve(Path(sys.argv[2]),Broker(open_vault_with_password(Path(sys.argv[1]),MASTER
         process.terminate()
         output, errors = process.communicate(timeout=10)
         assert MASTER.encode() not in output + errors
+
+
+# ----- Sign in with Apple, and moving an SSO entry to another provider (0.61.9) -----
+
+def test_cli_methods_match_the_broker():
+    from akdbx import writes
+    assert cli.SSO_AUTH_METHODS == writes.SSO_AUTH_METHODS == ('google', 'github', 'apple')
+
+
+def test_create_apple_sso_and_search(deployed):
+    broker, typer, path, _ = deployed
+    result = broker.dispatch(dict(action='create-sso-entry', metadata=VALUES, auth_method='apple'))
+    assert result == dict(ok=True, state='saved', metadata=VALUES, auth_method='apple', passwordless=True)
+    entry = reopened(path).find_entries(title=VALUES['title'], first=True)
+    assert not entry.password and entry.get_custom_property('akdbx.auth-method') == 'apple'
+    assert entry.notes == 'Sign-in method: Apple SSO. No separate site password.'
+    selected = broker.dispatch(dict(action='search', query=VALUES['url']))['entries'][0]
+    assert selected['passwordless'] is True and selected['auth_method'] == 'apple'
+    # Like every SSO entry, it never fills a password.
+    for mode in ('login', 'password'):
+        handle = broker.dispatch(dict(action='search', query=VALUES['url']))['entries'][0]['handle']
+        refused = broker.dispatch(dict(action='fill', handle=handle, mode=mode, **target_request(broker)))
+        assert refused['ok'] is False
+    assert typer.events == []
+
+
+def edit_method(broker, method, query=VALUES['url'], **changes):
+    handle = broker.dispatch(dict(action='search', query=query))['entries'][0]['handle']
+    return broker.dispatch(dict(action='edit-entry', handle=handle, changes=changes, entry_edit_protocol=1,
+                                auth_method=method))
+
+
+def test_edit_entry_moves_an_sso_entry_to_apple(deployed):
+    broker, typer, path, _ = deployed
+    assert create(broker, values=VALUES)['ok']
+    assert broker.dispatch(dict(action='search', query=VALUES['url']))['entries'][0]['auth_method'] == 'google'
+    before = reopened(path).find_entries(title=VALUES['title'], first=True)
+    history = len(before.history)
+    result = edit_method(broker, 'apple')
+    assert result == dict(ok=True, state='saved', changed='edited', previous=VALUES, metadata=VALUES,
+                          previous_auth_method='google', auth_method='apple')
+    entry = reopened(path).find_entries(title=VALUES['title'], first=True)
+    assert entry.uuid == before.uuid and not entry.password
+    assert entry.get_custom_property('akdbx.passwordless-sso') == 'v1'
+    assert entry.get_custom_property('akdbx.auth-method') == 'apple'
+    assert entry.notes == 'Sign-in method: Apple SSO. No separate site password.'
+    assert len(entry.history) == history + 1
+    assert entry.history[-1].get_custom_property('akdbx.auth-method') == 'google'
+    assert broker.dispatch(dict(action='search', query=VALUES['url']))['entries'][0]['auth_method'] == 'apple'
+    # With a title change in the same edit; the user's own notes stay as they are.
+    # (Set in the broker's held vault: a change on disk would refuse the write.)
+    broker.vault.find_entries(title=VALUES['title'], first=True).notes = 'my own note'
+    result = edit_method(broker, 'github', title='Renamed SSO site')
+    assert result['ok'] and result['previous_auth_method'] == 'apple' and result['auth_method'] == 'github'
+    entry = reopened(path).find_entries(title='Renamed SSO site', first=True)
+    assert entry.notes == 'my own note' and entry.get_custom_property('akdbx.auth-method') == 'github'
+    assert typer.events == []
+
+
+def test_provider_only_edit_ignores_an_entry_with_the_same_metadata(deployed):
+    """A provider-only edit changes no title, username, URL or group, so a look-alike made elsewhere does not block it."""
+    broker, _, path, _ = deployed
+    assert create(broker, values=VALUES)['ok']
+    held = broker.vault.find_entries(title=VALUES['title'], first=True)
+    # A KeePassXC-made entry with the same four fields (set in the held vault, as above).
+    broker.vault.add_entry(held.group, VALUES['title'], VALUES['username'], 'unrelated', url=VALUES['url'], force_creation=True)
+    result = edit_method(broker, 'apple')
+    assert result['ok'] and result['auth_method'] == 'apple', result
+    assert reopened(path).find_entries(title=VALUES['title'], first=True).get_custom_property('akdbx.auth-method') == 'apple'
+
+
+@pytest.mark.parametrize('case,error', [
+    ('same', 'already has'), ('login', 'only an SSO entry'), ('email', 'only an SSO entry'),
+    ('email_code', 'SSO auth_method must be google, github or apple'), ('Apple', 'SSO auth_method must be'),
+    ('none', 'SSO auth_method must be'),
+])
+def test_edit_entry_auth_method_refusals(deployed, case, error):
+    broker, _, path, _ = deployed
+    if case == 'email':
+        assert broker.dispatch(dict(action='create-passwordless-entry', metadata=VALUES, auth_method='email_code'))['ok']
+    elif case != 'login':
+        assert create(broker)['ok']
+    before = path.read_bytes()
+    method = {'same': 'google', 'login': 'apple', 'email': 'apple', 'none': None}.get(case, case)
+    query = 'Synthetic site' if case == 'login' else VALUES['url']
+    result = edit_method(broker, method, query=query)
+    assert result['ok'] is False and error in result['error'], result
+    assert path.read_bytes() == before
+
+
+def test_cli_apple_create_and_edit_wire_flow(deployed, capsys):
+    broker, _, path, socket = deployed
+    sock = socket.with_name('apple.sock')
+    prefix = ['--socket', str(sock)]
+    args = [arg for key, value in VALUES.items() for arg in ('--' + key, value)]
+
+    def command(*argv, expected=0):
+        assert cli.main([*prefix, *argv]) == expected
+        captured = capsys.readouterr()
+        assert MASTER not in captured.out + captured.err
+        return json.loads(captured.out) if captured.out else captured.err
+
+    with running_broker(sock, broker):
+        status = command('status')
+        assert status['sso_auth_methods'] == ['google', 'github', 'apple']
+        assert status['sso_auth_method_edit_protocol'] == 1
+        assert command('create-sso-entry', *args, '--auth-method', 'github')['auth_method'] == 'github'
+        handle = command('search', VALUES['url'])['entries'][0]['handle']
+        edited = command('edit-entry', '--auth-method', 'apple', '--', handle)
+        assert edited['auth_method'] == 'apple' and edited['previous_auth_method'] == 'github'
+        assert command('search', VALUES['url'])['entries'][0]['auth_method'] == 'apple'
+    assert reopened(path).find_entries(title=VALUES['title'], first=True).get_custom_property('akdbx.auth-method') == 'apple'
+
+
+def test_cli_refuses_apple_on_an_older_broker_without_sending(monkeypatch, capsys):
+    calls = []
+
+    def request(path, payload, **kwargs):
+        calls.append(payload['action'])
+        return dict(ok=True, sso_identity_supported=True, sso_identity_protocol=1, sso_auth_methods=['google', 'github'],
+                    entry_edit_protocol=1, group_create_protocol=1)
+    monkeypatch.setattr(cli, 'request', request)
+    args = [arg for key, value in VALUES.items() for arg in ('--' + key, value)]
+    assert cli.main(['--socket', '/nonexistent', 'create-sso-entry', *args, '--auth-method', 'apple']) == 1
+    assert 'require broker 0.61.9 or newer' in json.loads(capsys.readouterr().out)['error']
+    assert cli.main(['--socket', '/nonexistent', 'edit-entry', '--auth-method', 'apple', '--', 'a' * 64]) == 1
+    assert 'require broker 0.61.9 or newer' in json.loads(capsys.readouterr().out)['error']
+    assert calls == ['ping', 'ping']
+
+
+def test_cli_rejects_an_edit_receipt_without_the_method(monkeypatch, capsys):
+    def request(path, payload, **kwargs):
+        if payload['action'] == 'ping':
+            return dict(ok=True, sso_identity_supported=True, sso_identity_protocol=1,
+                        sso_auth_methods=['google', 'github', 'apple'], sso_auth_method_edit_protocol=1,
+                        entry_edit_protocol=1, group_create_protocol=1)
+        return dict(ok=True, state='saved', changed='edited', previous=VALUES, metadata=VALUES)
+    monkeypatch.setattr(cli, 'request', request)
+    assert cli.main(['--socket', '/nonexistent', 'edit-entry', '--auth-method', 'apple', '--', 'a' * 64]) == 2
+    assert 'receipt rejected' in capsys.readouterr().err

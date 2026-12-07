@@ -28,7 +28,9 @@ ENTRY_METADATA_FIELDS = ('title', 'username', 'url', 'group')
 PAGE_LIFETIME_PROTOCOL = 1
 PAGE_MINUTES_DEFAULT = 5
 PAGE_MINUTES_MAX = 30
-SSO_AUTH_METHODS = ('google', 'github')
+SSO_AUTH_METHODS = ('google', 'github', 'apple')
+# Notes text create-sso-entry writes; edit-entry --auth-method rewrites it only while it is unchanged.
+SSO_LABELS = {'google': 'Google SSO', 'github': 'GitHub SSO', 'apple': 'Apple SSO'}
 SSO_MARKER = 'akdbx.passwordless-sso'
 PASSWORDLESS_AUTH_METHODS = ('email_code',)
 PASSWORDLESS_MARKER = 'akdbx.passwordless'
@@ -94,9 +96,21 @@ def generated_capabilities():
     return dict(generated_entry_protocol=1, generated_single_field=True, generated_additional_urls=True)
 
 
+SSO_AUTH_METHOD_EDIT_PROTOCOL = 1
+
+
 def sso_capabilities():
+    """sso_auth_method_edit_protocol: edit-entry --auth-method moves an SSO entry to another SSO method (0.61.9+)."""
     return dict(sso_identity_supported=True, sso_identity_protocol=1,
-                sso_auth_methods=list(SSO_AUTH_METHODS))
+                sso_auth_methods=list(SSO_AUTH_METHODS), sso_auth_method_edit_protocol=SSO_AUTH_METHOD_EDIT_PROTOCOL)
+
+
+def _choices(methods):
+    return ', '.join(methods[:-1]) + ' or ' + methods[-1] if len(methods) > 1 else methods[0]
+
+
+def sso_note(method):
+    return f'Sign-in method: {SSO_LABELS[method]}. No separate site password.'
 
 
 SECRET_SAVE_PROTOCOL = 1
@@ -128,6 +142,15 @@ def passwordless_identity(entry):
                                   for key in markers):
             return None
     return dict(passwordless=True, auth_method=method if method in SSO_AUTH_METHODS + PASSWORDLESS_AUTH_METHODS else 'unknown')
+
+
+def _sso_method(entry):
+    """The SSO method of an entry that create-sso-entry saved, else None (also for email-code entries)."""
+    getter = getattr(entry, 'get_custom_property', None)
+    if getter is None or getter(SSO_MARKER) != 'v1' or getter(PASSWORDLESS_MARKER) is not None:
+        return None
+    method = getter(AUTH_METHOD)
+    return method if method in SSO_AUTH_METHODS else None
 
 
 ADDITIONAL_URLS_PROTOCOL = 1
@@ -642,7 +665,7 @@ class WriteManager:
             raise WriteError(f'{kind} creation accepts only destination metadata and auth_method')
         method = request.get('auth_method')
         if not isinstance(method, str) or method not in methods:
-            raise WriteError(f'{kind} auth_method must be ' + ' or '.join(methods))
+            raise WriteError(f'{kind} auth_method must be ' + _choices(methods))
         values = request.get('metadata')
         validate_identity_metadata(values, kind)
         self._require_available()
@@ -655,9 +678,9 @@ class WriteManager:
             group = group_for(candidate, values['group'])
             if duplicate(candidate, values):
                 raise WriteError('duplicate site/account; select an existing entry')
-            label = {'google': 'Google SSO', 'github': 'GitHub SSO', 'email_code': 'Email code'}[method]
             entry = _append_entry(candidate, group, values, '',
-                                  notes=f'Sign-in method: {label}. No separate site password.')
+                                  notes=sso_note(method) if method in SSO_LABELS else
+                                  'Sign-in method: Email code. No separate site password.')
             entry.set_custom_property(marker, 'v1')
             entry.set_custom_property(AUTH_METHOD, method)
 
@@ -856,14 +879,21 @@ class WriteManager:
 
         A new URL must stay on the same site (registrable domain) as the saved
         HTTPS URL, the add-url rule, because fills trust the entry's origins.
+        ``auth_method`` (``sso_auth_method_edit_protocol`` 1) moves an entry that
+        create-sso-entry made to another SSO method. It never makes an SSO entry
+        of another entry, or an email-code entry of an SSO entry. The entry's
+        notes follow only while they are the text create-sso-entry wrote.
         """
-        if (set(request) != {'action', 'handle', 'changes', 'entry_edit_protocol'}
+        method = request.get('auth_method')
+        if (set(request) - {'auth_method'} != {'action', 'handle', 'changes', 'entry_edit_protocol'}
                 or type(request.get('entry_edit_protocol')) is not int
                 or request['entry_edit_protocol'] != ENTRY_EDIT_PROTOCOL
-                or not isinstance(request.get('changes'), dict) or not request['changes']
+                or not isinstance(request.get('changes'), dict) or not (request['changes'] or 'auth_method' in request)
                 or not set(request['changes']) <= {'title', 'username', 'url'}
                 or not all(isinstance(value, str) for value in request['changes'].values())):
-            raise WriteError('entry edits accept only a fresh handle and a new title, username or URL')
+            raise WriteError('entry edits accept only a fresh handle and a new title, username, URL or SSO auth_method')
+        if 'auth_method' in request and (not isinstance(method, str) or method not in SSO_AUTH_METHODS):
+            raise WriteError('SSO auth_method must be ' + _choices(SSO_AUTH_METHODS))
         changes = dict(request['changes'])
         try:
             entry = self.broker._resolve(request.get('handle'))
@@ -875,7 +905,12 @@ class WriteManager:
             raise WriteError('only login entries can be edited here; use KeePassXC for cards and identities')
         values = metadata(entry)
         updated = {**values, **changes}
-        if updated == values:
+        previous_method = None
+        if method is not None:
+            previous_method = _sso_method(entry)
+            if previous_method is None:
+                raise WriteError('only an SSO entry saved by create-sso-entry can change its SSO method')
+        if updated == values and method == previous_method:
             raise WriteError('entry already has those values')
         from lxml import etree
         for key, value in changes.items():
@@ -902,8 +937,9 @@ class WriteManager:
             raise WriteError('entry metadata mismatch; search again')
 
         def unique(candidate):
-            # Password writes select an entry by these four fields; keep them distinct.
-            if any(e.uuid != uuid and metadata(e) == updated for e in active_entries(candidate)):
+            # Password writes select an entry by these four fields; keep them distinct. A provider-only
+            # edit changes none of them, so it does not need (or check) that they are distinct.
+            if updated != values and any(e.uuid != uuid and metadata(e) == updated for e in active_entries(candidate)):
                 raise WriteError('another entry already has that title, username, URL and group')
 
         unique(vault)
@@ -911,7 +947,8 @@ class WriteManager:
 
         def selected(candidate):
             entries = [e for e in active_entries(candidate) if e.uuid == uuid]
-            if len(entries) != 1 or metadata(entries[0]) != values:
+            if (len(entries) != 1 or metadata(entries[0]) != values
+                    or method is not None and _sso_method(entries[0]) != previous_method):
                 raise WriteError('entry changed; search again')
             return entries[0]
 
@@ -923,12 +960,17 @@ class WriteManager:
             current.save_history()
             for key, value in changes.items():
                 setattr(current, key, value)
+            if method is not None and method != previous_method:
+                current.set_custom_property(AUTH_METHOD, method)
+                if current.notes == sso_note(previous_method):
+                    current.notes = sso_note(method)
             current.mtime = changed_at
 
         def verify_saved(candidate):
             entries = [e for e in active_entries(candidate) if e.uuid == uuid]
             if (len(entries) != 1 or entries[0].password != password or entries[0].mtime != changed_at
-                    or metadata(entries[0]) != updated):
+                    or metadata(entries[0]) != updated
+                    or method is not None and _sso_method(entries[0]) != method):
                 raise WriteError('entry edit verification failed; vault update not confirmed')
 
         try:
@@ -940,7 +982,8 @@ class WriteManager:
         finally:
             password = None
         self.invalidate_revision()
-        return dict(ok=True, state='saved', changed='edited', previous=values, metadata=updated)
+        return dict(ok=True, state='saved', changed='edited', previous=values, metadata=updated,
+                    **({} if method is None else dict(previous_auth_method=previous_method, auth_method=method)))
 
     def create_group(self, request):
         """Create one empty group under an existing group."""

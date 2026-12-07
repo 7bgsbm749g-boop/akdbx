@@ -564,6 +564,27 @@ async function pin(message) {
   const pinned = canonical({kind: message.kind, spec: message.spec});
   const tab = await akdbxBrowser.tabs.get(message.tab_id);
   if (!tab || tab.url !== message.top_url) return {ok: false};
+  // Password and read pins name one refusal (fill extension 0.26.0): the tab's top document
+  // has no focus (the window is not in front, or the address bar has the focus) or is hidden.
+  // It runs before any frame or selector query and reads only the top document's focus and
+  // visibility, which is true while the focus is anywhere in the page, also in a child frame;
+  // never the target, the selection or the content, so it says nothing about the page. A check
+  // that cannot run leaves the refusal to the later checks; every other refusal stays generic.
+  if (message.kind === "password" || message.kind === "read") {
+    // A frozen tab (Chrome 132+) is a background tab that runs no script until it is shown.
+    if (tab.frozen === true) return {ok: false, reason: "no-focus"};
+    let shown = null;
+    try {
+      // A page that replaced the pinned one answers null: no named reason for another page.
+      const [result] = await akdbxBrowser.scripting.executeScript({target: {tabId: message.tab_id, frameIds: [0]},
+        func: url => location.href === url ? document.hasFocus() && document.visibilityState === "visible" : null,
+        args: [message.top_url]});
+      shown = result ? result.result : null;
+    } catch {
+      shown = null;
+    }
+    if (shown === false) return {ok: false, reason: "no-focus"};
+  }
   const chain = await chainFor(message.tab_id, message.document_id);
   if (!chain || chain[0].url !== message.top_url) return {ok: false};
   const frameURL = chain[chain.length - 1].url;

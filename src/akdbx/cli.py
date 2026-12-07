@@ -37,6 +37,8 @@ from .sink_helper import SinkError
 # Reserved example domain: deployment addresses belong in local configuration.
 DEFAULT_UNLOCK_ORIGIN = "https://unlock.example.invalid:9443"
 IDENTITY_CREATES = ('create-sso-entry', 'create-passwordless-entry')
+# The broker's writes.SSO_AUTH_METHODS (tests keep them equal); an older broker refuses a newer method.
+SSO_AUTH_METHODS = ('google', 'github', 'apple')
 URL_CHANGES = ('add-url', 'remove-url')
 ENTRY_MOVES = ('move-entry', 'delete-entry')
 ENTRY_EDITS = ('edit-entry', 'create-group')
@@ -494,7 +496,7 @@ def parser() -> argparse.ArgumentParser:
     for name in ('create-entry', 'generate-entry', *IDENTITY_CREATES, 'update-password', 'generate-password', 'setup-totp'):
         help_text = {
             'create-entry': 'prepare a private new-entry form with either all destination fields or none',
-            'create-sso-entry': 'save a Google/GitHub SSO identity (no password form)',
+            'create-sso-entry': 'save a Google, GitHub or Apple SSO identity (no password form)',
             'create-passwordless-entry': 'save an email-code identity (no password or saved code)',
             'generate-password': 'stage a broker-generated password for an existing entry',
             'generate-entry': 'stage a broker-generated password for a new entry',
@@ -506,7 +508,8 @@ def parser() -> argparse.ArgumentParser:
         for field in ENTRY_METADATA_FIELDS:
             command.add_argument('--' + field, required=name != 'create-entry', help='exact selected/destination metadata')
         if name == 'create-sso-entry':
-            command.add_argument('--auth-method', required=True, choices=('google', 'github'), help='verified SSO provider; no separate site password')
+            command.add_argument('--auth-method', required=True, choices=SSO_AUTH_METHODS,
+                                 help='verified SSO provider (apple: Sign in with Apple; broker 0.61.9+); no separate site password')
         if name == 'create-passwordless-entry':
             command.add_argument('--auth-method', required=True, choices=('email_code',), help='verified native email-code sign-in; no separate site password; never save the code')
         if name in ('generate-password', 'generate-entry'):
@@ -533,11 +536,13 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument('--to-group', required=True, help="exact existing destination group path; '' is the top level")
         command.add_argument('handle', help='fresh selected-entry handle from search')
     edit_help = ("metadata-only: change a selected login entry's title, username or main URL "
-                 "(a new URL must be HTTPS on the same site); never the password")
+                 "(a new URL must be HTTPS on the same site), or an SSO entry's provider; never the password")
     command = commands.add_parser('edit-entry', help=edit_help, description=edit_help)
     command.add_argument('--title', help='new title (at most 256 bytes)')
     command.add_argument('--username', help='new username')
     command.add_argument('--url', help='new main URL: HTTPS on the same site (registrable domain) as the saved URL')
+    command.add_argument('--auth-method', choices=SSO_AUTH_METHODS,
+                         help='new SSO provider of an entry that create-sso-entry saved (broker 0.61.9+)')
     command.add_argument('handle', help='fresh selected-entry handle from search')
     group_help = 'create one empty group under an existing group'
     command = commands.add_parser('create-group', help=group_help, description=group_help)
@@ -1190,10 +1195,12 @@ def _command(args, *, blank_entry: bool) -> int:
             payload['to_group'] = args.to_group
     elif args.command == 'edit-entry':
         changes = {key: getattr(args, key) for key in ('title', 'username', 'url') if getattr(args, key) is not None}
-        if not changes:
-            print(json.dumps({'ok': False, 'error': 'give --title, --username or --url; change not sent'}))
+        if not changes and args.auth_method is None:
+            print(json.dumps({'ok': False, 'error': 'give --title, --username, --url or --auth-method; change not sent'}))
             return 1
         payload.update(handle=args.handle, changes=changes, entry_edit_protocol=1)
+        if args.auth_method is not None:
+            payload['auth_method'] = args.auth_method
     elif args.command == 'create-group':
         payload.update(parent=args.parent, name=args.name, group_create_protocol=1)
     elif args.command in {'write-status', 'cancel-write', 'commit-password'}:
@@ -1395,7 +1402,8 @@ def _command(args, *, blank_entry: bool) -> int:
                     or capabilities.get(prefix + '_identity_protocol') != 1
                     or not isinstance(methods, list) or not all(isinstance(method, str) for method in methods)
                     or args.auth_method not in methods):
-                minimum = '0.8.1' if args.command == 'create-sso-entry' else '0.9.1'
+                minimum = (('0.61.9' if args.auth_method == 'apple' else '0.8.1') if args.command == 'create-sso-entry'
+                           else '0.9.1')
                 print(json.dumps({'ok': False, 'error': f'broker lacks {identity_kind} identity protocol 1 for the requested method; require broker {minimum} or newer; {identity_kind} creation not sent'}))
                 return 1
         if args.command in URL_CHANGES:
@@ -1419,6 +1427,13 @@ def _command(args, *, blank_entry: bool) -> int:
             key = 'entry_edit_protocol' if args.command == 'edit-entry' else 'group_create_protocol'
             if capabilities.get('ok') is not True or type(capabilities.get(key)) is not int or capabilities[key] != 1:
                 print(json.dumps({'ok': False, 'error': f'broker lacks {args.command} protocol 1; require broker 0.39.0 or newer; change not sent'}))
+                return 1
+            methods = capabilities.get('sso_auth_methods')
+            if args.command == 'edit-entry' and args.auth_method is not None and (
+                    type(capabilities.get('sso_auth_method_edit_protocol')) is not int
+                    or capabilities['sso_auth_method_edit_protocol'] != 1
+                    or not isinstance(methods, list) or args.auth_method not in methods):
+                print(json.dumps({'ok': False, 'error': 'broker lacks SSO method edits for the requested method; require broker 0.61.9 or newer; change not sent'}))
                 return 1
         if os.name == 'nt' and args.command in {'merge', 'admit'}:
             capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
@@ -1610,7 +1625,10 @@ def _command(args, *, blank_entry: bool) -> int:
         return (isinstance(value, dict) and set(value) == {'title', 'username', 'url', 'group'}
                 and all(isinstance(item, str) for item in value.values()))
     if args.command == 'edit-entry' and response.get('ok') and (
-            set(response) != {'ok', 'state', 'changed', 'previous', 'metadata'}
+            set(response) != {'ok', 'state', 'changed', 'previous', 'metadata'} | (
+                {'previous_auth_method', 'auth_method'} if args.auth_method is not None else set())
+            or args.auth_method is not None and (response.get('auth_method') != args.auth_method
+                                                 or response.get('previous_auth_method') not in SSO_AUTH_METHODS)
             or response.get('state') != 'saved' or response.get('changed') != 'edited'
             or not _metadata(response.get('previous')) or not _metadata(response.get('metadata'))
             or any(response['metadata'][key] != value for key, value in payload['changes'].items())):

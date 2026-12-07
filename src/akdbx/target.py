@@ -43,6 +43,26 @@ class WaylandWindowError(TargetError):
     """No verified XWayland window for this pin."""
 
 
+class PageFocusError(TargetError):
+    """The pin's page has no focus or is hidden: checked before any frame or selector query.
+
+    It reads only the tab's top document (``document.hasFocus()``, true while the
+    focus is anywhere in the page, and ``visibilityState``): window focus and tab
+    visibility, never the target element, the selection or the page's content, so
+    its own refusal text tells an agent nothing about the page.
+    """
+
+
+# A password pin (every mode, also read and QR read pins) names this one precondition (0.61.9+).
+FOCUS_REFUSAL_PROTOCOL = 1
+FOCUS_REFUSAL = ('autofill not started: the page does not have focus (bring the browser window to the front '
+                 'and show the tab); pin again')
+
+
+def focus_failure():
+    return {'ok': False, 'error': FOCUS_REFUSAL, 'delivery': 'not-started'}
+
+
 class DeliveryError(TargetError):
     def __init__(self, started):
         self.started = started

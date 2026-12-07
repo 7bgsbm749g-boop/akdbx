@@ -1561,3 +1561,66 @@ test("a page credential keeps writable methods and read-only data, as the browse
     }
   }
 });
+
+test("a password or read pin names only the top document's missing focus; other refusals stay generic", async () => {
+  const {exports, chrome} = loadBackground();
+  const chain = [{document_id: "TOP", url: "https://keys.example/login"}];
+  chrome.tabs.get = async () => ({id: 7, url: chain[0].url, active: true, windowId: 1});
+  chrome.webNavigation.getAllFrames = async () => [{frameId: 0, documentId: "TOP", url: chain[0].url}];
+  let focused = false, pinAnswer = null;
+  const scripts = [];
+  chrome.scripting.executeScript = async details => {
+    scripts.push(details);
+    if (details.files) return [{}];
+    const source = String(details.func);
+    if (source.includes("hasFocus")) {
+      // Only the tab's top document, before any frame lookup, pin script or injected file.
+      assert.deepEqual(JSON.parse(JSON.stringify(details.target)), {tabId: 7, frameIds: [0]});
+      assert.deepEqual(JSON.parse(JSON.stringify(details.args)), [chain[0].url]);
+      // Run in the top document: a page that replaced the pinned one answers null (no named reason).
+      const page = (href, focus) => vm.runInNewContext(`(${source})(url)`, {url: chain[0].url, location: {href},
+        document: {hasFocus: () => focus, visibilityState: focus ? "visible" : "hidden"}});
+      assert.equal(page(chain[0].url, false), false);
+      assert.equal(page(chain[0].url, true), true);
+      assert.equal(page("https://other.example/", false), null);
+      if (focused === "throw") throw new Error("no access");
+      return [{result: focused}];
+    }
+    return [{result: source.includes(".pin(") ? pinAnswer : true}];
+  };
+  // The worker runs in another realm: compare plain copies.
+  const plain = (value, expected) => assert.deepEqual(JSON.parse(JSON.stringify(value)), expected);
+  const pin = (kind, spec) => exports.pin({tab_id: 7, document_id: "TOP", top_url: chain[0].url, frame_url: null, kind, spec});
+  const password = {selector: "#password", username_selector: null, mode: "password", password_purpose: null,
+    allow_autocomplete_off: false, frame_origin: null};
+  const read = {selector: "#secret", frame_origin: null};
+  plain(await pin("password", password), {ok: false, reason: "no-focus"});
+  plain(await pin("read", read), {ok: false, reason: "no-focus"});
+  plain(await pin("read", {...read, read_kind: "qr"}), {ok: false, reason: "no-focus"});
+  assert.ok(scripts.every(s => !s.files && String(s.func).includes("hasFocus")));
+  // Also for a document that is gone (a stale frame id): the frame is never looked up first.
+  let lookups = 0;
+  const frames = chrome.webNavigation.getAllFrames;
+  chrome.webNavigation.getAllFrames = async details => { lookups++; return frames(details); };
+  plain(await exports.pin({tab_id: 7, document_id: "GONE", top_url: chain[0].url, frame_url: null, kind: "password",
+    spec: password}), {ok: false, reason: "no-focus"});
+  assert.equal(lookups, 0);
+  chrome.webNavigation.getAllFrames = frames;
+  // A card pin makes no focus check here and names no reason.
+  plain(await pin("card", {selector: "#number", field: "cc-number", processor: null}), {ok: false});
+  // With focus, or when the check cannot run, the content script decides, and its refusal is generic.
+  for (focused of [true, "throw", null, 1]) {
+    plain(await pin("password", password), {ok: false});
+    plain(await pin("read", read), {ok: false});
+  }
+  // A frozen tab (Chrome 132+) runs no script until it is shown: no-focus without a script.
+  focused = true;
+  chrome.tabs.get = async () => ({id: 7, url: chain[0].url, active: false, windowId: 1, frozen: true});
+  scripts.length = 0;
+  plain(await pin("password", password), {ok: false, reason: "no-focus"});
+  plain(await pin("read", read), {ok: false, reason: "no-focus"});
+  assert.equal(scripts.length, 0);
+  chrome.tabs.get = async () => ({id: 7, url: chain[0].url, active: true, windowId: 1, frozen: false});
+  pinAnswer = "p".repeat(32);
+  assert.equal((await pin("password", password)).ok, true);
+});

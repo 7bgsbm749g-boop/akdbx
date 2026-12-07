@@ -580,8 +580,8 @@ account, and does not authorize sign-up or linking accounts.
 
 Entry flags in search results:
 
-- `passwordless: true` with `auth_method: "google"` or `"github"`: an SSO
-  account. Use the provider button. Password and login fills, password updates
+- `passwordless: true` with `auth_method: "google"`, `"github"` or `"apple"`
+  (Sign in with Apple, 0.61.9+): an SSO account. Use the provider button. Password and login fills, password updates
   and generation are refused. Username-only fill still works.
 - `passwordless: true` with `auth_method: "email_code"`: the site emails a
   one-time code. Use the emailed-code workflow below. Never save the code or
@@ -887,8 +887,10 @@ capability checks and recovery. In short:
   without options when the user should also enter the account details and choose
   the vault group privately. Register `subscribe-write WRITE_HANDLE` before you
   share the page and resume on the `akdbx.write-result` event.
-- **SSO account (Google/GitHub):** `create-sso-entry` saves the metadata with an
-  empty password. **Email-code account:** `create-passwordless-entry
+- **SSO account (Google, GitHub or Apple):** `create-sso-entry --auth-method
+  google|github|apple` saves the metadata with an empty password (`apple` needs
+  broker 0.61.9+). An SSO entry saved with the wrong provider: `edit-entry
+  --auth-method PROVIDER -- HANDLE` (0.61.9+, `sso_auth_method_edit_protocol: 1`). **Email-code account:** `create-passwordless-entry
   --auth-method email_code`. Never invent a password, copy a provider password,
   or store a one-time code.
 - **Another exact origin for a login:** `add-url` / `remove-url` (metadata only,
@@ -940,6 +942,7 @@ retained encrypted originals.
 | `vault locked` with `unlock_blocked: true` | Ask the user the two questions in [Blocked unlock link](#blocked-unlock-link). Never create a link without two clear yes answers. |
 | `entries: []` | Search by other known identifiers and check provider or email-code sign-in before you report a missing login. |
 | `unknown or expired handle; search again` | Search again. Never reuse or invent a handle. |
+| `autofill not started: the page does not have focus (bring the browser window to the front and show the tab); pin again` | The browser window is not the front window, the tab is hidden, or the focus is outside the page (for example in the address bar). Nothing about the page or the selector was checked. Bring the window to the front, show the tab, focus the page, then pin again. Do not change the selector for this message (0.61.9+, `pin_focus_refusal_protocol: 1`; extension route: fill extension 0.26.0+). |
 | `autofill not started: ...` | Nothing was sent. Check focus, get a fresh handle and pin. |
 | `autofill outcome uncertain`, `autofill failed`, timeout, disconnect | The value may be in the field. Check the page and broker; do not repeat the fill blindly. |
 | `browser slot required` / `unknown` / `invalid` | Pass your own slot (`$AGENT_DESKTOP_SLOT` or `vps-agent-desktop current`) with `--browser-slot`. Never use another agent's slot. |
