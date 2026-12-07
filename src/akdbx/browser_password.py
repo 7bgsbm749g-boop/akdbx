@@ -209,6 +209,7 @@ TOTP_FIELD = r'''(function(e, digits = null) {
         if (c === '[') classes++;
         else if (c === ']') classes--;
       } else if (c === '[') classes = 1;
+      else if (c === ']') return false;
       else if (c === '(') {
         // One group level, plain or (?:...); lookarounds, named groups and modifiers refuse.
         if (depth++ || pattern[i + 1] === '?' && pattern[i + 2] !== ':') return false;

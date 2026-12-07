@@ -32,7 +32,7 @@ CASES = [
     (r'[|\d{6}]', False, False), (r'\\d{6}|x', False, False),
     # Anything the parser cannot split with certainty refuses.
     (r'(\d{6}|x', False, False), (r'\d{6})|(x', False, False), (r'\d{6}|x)', False, False),
-    (r'\d{6}|[x', False, False), (r'\d{6}|x' + '\\', False, False), (r'\d{6}|[x\]', False, False),
+    (r'\d{6}|[x', False, False), (r'\d{6}|x]', False, False), (r']|\d{6}', False, False), (r'\d{6}|x' + '\\', False, False), (r'\d{6}|[x\]', False, False),
     (r'(?=\d{6})\d{6}|x', False, False), (r'\d{6}|(?!x)y', False, False), (r'\d{6}|(?<=x)y', False, False),
     (r'\d{6}|(?<!x)y', False, False), (r'\d{6}|(?<n>x)', False, False), (r'\d{6}|(?i:x)', False, False),
     (r'\d{6}|(x)\1', False, False), (r'\d{6}|(?:x)\k<n>', False, False),
@@ -56,12 +56,14 @@ class HTMLInputElement extends Element {
   }
 }
 const totpField = (__TOTP_FIELD__);
+const vFlag = (() => { try { new RegExp('', 'v'); return true; } catch { return false; } })();
 const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 process.stdout.write(JSON.stringify(cases.map(([attrs, digits]) => {
   const e = new HTMLInputElement(attrs);
   // How a browser matches the pattern (fake codes only): ^(?:pattern)$ with the v flag.
-  let browser = null;
-  try { browser = new RegExp('^(?:' + attrs.pattern + ')$', 'v').test(digits === 6 ? '012345' : '01234567'); } catch {}
+  // Node.js 18 has no v flag: then skip only this comparison.
+  let browser = vFlag ? null : 'unchecked';
+  if (vFlag) try { browser = new RegExp('^(?:' + attrs.pattern + ')$', 'v').test(digits === 6 ? '012345' : '01234567'); } catch {}
   return [totpField(e), totpField(e, digits), browser];
 })));
 '''
@@ -86,7 +88,7 @@ def test_alternation_branches_that_are_whole_code_digit_patterns():
             pinned, filled, browser = next(results)
             assert pinned is True, pattern  # The pin check never reads the pattern.
             assert filled is wanted, (pattern, digits)
-            if filled:
+            if filled and browser != 'unchecked':
                 # Accepted only where the browser's own pattern match admits the code
                 # (None: the pattern is invalid, and a browser then ignores it).
                 assert browser is not False, (pattern, digits)
@@ -96,5 +98,7 @@ def test_alternation_branches_that_are_whole_code_digit_patterns():
 def test_githubs_exact_sudo_field():
     field = dict(type='text', name='sudo_app_otp', id='app_totp', autocomplete='off', inputmode='numeric',
                  pattern=GITHUB, **{'class': 'form-control input-block js-verification-code-input-auto-submit'})
-    assert run([[field, 6], [field, 8], [dict(field, maxlength='5'), 6], [dict(field, inputmode='email'), 6]]) == [
-        [True, True, True], [True, False, False], [True, False, True], [False, False, True]]
+    results = run([[field, 6], [field, 8], [dict(field, maxlength='5'), 6], [dict(field, inputmode='email'), 6]])
+    assert [r[:2] for r in results] == [[True, True], [True, False], [True, False], [False, False]]
+    if results[0][2] != 'unchecked':  # Node.js 20+: the browser's own match agrees.
+        assert [r[2] for r in results] == [True, False, True, True]
