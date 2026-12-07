@@ -345,25 +345,6 @@ duplicate, including existing password logins and SSO through another provider.
 Title/group/path changes cannot bypass that check. Inspect the existing record;
 there is no implicit overwrite or conversion command.
 
-### Change an SSO entry's provider (0.61.9)
-
-An SSO entry saved with the wrong provider (for example `github` for an account
-that signs in with Apple, before `apple` existed) changes with `edit-entry
---auth-method google|github|apple -- HANDLE`. Require integer
-`sso_auth_method_edit_protocol: 1` and the method in `sso_auth_methods`; the CLI
-refuses an older broker before it sends. It changes only `akdbx.auth-method` of
-an entry that `create-sso-entry` saved (marker `akdbx.passwordless-sso: "v1"`).
-It refuses an ordinary login and an email-code entry, so it never makes an SSO
-entry of a password login. The notes follow only while they are the exact text
-`create-sso-entry` wrote; the user's own notes stay. The previous version goes
-to the entry's history. The receipt adds `previous_auth_method` and
-`auth_method`. It can go with `--title`, `--username` or `--url` in one edit.
-
-```bash
-akdbx search 'github.com'
-akdbx edit-entry --auth-method apple -- HANDLE_FROM_SEARCH
-```
-
 This explicit command saves immediately using the held broker credentials and
 the same verified atomic encrypted persistence, backup and conflict checks as
 password saves. There is no password form, secret argument, generated secret,
@@ -404,6 +385,26 @@ unlock service is needed. Recheck CLI version, broker version and all SSO/write
 capabilities before saving. This patch preserves the 0.8.0 snapshot admission
 and recovery contract; it does not activate or approve the admission prototype.
 The isolated repair thread must not perform live activation or real vault work.
+
+### Change an SSO entry's provider (0.61.9)
+
+An SSO entry saved with the wrong provider (for example `github` for an account
+that signs in with Apple, before `apple` existed) changes with `edit-entry
+--auth-method google|github|apple -- HANDLE`. Require integer
+`sso_auth_method_edit_protocol: 1` and the method in `sso_auth_methods`; the CLI
+refuses an older broker before it sends. It changes only `akdbx.auth-method` of
+an entry that `create-sso-entry` saved (marker `akdbx.passwordless-sso: "v1"`).
+It refuses an ordinary login and an email-code entry, so it never makes an SSO
+entry of a password login. The notes follow only while they are the exact text
+`create-sso-entry` wrote; the user's own notes stay. The previous version goes
+to the entry's history. The receipt is the usual `edit-entry` receipt
+(`ok`, `state: "saved"`, `changed: "edited"`, `previous`, `metadata`) plus
+`previous_auth_method` and `auth_method`; it has no `passwordless` field. It can go with `--title`, `--username` or `--url` in one edit.
+
+```bash
+akdbx search 'github.com'
+akdbx edit-entry --auth-method apple -- HANDLE_FROM_SEARCH
+```
 
 ## Additional URLs (0.18.0)
 

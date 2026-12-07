@@ -859,6 +859,8 @@ def test_an_extension_pin_without_page_focus_names_its_reason_and_only_that(harn
         for pin in pins:
             for selector in (pin['selector'], '#missing', 'input'):
                 assert broker.dispatch(base | pin | dict(selector=selector)) == focus_failure(), (pin, selector)
+        # A frame id that names no document: the focus check comes before the frame lookup.
+        assert broker.dispatch(base | pins[0] | dict(frame_id='0' * 32)) == focus_failure()
     finally:
         lab.observer.call('Target.closeTarget', dict(targetId=other))
     lab.observer.call('Target.activateTarget', dict(targetId=lab.page_id))

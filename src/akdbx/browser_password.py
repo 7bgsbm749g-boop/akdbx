@@ -936,12 +936,13 @@ class BrowserPasswords:
         reads nothing about the target, the selection or the content. A check that could
         not run leaves the reason to the pin's own checks, which refuse generically.
         """
+        # Short limits: a page that does not answer must not use up the pin's own request budget.
         try:
-            top = connection.call('Page.getFrameTree', session=session)['frameTree']['frame']
+            top = connection.call('Page.getFrameTree', session=session, timeout=1)['frameTree']['frame']
             world = connection.call('Page.createIsolatedWorld', {'frameId': top['id'], 'worldName': 'akdbx-focus-v1'},
-                                    session)['executionContextId']
+                                    session, timeout=1)['executionContextId']
             result = connection.call('Runtime.evaluate', {'contextId': world, 'expression': FOCUS_STATE,
-                                                          'returnByValue': True}, session, timeout=3)
+                                                          'returnByValue': True}, session, timeout=1)
             shown = None if 'exceptionDetails' in result else result.get('result', {}).get('value')
         except Exception:
             return

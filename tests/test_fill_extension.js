@@ -1574,8 +1574,8 @@ test("a password or read pin names only the top document's missing focus; other 
     if (details.files) return [{}];
     const source = String(details.func);
     if (source.includes("hasFocus")) {
-      // Only the tab's top document, before any pin script or injected file.
-      assert.deepEqual(JSON.parse(JSON.stringify(details.target)), {tabId: 7, documentIds: ["TOP"]});
+      // Only the tab's top document, before any frame lookup, pin script or injected file.
+      assert.deepEqual(JSON.parse(JSON.stringify(details.target)), {tabId: 7, frameIds: [0]});
       if (focused === "throw") throw new Error("no access");
       return [{result: focused}];
     }
@@ -1591,6 +1591,14 @@ test("a password or read pin names only the top document's missing focus; other 
   plain(await pin("read", read), {ok: false, reason: "no-focus"});
   plain(await pin("read", {...read, read_kind: "qr"}), {ok: false, reason: "no-focus"});
   assert.ok(scripts.every(s => !s.files && String(s.func).includes("hasFocus")));
+  // Also for a document that is gone (a stale frame id): the frame is never looked up first.
+  let lookups = 0;
+  const frames = chrome.webNavigation.getAllFrames;
+  chrome.webNavigation.getAllFrames = async details => { lookups++; return frames(details); };
+  plain(await exports.pin({tab_id: 7, document_id: "GONE", top_url: chain[0].url, frame_url: null, kind: "password",
+    spec: password}), {ok: false, reason: "no-focus"});
+  assert.equal(lookups, 0);
+  chrome.webNavigation.getAllFrames = frames;
   // A card pin makes no focus check here and names no reason.
   plain(await pin("card", {selector: "#number", field: "cc-number", processor: null}), {ok: false});
   // With focus, or when the check cannot run, the content script decides, and its refusal is generic.
