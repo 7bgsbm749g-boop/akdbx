@@ -149,6 +149,13 @@ LOGIN_FRAME = ('<!doctype html><meta charset="utf-8"><h1>Outer page</h1>'
                '</iframe>')
 PAGES = {
     '/secret': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<p>Copy it now.</p><code id="secret" tabindex="0">{SECRET}</code>',
+    # A setup key in an element that is not focusable (GitHub shows its key in a <div>): the
+    # extension's read pin focuses it itself (fill extension 0.25.0). Two matches and an opaque cover refuse.
+    '/secret-plain': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<p>Copy it now.</p><div id="secret">{SECRET}</div>',
+    '/secret-plain-two': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="secret">{SECRET}</div>'
+                          f'<div id="secret">{SECRET}</div>'),
+    '/secret-plain-covered': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="secret">{SECRET}</div>'
+                              f'<div style="{OPAQUE}"></div>'),
     # An authenticator setup key printed in groups, and prose that has only Base32 letters.
     '/totp-grouped': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<code id="secret" tabindex="0">{GROUPED_KEY}</code>',
     '/totp-prose': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<code id="secret" tabindex="0">you will not see this again</code>',
@@ -1163,10 +1170,9 @@ def test_secret_capture_reads_the_focused_secret_through_the_extension(harness):
     assert harness.broker.extension.take(pin['target'], 'read') is None
 
 
-def test_secret_capture_refuses_unfocused_selected_and_changed_secrets(harness):
+def test_secret_capture_refuses_selected_and_changed_secrets(harness):
     lab = harness.lab
     url = lab.navigate('/secret')
-    assert read_pin(harness, url) == failure()  # Not focused.
     harness.focus('secret')
     lab.evaluate("getSelection().selectAllChildren(document.getElementById('secret'))")
     assert read_pin(harness, url) == failure()  # A selection would reach PRIMARY on X11.
@@ -1176,6 +1182,48 @@ def test_secret_capture_refuses_unfocused_selected_and_changed_secrets(harness):
     assert pin['ok'], pin
     lab.evaluate("document.getElementById('secret').textContent = 'SynthOther-replaced'")
     assert read_value(harness, pin) is None
+
+
+ACTIVE = "document.activeElement === document.getElementById('secret')"
+TABINDEX = "document.getElementById('secret').getAttribute('tabindex')"
+
+
+def test_a_read_pin_focuses_an_element_that_is_not_focusable(harness):
+    """Fill extension 0.25.0: the pin focuses its element itself, as the agent's script does on the CDP route.
+    A person's own browser has no script to do it, and GitHub's setup key is in a <div>."""
+    lab = harness.lab
+    url = lab.navigate('/secret-plain')
+    assert lab.evaluate(f'!({ACTIVE}) && {TABINDEX} === null')
+    pin = read_pin(harness, url)
+    assert pin['ok'], pin
+    assert lab.evaluate(f'{ACTIVE} && {TABINDEX} === "-1"')
+    assert read_value(harness, pin) == sha(SECRET)  # The tabindex write and the focus did not taint the pin.
+    # An element's own tabindex is kept.
+    url = lab.navigate('/secret')
+    assert lab.evaluate(f'!({ACTIVE})')
+    pin = read_pin(harness, url)
+    assert pin['ok'], pin
+    assert lab.evaluate(f'{ACTIVE} && {TABINDEX} === "0"')
+    assert read_value(harness, pin) == sha(SECRET)
+
+
+def test_a_self_focusing_read_pin_still_refuses_a_selection_a_cover_and_two_matches(harness):
+    lab = harness.lab
+    # Any text selected: no focus, no tabindex, and the pin refuses.
+    url = lab.navigate('/secret-plain')
+    lab.evaluate("getSelection().selectAllChildren(document.querySelector('p'))")
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f'!({ACTIVE}) && {TABINDEX} === null && !getSelection().isCollapsed')
+    lab.evaluate('getSelection().removeAllRanges()')
+    # An opaque cover: the pin focuses the element, the hit test refuses, and the tabindex goes again.
+    url = lab.navigate('/secret-plain-covered')
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f'{TABINDEX} === null')
+    # Two matches: nothing is focused or changed.
+    url = lab.navigate('/secret-plain-two')
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate("document.activeElement === document.body && "
+                        "[...document.querySelectorAll('#secret')].every(e => !e.hasAttribute('tabindex'))")
 
 
 def open_page(harness, page):

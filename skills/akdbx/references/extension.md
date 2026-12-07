@@ -377,7 +377,17 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   has the CDP read pin's rules (structural selector only, focus and no
   selection, one visible single-line text), and it reads only in the top
   document: a frame route (`--frame-origin`) refuses. Use the CDP route for a
-  secret shown in a child frame. The broker
+  secret shown in a child frame. From fill extension 0.25.0
+  (`extension_read_focus_min_version`) a read pin, text or QR, focuses its
+  element itself before those checks, as the agent's script does on the CDP
+  route: when the selector matches exactly one element that is not focused yet,
+  in a focused, visible top document with no selection, the pin focuses it
+  (`preventScroll`), and gives it `tabindex="-1"` first only when it has no
+  tabindex and cannot take focus as it is. This happens before the pin starts
+  watching for focus and DOM changes, so neither change taints it; a refused pin
+  removes the tabindex it added. So a setup key `<div>` or a QR `<img>`,
+  `<canvas>` or `<svg>` pins with no script focus step, also in the person's own
+  browser. An older extension needs the element already focused. The broker
   seals the read request with the pin's facts; the extension seals the value
   to the broker under a second key (`akdbx-extension-capture-v1`), bound to
   that pin. The native host relays the broker's per-connection key, so the

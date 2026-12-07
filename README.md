@@ -151,6 +151,16 @@ From 0.35.0 (fill extension 0.6.0) read pins on both routes also accept an
 authenticator setup key printed in space-separated Base32 groups, for
 `capture-totp`. `capture-secret` still refuses any value with a space.
 
+From 0.61.6 (fill extension 0.25.0, `extension_read_focus_min_version`) an
+extension read pin, text or QR, focuses its element itself before its checks,
+as the agent's script does on the CDP route. A setup key `<div>` or a QR
+`<img>`, `<canvas>` or `<svg>` is often not focusable, and in the person's own
+browser nobody can run that script, so these pins could not be made there
+before. The pin focuses only one exact match in a focused, visible top document
+with no selection, adds `tabindex="-1"` only to an element with no tabindex,
+and then makes every check as before. See
+[the extension route](skills/akdbx/references/extension.md).
+
 From 0.44.0, native apps can use **native field pins** for passwords, combined logins,
 generated passwords, usernames, TOTP codes, cards, addresses and read-only
 secret capture, and from 0.49.0 for SMS codes. Linux uses retained AT-SPI controls on X11 or Wayland; Windows

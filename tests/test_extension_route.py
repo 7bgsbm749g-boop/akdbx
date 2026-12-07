@@ -1906,6 +1906,7 @@ def test_a_qr_read_pin_reaches_a_chromium_or_firefox_extension_from_its_minimum_
     assert [p['spec'] for p in extension.pins.values()] == [dict(selector='#secret', frame_origin=None, read_kind='qr')]
     status = broker.dispatch(dict(action='ping'))
     assert status['extension_qr_capture_firefox_min_version'] == '0.14.2'
+    assert status['extension_read_focus_min_version'] == '0.25.0'  # Read pins focus their element (0.61.6).
 
 
 def test_cli_reads_through_the_extension_with_route_or_default(monkeypatch, capsys, capture_broker):

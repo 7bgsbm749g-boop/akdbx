@@ -131,9 +131,13 @@ boxes, never text. Do not select or drag over the text.
    code itself instead and pass `--qr` in steps 4 and 5. Find the QR element
    from structure only (its tag `img`, `canvas` or `svg`, `id`, classes and
    position); do not screenshot it or read its `src`.
-4. Focus the element that shows the key or the QR code by script (for a
-   non-focusable element: `element.tabIndex = -1; element.focus()`, returning
-   nothing), then pin it:
+4. On the CDP route, focus the element that shows the key or the QR code by
+   script (for a non-focusable element: `element.tabIndex = -1;
+   element.focus()`, returning nothing). On the extension route, fill extension
+   0.25.0 or newer (`extension_read_focus_min_version`) focuses the element
+   itself before its checks, as that script does, so no focus step is needed;
+   this is how a person enrolls in their own browser, where nobody can run a
+   script. An older extension needs the element already focused. Then pin it:
 
    ```bash
    akdbx pin-password-target --mode read --page-id PAGE_ID --frame-id MAIN_FRAME_ID \

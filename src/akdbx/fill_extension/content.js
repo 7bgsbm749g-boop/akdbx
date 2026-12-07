@@ -115,6 +115,38 @@
   }
 
   // ----- agent route: retained pins --------------------------------------
+  // A read pin focuses its element itself (fill extension 0.25.0), as the agent's
+  // script does on the CDP route: a setup QR code or key is often not focusable, a
+  // click does not focus it, and nobody can run a script in the person's own
+  // browser. Only on the pinned page's exact URL, in a focused, visible secure
+  // document, for exactly one match that is not focused yet, and with no
+  // selection. A tabindex that the element already has is kept. This runs before the capture installs its focus and mutation
+  // listeners, so neither the tabindex write nor the focus move taints the pin;
+  // the capture then makes all of its checks as before. Returns the element only
+  // when this call added its tabindex, so a refused pin can remove it again.
+  function focusReadTarget(selector, url) {
+    try {
+      if (!isSecureContext || location.href !== url || !document.hasFocus() || document.visibilityState !== "visible") {
+        return null;
+      }
+      const found = document.querySelectorAll(selector);
+      if (found.length !== 1) return null;
+      const el = found[0];
+      if (el === document.activeElement || !(el instanceof HTMLElement || el instanceof SVGElement)) return null;
+      const selection = getSelection();
+      if (selection && !selection.isCollapsed) return null;
+      // A focusable element (a read-only input, or one with its own tabindex) is
+      // focused as it is; only an element without a tabindex gets tabindex -1.
+      el.focus({preventScroll: true});
+      if (el === document.activeElement || el.hasAttribute("tabindex")) return null;
+      el.tabIndex = -1;
+      el.focus({preventScroll: true});
+      return el;
+    } catch {
+      return null;
+    }
+  }
+
   async function pin(kind, spec, frameURL, topURL) {
     for (const [id, item] of pins) {
       if (performance.now() - item.created >= PIN_MS) release(id);
@@ -122,15 +154,17 @@
     if (pins.size >= MAX_PINS) return null;
     if (kind === "read" && (typeof spec.selector !== "string" || spec.selector.length > MAX_READ_SELECTOR ||
         !READ_SELECTOR.test(spec.selector) || spec.read_kind !== undefined && spec.read_kind !== "qr")) return null;
-    let state;
+    let state, focused = null;
     try {
       if (kind === "password") {
         state = CAPTURE(spec.selector, spec.username_selector, spec.mode, frameURL, spec.password_purpose,
           spec.allow_autocomplete_off === true, spec.frame_origin);
       } else if (kind === "read") {
         // The CDP route's read pin: a focused, visible, single-line text, never a
-        // selection. The extension reads only in the top document.
+        // selection. The extension reads only in the top document, and focuses
+        // the element itself first.
         if (window !== window.top) return null;
+        focused = focusReadTarget(spec.selector, frameURL);
         state = spec.read_kind === "qr" ? await QR_CAPTURE(globalThis.jsQR, spec.selector, frameURL, null) :
           READ_CAPTURE(spec.selector, frameURL, null);
       } else if (kind === "identity" && (spec.phone_digit !== undefined || spec.of_last !== undefined)) {
@@ -153,11 +187,23 @@
     } catch {
       state = null;
     }
-    if (!state) return null;
+    // A refused read pin takes back the tabindex that it added.
+    const unfocus = () => {
+      try {
+        if (focused && focused.getAttribute("tabindex") === "-1") focused.removeAttribute("tabindex");
+      } catch {
+        // The page changed the element.
+      }
+    };
+    if (!state) {
+      unfocus();
+      return null;
+    }
     const id = randomId();
     // A pin added while this one awaited its QR decode may have filled the map.
     if (pins.size >= MAX_PINS) {
       if (state.dispose) state.dispose();
+      unfocus();
       return null;
     }
     pins.set(id, {kind, mode: kind === "password" ? spec.mode : kind === "read" ? "read" : spec.field, state,
