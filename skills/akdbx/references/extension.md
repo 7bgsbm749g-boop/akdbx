@@ -341,7 +341,10 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   `fill-totp HANDLE --target-url EXACT_CHALLENGE_URL --target PIN [--pending]`.
   Require `browser_totp_protocol: 1`, `extension_totp_protocol: 1` and fill
   extension 0.10.0+. One retained whole-code field only; password/TOTP pins
-  cannot cross modes. The exact challenge URL and authorized entry origin
+  cannot cross modes. A field whose `pattern` alternates a whole-code digit
+  pattern with another format (GitHub's sudo box: TOTP or recovery code) needs
+  fill extension 0.25.1+ (`extension_totp_alternation_min_version`); an older
+  build refuses it at the fill. The exact challenge URL and authorized entry origin
   must match the field document before OTP access. Deadlines and format checks
   run in the renderer too; no keyboard fallback. This is the CLI/agent route,
   supported on Linux/Windows/macOS.

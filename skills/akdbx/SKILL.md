@@ -687,7 +687,10 @@ CDP route (Linux/Windows/macOS) or paired extension route (Linux/Windows/macOS),
 `fill-totp HANDLE --target-url EXACT_CHALLENGE_URL --target PIN [--pending]`.
 Require `browser_totp_protocol: 1`; extension also needs
 `extension_totp_protocol: 1` and fill extension 0.10.0+. Only one whole-code
-input is supported; no split fields or keyboard fallback. The exact challenge
+input is supported; no split fields or keyboard fallback. A `pattern` such as
+GitHub's sudo box `([0-9]{6})|(recovery code)` fills from 0.61.7 (extension
+0.25.1+, `extension_totp_alternation_min_version`); see
+[TOTP](references/totp.md). The exact challenge
 URL must match the pinned field document and entry origin. Codes and keys never appear in output. If the key is missing, the user
 imports it once through `setup-totp`'s private page (register
 `subscribe-write` for its write handle and resume on the event). When the task authorizes

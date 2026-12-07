@@ -87,6 +87,53 @@ def test_whole_codes_preserve_leading_zero_and_never_return_secret(browser, type
     assert capsys.readouterr() == ('', '') and not caplog.records
 
 
+GITHUB_SUDO = ('type=text name=sudo_app_otp autocomplete=off inputmode=numeric '
+               'pattern="([0-9]{6})|([0-9a-fA-F]{5}-?[0-9a-fA-F]{5})" '
+               'class="form-control input-block js-verification-code-input-auto-submit"')
+
+
+def test_alternation_with_a_whole_code_branch_fills(browser):
+    """GitHub's sudo box takes a TOTP or a recovery code; one whole-code branch admits the code."""
+    b = browser
+    for digits, now, expected, attributes in [
+        (6, 1111111111, '050471', GITHUB_SUDO),
+        (6, 1111111111, '050471', r'type=text pattern="(?:\d{6})|[a-z]{10}"'),
+        (8, 1111111100, '07081804', r'type=tel pattern="[a-z]{10}|\d{8}|(\d{6})"'),
+    ]:
+        b.entry.otp = URI + '&digits=' + str(digits)
+        b.broker.wall_clock = lambda now=now: now
+        b.field(attributes)
+        pin = b.pin()
+        assert pin['ok'], (attributes, pin)
+        assert b.fill(pin) == dict(ok=True, filled='totp', target_delivery=b.delivery), attributes
+        assert b.evaluate('otp.value === ' + json.dumps(expected) + ' && otp.checkValidity() && keyEvents === 0'), attributes
+
+
+def test_alternation_without_a_whole_code_branch_never_receives_code(browser):
+    b = browser
+    for digits, now, attributes in [
+        (8, 1111111100, GITHUB_SUDO),  # Only a 6-digit branch.
+        (6, 1111111111, r'type=text pattern="\d{8}|[a-f]{10}"'),
+        (6, 1111111111, r'type=text pattern="[A-Z]{6}|[a-z]{6}"'),
+        (6, 1111111111, r'type=text pattern="(\d{6})+|x"'),
+        (6, 1111111111, r'type=text pattern="((\d{6}))|x"'),
+        (6, 1111111111, r'type=text pattern="(\d{6}|x"'),
+        (6, 1111111111, r'type=text pattern="\d{6}|x)"'),
+        (6, 1111111111, r'type=text pattern="\d{6}|[x"'),
+        (6, 1111111111, r'type=text pattern="\d{6}|(?=x)y"'),
+        (6, 1111111111, r'type=text pattern="\d{6}|(?<!x)y"'),
+        (6, 1111111111, r'type=text pattern="\d{6}|(x)\1"'),
+        (6, 1111111111, 'type=text pattern="\\d{6}|' + 'x' * 123 + '"'),
+    ]:
+        b.entry.otp = URI + '&digits=' + str(digits)
+        b.broker.wall_clock = lambda now=now: now
+        b.field(attributes)
+        pin = b.pin()
+        assert pin['ok'], (attributes, pin)
+        assert not b.fill(pin)['ok'], attributes
+        assert b.evaluate('otp.value === "" && keyEvents === 0'), attributes
+
+
 def test_unsupported_and_split_controls_never_receive_code(browser):
     b = browser
     for attributes, tag in [

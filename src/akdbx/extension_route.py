@@ -106,6 +106,9 @@ QR_VERSION = (0, 14, 0)
 # so a setup key or QR code that is not focusable needs no script focus step. An older
 # build still pins an element that is already focused.
 READ_FOCUS_VERSION = (0, 25, 0)
+# TOTP fills to a field whose pattern alternation has a whole-code digit branch, such as
+# GitHub's sudo box ([0-9]{6})|(recovery code). An older build refuses such a field.
+TOTP_ALTERNATION_VERSION = (0, 25, 1)
 # Firefox QR read pins: the first build that decodes only from an origin-clean canvas
 # (convertToBlob), which a content script with <all_urls> host access cannot skip.
 FIREFOX_QR_VERSION = (0, 14, 2)
@@ -661,6 +664,7 @@ class ExtensionHub:
                      extension_qr_capture_min_version='.'.join(map(str, QR_VERSION)),
                      extension_qr_capture_firefox_min_version='.'.join(map(str, FIREFOX_QR_VERSION)),
                      extension_read_focus_min_version='.'.join(map(str, READ_FOCUS_VERSION)),
+                     extension_totp_alternation_min_version='.'.join(map(str, TOTP_ALTERNATION_VERSION)),
                      extension_capture_protocol=CAPTURE_PROTOCOL, extension_capture_delivery=CAPTURE_DELIVERY,
                      fill_routes=list(ROUTES),
                      default_fill_route=self.default_route,
