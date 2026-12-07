@@ -151,14 +151,21 @@
       if (el === document.activeElement) return null;
       // A shadow host could pass focus on to a control inside it (delegatesFocus).
       // Only an HTML element can host a shadow root.
-      const readable = !(el instanceof HTMLElement && shadowRootOf(el)) && (qr ? el instanceof HTMLImageElement || el instanceof HTMLCanvasElement ||
+      const readable = !(el instanceof HTMLElement && shadowRootOf(el)) && (qr ?
+        el instanceof HTMLImageElement || el instanceof HTMLCanvasElement ||
           el instanceof SVGSVGElement && el.ownerSVGElement === null && el.parentElement instanceof HTMLElement :
         el instanceof HTMLElement && !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ||
           el instanceof HTMLSelectElement || el instanceof HTMLButtonElement) && !el.isContentEditable &&
           el.childElementCount === 0);
       if (!readable) return null;
-      // A selection in a child frame's document does not show here: leave a focused frame alone.
-      const active = document.activeElement;
+      // A selection in a child frame's document does not show here: leave a focused frame alone,
+      // also one inside a shadow tree (the document's active element is then its host).
+      let active = document.activeElement;
+      for (let depth = 0; depth < 32; ++depth) {
+        const root = active instanceof HTMLElement && shadowRootOf(active);
+        if (!root || !root.activeElement) break;
+        active = root.activeElement;
+      }
       const selection = getSelection();
       if (selection && !selection.isCollapsed || inputSelection(active) || active instanceof HTMLIFrameElement ||
           active instanceof HTMLFrameElement || active instanceof HTMLObjectElement || active instanceof HTMLEmbedElement) {

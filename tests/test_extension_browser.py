@@ -163,6 +163,11 @@ PAGES = {
                              '<script>const root = secret.attachShadow({mode: "closed", delegatesFocus: true}); '
                              f'root.innerHTML = \'<input readonly value="{SECRET}" style="width:600px">\'; '
                              'root.querySelector("input").addEventListener("focus", e => e.target.select());</script>'),
+    # An input with selected text inside a shadow tree: the document's active element is its host.
+    '/secret-plain-shadow-note': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="host"></div>'
+                                  f'<div id="secret">{SECRET}</div><script>const root = host.attachShadow({{mode: "closed"}}); '
+                                  'root.innerHTML = \'<input value="a note">\'; window.note = root.querySelector("input");'
+                                  '</script>'),
     '/secret-link': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<a id="secret" href="#key">{SECRET}</a>',
     '/secret-plain-note': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<input id="note" value="a note">'
                            f'<div id="secret">{SECRET}</div>'),
@@ -1259,6 +1264,12 @@ def test_a_read_pin_never_focuses_a_form_control_or_moves_focus_from_a_selection
     lab.wait("document.activeElement.id === 'note' && note.selectionEnd > note.selectionStart")
     assert read_pin(harness, url) == failure()
     assert lab.evaluate(f"document.activeElement.id === 'note' && {TABINDEX} === null")
+    # The same with the input in a closed shadow tree.
+    url = lab.navigate('/secret-plain-shadow-note')
+    lab.evaluate("note.focus(); note.select()")
+    lab.wait("document.activeElement.id === 'host' && note.selectionEnd > note.selectionStart")
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f"document.activeElement.id === 'host' && {TABINDEX} === null")
     # With the selection gone, the same pin focuses the key and reads it.
     lab.evaluate('note.setSelectionRange(0, 0)')
     pin = read_pin(harness, url)
