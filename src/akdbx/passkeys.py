@@ -78,6 +78,9 @@ PIN_TTL = 60
 ARM_TIMEOUT = 20
 # Fill extension that wraps navigator.credentials for a passkey pin.
 EXTENSION_VERSION = (0, 22, 0)
+# Fill extension whose credentials keep writable methods (toJSON, getTransports ...), as the browser's
+# own: GitHub's webauthn-json assigns credential.toJSON in strict mode, and an older build throws there.
+PAGE_METHODS_VERSION = (0, 25, 2)
 MAX_RESULT_WAIT = 60
 RESULT_TTL = 600
 MAX_RESULTS = 32
@@ -166,7 +169,8 @@ OLD_BROKER = 'broker lacks passkey protocol 1 (passkey_protocol); update the bro
 
 def capabilities():
     return dict(passkey_protocol=PROTOCOL, passkey_routes=['extension'], passkey_delivery=DELIVERY,
-                passkey_algorithms=['ES256'], extension_passkey_min_version='.'.join(map(str, EXTENSION_VERSION)))
+                passkey_algorithms=['ES256'], extension_passkey_min_version='.'.join(map(str, EXTENSION_VERSION)),
+                extension_passkey_page_methods_min_version='.'.join(map(str, PAGE_METHODS_VERSION)))
 
 
 class Refusal(Exception):

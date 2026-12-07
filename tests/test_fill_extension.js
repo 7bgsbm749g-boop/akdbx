@@ -1498,3 +1498,66 @@ test("a passkey pin is refused with untrusted while this browser has not confirm
   // As after the update from a per-deployment build: the page's call could never be sealed to the broker.
   assert.deepEqual(copy(await passkeyPinReply(() => {}, {}, {trusted: false})), {ok: false, reason: "untrusted"});
 });
+
+// ----- page credentials (0.25.2) ---------------------------------------------
+// Runs webauthn-page.js in a mocked page and answers its next request with `data`.
+function pageCredential(kind, data) {
+  class PublicKeyCredential {}
+  class AuthenticatorAttestationResponse {}
+  class AuthenticatorAssertionResponse {}
+  class CredentialsContainer {
+    create() { throw new Error("browser create"); }
+    get() { throw new Error("browser get"); }
+  }
+  const window = new EventTarget();
+  const page = {window, CustomEvent, DOMException, setTimeout, clearTimeout, atob, btoa, PublicKeyCredential,
+    AuthenticatorAttestationResponse, AuthenticatorAssertionResponse, CredentialsContainer,
+    navigator: {credentials: new CredentialsContainer()}};
+  vm.createContext(page);
+  vm.runInContext(fs.readFileSync(path.join(root, "webauthn-page.js"), "utf8"), page);
+  assert.equal(page.akdbxWebauthnPage("n1"), "installed");
+  window.addEventListener("akdbx-webauthn-ask-n1", event => {
+    const {id} = JSON.parse(event.detail);
+    queueMicrotask(() => window.dispatchEvent(new CustomEvent("akdbx-webauthn-answer-n1",
+      {detail: JSON.stringify({id, ok: true, credential: data})})));
+  });
+  const call = page.navigator.credentials[kind]({publicKey: {challenge: new Uint8Array(16)}});
+  return call.then(credential => ({credential, page}));
+}
+
+test("a page credential keeps writable methods and read-only data, as the browser's own", async () => {
+  const response = {clientDataJSON: "AQI", authenticatorData: "AwQ"};
+  const made = {id: "AAEC", rawId: "AAEC", authenticatorAttachment: "cross-platform", clientExtensionResults: {},
+    response: {...response, attestationObject: "BQY", publicKey: "Bwg", transports: ["usb"], publicKeyAlgorithm: -7}};
+  const used = {id: "AAEC", rawId: "AAEC", authenticatorAttachment: "cross-platform", clientExtensionResults: {},
+    response: {...response, signature: "CQo", userHandle: "Cww"}};
+  const methods = {create: ["getTransports", "getAuthenticatorData", "getPublicKey", "getPublicKeyAlgorithm"], get: []};
+  for (const [kind, data] of [["create", made], ["get", used]]) {
+    const {credential, page} = await pageCredential(kind, data);
+    assert.ok(credential instanceof page.PublicKeyCredential);
+    // Before any assignment, JSON.stringify uses akdbx's toJSON.
+    const json = JSON.parse(JSON.stringify(credential));
+    assert.equal(json.id, "AAEC");
+    assert.equal(json.response.clientDataJSON, "AQI");
+    assert.equal(json.type, "public-key");
+    // GitHub's webauthn-json assigns toJSON in strict mode (this file is strict): it must not throw.
+    const mine = () => ({mine: true});
+    credential.toJSON = mine;
+    credential.getClientExtensionResults = () => ({});
+    assert.equal(credential.toJSON, mine);
+    assert.deepEqual(JSON.parse(JSON.stringify(credential)), {mine: true});
+    for (const name of methods[kind]) {
+      const replacement = () => name;
+      credential.response[name] = replacement;
+      assert.equal(credential.response[name], replacement);
+    }
+    // Data stays read-only.
+    for (const name of ["id", "rawId", "type", "authenticatorAttachment", "response"]) {
+      assert.throws(() => { credential[name] = null; }, TypeError);
+    }
+    for (const name of kind === "create" ? ["clientDataJSON", "attestationObject"]
+      : ["clientDataJSON", "authenticatorData", "signature", "userHandle"]) {
+      assert.throws(() => { credential.response[name] = null; }, TypeError);
+    }
+  }
+});

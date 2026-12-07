@@ -355,6 +355,7 @@ def test_status_reports_the_passkey_capability(vault_broker):
     assert status['passkey_protocol'] == 1 and status['passkey_routes'] == ['extension']
     assert status['passkey_delivery'] == 'extension-webauthn-v1' and status['extension_passkey_min_version'] == '0.22.0'
     assert status['passkey_algorithms'] == ['ES256']
+    assert status['extension_passkey_page_methods_min_version'] == '0.25.2'  # GitHub's webauthn-json (0.61.8).
 
 
 def test_client_data_hash_matches_what_the_signature_covers():

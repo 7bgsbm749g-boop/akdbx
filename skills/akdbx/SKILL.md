@@ -709,7 +709,8 @@ checks on the user's own phone can still need the user. Details: [TOTP](referenc
 can be the account's security key or passkey (WebAuthn), saved in the entry in
 KeePassXC's passkey format, so do not give a security-key step back to the
 user. Require `passkey_protocol: 1` and a paired extension 0.22.0 or newer
-(`extension_passkey_min_version`); Chromium family and Firefox 153+, top
+(`extension_passkey_min_version`); GitHub needs 0.25.2+
+(`extension_passkey_page_methods_min_version`); Chromium family and Firefox 153+, top
 document only, also in a slot's Chrome without DevTools. Before you click the
 site's button, pin the tab document: `pin-passkey --mode create` to add a
 security key (two-factor setup) or a passkey when the task authorizes it, or

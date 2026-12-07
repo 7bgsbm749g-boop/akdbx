@@ -151,6 +151,15 @@ From 0.35.0 (fill extension 0.6.0) read pins on both routes also accept an
 authenticator setup key printed in space-separated Base32 groups, for
 `capture-totp`. `capture-secret` still refuses any value with a space.
 
+From 0.61.8 (fill extension 0.25.2), a security key or passkey that the akdbx
+extension answers keeps writable methods (`toJSON`, `getClientExtensionResults`,
+and the response's `getTransports`, `getAuthenticatorData`, `getPublicKey`,
+`getPublicKeyAlgorithm`), as the browser's own credential does. GitHub's
+WebAuthn code assigns `credential.toJSON` in strict mode, so with 0.25.1 and
+earlier "Register new security key" failed with "Security key registration
+failed." Data such as `id`, `rawId` and `response` stays read-only
+(`extension_passkey_page_methods_min_version`).
+
 From 0.61.7 (fill extension 0.25.1, `extension_totp_alternation_min_version`)
 `fill-totp` fills a field whose `pattern` has top-level `|` alternatives when
 one of them is exactly a supported whole-code digit pattern for the code's
