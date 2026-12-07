@@ -2562,11 +2562,24 @@ window.run = (kind, json, abortAfter) => {
   const controller = new AbortController();
   if (abortAfter) setTimeout(() => controller.abort(), abortAfter);
   navigator.credentials[kind]({publicKey, signal: controller.signal}).then(c => {
-    window.outcome = {ok: true, json: c.toJSON(), credential: c instanceof PublicKeyCredential,
+    "use strict";
+    const outcome = {ok: true, json: c.toJSON(), credential: c instanceof PublicKeyCredential,
       response: c.response instanceof (kind === "create" ? AuthenticatorAttestationResponse : AuthenticatorAssertionResponse),
       rawId: c.rawId.byteLength, extensions: c.getClientExtensionResults(),
       transports: kind === "create" ? c.response.getTransports() : null,
       algorithm: kind === "create" ? c.response.getPublicKeyAlgorithm() : null};
+    // As GitHub's webauthn-json: assign the credential's methods in strict mode, which throws on a read-only one.
+    try {
+      const toJSON = c.toJSON;
+      c.toJSON = function () { return toJSON.call(this); };
+      c.getClientExtensionResults = c.getClientExtensionResults;
+      if (kind === "create") c.response.getTransports = c.response.getTransports;
+      outcome.assigned = JSON.stringify(c) === JSON.stringify(outcome.json);
+    } catch (error) {
+      window.outcome = {ok: false, name: error.name, message: error.message};
+      return;
+    }
+    window.outcome = outcome;
   }, error => { window.outcome = {ok: false, name: error.name}; });
 };
 </script>'''
@@ -2691,6 +2704,7 @@ def test_a_security_key_registers_and_signs_in_through_the_extension_for_a_real_
     outcome = page_call(lab, 'create', options)
     assert outcome['ok'] and outcome['credential'] and outcome['response'], outcome
     assert outcome['rawId'] == 32 and outcome['algorithm'] == -7 and outcome['transports'] == ['internal']
+    assert outcome['assigned'] is True  # The page may replace toJSON, as GitHub's webauthn-json does (0.25.2).
     credential = rp.register_complete(state, outcome['json']).credential_data
     receipt = passkey_result(broker, pin, timeout=10)
     assert receipt == dict(ok=True, state='pending', mode='create', rp_id='example.com', origin=ORIGIN,
@@ -2713,6 +2727,7 @@ def test_a_security_key_registers_and_signs_in_through_the_extension_for_a_real_
     assert outcome['ok'] and outcome['credential'] and outcome['response'], outcome
     assert rp.authenticate_complete(state, [credential], outcome['json']) == credential
     assert outcome['json']['response']['userHandle'] == passkeys.b64url(b'synthetic-user-handle')
+    assert outcome['assigned'] is True
     assert passkey_result(broker, pin, timeout=10) == dict(ok=True, state='signed', mode='get', rp_id='example.com',
                                                            origin=ORIGIN, metadata=PASSKEY_SITE,
                                                            passkey_delivery=passkeys.DELIVERY)

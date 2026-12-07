@@ -25,6 +25,7 @@ method, a recovery option or another key to finish.
 | `passkey_protocol` | `1` |
 | `passkey_routes` | contains `"extension"` |
 | `extension_passkey_min_version` | `"0.22.0"`: the paired browser must run fill extension 0.22.0 or newer (`extension_browsers[].version`) |
+| `extension_passkey_page_methods_min_version` | `"0.25.2"`: for sites that replace the credential's `toJSON` (GitHub's security key registration). An older build gives the page read-only methods, and the site fails with "Security key registration failed." After the extension updates, reload a site tab that was already open before you pin: the page keeps the copy it loaded with. |
 | `extension_capture_protocol` | `1`, and `extension_paired: true`; the browser must also have confirmed the broker's address in its popup (**Trust this address**) and still trust its identity key, or a pin is refused with `untrusted` |
 
 Browsers: Helium, Google Chrome, Microsoft Edge, Chromium, Brave and Firefox

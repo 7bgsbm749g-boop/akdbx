@@ -45,9 +45,12 @@ globalThis.akdbxWebauthnPage = function akdbxWebauthnPage(nonce) {
     return typeof value === "function" || typeof value === "symbol" || typeof value === "bigint" ? undefined : value;
   }
 
+  // Data values are read-only, as the browser's getters are. Methods stay writable, as on the
+  // browser's prototypes: pages such as GitHub's (webauthn-json) assign credential.toJSON.
   function define(target, values) {
     for (const key of Object.keys(values)) {
-      Object.defineProperty(target, key, {value: values[key], enumerable: true, configurable: true});
+      const value = values[key];
+      Object.defineProperty(target, key, {value, writable: typeof value === "function", enumerable: true, configurable: true});
     }
     return target;
   }
