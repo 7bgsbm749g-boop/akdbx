@@ -121,12 +121,13 @@
   // browser. Only on the pinned page's exact URL, in a focused, visible secure
   // document, for exactly one match that is not focused yet and can be what the
   // pin reads (QR: an <img>, <canvas> or outermost <svg>; text: a non-editable
-  // leaf element). Never a form control: focusing a read-only input can select its
-  // text (a select-on-focus handler, or the input's own kept selection), which
-  // X11 publishes to PRIMARY before any check could refuse; it still needs the
-  // person's focus. Not while any text is selected, in the document or in the
-  // focused control. An element's own tabindex is kept; only an element without
-  // one gets tabindex -1. This runs before the capture installs its focus and
+  // leaf element), and not a shadow host. Never a form control: focusing a
+  // read-only input can select its text (a select-on-focus handler, or the
+  // input's own kept selection), which X11 publishes to PRIMARY before any check
+  // could refuse; it still needs the person's focus. Not while any text is selected, in the document or in the
+  // focused control, nor while a child frame has the focus. An element that takes
+  // focus as it is, or has its own tabindex, is focused as it is; only one that
+  // cannot gets tabindex -1. This runs before the capture installs its focus and
   // mutation listeners, so neither the tabindex write nor the focus move taints
   // the pin; the capture then makes all of its checks as before. Returns the
   // element only when this call added its tabindex, so a refused pin can remove
@@ -148,18 +149,27 @@
       if (found.length !== 1) return null;
       const el = found[0];
       if (el === document.activeElement) return null;
-      const readable = qr ? el instanceof HTMLImageElement || el instanceof HTMLCanvasElement ||
-          el instanceof SVGSVGElement && el.ownerSVGElement === null :
+      // A shadow host could pass focus on to a control inside it (delegatesFocus).
+      // Only an HTML element can host a shadow root.
+      const readable = !(el instanceof HTMLElement && shadowRootOf(el)) && (qr ? el instanceof HTMLImageElement || el instanceof HTMLCanvasElement ||
+          el instanceof SVGSVGElement && el.ownerSVGElement === null && el.parentElement instanceof HTMLElement :
         el instanceof HTMLElement && !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ||
           el instanceof HTMLSelectElement || el instanceof HTMLButtonElement) && !el.isContentEditable &&
-          el.childElementCount === 0;
+          el.childElementCount === 0);
       if (!readable) return null;
+      // A selection in a child frame's document does not show here: leave a focused frame alone.
+      const active = document.activeElement;
       const selection = getSelection();
-      if (selection && !selection.isCollapsed || inputSelection(document.activeElement)) return null;
-      const added = !el.hasAttribute("tabindex");
-      if (added) el.tabIndex = -1;
+      if (selection && !selection.isCollapsed || inputSelection(active) || active instanceof HTMLIFrameElement ||
+          active instanceof HTMLFrameElement || active instanceof HTMLObjectElement || active instanceof HTMLEmbedElement) {
+        return null;
+      }
+      // An element that takes focus as it is (a link) keeps its place in the tab order.
       el.focus({preventScroll: true});
-      return added ? el : null;
+      if (el === document.activeElement || el.hasAttribute("tabindex")) return null;
+      el.tabIndex = -1;
+      el.focus({preventScroll: true});
+      return el;
     } catch {
       return null;
     }

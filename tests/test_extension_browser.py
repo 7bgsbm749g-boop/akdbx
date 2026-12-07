@@ -158,6 +158,12 @@ PAGES = {
     # PRIMARY), and a selection in the focused input stops the pin from moving focus.
     '/secret-input': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<input id="secret" readonly value="{SECRET}" '
                       'style="width:600px"><script>secret.addEventListener("focus", () => secret.select());</script>'),
+    # A shadow host that would pass focus on to a read-only input inside it.
+    '/secret-shadow-input': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="secret" style="height:30px"></div>'
+                             '<script>const root = secret.attachShadow({mode: "closed", delegatesFocus: true}); '
+                             f'root.innerHTML = \'<input readonly value="{SECRET}" style="width:600px">\'; '
+                             'root.querySelector("input").addEventListener("focus", e => e.target.select());</script>'),
+    '/secret-link': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<a id="secret" href="#key">{SECRET}</a>',
     '/secret-plain-note': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<input id="note" value="a note">'
                            f'<div id="secret">{SECRET}</div>'),
     '/secret-plain-covered': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div id="secret">{SECRET}</div>'
@@ -1211,6 +1217,12 @@ def test_a_read_pin_focuses_an_element_that_is_not_focusable(harness):
     assert pin['ok'], pin
     assert lab.evaluate(f'{ACTIVE} && {TABINDEX} === "0"')
     assert read_value(harness, pin) == sha(SECRET)
+    # A link takes focus as it is and keeps its place in the tab order.
+    url = lab.navigate('/secret-link')
+    pin = read_pin(harness, url)
+    assert pin['ok'], pin
+    assert lab.evaluate(f'{ACTIVE} && {TABINDEX} === null')
+    assert read_value(harness, pin) == sha(SECRET)
 
 
 def test_a_self_focusing_read_pin_still_refuses_a_selection_a_cover_and_two_matches(harness):
@@ -1238,6 +1250,9 @@ def test_a_read_pin_never_focuses_a_form_control_or_moves_focus_from_a_selection
     url = lab.navigate('/secret-input')
     assert read_pin(harness, url) == failure()
     assert lab.evaluate(f'!({ACTIVE}) && {TABINDEX} === null && getSelection().isCollapsed')
+    url = lab.navigate('/secret-shadow-input')  # A shadow host is not focused either.
+    assert read_pin(harness, url) == failure()
+    assert lab.evaluate(f'document.activeElement === document.body && {TABINDEX} === null')
     # Text selected in the focused input: the pin leaves the focus where it is and refuses.
     url = lab.navigate('/secret-plain-note')
     lab.evaluate("note.focus(); note.select()")
