@@ -240,6 +240,9 @@ class FakeAdb:
                     'speak_password': scene['context']['speak_password'], 'protocol': 1}
         if op in {'context', 'inspect'}:
             return {'ok': True, 'context': scene['context'], 'fields': scene['fields'], 'protocol': 1}
+        if op == 'webviews':
+            # Web view DevTools sockets of the focused app (an app that turned on debugging).
+            return {'ok': True, 'context': scene['context'], 'sockets': scene.get('sockets', []), 'protocol': 1}
         if op == 'google_sign_in':
             steps = ['email', 'password']
             if request.get('code') is True:
