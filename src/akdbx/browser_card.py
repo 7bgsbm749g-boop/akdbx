@@ -229,7 +229,8 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
       const style = owner.defaultView.getComputedStyle(ancestor), clipper = ancestor;
       let inset = false;
       const clipped = value => inset = insetContains(value, clipper, rect, style);
-      if (!supportedStyle(style,forbidTransform,false,clipped)) return false;
+      // A frame may be in a moved dialog: a 2D translation keeps its axes, as in the card guard.
+      if (!supportedStyle(style,forbidTransform,forbidTransform,clipped)) return false;
       flat = flat || inset;
       if (flat && !flatChain(ancestor, style, shadowRootOf)) return false;
     }

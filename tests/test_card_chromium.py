@@ -654,6 +654,32 @@ def test_same_origin_frame_is_bound_and_hidden_parent_is_refused(chrome):
     assert evaluate(chrome, "document.querySelector('iframe').contentDocument.getElementById('number').value") == ''
 
 
+
+@pytest.mark.parametrize('owner', ["document.querySelector('iframe')", 'document.body'])
+@pytest.mark.parametrize('effect', ['translate:7px 5px', 'transform:translate(-3px,9px)',
+                                    'transform:translateX(1px) rotate(1deg)', 'scale:1.1'])
+def test_a_same_origin_card_frame_in_a_moved_dialog_fills_and_a_turned_one_refuses(chrome, owner, effect):
+    """A 2D translation keeps the frame's axes, as on cross-origin card frames; rotation or scale refuses."""
+    framed = chrome.url.replace('/payment', '/framed')
+    chrome.cdp.call('Page.navigate', dict(url=framed), chrome.session)
+    deadline, frame = time.monotonic() + 3, None
+    while time.monotonic() < deadline:
+        tree = chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']
+        if tree.get('childFrames') and tree['childFrames'][0]['frame']['url'].endswith('/frame'):
+            frame = tree['childFrames'][0]['frame']
+            if evaluate(chrome, "!!document.querySelector('iframe')?.contentDocument?.getElementById('number')"):
+                break
+        time.sleep(.01)
+    assert frame
+    evaluate(chrome, "document.querySelector('iframe').style.height='250px';")
+    target = pin(chrome, top_url=framed, frame_url=frame['url'], frame_id=frame['id'])
+    assert target['ok']
+    evaluate(chrome, '(' + owner + ').style.cssText += ' + json.dumps(';' + effect))
+    moved = effect.startswith(('translate:', 'transform:translate('))
+    assert fill(chrome, target)['ok'] is moved
+    value = evaluate(chrome, "document.querySelector('iframe').contentDocument.getElementById('number').value")
+    assert value == (CARD['number'] if moved else '')
+
 # Covers that take no clicks: click-through (pointer-events: none), an inert element, and the
 # opaque ::backdrop of a popover. Like elementFromPoint and the extension route, the CDP route's
 # native hit test skips each one (0.61.4): a cover cannot keep a value from the page.

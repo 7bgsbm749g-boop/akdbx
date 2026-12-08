@@ -155,7 +155,9 @@ akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-number
   (`shipping cc-number`). A purpose that differs from `--field` refuses
   before the request is sent.
 - From 0.63.0 the purpose works in every frame the
-  [card frame rule](#card-frames-one-rule-0630) accepts, processor frames included.
+  [card frame rule](#card-frames-one-rule-0630) accepts, processor frames included,
+  for an `<input>` or `<select>`. A dropdown button (below) pins only in a
+  document of the top page's own origin.
 - Every other guard stays: exact URL, a frame the card frame rule accepts, unique
   selector, visible and uncovered field, input type `text`, `tel` or
   `password`, 30-second single-use pin, and no value in any output. A hint that
@@ -248,7 +250,10 @@ Another host of the same company (`m.stripe.network`,
 `checkoutshopper-test.adyen.com`), a look-alike (`js.stripe.com.evil.test`),
 HTTP, another port and a user name in the URL refuse. Every frame between the
 top page and the card frame must have the top page's own origin: a listed
-frame below a frame of another site refuses. An unlisted processor refuses;
+frame below a frame of another site refuses. This is stricter than framed
+passwords: a frame of another origin of the same site between them refuses
+too, because the visibility check maps the field through each frame above it
+from the top page's own origin. An unlisted processor refuses;
 report it as missing support. Do not look for a workaround.
 
 Inside an accepted frame the field binds as on the merchant's own page: by its
