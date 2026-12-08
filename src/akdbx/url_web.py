@@ -74,6 +74,14 @@ def handle_cross_site_url(handler, state) -> bool:
             return None
         return op
 
+    def end_old_pages():
+        """After a block: fail every approval page of an older link generation; call under the vault lock."""
+        for other in list(writes.operations.values()):
+            if (other.kind == 'url' and other.state == 'pending'
+                    and other.link_generation != getattr(state, 'generation', 0)):
+                other.state, other.error = 'failed', LINK_ENDED
+                writes.notify_result(other)
+
     def gone():
         reason, error = writes.page_state(token, 'url')
         if reason == 'failed' and error == LINK_ENDED:
@@ -121,7 +129,8 @@ def handle_cross_site_url(handler, state) -> bool:
         message = f'<p class="error" role="alert">{html.escape(error)}</p>' if error else ''
         rows = ''.join(f'<dt>{label}</dt><dd>{html.escape(value)}</dd>' for label, value in (
             ('Entry', facts['title']), ('Username', facts['username']), ('Saved website', facts['url']),
-            ('Group', facts['group'] or 'Top level (no folder)')))
+            # Quoted, so no folder name can read as the top level.
+            ('Group', f'\u201c{facts["group"]}\u201d' if facts['group'] else 'Top level (no folder)')))
         rows += f'<dt>New website</dt><dd><strong>{html.escape(origin)}</strong></dd>'
         stamp = expiry_text(expires_at) if expires_at is not None else ''
         expiry = (f'<p class="page-expiry" id="page-expiry">This page works until '
@@ -242,7 +251,7 @@ def handle_cross_site_url(handler, state) -> bool:
                 if state.record_failure(attempt) or state.blocked:
                     # The block ends this page now, so a waiting agent hears at once.
                     with broker._vault_lock:
-                        current()
+                        end_old_pages()
                     send(HTTPStatus.FORBIDDEN, BLOCKED)
                     return True
                 send(HTTPStatus.UNAUTHORIZED, form(

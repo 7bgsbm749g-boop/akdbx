@@ -80,7 +80,7 @@ def test_stage_writes_nothing_and_returns_a_private_approval_page(deployed):
     code, body = call(socket, 'GET', page(result))
     assert code == 200
     for shown in ('Synthetic site', 'synthetic-account', 'https://example.test/login', OTHER.rstrip('/'),
-                  '<dt>Group</dt><dd>Web</dd>', 'Approve', 'Decline', 'name="password"'):
+                  '<dt>Group</dt><dd>\u201cWeb\u201d</dd>', 'Approve', 'Decline', 'name="password"'):
         assert shown in body
     assert OLD not in body and MASTER not in body
     assert call(socket, 'GET', page(result), identity=False)[0] == 404
@@ -149,12 +149,14 @@ def test_three_wrong_passwords_block_the_link_and_end_the_page(deployed):
     broker, _, path, socket = deployed
     before = path.read_bytes()
     result = stage(broker)
+    other = stage(broker, url='https://auth.third-party.test/')
     assert approve(socket, result, password='wrong-1')[0] == 401
     assert approve(socket, result, password='wrong-2')[0] == 401
     assert approve(socket, result, password='wrong-3')[0] == 403
     assert broker.unlock_link.blocked
     # The block ends the page at once: a waiting agent hears it without another visit.
-    assert status(broker, result) == {'ok': True, 'state': 'failed', 'error': 'unlock link blocked or replaced; start again'}
+    ended = {'ok': True, 'state': 'failed', 'error': 'unlock link blocked or replaced; start again'}
+    assert status(broker, result) == ended and status(broker, other) == ended
     code, body = approve(socket, result)
     assert code == 404 and 'unlock link was blocked' in body and path.read_bytes() == before
     assert status(broker, result)['state'] == 'failed'
@@ -377,3 +379,17 @@ def test_a_page_that_ends_during_the_post_counts_no_attempt(deployed, monkeypatc
         assert 'unlock link was blocked or replaced' in body
         code, _ = approve(socket, result, password='synthetic-wrong-guess')
         assert code == 404 and link.failures == 0
+
+
+def test_the_top_level_and_a_folder_named_like_it_look_different(deployed):
+    broker, _, _, socket = deployed
+    root = stage(broker, handle=selected(broker, 'Root entry')['handle'])
+    _, body = call(socket, 'GET', page(root))
+    assert '<dt>Group</dt><dd>Top level (no folder)</dd>' in body
+    vault = broker.vault
+    vault.add_group(vault.root_group, 'Top level (no folder)')
+    group = vault.find_groups(name='Top level (no folder)', first=True)
+    vault.add_entry(group, 'Folder entry', 'folder-user', 'synthetic-folder', url='https://folder.test/')
+    named = stage(broker, handle=selected(broker, 'Folder entry')['handle'])
+    _, body = call(socket, 'GET', page(named))
+    assert '<dt>Group</dt><dd>\u201cTop level (no folder)\u201d</dd>' in body
