@@ -665,8 +665,12 @@ def test_firefox_card_delivery(firefox_lab, processor):
     selector = '[name=cardnumber]' if processor == 'stripe-card' else '#' + field
     request = dict(action='pin-card-target', card_protocol=1, field='cc-number', selector=selector, **target)
     if processor:
+        # One rule: the frame's listed origin decides; the retired vendor keys refuse.
+        assert not lab.broker.dispatch(dict(request, processor=processor.split('-')[0], processor_protocol=1))['ok']
+    if processor == 'computop':
+        # Computop's inputs say autocomplete=off and carry no card token: the agent names the purpose.
         assert not lab.broker.dispatch(request)['ok']
-        request.update(processor=processor.split('-')[0], processor_protocol=1)
+        request.update(field_purpose='cc-number', allow_autocomplete_off=True)
     pin = lab.broker.dispatch(request)
     assert pin['ok'], pin
     receipt = fill_card(lab, pin)

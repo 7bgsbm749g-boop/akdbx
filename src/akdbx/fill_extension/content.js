@@ -37,14 +37,12 @@
   // box of a split "last digits of your number" challenge, at its place among the boxes.
   const DIGIT_PIN = __DIGIT_PIN_SCRIPT__;
   const GUARD = __CARD_GUARD__;
-  const STRIPE_ELEMENTS = __STRIPE_ELEMENTS__;
   const count = () => __PASSWORD_COUNT__;
   const MAX_PINS = 16, MAX_PROBES = 4, PIN_MS = 30000, PROBE_MS = 60000;
   const CARD_TOKENS = ["cc-name", "cc-number", "cc-exp-month", "cc-exp-year", "cc-exp", "cc-csc"];
   const IDENTITY_TOKENS = ["name", "given-name", "additional-name", "family-name", "address-line1", "address-line2",
     "address-line3", "address-level2", "address-level1", "postal-code", "country", "country-name", "tel", "email",
     "street-address"];
-  const COMPUTOP_IDS = {"cc-name": "creditCardHolder", "cc-number": "_KKnr", "cc-exp": "expiry_date", "cc-csc": "cccvc"};
   const pins = new Map(), guards = new Map(), probes = new Map();
   const owners = new Map(), listens = new Map(), ownerProbes = new Map();
   const MAX_NODES = 50000, MAX_FRAMES = 256, LISTEN_MS = 5000;
@@ -182,7 +180,9 @@
     }
   }
 
-  async function pin(kind, spec, frameURL, topURL) {
+  // crossOrigin: the browser's frame chain shows a card frame of another origin
+  // than the top page (background.js); its merchant parent then holds the guard.
+  async function pin(kind, spec, frameURL, topURL, crossOrigin = false) {
     for (const [id, item] of pins) {
       if (performance.now() - item.created >= PIN_MS) release(id);
     }
@@ -210,9 +210,9 @@
           {index: spec.phone_digit - 1, count: spec.of_last});
       } else if (kind === "card" || kind === "identity") {
         const identity = kind === "identity";
-        // A card purpose also needs the broker's check: never with a processor.
-        const purpose = typeof spec.field_purpose === "string" && (identity || !spec.processor);
-        state = CARD_PIN(spec.selector, spec.field, frameURL, topURL, spec.processor || false, identity,
+        // The broker checked the purpose; a card frame of another origin takes one too.
+        const purpose = typeof spec.field_purpose === "string";
+        state = CARD_PIN(spec.selector, spec.field, frameURL, topURL, !identity && crossOrigin === true, identity,
           purpose ? spec.field_purpose : false, purpose && spec.allow_autocomplete_off === true, shadowRootOf);
       } else if (kind === "code") {
         // An SMS code or a source's webhook URL, never a field of another kind.
@@ -457,12 +457,12 @@
     }
   }
 
-  // Processor frames: retain the merchant's iframe owner and check its chain.
-  function guard(frameURL, topURL, processor) {
+  // Card frames of another origin: retain the merchant's iframe owner and check its chain.
+  function guard(frameURL, topURL) {
     const frames = Array.from(document.querySelectorAll("iframe")).slice(0, 256);
     const found = frames.map(frame => {
       try {
-        const state = GUARD.call(frame, frameURL, topURL, processor, shadowRootOf);
+        const state = GUARD.call(frame, frameURL, topURL, shadowRootOf);
         return state ? {state, frame} : null;
       } catch {
         return null;
@@ -499,39 +499,18 @@
       s.visibility === "visible" && s.display !== "none" && Number(s.opacity) !== 0;
   }
 
-  function processorHere() {
-    return {"js.stripe.com": "stripe", "www.computop-paygate.com": "computop",
-      "checkoutshopper-live.adyen.com": "adyen"}[location.hostname] || null;
-  }
-
-  function role(el, processor) {
+  // One rule in every frame: the standard autocomplete token. The broker decides
+  // which frames may take which kind (card_route, login_origin, identity_route).
+  function role(el) {
     const input = el instanceof HTMLInputElement;
     const type = input ? el.type : el.tagName.toLowerCase();
     const last = tokens(el).slice(-1)[0] || "";
-    if (processor === "stripe") {
-      // The popup fills only the Payment Element's id/name pairs. The classic
-      // Card Element's inputs have no id; only the verified agent pin route
-      // (exact type, autocomplete, unique name, merchant iframe owner and hit
-      // test) may target them, so no input in such a document matches here.
-      // Only an embedded Payment Element frame at its exact path matches: a
-      // top-level Stripe document has no merchant owner, and an unrecognized
-      // Stripe path is not a frame whose inputs akdbx has verified.
-      if (window === window.top || !new RegExp(STRIPE_ELEMENTS["payment-element"].path).test(location.pathname)) return null;
-      const hit = Object.entries(STRIPE_ELEMENTS["payment-element"].fields).find(([, [id, name]]) =>
-        id !== null && el.id === id && el.getAttribute("name") === name);
-      return hit && input ? {kind: "card", role: hit[0]} : null;
-    }
-    if (processor === "computop") {
-      const hit = Object.entries(COMPUTOP_IDS).find(([, id]) => el.id === id && el.getAttribute("name") === id);
-      return hit && input ? {kind: "card", role: hit[0]} : null;
-    }
     if (CARD_TOKENS.includes(last) && (input && ["text", "tel", "password"].includes(type) ||
         type === "select" && ["cc-exp-month", "cc-exp-year"].includes(last))) {
       return {kind: "card", role: last};
     }
-    if (!processor && input && last === "one-time-code") return {kind: "totp", role: "totp"};
+    if (input && last === "one-time-code") return {kind: "totp", role: "totp"};
     if (input && type === "password") return {kind: "login", role: "password"};
-    if (processor) return null;
     if (input && ["text", "email"].includes(type) && last === "username") return {kind: "login", role: "username"};
     return identityRole(el);
   }
@@ -594,8 +573,8 @@
     }
   }
 
-  function isLoginPassword(el, processor) {
-    const found = role(el, processor);
+  function isLoginPassword(el) {
+    const found = role(el);
     return Boolean(found && found.kind === "login" && found.role === "password");
   }
 
@@ -606,13 +585,12 @@
   function probe() {
     const focus = lastFocus;
     if (!focus || focus.el !== document.activeElement || !shown(focus.el)) return null;
-    const processor = processorHere();
-    let first = role(focus.el, processor);
+    let first = role(focus.el);
     const inputs = Array.from(document.querySelectorAll("input,select,textarea")).slice(0, 256)
       .filter(el => sameScope(focus.el, el) && shown(el));
     const index = inputs.indexOf(focus.el);
     if (!first && focus.el instanceof HTMLInputElement && ["text", "email"].includes(focus.el.type) &&
-        inputs.slice(index + 1).some(el => isLoginPassword(el, processor))) {
+        inputs.slice(index + 1).some(el => isLoginPassword(el))) {
       first = {kind: "login", role: "username"};  // A sign-in form without hints.
     }
     if (!first || index < 0) return null;
@@ -624,11 +602,11 @@
       const text = el => el instanceof HTMLInputElement && ["text", "email"].includes(el.type);
       const partner = first.role === "password"
         ? inputs.slice(0, index).reverse().find(text)
-        : inputs.slice(index + 1).find(el => isLoginPassword(el, processor));
+        : inputs.slice(index + 1).find(el => isLoginPassword(el));
       if (partner) fields.push({el: partner, role: first.role === "password" ? "username" : "password"});
     } else {
       for (const el of inputs) {
-        const other = el === focus.el ? null : role(el, processor);
+        const other = el === focus.el ? null : role(el);
         if (other && other.kind === first.kind && (first.kind !== "identity" || other.scope === first.scope) &&
             !fields.some(item => item.role === other.role)) {
           fields.push({el, role: other.role});
@@ -653,7 +631,10 @@
     const formats = {};
     for (const item of fields) {
       if (item.role === "cc-exp") {
-        formats[item.role] = processor === "stripe" || processor === "computop" || !(item.el.maxLength >= 7)
+        // The field's own hint ("MM / YY", "MM/YYYY") decides, else its length.
+        const hint = ((item.el.getAttribute("placeholder") || "") + " " +
+          (item.el.getAttribute("aria-label") || "")).toUpperCase();
+        formats[item.role] = /YYYY/.test(hint) ? "MM/YYYY" : /YY/.test(hint) || !(item.el.maxLength >= 7)
           ? "MM/YY" : "MM/YYYY";
       } else if (item.role === "cc-exp-year") {
         formats[item.role] = item.el instanceof HTMLSelectElement

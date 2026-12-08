@@ -45,10 +45,14 @@ def secure_url(value):
     if (not isinstance(value, str) or len(value) > 4096 or not value.isascii()
             or any(ord(c) <= 32 or ord(c) == 127 for c in value) or '\\' in value):
         raise CardTargetError()
-    u = urlsplit(value)
-    if u.scheme != 'https' or not u.hostname or u.username is not None or u.password is not None or u.port == 0:
+    try:
+        u = urlsplit(value)
+        port = u.port  # A port that is not a number raises here: refuse it like any other bad URL.
+    except ValueError:
+        raise CardTargetError() from None
+    if u.scheme != 'https' or not u.hostname or u.username is not None or u.password is not None or port == 0:
         raise CardTargetError()
-    return u.hostname.lower(), u.port or 443
+    return u.hostname.lower(), port or 443
 
 
 def browser_endpoint(profile):
@@ -142,7 +146,7 @@ class CDP:
 # All DOM methods run in a private isolated world. Page JavaScript cannot replace
 # its builtins or the native value setter. Capture the actual element, not a
 # selector to resolve later. Every check and the write run in one JS task.
-PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=false, purpose=false, allowOff=false, shadowRootOf=null) => {
+PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity=false, purpose=false, allowOff=false, shadowRootOf=null) => {
   __STYLE_GUARD__
   const matches = document.querySelectorAll(selector);
   if (matches.length !== 1) return null;
@@ -154,7 +158,7 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
   // purpose: a type=button <button> or a role=combobox element that opens one
   // listbox, named by aria-controls or aria-owns, of role=option choices.
   function ariaList() {
-    if (identity || processor || purpose !== field || !['cc-exp-month','cc-exp-year'].includes(field) ||
+    if (identity || crossOrigin || purpose !== field || !['cc-exp-month','cc-exp-year'].includes(field) ||
         input || select || !(el instanceof HTMLElement)) return null;
     const role = el.getAttribute('role'), popup = (el.getAttribute('aria-haspopup') || '').toLowerCase();
     if (el instanceof HTMLButtonElement ? el.type !== 'button' || role !== null && role !== 'combobox' :
@@ -182,56 +186,6 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
   const tokens = identity ?
     (autocomplete || '').replace(/[A-Z]/g, c => c.toLowerCase()).match(/[^\t\n\f\r ]+/g) || [] :
     (autocomplete || '').trim().toLowerCase().split(/\s+/);
-  // Computop's hosted form has no cc-* annotations. This explicit processor
-  // route accepts only its known id/name pairs, never arbitrary off fields.
-  const computop = processor === 'computop';
-  const stripe = processor === 'stripe';
-  const ids = {'cc-name':'creditCardHolder','cc-number':'_KKnr',
-               'cc-exp':'expiry_date','cc-csc':'cccvc'};
-  // One `stripe` processor, two frames: the exact frame path selects the
-  // Payment Element (id + name) or the classic Card Element (name, no id).
-  function stripeTable() {
-    let path;
-    try { path = new URL(frameURL).pathname; } catch { return null; }
-    const hits = Object.values(__STRIPE_ELEMENTS__).filter(e => new RegExp(e.path).test(path));
-    return hits.length === 1 ? hits[0].fields : null;
-  }
-  const stripeFields = stripe ? stripeTable() : null;
-  // Amazon's card frame: no id or name. Each field is bound by its exact
-  // data-testid and autocomplete pair, both unique in the frame. The name on
-  // card (autocomplete "name") must also have the same form owner as that card
-  // number (both may have none: the live frame does not show a <form>).
-  const amazon = processor === 'amazon', amazonFields = __AMAZON_FIELDS__;
-  const id = el.id, name = el.getAttribute('name');
-  function knownAmazonField() {
-    if (!amazon || !Object.hasOwn(amazonFields, field)) return false;
-    const [testId, token] = amazonFields[field];
-    const one = attr => document.querySelectorAll(attr).length === 1;
-    if (!(input && (field === 'cc-name' ? type === 'text' : ['text','tel','password'].includes(type)) &&
-          el.getAttribute('data-testid') === testId && el.getAttribute('autocomplete') === token &&
-          one('[data-testid="' + testId + '"]') && one('[autocomplete="' + token + '"]'))) return false;
-    if (field !== 'cc-name') return true;
-    const [numberId, numberToken] = amazonFields['cc-number'];
-    const number = document.querySelector('[data-testid="' + numberId + '"]');
-    return number instanceof HTMLInputElement && ['text','tel','password'].includes(number.type) &&
-      one('[data-testid="' + numberId + '"]') && number.getAttribute('autocomplete') === numberToken &&
-      one('[autocomplete="' + numberToken + '"]') && number.form === el.form;
-  }
-  function knownComputopField() {
-    return input && type === 'text' && form !== null && autocomplete === 'off' &&
-      Object.hasOwn(ids,field) && id === ids[field] && name === ids[field] &&
-      el.id === id && el.getAttribute('name') === name &&
-      document.querySelectorAll('[id="'+ids[field]+'"]').length === 1;
-  }
-  function knownStripeField() {
-    if (!stripeFields || !Object.hasOwn(stripeFields, field)) return false;
-    const [expectedId, expectedName] = stripeFields[field];
-    const bound = expectedId === null ?
-      !el.hasAttribute('id') && document.querySelectorAll('[name="'+expectedName+'"]').length === 1 :
-      el.id === expectedId && document.querySelectorAll('[id="'+expectedId+'"]').length === 1;
-    return input && type === 'text' && autocomplete === field &&
-      el.getAttribute('name') === expectedName && bound;
-  }
   // Identity fields follow the ordered HTML autocomplete token grammar.
   const prefix = tokens.slice(0, -1);
   // An explicit field purpose (the agent verified it on the page) also accepts
@@ -241,10 +195,12 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
     (tokens.length === 0 || tokens.length === 1 && (tokens[0] === 'on' || tokens[0] === 'off' && allowOff === true));
   if (purpose !== false && purpose !== field) return null;
   // A card field purpose likewise accepts no hint, an empty one or only `on`
-  // (and `off` only with its own flag). Never on a processor route.
+  // (and `off` only with its own flag), in any frame the broker accepted. The
+  // name on card also takes the generic full-name token `name`: it is the same
+  // detail, and card forms often mark it so.
   const hint = (autocomplete || '').trim().toLowerCase();
-  const cardAttested = !identity && !processor && purpose === field &&
-    (hint === '' || hint === 'on' || hint === 'off' && allowOff === true);
+  const cardAttested = !identity && purpose === field &&
+    (hint === '' || hint === 'on' || hint === 'off' && allowOff === true || field === 'cc-name' && hint === 'name');
   if (identity && !attested) {
     if (prefix[0]?.startsWith('section-')) prefix.shift();
     if (['shipping','billing'].includes(prefix[0])) prefix.shift();
@@ -254,10 +210,9 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
   if (identity) {
     if (input && !(type === 'text' || type === 'email' && field === 'email' ||
                    type === 'tel' && field === 'tel')) return null;
-  } else if (computop ? !knownComputopField() : amazon ? !knownAmazonField() : !cardAttested && (
+  } else if (!cardAttested && (
       tokens[tokens.length - 1] !== field ||
       tokens.slice(0,-1).some(t => t !== 'billing' && !/^section-[a-z0-9_-]+$/.test(t)))) return null;
-  if (stripe && !knownStripeField()) return null;
   if (!identity && input && !['text','tel','password'].includes(type)) return null;
   const proto = input ? HTMLInputElement.prototype :
     textarea ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;
@@ -288,25 +243,22 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
     return hit === node || aria && node === el && ownPart(hit);
   }
   function valid() {
-    if (!isSecureContext || location.href !== frameURL || (!processor && window.top.location.href !== topURL) ||
+    if (!isSecureContext || location.href !== frameURL || (!crossOrigin && window.top.location.href !== topURL) ||
         !el.isConnected || el.ownerDocument !== doc || el.getRootNode() !== doc ||
         el.form !== form || el.parentElement !== parent ||
         el.type !== type || el.getAttribute('autocomplete') !== autocomplete ||
-        (computop && !knownComputopField()) ||
-        (stripe && !knownStripeField()) ||
-        (amazon && !knownAmazonField()) ||
         (aria && ariaList() !== listId) ||
         el.disabled || el.matches(':disabled') || el.readOnly || el.hidden || el.closest('[inert]') ||
         document.querySelectorAll(selector).length !== 1 || document.querySelector(selector) !== el ||
         document.visibilityState !== 'visible') return false;
     if (identity && (!doc.hasFocus() || doc.activeElement !== el || (select && el.multiple))) return false;
     if (!exposed(el, doc)) return false;
-    // A processor cannot inspect its cross-origin parents. The retained
+    // A cross-origin card frame cannot inspect its parents. The retained
     // merchant-side guard and browser frame ancestry supply that check.
     const rect = el.getBoundingClientRect();
     let x = rect.left + rect.width/2, y = rect.top + rect.height/2;
     const point={x,y,width:innerWidth,height:innerHeight,rootX:x+scrollX,rootY:y+scrollY};
-    if (processor) return point;
+    if (crossOrigin) return point;
     let view = window;
     for (let i = 0; view !== view.top; ++i) {
       const frame = view.frameElement, owner = view.parent.document;
@@ -410,7 +362,6 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
   fill(value, maxAgeMs, notifyPage) {
     if (performance.now() - pinnedAt >= Math.min(30000, maxAgeMs) || !valid()) return 'refused';
     if (aria) return choose(value, maxAgeMs);
-    if ((computop || stripe || amazon) && field === 'cc-exp' && !/^[0-9]{2}\/[0-9]{2}$/.test(value)) return 'refused';
     if (identity && input && value.includes('\n')) return 'refused';
     if ((input || textarea) && el.maxLength >= 0 && value.length > el.maxLength) return 'refused';
     let actual = value, option;
@@ -442,17 +393,15 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, processor=false, identity=f
     const accepted=getter.call(el);
     // Secured fields may format grouping spaces during their input handler.
     // Accept only an equivalent number/expiry; other edits remain uncertain.
-    const equivalent=processor && ['cc-number','cc-exp'].includes(field) &&
+    const equivalent=crossOrigin && ['cc-number','cc-exp'].includes(field) &&
       accepted.replace(/\s/g,'') === actual.replace(/\s/g,'');
     return accepted === actual || equivalent ? 'filled' : 'uncertain';
   }};
-}'''.replace('__STYLE_GUARD__', card_processor.STYLE_GUARD).replace(
-    '__STRIPE_ELEMENTS__', card_processor.STRIPE_ELEMENTS_JSON).replace(
-    '__AMAZON_FIELDS__', card_processor.AMAZON_FIELDS_JSON)
+}'''.replace('__STYLE_GUARD__', card_processor.STYLE_GUARD)
 
 
 # Card fields that take an explicit purpose (pin-card-target --field-purpose).
-CARD_PURPOSE_FIELDS = ('cc-number', 'cc-csc', 'cc-exp-month', 'cc-exp-year', 'cc-name')
+CARD_PURPOSE_FIELDS = ('cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year', 'cc-name')
 
 
 def field_purpose(kind, request):
@@ -460,10 +409,10 @@ def field_purpose(kind, request):
 
     ``field_purpose`` must name the pinned field; ``allow_autocomplete_off``
     must be ``True`` and needs ``field_purpose``. Identity pins take them; a
-    card pin takes them for ``CARD_PURPOSE_FIELDS`` only, never with a processor.
+    card pin takes them for ``CARD_PURPOSE_FIELDS`` only, in any accepted frame.
     """
     purpose, allow_off = request.get('field_purpose', False), request.get('allow_autocomplete_off', False)
-    card = kind == 'card' and 'processor' not in request and purpose in CARD_PURPOSE_FIELDS
+    card = kind == 'card' and purpose in CARD_PURPOSE_FIELDS
     if ('field_purpose' in request or 'allow_autocomplete_off' in request) and (
             kind != 'identity' and not card
             or 'field_purpose' in request and request['field_purpose'] != request.get('field')
@@ -502,10 +451,9 @@ class BrowserCards:
     def capabilities(self):
         return dict(cards_supported=True, card_protocol=1, card_delivery=DELIVERY,
                     card_browser_configured=self.configured,
-                    card_processor_frames_protocol=card_processor.PROTOCOL,
-                    card_processors=list(card_processor.PROCESSORS),
-                    # `stripe` also accepts the classic Card Element frame.
-                    stripe_card_element=True,
+                    # One frame rule: the merchant's site or a listed processor origin.
+                    card_frame_protocol=card_processor.PROTOCOL, card_frame_rule=card_processor.RULE,
+                    card_processor_origins=list(card_processor.PROCESSOR_ORIGINS),
                     # pin-card-target --field-purpose, and ARIA expiry dropdowns.
                     card_field_purpose_protocol=CARD_PURPOSE_PROTOCOL)
 
@@ -548,9 +496,6 @@ class BrowserCards:
         request, profile, slot = browser_slots.select(request, self.profile, self.slots)
         protocol = f'{self.kind}_protocol'
         allowed = {'action', protocol, 'page_id', 'frame_id', 'top_url', 'frame_url', 'selector', 'field'}
-        processor = request.get('processor')
-        if self.kind == 'card' and 'processor' in request:
-            allowed |= {'processor', 'processor_protocol'}
         purpose, allow_off = field_purpose(self.kind, request)
         allowed |= set(request) & {'field_purpose', 'allow_autocomplete_off'}
         variant_keys, pin_script, pin_extra = self._pin_variant(request)
@@ -559,19 +504,15 @@ class BrowserCards:
         if (set(request) != allowed or type(request.get(protocol)) is not int or request[protocol] != 1
                 or profile is None or len(self.pins) >= MAX_PINS or request.get('field') not in self.fields
                 or any(not isinstance(request.get(k), str) or not 0 < len(request[k]) <= 4096
-                       for k in ('page_id', 'frame_id', 'selector'))
-                or (processor is None and secure_url(request['top_url']) != secure_url(request['frame_url']))):
+                       for k in ('page_id', 'frame_id', 'selector'))):
             raise CardTargetError()
-        if processor is not None:
-            secure_url(request['top_url'])
-            secure_url(request['frame_url'])
-            if (processor not in card_processor.PROCESSORS or type(request.get('processor_protocol')) is not int
-                    or request['processor_protocol'] != card_processor.PROTOCOL
-                    or not card_processor.supported_request(processor, request['frame_url'], request['field'],
-                                                            request['top_url'])
-                    or secure_url(request['top_url']) == secure_url(request['frame_url'])):
-                raise CardTargetError()
-        elif 'processor' in request:
+        secure_url(request['top_url'])
+        secure_url(request['frame_url'])
+        # Cards may also go to a cross-origin frame of the merchant's site or of a
+        # listed processor; identities and codes only to the top page's origin.
+        relation = card_processor.frame_kind(request['top_url'], request['frame_url'])
+        cross_origin = relation in ('site', 'processor')
+        if relation != 'merchant' and not (cross_origin and self.kind == 'card'):
             raise CardTargetError()
         cdp = self.connector(profile)
         try:
@@ -579,12 +520,13 @@ class BrowserCards:
             if info['type'] != 'page' or info['url'] != request['top_url']:
                 raise CardTargetError()
             session = cdp.call('Target.attachToTarget', dict(targetId=request['page_id'], flatten=True))['sessionId']
-            if processor is not None:
-                state = card_processor.pin(cdp, session, request, PIN_SCRIPT, secure_url, CardTargetError, self.clock)
+            if cross_origin:
+                state = card_processor.pin(cdp, session, request, PIN_SCRIPT, secure_url, CardTargetError, self.clock,
+                                           purpose, allow_off)
                 if self.clock() >= state['created'] + TTL:
                     raise CardTargetError()
                 token = secrets.token_hex(32)
-                self.pins[token] = dict(cdp=cdp, **state, field=request['field'], processor=processor,
+                self.pins[token] = dict(cdp=cdp, **state, field=request['field'], cross_origin=True,
                     request=dict(request), expires=state['created'] + TTL, slot=slot)
                 return dict(ok=True, target=token, expires_in=TTL, field=request['field'], **self._receipt())
             self._frames(cdp, session, request)
@@ -629,7 +571,7 @@ class BrowserCards:
         try:
             if field != pin['field'] or not ready() or pin['expires'] <= self.clock():
                 return self._failure()
-            if pin.get('processor'):
+            if pin.get('cross_origin'):
                 if not card_processor.check(pin['cdp'], pin, pin['request'], secure_url, CardTargetError):
                     return self._failure()
             else:
@@ -652,10 +594,10 @@ class BrowserCards:
                 return self._failure()
             if state != 'filled':
                 return self._failure(True)
-            if pin.get('processor') and not card_processor.check(
+            if pin.get('cross_origin') and not card_processor.check(
                     pin['cdp'], pin, pin['request'], secure_url, CardTargetError):
                 return self._failure(True)
-            if not pin.get('processor') and card_hit_test.input_point(pin['cdp'],pin['session'],pin['obj'],
+            if not pin.get('cross_origin') and card_hit_test.input_point(pin['cdp'],pin['session'],pin['obj'],
                     pin['input_node'],pin['request']['frame_id'],pin.get('context')) is None:
                 return self._failure(True)
             return dict(ok=True, filled=field, **self._receipt())

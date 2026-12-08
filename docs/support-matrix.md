@@ -116,7 +116,7 @@ connection before the WebSocket handshake.
 | Generated password | ✅ <0.16 · `synthetic-password-fields` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | TOTP | ✅ 0.45.0 · `synthetic-password-fields` | ✅ 0.45.0 · `windows`, `windows-extension-browser` | ✅ 0.50.1 · `macos-broker` |
 | Card | ✅ 0.14.0 · `card-safety` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
-| Card processor iframes | ✅ Adyen 0.14.0, Computop 0.14.2, Stripe 0.18.1, Stripe Card Element 0.24.0, Amazon 0.61.1 (POSTed frame 0.61.2) · `card-safety` | ✅ 0.17.0 Adyen and Computop, 0.18.1 Stripe, 0.61.1 Amazon · `windows` (Edge) | ✅ 0.50.1 Adyen, Computop and Stripe Card Element, 0.61.1 Amazon · `macos-broker` |
+| Card frames of another origin: the merchant's own site or a listed processor origin (one rule from 0.63.0; before it, vendor routes) | ✅ 0.63.0 rule with Adyen, Computop, Stripe (Payment Element, Card Element, habanero), Amazon and Stripe-hosted Checkout, refusals for unlisted, look-alike and HTTP origins, a wrong top page and hidden fields · `card-safety` (vendor routes: Adyen 0.14.0, Computop 0.14.2, Stripe 0.18.1, Stripe Card Element 0.24.0, Amazon 0.61.1) | ✅ 0.63.0 rule: Adyen, Computop, Stripe Payment Element and habanero, Amazon, unlisted-origin refusal · `windows` (Edge) | ✅ 0.63.0 rule: Adyen, Computop, Stripe Card Element and habanero, Amazon, unlisted-origin refusal · `macos-broker` |
 | Identity | ✅ 0.18.2 · `card-safety` | ✅ 0.18.2 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | Child-frame login | ✅ 0.16.0 · `synthetic-password-fields` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | notify-page (identity) | ✅ 0.41.0 · `card-safety` | ✅ 0.41.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
@@ -141,7 +141,7 @@ install from 0.49.0.
 | Generated password | ✅ 0.21.0 · `linux-extension-browser` (Q) | ✅ 0.21.0 · `windows-extension-browser` (Q) | ✅ 0.43.0 · `macos-extension-browser` (Q) |
 | TOTP | ✅ 0.45.0 (ext 0.10.0) · `linux-extension-browser` | ✅ 0.45.0 · `windows-extension-browser` | ✅ 0.45.0 · `macos-extension-browser` |
 | Card | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
-| Card processor iframes | ✅ 0.21.0 (Card Element: ext 0.2.0; Amazon: 0.61.2, ext 0.24.1) · `linux-extension-browser` | ✅ 0.21.0 Stripe · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
+| Card frames of another origin (one rule from 0.63.0, ext 0.27.0; agent pin and popup) | ✅ 0.63.0 (ext 0.27.0): Stripe Payment Element, Card Element and habanero, Amazon · `linux-extension-browser` | ✅ 0.63.0 (ext 0.27.0) · `windows-extension-browser` | ✅ 0.63.0 (ext 0.27.0) · `macos-extension-browser` |
 | Identity | ✅ 0.21.0 · `linux-extension-browser` | ✅ 0.21.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
 | Child-frame login | ✅ 0.32.0 (ext 0.4.0) · `linux-extension-browser` | ✅ 0.32.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
 | notify-page (identity) | ✅ 0.41.0 (ext 0.9.0) · `linux-extension-browser` | ✅ 0.41.0 · `windows-extension-browser` | ✅ 0.43.0 · `macos-extension-browser` |
@@ -173,7 +173,7 @@ per-deployment build, is removed. See [Firefox setup](firefox.md).
 | Generated password | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
 | TOTP (main and child frame) | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
 | Card (clipped drawers: ext 0.11.1) | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
-| Card processor iframes (Adyen, Computop, Stripe, Stripe Card Element) | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
+| Card frames of another origin (Adyen, Computop, Stripe, Stripe Card Element; one rule from 0.63.0, ext 0.27.0) | ✅ 0.47.0, rule 0.63.0 · `firefox-extension-browser` | ✅ 0.47.0, rule 0.63.0 · `firefox-extension-browser` | ✅ 0.47.0, rule 0.63.0 · `firefox-extension-browser` |
 | Identity, notify-page | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |
 | Identity phone digit in a split box (`--phone-digit`) | ✅ 0.55.0 (ext 0.20.0) · no CI | ✅ 0.55.0 (ext 0.20.0) · no CI | ✅ 0.55.0 (ext 0.20.0) · no CI |
 | Child-frame login | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` | ✅ 0.47.0 · `firefox-extension-browser` |

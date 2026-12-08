@@ -99,17 +99,17 @@ with the user instead of trying multiple cards. Login search excludes cards.
 Verify the actual merchant, full HTTPS checkout URL, intended frame URL and
 payment field through the browser's DOM tools. Get page/frame IDs and a unique
 CSS selector without reading any filled values. Do not infer these identifiers
-from an X11 window ID. Bring the actual field into view. Main frames and
-same-origin iframes with matching `autocomplete="cc-…"` fields use the default
-route. For Adyen, Computop or Stripe card iframes, and Amazon's own card
-frame, use the explicit processor routes below. In Firefox, choose `--route extension` and use the document ID
-from `list-password-frames`. The extension checks the actual processor URL.
+from an X11 window ID. Bring the actual field into view. A card field may be
+in the main frame, in a frame of the merchant's own site, or in a frame of a
+listed payment processor origin: one rule, with no vendor option (see
+[Card frames: one rule](#card-frames-one-rule-0630)). In Firefox, choose `--route extension` and use the document ID
+from `list-password-frames`. The broker checks the actual frame URL.
 The native hit tests and Chrome out-of-process iframe checks described below
 apply to the CDP route. The extension uses the DOM checks only. Neither route
 refuses a click-through cover over a field from 0.61.4 ([Firefox covers](../../../docs/firefox.md#covers),
 [visibility checks](../../../README.md#visibility-checks-what-they-stop)).
-Other cross-origin frames, shadow DOM and unannotated fields must be refused,
-except a main-frame or same-origin field whose purpose you verified (see
+Frames of other sites, shadow DOM and unannotated fields must be refused,
+except a field whose purpose you verified (see
 [Field without an autocomplete hint](#field-without-an-autocomplete-hint-0540)).
 
 ```bash
@@ -143,18 +143,20 @@ akdbx pin-card-target --page-id PAGE_ID --frame-id FRAME_ID \
 akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-number
 ```
 
-- `--field-purpose` takes `cc-number`, `cc-csc`, `cc-exp-month`,
-  `cc-exp-year` or `cc-name`. A combined `cc-exp` field still needs its
-  autocomplete token.
+- `--field-purpose` takes `cc-number`, `cc-csc`, `cc-exp` (from 0.63.0),
+  `cc-exp-month`, `cc-exp-year` or `cc-name`. With `cc-name` it also accepts
+  the generic full-name token `name` (0.63.0; Amazon's name on card).
 - With the purpose, the broker also accepts an input or select with no
   autocomplete attribute, an empty one, or only `on`. `autocomplete="off"`
   needs `--allow-autocomplete-off` as well (only together with
   `--field-purpose`).
 - A token for another detail still refuses, for example `cc-csc` when you pin
   `cc-number`, and so does a token with a prefix the card grammar refuses
-  (`shipping cc-number`). A purpose that differs from `--field`, or one given
-  with `--processor`, refuses before the request is sent.
-- Every other guard stays: exact URL, main frame or same-origin frame, unique
+  (`shipping cc-number`). A purpose that differs from `--field` refuses
+  before the request is sent.
+- From 0.63.0 the purpose works in every frame the
+  [card frame rule](#card-frames-one-rule-0630) accepts, processor frames included.
+- Every other guard stays: exact URL, a frame the card frame rule accepts, unique
   selector, visible and uncovered field, input type `text`, `tel` or
   `password`, 30-second single-use pin, and no value in any output. A hint that
   changes after the pin refuses the fill. Never add or rewrite page
@@ -214,201 +216,124 @@ checks and needs fill extension 0.18.0 or newer (`extension_browsers` in
 `status` shows `version_status: "current"`); the broker refuses a card purpose
 pin to an older extension.
 
-### Adyen processor frames
+### Card frames: one rule (0.63.0)
 
-Require broker 0.14.0 or newer, integer `card_processor_frames_protocol: 1`
-and `adyen` in `card_processors`. A new CLI refuses an older broker before
-sending the processor pin. Base card protocol and receipts remain compatible.
-Use `--processor adyen` only after independently verifying the merchant's
-checkout and the actual processor field. The broker accepts only HTTPS
-`checkoutshopper-live.adyen.com` production secured-field endpoints. It proves
-that Chrome's out-of-process iframe belongs to the selected merchant tab,
-through same-origin merchant ancestors. Missing browser ancestry metadata,
-other processor origins, transformed/hidden/covered frames, CSS filters/masks
-and ambiguous ownership refuse. This option does not allow arbitrary cross-origin frames.
-Keep the full browser URL, including any `#/…` route; the broker joins CDP's
-separate URL-fragment metadata and verifies the complete URL.
+From 0.63.0 one rule decides which frame may take a card field: `akdbx status`
+shows `card_frame_rule: "merchant-site-or-processor-origin-v1"`. It replaces
+the vendor routes of older brokers (`--processor adyen|computop|stripe|amazon`,
+with their path patterns and input tables). The CLI still accepts
+`--processor` and ignores it; the broker refuses a request that carries the old
+`processor` keys.
+
+A card field may be in a document of:
+
+1. the top page's own origin (the merchant's page, or a frame of its origin);
+2. another HTTPS origin of the top page's own site: the same registrable domain
+   under the Public Suffix List, the rule framed passwords use. Examples:
+   `apx-security.amazon.co.uk` under `www.amazon.co.uk`, and `js.stripe.com`
+   under Stripe-hosted Checkout on `checkout.stripe.com`. An IP address has no
+   site, so it needs the exact top origin;
+3. an exact HTTPS origin in the processor table, which `akdbx status` lists as
+   `card_processor_origins`:
+
+| Origin | Processor |
+| --- | --- |
+| `https://checkoutshopper-live.adyen.com` | Adyen secured fields |
+| `https://js.stripe.com` | Stripe Elements, Checkout and Stripe's "habanero" card form |
+| `https://www.computop-paygate.com` | Computop hosted card page |
+
+The table is data, kept short and reviewed: the origin that receives the card
+number decides, never the frame's path, so any page of a listed origin counts.
+Another host of the same company (`m.stripe.network`,
+`checkoutshopper-test.adyen.com`), a look-alike (`js.stripe.com.evil.test`),
+HTTP, another port and a user name in the URL refuse. Every frame between the
+top page and the card frame must have the top page's own origin: a listed
+frame below a frame of another site refuses. An unlisted processor refuses;
+report it as missing support. Do not look for a workaround.
+
+Inside an accepted frame the field binds as on the merchant's own page: by its
+standard autocomplete token (`cc-number`, `cc-exp`, `cc-csc`, `cc-name`, ...,
+with only a `billing` or `section-*` prefix), or by `--field-purpose` after
+you verify the field on the page (see
+[Field without an autocomplete hint](#field-without-an-autocomplete-hint-0540)).
+There is no vendor input table: verify the field from its label, placeholder
+and form, as on any page. Hidden fields and decoys refuse.
+
+For a frame of another origin the merchant page's own isolated world checks the
+`<iframe>` owner ([frame checks](#frame-checks)). Two owner shapes pass, for
+every frame:
+
+- the owner's `src` is the exact frame URL;
+- the owner has no `src` (or `about:blank`) and a `name`, and its document has
+  exactly one `<form method="post">` whose `target` is that name and whose
+  `action` is the exact frame URL (Computop, the live Amazon checkout). The
+  broker retains that form: a changed method, target or action, a second such
+  form, a removed or moved form, or a changed iframe `name`, `src`, `srcdoc` or
+  `sandbox` refuses the fill.
+
+A moved dialog (a two-dimensional translation of the frame or an ancestor) is
+accepted for every frame; rotation, scaling, perspective and covers refuse.
+Keep the complete observed frame URL, query and fragment included.
+
+The CLI refuses, before it sends the pin, a frame of another origin to a broker
+without this rule. On the extension route a frame of another origin needs fill
+extension 0.27.0 or newer; the broker never asks an older extension for one.
+
+#### Examples
+
+Stripe "habanero" (Stripe Checkout in setup mode, for example an invoice
+payment in netcup's customer control panel): the iframe is
+`js.stripe.com/v3/elements-inner-habanero-<hash>.html`, with the fields "Card
+number", "Expiry (MM/YY)", "Security code" and "Name on card". The labels are
+in the page's language; the tokens are not.
+
+| Selector | Field |
+| --- | --- |
+| `#payment-numberInput` | `cc-number` |
+| `#payment-expiryInput` | `cc-exp` (use the format the label shows, for example `--format MM/YY`) |
+| `#payment-cvcInput` | `cc-csc` |
+| `#payment-nameInput` | `cc-name` |
 
 ```bash
-akdbx pin-card-target --page-id MERCHANT_PAGE_ID --frame-id ADYEN_FRAME_ID \
-  --top-url EXACT_MERCHANT_HTTPS_URL --frame-url EXACT_ADYEN_HTTPS_URL \
-  --selector 'input[autocomplete="cc-number"]' --field cc-number --processor adyen
-akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-number
+akdbx pin-card-target --page-id PAGE_ID --frame-id STRIPE_FRAME_ID \
+  --top-url-file TOP_URL_FILE --frame-url-file FRAME_URL_FILE \
+  --selector '#payment-expiryInput' --field cc-exp
+akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-exp --format MM/YY
 ```
 
-### Computop hosted card forms
+- Stripe Payment Element (`elements-inner-accessory-target-<hash>.html`) and
+  classic Card Element (`elements-inner-card-<hash>.html`): the same, by token.
+  The Card Element's inputs have no ID; use `input[name="cardnumber"]`,
+  `input[name="exp-date"]` and `input[name="cvc"]`.
+- Adyen secured fields: by token, for example `input[autocomplete="cc-number"]`.
+- Computop: the inputs say `autocomplete=off` and carry no card token. Verify
+  each field from its label, then add `--field-purpose FIELD
+  --allow-autocomplete-off`: `#creditCardHolder` (cc-name), `#_KKnr`
+  (cc-number), `#expiry_date` (cc-exp) and `#cccvc` (cc-csc).
+- Amazon (`apx-security.amazon.<domain>`, the storefront's own site): the
+  number, expiry and security code bind by token
+  (`input[data-testid="card-text-input"]`,
+  `input[data-testid="date-expiration-text-input"]`,
+  `input[data-testid="cvv-text-input"]`). The name on card has the generic
+  `name` token: pin `input[data-testid="input-text-input"]` with
+  `--field-purpose cc-name`. Amazon draws two click-through outlines over each
+  input; the hit test skips them (0.61.4). The broker never clicks "Add and
+  continue".
 
-Require broker 0.14.2 or newer, integer `card_processor_frames_protocol: 1`,
-and `computop` in `card_processors`. After verifying the actual merchant and
-payment purpose, use `--processor computop` only for the production HTTPS
-`www.computop-paygate.com/payssl.aspx` OOPIF, with no query or fragment.
-The normal same-origin merchant ancestor, retained owner/input, visibility,
-native hit-test, deadline and single-use guards apply before and after dispatch.
-For a POST-loaded blank iframe, the broker also retains the unique merchant
-POST form with the exact processor action and matching iframe target name.
-Changes to that form or its action/method/target refuse delivery.
-
-This page uses `autocomplete=off`. Only these exact input id AND name pairs
-are supported, each visible editable type=text in a form: `creditCardHolder`
-for cc-name, `_KKnr` for cc-number, `expiry_date` for cc-exp, and `cccvc` for
-cc-csc. Other fields and off hints on other routes still refuse. Do not edit
-attributes. Use a unique selector and fresh search handle/pin for each field,
-with the exact observed page/frame IDs and complete URLs. Verify the visible
-expiry label is MM/YY, then use `--format MM/YY`; four-digit years refuse.
-No card value is returned, typed as keys, or placed on the clipboard. Submit
-through the merchant's normal controls only within the user's authorization,
-and verify the actual merchant acceptance, never just the fill receipt.
+The user-click extension popup offers a card in every frame the rule accepts,
+by the same tokens. It takes no field purpose, so Computop's fields and
+Amazon's name on card need `pin-card-target`.
 
 Pins have a maximum lifetime of 30 seconds; merchant verification uses part of
 that lifetime. The fill deadline starts with the later fill request, so slow
 verification does not consume its four-second dispatch budget. A pin that
 expires during verification is refused instead of issued. Fill promptly.
 
-### Stripe Payment Element
+### Frame checks
 
-Require broker 0.18.1 or newer, integer `card_processor_frames_protocol: 1`
-and `stripe` in `card_processors`. Use `--processor stripe` after verifying
-the merchant and payment form. This route accepts the HTTPS
-`js.stripe.com/v3/elements-inner-accessory-target-<hash>.html` iframe used by
-Cloudflare. For the classic `elements-inner-card-<hash>.html` iframe, see
-[Stripe Card Element](#stripe-card-element). Keep the complete observed frame URL, including its fragment.
-Only the inputs with these exact IDs, names and autocomplete tokens are supported:
-
-| Input ID | Name | Field |
-| --- | --- | --- |
-| `payment-numberInput` | `number` | `cc-number` |
-| `payment-expiryInput` | `expiry` | `cc-exp` |
-| `payment-cvcInput` | `cvc` | `cc-csc` |
-
-Cloudflare dialogs that translate the iframe in two dimensions require 0.18.3
-or newer. The broker checks the translated position and rejects covered inputs.
-
-Use `--format MM/YY` for the expiry field. Pin the exact iframe and one unique
-input for each fill, using a fresh card search handle each time.
-
-### Stripe Card Element
-
-Require broker 0.24.0 or newer with `stripe_card_element: true` in `status`,
-as well as the Payment Element requirements above. Use the same
-`--processor stripe`. The Card Element is pin-route only: use
-`pin-card-target --processor stripe` (CDP or extension route). The extension
-popup (user-click route) never offers or fills a card in this frame.
-
-A new CLI refuses an older broker (no `stripe_card_element: true`) before it
-sends the pin. On the extension route `--frame-url` is optional, so without it
-the CLI cannot tell the two Stripe frames apart: against an older broker it
-then refuses every `--processor stripe` pin and asks for the exact frame URL.
-Give `--frame-url` with the complete observed Stripe frame URL.
-The broker tells the two Stripe frames apart by the exact frame path only:
-`elements-inner-accessory-target-<hash>.html` is the Payment Element and
-`elements-inner-card-<hash>.html` is the classic Card Element. Each path accepts
-only its own inputs, never the inputs of the other frame.
-
-This route accepts the HTTPS
-`js.stripe.com/v3/elements-inner-card-<32 hex>.html` iframe (title "Secure card
-payment input frame"), with no query. Keep the complete observed frame URL,
-including its `#__shared_params__…` fragment. Its inputs have no ID. Only a
-visible editable type=text input with no `id` attribute, a name that is unique
-in the frame, and the matching autocomplete token is supported:
-
-| Name | Autocomplete | Field |
-| --- | --- | --- |
-| `cardnumber` | `cc-number` | `cc-number` |
-| `exp-date` | `cc-exp` | `cc-exp` |
-| `cvc` | `cc-csc` | `cc-csc` |
-
-The frame also holds decoy inputs (`name="hidden" autocomplete="fake"`). The
-broker refuses them, and every other input. Use a selector such as
-`input[name="cardnumber"]`. Use `--format MM/YY` for `exp-date`; other formats
-refuse. All the processor frame checks below apply.
-
-```bash
-akdbx pin-card-target --page-id MERCHANT_PAGE_ID --frame-id STRIPE_FRAME_ID \
-  --top-url EXACT_MERCHANT_HTTPS_URL --frame-url EXACT_STRIPE_CARD_FRAME_URL \
-  --selector 'input[name="exp-date"]' --field cc-exp --processor stripe
-akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-exp --format MM/YY
-```
-
-### Amazon card frame
-
-Require broker 0.61.4 or newer on the CDP route (0.61.1 refuses the live
-checkout's POSTed frame, and 0.61.2 and 0.61.3 refuse its click-through input
-outlines), or 0.61.2 or newer with fill extension 0.24.1 or newer on the
-extension route. Also require integer `card_processor_frames_protocol: 1` and
-`amazon` in `card_processors`. A new CLI refuses, before it sends the pin, a
-broker that does not list `amazon`. Brokers 0.61.1 to 0.61.3 list it, so the
-CLI sends the pin, and on the CDP route the broker then refuses the live form
-(0.61.1 also on the extension route): check `akdbx status` for the version. On an Amazon checkout ("Add new payment method", then "Add a
-credit or debit card"), the card inputs are in an HTTPS
-`apx-security.amazon.<domain>` iframe. Use `--processor amazon` after you
-verify the checkout and the card form. The merchant route refuses that frame:
-its origin is not the top page's origin.
-
-The broker accepts the frame only when all of these are true:
-
-- The top page is `https://www.amazon.<domain>/…` and the frame is
-  `https://apx-security.amazon.<domain>/…` with the same `<domain>`, from a
-  fixed list of Amazon storefronts (`amazon.com`, `amazon.co.uk`, `amazon.de`,
-  `amazon.fr`, `amazon.it`, `amazon.es`, `amazon.ca`, `amazon.co.jp` and the
-  others in `card_processor.AMAZON_DOMAINS`). Port 443 only, no user name.
-- The frame is a direct child of the top page's main frame. A frame inside
-  another frame refuses.
-- The tab has exactly one frame with that exact frame URL, at any depth (the
-  extension route: exactly one iframe of the top page that passes the owner
-  rule below). Two refuse.
-- The merchant `<iframe>` owner passes one of two rules, as for Computop:
-  - Its `src` is the exact frame URL.
-  - It has no `src` (or `about:blank`) and a `name`, and the top page has
-    exactly one `<form method="post">` whose `target` is that name and whose
-    `action` is the exact frame URL. The live amazon.co.uk checkout loads the
-    card frame this way (frame URL `…/add-pm-page/start?isFormRequest=true`).
-    The broker retains that form: a changed method, target or action, a second
-    such form, a removed form, a form moved to another parent, or a changed
-    iframe name, `src`, `srcdoc` or `sandbox` refuses the fill.
-- Chrome usually draws this frame in the top page's own process (the two hosts
-  are one site); the CDP route accepts this and an out-of-process frame.
-
-Keep the exact top URL and frame URL, query included. Only these inputs are
-supported. Each binds by its exact `data-testid` and `autocomplete` pair; each
-of the two values must be unique in the frame:
-
-| `data-testid` | `autocomplete` | Field |
-| --- | --- | --- |
-| `card-text-input` | `cc-number` | `cc-number` |
-| `date-expiration-text-input` | `cc-exp` | `cc-exp` |
-| `cvv-text-input` | `cc-csc` | `cc-csc` |
-| `input-text-input` | `name` | `cc-name` |
-
-The form requires the name on card. Its input has the generic `name` token
-(not `cc-name`) and a generic `data-testid`, so the broker accepts it only as
-a type=text input with the same form owner as the unique, editable-type
-card-number input above (both may be outside a `<form>`: the observed Amazon
-frame does not show which). A second `name` input, a second card-number input,
-or a changed binding refuses.
-The label text is not checked, so other storefront languages work.
-
-Use `--format MM/YY` for the expiry ("Expiration (MM/YY)"); other formats
-refuse. Spaces that the page adds to the card number are accepted. A translated
-pop-over is accepted; rotated, scaled or covered frames refuse. Amazon draws
-each input's outline as two click-through divs over the input
-(`outline-outer`, `outline-inner`, `pointer-events: none`). 0.61.2 and 0.61.3
-refused every live field on the CDP route for this reason; from 0.61.4 the hit
-test skips click-through layers, so these fields fill. The broker never
-clicks "Add and continue". The user-click extension popup never fills this
-frame; use `pin-card-target` (CDP route, or `--route extension` with fill
-extension 0.24.1 or newer). All the processor frame checks below apply.
-
-```bash
-akdbx pin-card-target --page-id PAGE_ID --frame-id APX_FRAME_ID \
-  --top-url-file TOP_URL_FILE --frame-url-file FRAME_URL_FILE \
-  --selector 'input[data-testid="card-text-input"]' --field cc-number --processor amazon
-akdbx fill-card SEARCH_HANDLE --target CARD_TARGET --field cc-number
-```
-
-### Processor frame checks
-
-The broker retains the actual input and the merchant's iframe owner in separate
-isolated worlds. It checks the processor input in the write's JavaScript task,
+For a frame of another origin, the broker retains the actual input and the
+merchant's iframe owner in separate isolated worlds. It checks the card input
+in the write's JavaScript task,
 and checks the exact merchant URLs, browser ancestry, retained iframe identity
 and browser-native hit testing before and after dispatch. The native hit tests
 skip click-through layers (`pointer-events:none`, from 0.61.4) and require the
@@ -425,7 +350,7 @@ retry it automatically. No submit, keyboard, clipboard or agent-visible card
 value is used. Use a fresh search handle and pin for every field.
 
 Allowed field types: `cc-name`, `cc-number`, `cc-exp-month`, `cc-exp-year`,
-`cc-exp`, `cc-csc`. Processor routes never take `--field-purpose`. For `cc-exp`, explicitly select `--format MM/YY` or
+`cc-exp`, `cc-csc`. For `cc-exp`, explicitly select `--format MM/YY` or
 `--format MM/YYYY`; for `cc-exp-year`, select `--format YY` or `--format YYYY`
 from the observed form. Do not guess the expiry format. Each field requires a
 fresh search handle and fresh 30-second pin. The broker fills the retained DOM
@@ -462,7 +387,6 @@ Complete only the authorized task. Card fill alone never authorizes payment.
 
 `pin-card-target --route extension` pins the field through the paired akdbx
 browser extension instead of a debugging port. `--frame-url` is optional on
-this route; the broker uses the browser's own document URL (but see
-[Stripe Card Element](#stripe-card-element) for an older broker). The merchant-frame
-and processor rules are the same, and receipts carry `card_delivery:
+this route; the broker uses the browser's own document URL. The
+[card frame rule](#card-frames-one-rule-0630) is the same, and receipts carry `card_delivery:
 "extension-dom-v1"`. Read [the extension route](extension.md).

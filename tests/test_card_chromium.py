@@ -98,6 +98,39 @@ STRIPE_CARD_ELEMENT_FRAME = (
     'fedcba9876543210fedcba9876543210.html'
     '#__shared_params__[version]=v3&wait=false&rtl=false&componentName=card'
 )
+# Stripe's "habanero" card form (hosted Checkout, setup-mode invoice pages): the
+# shape Stripe serves, with standard autocomplete tokens and the labels a page
+# shows. The last input is hidden the way a decoy is: it must never take a card.
+STRIPE_HABANERO_FRAME = (
+    'https://js.stripe.com/v3/elements-inner-habanero-'
+    '00112233445566778899aabbccddeeff.html#wait=false&mids[guid]=synthetic'
+)
+HABANERO = b'''<!doctype html><style>input{display:block;margin:4px 10px}label{margin:0 10px}</style>
+  <form novalidate>
+  <label for=payment-numberInput>Card number</label>
+  <input id=payment-numberInput name=number autocomplete=cc-number inputmode=numeric>
+  <label for=payment-expiryInput>Expiry (MM/YY)</label>
+  <input id=payment-expiryInput name=expiry autocomplete=cc-exp inputmode=numeric placeholder="MM / YY">
+  <label for=payment-cvcInput>Security code</label>
+  <input id=payment-cvcInput name=cvc autocomplete=cc-csc inputmode=numeric>
+  <label for=payment-nameInput>Name on card</label>
+  <input id=payment-nameInput name=name autocomplete=cc-name>
+  <input id=payment-hiddenNumber name=hiddenNumber autocomplete=cc-number tabindex=-1 aria-hidden=true
+    style="position:absolute;opacity:0;width:1px;height:1px">
+  </form>
+  <script>
+  document.querySelector('#payment-expiryInput').addEventListener('input', e => {
+      e.target.value = e.target.value.replace('/', ' / ');
+  });
+  </script>'''
+# Stripe-hosted Checkout: its top page is on Stripe's own site.
+CHECKOUT_URL = 'https://checkout.stripe.com/c/pay/cs_test_synthetic'
+# Hosts that are neither the merchant's site nor in the processor table.
+UNLISTED_HOSTS = ('pay.unlisted.test', 'js.stripe.com.evil.test')
+
+
+def frame_page(src, width=550, height=360):
+    return f'<!doctype html><iframe src="{src}" style="width:{width}px;height:{height}px"></iframe>'.encode()
 
 
 @pytest.fixture
@@ -154,13 +187,10 @@ def chrome(tmp_path, request):
                 body = b'''<!doctype html><iframe id="processor"
                   src="https://checkoutshopper-live.adyen.com/checkoutshopper/securedfields/live_test/6.3.0/securedFields.html"
                   style="width:550px;height:300px"></iframe>'''
-            elif self.path == '/stripe-unrecognized':
-                body = (b'<!doctype html><iframe src="https://js.stripe.com/v3/unrecognized-element.html" '
-                        b'style="width:550px;height:300px"></iframe>')
             elif self.path == '/stripe':
                 body = (f'<!doctype html><iframe src="{STRIPE_CARD_FRAME}" '
                         'style="width:550px;height:300px"></iframe>').encode()
-            elif self.path in (urlsplit(STRIPE_CARD_FRAME).path, '/v3/unrecognized-element.html'):
+            elif self.path == urlsplit(STRIPE_CARD_FRAME).path:
                 body = b'''<!doctype html><style>input{display:block;margin:10px}</style>
                   <input id=payment-numberInput name=number autocomplete=cc-number>
                   <input id=payment-expiryInput name=expiry autocomplete=cc-exp placeholder="MM / YY">
@@ -172,6 +202,16 @@ def chrome(tmp_path, request):
                       e.target.value = e.target.value.replace('/', ' / ');
                   });
                   </script>'''
+            elif self.path == urlsplit(STRIPE_HABANERO_FRAME).path:
+                body = HABANERO
+            elif self.path in ('/habanero', urlsplit(CHECKOUT_URL).path, '/intermediate'):
+                body = frame_page(STRIPE_HABANERO_FRAME)
+            elif self.path.startswith('/frame-of/') and self.path.split('/')[2] in UNLISTED_HOSTS:
+                # The same card form, served from an origin the rule does not list.
+                body = frame_page(STRIPE_HABANERO_FRAME.replace('js.stripe.com', self.path.split('/')[2], 1))
+            elif self.path.startswith('/via/') and self.path.split('/')[2] in UNLISTED_HOSTS:
+                # A listed frame below a frame of another site.
+                body = frame_page(f'https://{self.path.split("/")[2]}/intermediate', 600, 420)
             elif self.path == '/stripe-card':
                 body = (f'<!doctype html><iframe name="__privateStripeFrame5551" '
                         f'title="Secure card payment input frame" src="{STRIPE_CARD_ELEMENT_FRAME}" '
@@ -239,6 +279,8 @@ def chrome(tmp_path, request):
         '--host-resolver-rules=MAP checkoutshopper-live.adyen.com 127.0.0.1:' + str(server.server_port) +
         ',MAP www.computop-paygate.com 127.0.0.1:' + str(server.server_port) +
         ',MAP js.stripe.com 127.0.0.1:' + str(server.server_port) +
+        ',MAP checkout.stripe.com 127.0.0.1:' + str(server.server_port) +
+        ''.join(f',MAP {host} 127.0.0.1:{server.server_port}' for host in UNLISTED_HOSTS) +
         ',MAP login.example.test 127.0.0.1:' + str(server.server_port) +
         ''.join(f',MAP {host}.amazon.{domain} 127.0.0.1:{server.server_port}'
                 for host in ('www', 'apx-security') for domain in ('co.uk', 'com', 'de')),
@@ -941,7 +983,7 @@ def test_a_card_field_without_a_hint_fills_only_with_its_purpose(chrome, field, 
     assert chrome.broker.typer.events == []
 
 
-def test_a_card_purpose_never_overrides_another_hint_off_or_a_processor(chrome):
+def test_a_card_purpose_never_overrides_another_hint_or_off(chrome):
     page = hintless(chrome)
     # A hint for another detail, or with a section the card grammar refuses, still refuses.
     assert hintless_pin(chrome, page, '#conflict', 'cc-number', field_purpose='cc-number') == failure()

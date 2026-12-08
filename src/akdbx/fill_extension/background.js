@@ -35,7 +35,7 @@ let captureKey = null;  // Promise of the AES-GCM key that seals captured secret
 let channel = {brokerKey: null, signature: null, sealKey: null, captureKey: null};
 const waiting = new Map();
 const sessions = new Map();
-const processorGuards = new Map();
+const frameGuards = new Map();
 
 /* The build this worker runs. Chrome keeps a registered worker, with the
  * scripts it imported, until the manifest version changes or the extension
@@ -481,7 +481,7 @@ async function frames(message) {
   return {ok: true, tabs: result};
 }
 
-async function processorCheck(tabId, chain, pinId, guardId) {
+async function frameGuardCheck(tabId, chain, pinId, guardId) {
   const point = await run(tabId, chain[chain.length - 1].document_id, id => globalThis.__akdbxContent.geometry(id), [pinId]);
   if (!point) return false;
   return (await run(tabId, chain[chain.length - 2].document_id,
@@ -596,6 +596,11 @@ async function pin(message) {
     if (spec.frame_origin === null || spec.frame_origin === undefined) spec.frame_origin = origin;
     else if (spec.frame_origin !== origin) return {ok: false};
   }
+  // A card frame of another origin than the top page (the merchant's site or a
+  // payment processor; the broker decides which may take cards): its parent holds
+  // the merchant's iframe owner. From the browser's own chain, never the page.
+  const crossOrigin = message.kind === "card" && chain.length > 1 &&
+    new URL(frameURL).origin !== new URL(chain[0].url).origin;
   // The extension reads secrets only in the top document.
   if (message.kind === "read" && chain.length !== 1) return {ok: false};
   const qr = message.kind === "read" && spec.read_kind === "qr";
@@ -620,8 +625,8 @@ async function pin(message) {
     await inject(message.tab_id, message.document_id);
     if (qr) await injectDecoder(message.tab_id, message.document_id);
     pinId = await run(message.tab_id, message.document_id,
-      (kind, value, url, top) => globalThis.__akdbxContent.pin(kind, value, url, top),
-      [message.kind, spec, frameURL, message.top_url]);
+      (kind, value, url, top, cross) => globalThis.__akdbxContent.pin(kind, value, url, top, cross),
+      [message.kind, spec, frameURL, message.top_url, crossOrigin]);
   } catch {
     pinId = null;
   }
@@ -629,22 +634,21 @@ async function pin(message) {
     await releaseOwners(message.tab_id, owners);
     return {ok: false};
   }
-  if (message.kind === "card" && spec.processor) {
+  if (crossOrigin) {
     let guardId = null;
     try {
-      if (chain.length < 2) throw new Error();
       const parent = chain[chain.length - 2].document_id;
       await inject(message.tab_id, parent);
-      guardId = await run(message.tab_id, parent, (url, top, processor) => globalThis.__akdbxContent.guard(url, top, processor),
-        [frameURL, message.top_url, spec.processor]);
-      if (typeof guardId !== "string" || !(await processorCheck(message.tab_id, chain, pinId, guardId))) {
+      guardId = await run(message.tab_id, parent, (url, top) => globalThis.__akdbxContent.guard(url, top),
+        [frameURL, message.top_url]);
+      if (typeof guardId !== "string" || !(await frameGuardCheck(message.tab_id, chain, pinId, guardId))) {
         throw new Error();
       }
     } catch {
       await release({tab_id: message.tab_id, document_id: message.document_id, pin_id: pinId, chain});
       return {ok: false};
     }
-    processorGuards.set(pinId, guardId);
+    frameGuards.set(pinId, guardId);
   }
   while (pinSpecs.size >= 32) pinSpecs.delete(pinSpecs.keys().next().value);
   pinSpecs.set(pinId, pinned);
@@ -722,11 +726,11 @@ async function fill(message) {
       await release({...message, tab_id: facts.tab_id, document_id: facts.document_id});
       return {state: "refused"};
     }
-    const guardId = processorGuards.get(facts.pin_id);
+    const guardId = frameGuards.get(facts.pin_id);
     let result = "refused";
-    // A processor field: the retained merchant <iframe> must still hold it at its point.
+    // A card frame of another origin: the retained merchant <iframe> must still hold it at its point.
     const held = facts.kind !== "card" || !guardId ||
-      await processorCheck(facts.tab_id, chain, facts.pin_id, guardId).catch(() => false);
+      await frameGuardCheck(facts.tab_id, chain, facts.pin_id, guardId).catch(() => false);
     if (held) {
       try {
         // Before this call nothing reached the field; an error after it is uncertain.
@@ -741,7 +745,7 @@ async function fill(message) {
     return {state: result === "filled" || result === "refused" ? result : "uncertain"};
   } finally {
     for (const key of Object.keys(values)) values[key] = "";
-    processorGuards.delete(message.pin_id);
+    frameGuards.delete(message.pin_id);
     const owners = ownerGuards.get(message.pin_id);
     ownerGuards.delete(message.pin_id);
     if (owners) await releaseOwners(owners.tabId, owners.held);
@@ -755,7 +759,7 @@ async function release(message) {
   } catch {
     // The document is gone; its isolated world went with it.
   }
-  processorGuards.delete(message.pin_id);
+  frameGuards.delete(message.pin_id);
   pinSpecs.delete(message.pin_id);
   const owners = ownerGuards.get(message.pin_id);
   ownerGuards.delete(message.pin_id);
