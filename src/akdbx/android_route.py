@@ -81,6 +81,8 @@ SIGN_IN_MODES = ('login', 'username', 'password', 'totp')
 CHROME_SOCKET = 'chrome_devtools_remote'
 WEBVIEW_SOCKET = re.compile(r'webview_devtools_remote_[0-9]{1,10}')
 WEBVIEW_PROTOCOL = 1
+WEBVIEW_UNFOCUSED = ("this app's web view has a debugging connection, but no page in it has the focus; tap a "
+                     'field of the sign-in page, then try again')
 APPROVE_APP = ('ask the user to approve this app for one login: "akdbx android approve-app" gives a private '
                'page; or turn on web contents debugging in the app')
 NONCE_ALPHABET = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -1254,10 +1256,12 @@ class AndroidTargets:
         return selectors
 
     def _webview_page(self, adb, context):
-        """The focused page of the focused app's web view, over its DevTools socket, or None.
+        """The focused page of the focused app's web view, over its DevTools socket.
 
-        Returns (connection, page, context): the helper's answer also names the
-        focused app again, which must be the one the caller saw.
+        Returns (connection, page, context), or None with no debugging socket.
+        The helper's answer also names the focused app again, which must be
+        the one the caller saw. A socket with no focused page refuses: a web
+        view's document has the focus only after a tap in it.
         """
         answer = adb.helper({'op': 'webviews'}, install=True)
         fresh = self._helper_context(answer)
@@ -1277,6 +1281,8 @@ class AndroidTargets:
                 return connection, self._chrome_page(connection, context), fresh
             except Exception:
                 connection.close()
+        if sockets:
+            raise AndroidError(WEBVIEW_UNFOCUSED)
         return None
 
     def _webview_pin(self, request, mode, device, adb, context) -> dict:
@@ -1385,12 +1391,15 @@ class AndroidTargets:
         if not isinstance(raw_fields, list) or len(raw_fields) > 64:
             raise AndroidError('Android helper answer malformed')
         fields = [_field(f) for f in raw_fields]
-        verified, note = None, None
+        verified, note, unfocused = None, None, None
         web = [f for f in fields if f['web']]
         if (web and context['package'] != CHROME_PACKAGE and not context['debuggable']
                 and not (context['package'] == GMS_PACKAGE and context['activity'] == GMS_SIGN_IN_ACTIVITY)):
             # Prove first: a web view with a debugging connection shows its page's real address.
-            found = self._webview_page(adb, context)
+            try:
+                found = self._webview_page(adb, context)
+            except AndroidError as exc:
+                found, unfocused = None, exc.message
             if found is not None:
                 return {**base, **self._page_inspect(*found[:2], WEBVIEW_SOURCE)}
         try:
@@ -1407,6 +1416,9 @@ class AndroidTargets:
                         'this app: ' + APPROVE_APP)
         except AndroidError as exc:
             note = exc.message
+        if unfocused is not None:
+            # A debugging connection exists: the proof decides, once a field has the focus.
+            verified, note = None, unfocused
         return {**base, 'site': verified, **({'site_note': note} if note else {}),
                 'fields': [{'field': f['node_id'], 'kind': 'app',
                             **{key: f[key] for key in ('class', 'view_id', 'hint', 'label', 'password', 'editable',

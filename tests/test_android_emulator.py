@@ -9,6 +9,9 @@ they need KVM and an Android SDK with a Google Play system image:
     AKDBX_TEST_ANDROID_COLD_BOOTS
                                 managed emulators only: stop and cold-boot the
                                 emulator this many times (default 0: skip)
+    AKDBX_TEST_WEBVIEW_APKS     "A.apk:B.apk", two builds of android/webview-fixture
+                                signed with two throwaway keys (build.sh); the
+                                web view sign-in test installs and removes them
 
 Chrome must already show its normal browser UI (first-run screens done). The
 device needs network access to https://example.com: the tests replace that
@@ -659,3 +662,139 @@ def test_login_card_and_sms_code_fill_chrome_fields(lab, short_tmp):
     code, receipt, err = lab.cli('fill-sms-code', message['id'], '--target', lab.pin('sms', '#sms'), '--target-url', URL)
     assert code == 0 and receipt == dict(ok=True, filled='one-time-code', target_delivery='android-chrome-verified-dom-v1'), err
     assert lab.chrome.js('sms.value') == '482915'
+
+
+# ----- sign-in in an app's web view (0.64.0) --------------------------------
+
+# Two builds of android/webview-fixture, signed with two throwaway keys: "A.apk:B.apk".
+FIXTURE_APKS = os.environ.get('AKDBX_TEST_WEBVIEW_APKS', '')
+FIXTURE = 'org.akdbx.webviewfixture'
+
+
+class FixtureApp:
+    """The synthetic web view app: install, start with or without debugging, read its field hashes."""
+
+    def __init__(self, lab, device):
+        self.lab, self.adb = lab, Adb(device)
+
+    def install(self, apk):
+        self.adb.run('uninstall', FIXTURE)
+        self.adb.run('install', apk, timeout=120).check_returncode()
+
+    def start(self, debug):
+        self.adb.run('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
+        self.adb.run('shell', 'wm', 'dismiss-keyguard')
+        self.adb.run('shell', 'am', 'force-stop', FIXTURE)
+        self.adb.run('shell', 'logcat', '-c')
+        self.adb.run('shell', 'am', 'start', '-W', '-n', FIXTURE + '/.Main', '--ez', 'debug',
+                     'true' if debug else 'false', timeout=60).check_returncode()
+        deadline = time.monotonic() + 60
+        tapped = False
+        while True:
+            code, receipt, _ = self.lab.cli('android', 'inspect', '--device', NAME)
+            if code == 0 and receipt['app']['package'] == FIXTURE and len(receipt['fields']) >= 2:
+                if tapped:
+                    return receipt
+                # A web view's page has the focus only after a tap in it.
+                self.tap(receipt['fields'][0])
+                tapped = True
+                continue
+            assert time.monotonic() < deadline, ('the fixture page did not show', receipt)
+            time.sleep(1)
+
+    def tap(self, field):
+        left, top, right, bottom = field['bounds']
+        self.adb.run('shell', 'input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+
+    def page(self):
+        """The test's own DevTools view of the fixture's web view (debugging on only)."""
+        pid = _text(self.adb.run('shell', 'pidof', FIXTURE).stdout).strip()
+        connection = self.lab.broker.android._cdp(self.adb, 'webview_devtools_remote_' + pid)
+        [target] = [t for t in connection.call('Target.getTargets')['targetInfos'] if t['type'] == 'page']
+        session = connection.call('Target.attachToTarget', {'targetId': target['targetId'], 'flatten': True})['sessionId']
+        return connection, session
+
+    def hashes(self):
+        """The SHA-256 of what the fields hold, from the page's last report."""
+        lines = _text(self.adb.run('shell', 'logcat', '-d', '-s', 'akdbx-fixture:I').stdout).strip().splitlines()
+        assert lines, 'the fixture page reported nothing'
+        found = dict(part.split('=') for part in lines[-1].split(': ', 1)[-1].split())
+        return found['username'], found['password']
+
+
+def _text(output):
+    return output.decode() if isinstance(output, bytes) else output
+
+
+def sha(value):
+    import hashlib
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+@pytest.mark.skipif(FIXTURE_APKS.count(':') != 1, reason='set AKDBX_TEST_WEBVIEW_APKS to the two fixture builds')
+def test_app_web_view_sign_in_proves_first_otherwise_needs_the_users_approval(lab, device):
+    from test_cross_site_urls import call
+    first, second = FIXTURE_APKS.split(':')
+    app = FixtureApp(lab, device)
+    app.install(first)
+    saved = lab.stored(SITE['title'])
+    try:
+        # Prove first: debugging is on, so the page's own origin decides, as for Chrome.
+        inspected = app.start(debug=True)
+        assert inspected['site'] == {'origin': ORIGIN, 'source': 'webview'}, inspected
+        connection, session = app.page()
+        try:
+            connection.call('Runtime.evaluate', {'expression': 'username.focus()'}, session)
+            code, receipt, err = lab.cli('android', 'pin', '--device', NAME, '--mode', 'login',
+                                         '--username-field', '#username', '--field', '#password')
+            assert code == 0 and receipt['site_source'] == 'webview', (receipt, err)
+            code, receipt, err = lab.cli('android', 'fill', lab.entry(SITE), '--target', receipt['target'],
+                                         '--mode', 'login')
+            assert code == 0 and receipt == dict(ok=True, filled='login',
+                                                 target_delivery='android-webview-verified-dom-v1'), err
+            assert app.hashes() == (sha(saved.username), sha(saved.password))
+        finally:
+            connection.close()
+
+        # Otherwise approve once: no debugging, so only a login the user approved for this app fills.
+        inspected = app.start(debug=False)
+        assert inspected['site']['source'] == 'app-approval', inspected
+        user, password = [f for f in inspected['fields'] if f['web']][:2]
+        app.tap(user)
+        code, receipt, err = lab.cli('android', 'pin', '--device', NAME, '--mode', 'login', '--username-field',
+                                     user['field'], '--field', password['field'])
+        assert code == 0 and receipt['site_source'] == 'app-approval', (receipt, err)
+        code, receipt, err = lab.cli('android', 'fill', lab.entry(SITE), '--target', receipt['target'], '--mode', 'login')
+        assert code == 1 and receipt['error'] == ORIGIN_MISMATCH, (receipt, err)
+
+        code, approval, err = lab.cli('android', 'approve-app', '--device', NAME, '--', lab.entry(SITE))
+        assert code == 0 and approval['app']['package'] == FIXTURE, (approval, err)
+        page = approval['private_url'].split('/', 3)[3]
+        status, body = call(lab.web, 'GET', '/' + page)
+        assert status == 200 and FIXTURE in body and 'can read what goes into its own web view' in body
+        status, body = call(lab.web, 'POST', '/' + page, {'decision': 'approve', 'password': MASTER})
+        assert status == 200 and 'Approved' in body
+
+        def login(values):
+            app.tap(user)
+            code, receipt, err = lab.cli('android', 'pin', '--device', NAME, '--mode', 'login', '--username-field',
+                                         user['field'], '--field', password['field'])
+            assert code == 0, (receipt, err)
+            return lab.cli('android', 'fill', lab.entry(values), '--target', receipt['target'], '--mode', 'login')
+
+        code, receipt, err = login(SITE)
+        assert code == 0 and receipt == dict(ok=True, filled='login',
+                                             target_delivery='android-accessibility-set-text-v1'), err
+        assert app.hashes() == (sha(saved.username), sha(saved.password))
+        # Another login was not approved for this app.
+        code, receipt, err = login(OTHER)
+        assert code == 1 and receipt['error'] == ORIGIN_MISMATCH, (receipt, err)
+
+        # The same package signed with another key is another app.
+        app.install(second)
+        inspected = app.start(debug=False)
+        user, password = [f for f in inspected['fields'] if f['web']][:2]
+        code, receipt, err = login(SITE)
+        assert code == 1 and receipt['error'] == ORIGIN_MISMATCH, (receipt, err)
+    finally:
+        app.adb.run('uninstall', FIXTURE)

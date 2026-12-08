@@ -209,7 +209,7 @@ broker takes attached devices only (after 0.50.1).
 | Secret read, `capture-totp` text key | ✅ 0.50.1 Chrome pages · real emulator test (X) (AF) | ✅ 0.50.1 Chrome pages · no CI (T) | ✅ after 0.50.1 Chrome pages · no CI (AE) (AF) |
 | `capture-totp`, QR code | ✗ not built | ✗ not built | ✗ not built |
 | SMS code | ✅ 0.50.1 · contract test (`linux`); Chrome pages: real emulator test (X) | ✅ 0.50.1 · no CI (T) | ✅ after 0.50.1 · contract test (`macos-broker`) (AE) |
-| Sign-in (login, username, password, TOTP) in an app's own web view (AB) | ✅ 0.64.0 · contract test (`linux`): proof over the web view's DevTools socket, and the user's one-time app approval | ✅ 0.64.0 · contract test (`windows`) | ✅ 0.64.0 · contract test (`macos-broker`) (AE) |
+| Sign-in (login, username, password, TOTP) in an app's own web view (AB) | ✅ 0.64.0 · contract test (`linux`): proof over the web view's DevTools socket, and the user's one-time app approval; real emulator test with the synthetic `android/webview-fixture` app (X) | ✅ 0.64.0 · contract test (`windows`) | ✅ 0.64.0 · contract test (`macos-broker`) (AE) |
 | Card, identity, SMS code, read in an app's own web view | ◼ (AB) | ◼ (AB) | ◼ (AB) |
 | Managed on-demand emulator (`android setup --create`) | ✅ 0.37.0 (x86-64, KVM, systemd 254+) | ✗ Linux only (AA) | ✗ Linux only (AA) |
 | Popup human click, agent desktop slots | — | — | — |
