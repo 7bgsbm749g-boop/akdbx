@@ -402,103 +402,111 @@ def card_pin(broker, channel, document, field='cc-number', **extra):
     return broker.dispatch(request)
 
 
-def test_card_fills_merchant_frame_and_supported_processor_frame():
+def fills_card_number(broker, channel, document, **extra):
+    pin = card_pin(broker, channel, document, **extra)
+    assert pin == dict(ok=True, target=pin['target'], expires_in=30, field='cc-number', card_delivery=route.DELIVERY)
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+    receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=pin['target'],
+                                   field='cc-number'))
+    assert receipt == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
+
+
+HABANERO = 'https://js.stripe.com/v3/elements-inner-habanero-' + 'b' * 32 + '.html'
+
+
+def test_card_fills_the_merchant_site_and_listed_processor_frames():
     broker = make_broker([CardEntry()])
     tabs = {5: [Document('TOP', TOP), Document('SAME', 'https://shop.example.com/pay', 'TOP'),
-                Document('STRIPE', STRIPE, 'SAME'), Document('CARD', STRIPE_CARD_ELEMENT, 'TOP')]}
+                Document('STRIPE', STRIPE, 'SAME'), Document('CARD', STRIPE_CARD_ELEMENT, 'TOP'),
+                Document('HABANERO', HABANERO, 'TOP'), Document('SITE', 'https://pay.example.com/card', 'TOP'),
+                Document('ADYEN', 'https://checkoutshopper-live.adyen.com/securedFields.html', 'SAME')]}
     channel, extension = attach(broker, tabs)
-    stripe = dict(processor='stripe', processor_protocol=1)
-    for document, extra in (('TOP', {}), ('SAME', {}), ('STRIPE', stripe), ('CARD', stripe)):
-        pin = card_pin(broker, channel, document, **extra)
-        assert pin == dict(ok=True, target=pin['target'], expires_in=30, field='cc-number', card_delivery=route.DELIVERY)
-        handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
-        receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=pin['target'],
-                                       field='cc-number'))
-        assert receipt == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
-    assert [v['value'] for v in extension.filled] == [CARD['number']] * 4
+    documents = ('TOP', 'SAME', 'STRIPE', 'CARD', 'HABANERO', 'SITE', 'ADYEN')
+    for document in documents:
+        fills_card_number(broker, channel, document)
+    # With the frame URL, the broker checks the rule before it asks the extension.
+    fills_card_number(broker, channel, 'HABANERO', frame_url=HABANERO)
+    assert [v['value'] for v in extension.filled] == [CARD['number']] * (len(documents) + 1)
+    assert all(set(p['spec']) == {'selector', 'field'} for p in extension.pins.values())
 
 
-@pytest.mark.parametrize('case', ['foreign-frame', 'processor-not-claimed', 'processor-wrong-url',
-                                  'processor-under-foreign-parent', 'processor-field', 'asserted-url',
-                                  'card-element-not-claimed', 'card-element-field', 'card-element-foreign-host',
-                                  'card-element-wrong-path'])
-def test_card_pin_refuses_frames_outside_the_merchant_and_processor_rules(case):
+@pytest.mark.parametrize('case', ['foreign-frame', 'lookalike', 'processor-other-host', 'processor-under-foreign-parent',
+                                  'site-under-foreign-parent', 'insecure-frame', 'asserted-url', 'listed-asserted-url',
+                                  'old-processor-keys', 'old-extension', 'old-extension-asserted'])
+def test_card_pin_refuses_frames_outside_the_rule(case):
     broker = make_broker([CardEntry()])
     tabs = {5: [Document('TOP', TOP), Document('FOREIGN', 'https://pay.attacker.example/frame', 'TOP'),
-                Document('STRIPE', STRIPE, 'TOP'), Document('WRAP', 'https://ads.example.net/', 'TOP'),
-                Document('DEEP', STRIPE, 'WRAP'), Document('CARD', STRIPE_CARD_ELEMENT, 'TOP'),
-                Document('FAKECARD', STRIPE_CARD_ELEMENT.replace('js.stripe.com', 'evil.example.net'), 'TOP'),
-                Document('OTHERPATH', STRIPE_CARD_ELEMENT.replace('inner-card-', 'inner-cards-'), 'TOP')]}
-    channel, extension = attach(broker, tabs)
-    stripe = dict(processor='stripe', processor_protocol=1)
+                Document('LOOK', HABANERO.replace('js.stripe.com', 'js.stripe.com.evil.test'), 'TOP'),
+                Document('OTHERHOST', HABANERO.replace('js.stripe.com', 'm.stripe.network'), 'TOP'),
+                Document('WRAP', 'https://ads.example.net/', 'TOP'), Document('DEEP', HABANERO, 'WRAP'),
+                Document('DEEPSITE', 'https://pay.example.com/card', 'WRAP'),
+                Document('HTTP', 'http://shop.example.com/pay', 'TOP'), Document('HABANERO', HABANERO, 'TOP')]}
+    extension = FakeExtension(tabs)
+    old = case.startswith('old-extension')
+    channel = FakeChannel(broker.extension, extension, version='0.26.0.1' if old else BUILT)
+    broker.extension.channels[channel.id] = channel
+    broker.extension.approved.append(channel.digest)
     document, extra = {
         'foreign-frame': ('FOREIGN', {}),
-        'processor-not-claimed': ('STRIPE', {}),
-        'processor-wrong-url': ('FOREIGN', stripe),
-        'processor-under-foreign-parent': ('DEEP', stripe),
-        'processor-field': ('STRIPE', dict(stripe, field='cc-name')),
+        'lookalike': ('LOOK', {}),
+        'processor-other-host': ('OTHERHOST', {}),
+        'processor-under-foreign-parent': ('DEEP', {}),
+        'site-under-foreign-parent': ('DEEPSITE', {}),
+        'insecure-frame': ('HTTP', {}),
         'asserted-url': ('TOP', dict(frame_url=TOP + '?other')),
-        'card-element-not-claimed': ('CARD', {}),
-        'card-element-field': ('CARD', dict(stripe, field='cc-name')),
-        'card-element-foreign-host': ('FAKECARD', stripe),
-        'card-element-wrong-path': ('OTHERPATH', stripe),
+        'listed-asserted-url': ('FOREIGN', dict(frame_url=HABANERO)),
+        'old-processor-keys': ('HABANERO', dict(processor='stripe', processor_protocol=1)),
+        'old-extension': ('HABANERO', {}),
+        'old-extension-asserted': ('HABANERO', dict(frame_url=HABANERO)),
     }[case]
-    field = extra.pop('field', 'cc-number')
-    assert card_pin(broker, channel, document, field, **extra) == card_failure()
+    assert card_pin(broker, channel, document, **extra) == card_failure()
     assert not broker.extension.pins and not extension.pins
+    if case in ('old-processor-keys', 'old-extension-asserted'):
+        assert 'pin' not in extension.calls  # Refused before the extension is asked.
 
 
 AMAZON_TOP = 'https://www.amazon.co.uk/checkout/p/p-1/pay?pipelineType=Chewbacca&cartItemCount=1'
 AMAZON_FRAME = 'https://apx-security.amazon.co.uk/cpe/pm/register?widgetInstanceId=w-1'
-AMAZON = dict(processor='amazon', processor_protocol=1)
 
 
 def amazon_pin(broker, channel, document, field='cc-number', **extra):
-    return card_pin(broker, channel, document, field, **dict(dict(top_url=AMAZON_TOP, **AMAZON), **extra))
+    return card_pin(broker, channel, document, field, **dict(top_url=AMAZON_TOP, **extra))
 
 
-def test_amazon_card_frame_fills_only_on_the_agent_pin_route():
+def test_amazon_card_frame_is_the_merchant_site_on_the_pin_route_and_the_popup():
     broker = make_broker([CardEntry()])
     channel, extension = attach(broker, {5: [Document('TOP', AMAZON_TOP), Document('APX', AMAZON_FRAME, 'TOP')]})
     for field, options in (('cc-number', {}), ('cc-exp', {'format': 'MM/YY'}), ('cc-csc', {}), ('cc-name', {})):
         handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
-        pin = amazon_pin(broker, channel, 'APX', field)
+        # The name on card says autocomplete="name": the agent names its purpose.
+        pin = amazon_pin(broker, channel, 'APX', field, **({'field_purpose': 'cc-name'} if field == 'cc-name' else {}))
         assert pin == dict(ok=True, target=pin['target'], expires_in=30, field=field, card_delivery=route.DELIVERY)
         receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=pin['target'],
                                        field=field, **options))
         assert receipt == dict(ok=True, filled=field, card_delivery=route.DELIVERY)
     assert [v for f in extension.filled for v in f.values()] == [CARD['number'], '09/31', CARD['csc'], CARD['name']]
-    # The user-click popup never serves the Amazon frame.
     chain = [dict(document_id='TOP', url=AMAZON_TOP), dict(document_id='APX', url=AMAZON_FRAME)]
-    assert popup(broker, channel, 'match', kind='card', **facts('APX', top=AMAZON_TOP, chain=chain, tab=5))['ok'] is False
+    assert popup(broker, channel, 'match', kind='card', **facts('APX', top=AMAZON_TOP, chain=chain, tab=5))['ok'] is True
 
 
-@pytest.mark.parametrize('case', ['not-claimed', 'nested', 'other-storefront', 'foreign-host', 'top-frame',
-                                  'merchant-frame', 'field', 'old-extension'])
-def test_amazon_pin_refuses_frames_outside_its_storefront_rule(case):
+@pytest.mark.parametrize('case,fills', [('nested', True), ('top-frame', True), ('merchant-frame', True),
+                                        ('other-storefront', False), ('foreign-host', False),
+                                        ('under-other-storefront', False)])
+def test_amazon_frames_follow_the_same_site_rule(case, fills):
     broker = make_broker([CardEntry()])
     tabs = {5: [Document('TOP', AMAZON_TOP), Document('APX', AMAZON_FRAME, 'TOP'),
                 Document('SAME', 'https://www.amazon.co.uk/wrap', 'TOP'), Document('DEEP', AMAZON_FRAME, 'SAME'),
                 Document('COM', AMAZON_FRAME.replace('amazon.co.uk', 'amazon.com'), 'TOP'),
+                Document('WRAPCOM', 'https://www.amazon.com/wrap', 'TOP'), Document('UNDER', AMAZON_FRAME, 'WRAPCOM'),
                 Document('EVIL', AMAZON_FRAME.replace('amazon.co.uk', 'amazon.co.uk.evil.test'), 'TOP')]}
-    extension = FakeExtension(tabs)
-    channel = FakeChannel(broker.extension, extension, version='0.23.2.1' if case == 'old-extension' else BUILT)
-    broker.extension.channels[channel.id] = channel
-    broker.extension.approved.append(channel.digest)
-    document, extra = {
-        'not-claimed': ('APX', dict(processor=None)),
-        'nested': ('DEEP', {}),
-        'other-storefront': ('COM', {}),
-        'foreign-host': ('EVIL', {}),
-        'top-frame': ('TOP', {}),
-        'merchant-frame': ('SAME', {}),
-        'field': ('APX', dict(field='cc-exp-month')),
-        'old-extension': ('APX', {}),
-    }[case]
-    field = extra.pop('field', 'cc-number')
-    request = dict(top_url=AMAZON_TOP) if extra.pop('processor', '') is None else dict(top_url=AMAZON_TOP, **AMAZON)
-    assert card_pin(broker, channel, document, field, **request) == card_failure()
-    assert not broker.extension.pins and not extension.pins
+    channel, extension = attach(broker, tabs)
+    document = {'nested': 'DEEP', 'top-frame': 'TOP', 'merchant-frame': 'SAME', 'other-storefront': 'COM',
+                'foreign-host': 'EVIL', 'under-other-storefront': 'UNDER'}[case]
+    if fills:
+        assert amazon_pin(broker, channel, document)['ok']
+    else:
+        assert amazon_pin(broker, channel, document) == card_failure()
+        assert not broker.extension.pins and not extension.pins
 
 
 def test_identity_goes_only_to_frames_of_the_top_origin():
@@ -607,61 +615,58 @@ def test_popup_refuses_cross_site_login_frames_and_foreign_card_frames():
                   'release:' + handle)['values'] == {'cc-number': CARD['number'], 'cc-exp': '09/31'}
 
 
-@pytest.mark.parametrize('case', ['processor-frame', 'top-level', 'nested', 'identity-top-level',
-                                  'login-top-level'])
-def test_popup_never_matches_a_stripe_card_element_document(case):
-    """The classic Card Element is pin-route only: the popup offers nothing there."""
-    broker = make_broker([CardEntry(), Entry(username=USERNAME, password=PASSWORD, url=STRIPE_CARD_ELEMENT)])
+@pytest.mark.parametrize('case', ['card-element', 'habanero', 'site', 'nested', 'top-level'])
+def test_popup_matches_cards_in_every_frame_the_rule_accepts(case):
+    broker = make_broker([CardEntry()])
     channel, _ = attach(broker, {})
-    top, kind = TOP, 'card'
+    top = STRIPE_CARD_ELEMENT if case == 'top-level' else TOP
     chain = {
-        'processor-frame': [dict(document_id='TOP', url=TOP), dict(document_id='C', url=STRIPE_CARD_ELEMENT)],
-        'top-level': [dict(document_id='C', url=STRIPE_CARD_ELEMENT)],
+        'card-element': [dict(document_id='TOP', url=TOP), dict(document_id='C', url=STRIPE_CARD_ELEMENT)],
+        'habanero': [dict(document_id='TOP', url=TOP), dict(document_id='C', url=HABANERO)],
+        'site': [dict(document_id='TOP', url=TOP), dict(document_id='C', url='https://pay.example.com/card')],
         'nested': [dict(document_id='TOP', url=TOP), dict(document_id='SAME', url='https://shop.example.com/pay'),
                    dict(document_id='C', url=STRIPE_CARD_ELEMENT)],
-        'identity-top-level': [dict(document_id='C', url=STRIPE_CARD_ELEMENT)],
-        'login-top-level': [dict(document_id='C', url=STRIPE_CARD_ELEMENT)],
+        'top-level': [dict(document_id='C', url=STRIPE_CARD_ELEMENT)],
     }[case]
-    if case.endswith('top-level'):
-        top = STRIPE_CARD_ELEMENT
-    if case.startswith('identity'):
-        kind = 'identity'
-    elif case.startswith('login'):
-        kind = 'login'
-    assert popup(broker, channel, 'match', kind=kind, **facts('C', top=top, chain=chain)) == dict(
-        ok=False, error='extension request refused; page, frame or field not supported')
+    match = popup(broker, channel, 'match', kind='card', **facts('C', top=top, chain=chain))
+    assert match['ok'] and CARD['number'] not in json.dumps(match)
+    handle = match['entries'][0]['handle']
+    released = popup(broker, channel, 'release', handle=handle, roles=['cc-number', 'cc-exp', 'cc-csc'],
+                     formats={'cc-exp': 'MM/YY'}, **facts('C', top=top, chain=chain))
+    assert unseal(EXTENSION_PRIVATE, EXTENSION_PUBLIC, channel.broker_public_key, released['sealed'],
+                  'release:' + handle)['values'] == {'cc-number': CARD['number'], 'cc-exp': '09/31', 'cc-csc': CARD['csc']}
+
+
+@pytest.mark.parametrize('case', ['foreign', 'lookalike', 'under-foreign-parent', 'insecure-top', 'deep'])
+def test_popup_refuses_card_frames_outside_the_rule(case):
+    broker = make_broker([CardEntry()])
+    channel, _ = attach(broker, {})
+    top = 'http://shop.example.com/checkout' if case == 'insecure-top' else TOP
+    chain = {
+        'foreign': [dict(document_id='TOP', url=TOP), dict(document_id='C', url='https://pay.attacker.example/')],
+        'lookalike': [dict(document_id='TOP', url=TOP),
+                      dict(document_id='C', url=HABANERO.replace('js.stripe.com', 'js.stripe.com.evil.test'))],
+        'under-foreign-parent': [dict(document_id='TOP', url=TOP), dict(document_id='W', url='https://ads.example.net/'),
+                                 dict(document_id='C', url=HABANERO)],
+        'insecure-top': [dict(document_id='TOP', url=top), dict(document_id='C', url=HABANERO)],
+        'deep': [dict(document_id='TOP', url=TOP)] + [dict(document_id=f'S{i}', url=TOP) for i in range(16)]
+                + [dict(document_id='C', url=HABANERO)],
+    }[case]
+    assert popup(broker, channel, 'match', kind='card', **facts('C', top=top, chain=chain))['ok'] is False
     assert not broker.extension.selections
 
 
-def test_popup_release_refuses_a_stripe_card_element_selection():
+def test_popup_release_checks_the_rule_again():
     broker = make_broker([CardEntry()])
     channel, _ = attach(broker, {})
-    chain = [dict(document_id='TOP', url=TOP), dict(document_id='C', url=STRIPE_CARD_ELEMENT)]
+    chain = [dict(document_id='TOP', url=TOP), dict(document_id='C', url='https://pay.attacker.example/')]
     entry = next(iter(broker.vault.entries))
     # Even a selection for that document (none is issued) releases nothing.
     broker.extension.selections['h' * 64] = route.Selection(entry, channel.id, 3, 'C', 'card', chain,
                                                             broker.extension.clock() + 60)
     released = popup(broker, channel, 'release', handle='h' * 64, roles=['cc-number', 'cc-exp', 'cc-csc'],
                      formats={'cc-exp': 'MM/YY'}, **facts('C', top=TOP, chain=chain))
-    assert released == dict(ok=False, error='extension request refused; page, frame or field not supported')
-    assert CARD['number'] not in json.dumps(released)
-
-
-def test_card_element_pin_route_still_fills_while_the_popup_refuses():
-    broker = make_broker([CardEntry()])
-    tabs = {5: [Document('TOP', TOP), Document('CARD', STRIPE_CARD_ELEMENT, 'TOP')]}
-    channel, extension = attach(broker, tabs)
-    chain = [dict(document_id='TOP', url=TOP), dict(document_id='CARD', url=STRIPE_CARD_ELEMENT)]
-    assert popup(broker, channel, 'match', kind='card', **facts('CARD', top=TOP, chain=chain, tab=5))['ok'] is False
-    for field, options, expected in (('cc-number', {}, CARD['number']), ('cc-exp', {'format': 'MM/YY'}, '09/31'),
-                                     ('cc-csc', {}, CARD['csc'])):
-        pin = card_pin(broker, channel, 'CARD', field, processor='stripe', processor_protocol=1)
-        assert pin['ok'], pin
-        handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
-        receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=pin['target'],
-                                       field=field, **options))
-        assert receipt == dict(ok=True, filled=field, card_delivery=route.DELIVERY)
-    assert [v['value'] for v in extension.filled] == [CARD['number'], '09/31', CARD['csc']]
+    assert released['ok'] is False and CARD['number'] not in json.dumps(released)
 
 
 def test_popup_on_locked_broker_reports_locked_and_releases_nothing():
@@ -2148,7 +2153,7 @@ def test_an_sms_code_fills_an_extension_pin_once_and_never_returns_the_code(monk
         assert target == dict(ok=True, target=target['target'], expires_in=30, field='one-time-code',
                               code_delivery=route.DELIVERY)
         assert extension.pins[max(extension.pins)] == dict(kind='code', spec=dict(
-            selector='#otp', field='one-time-code', processor=None))
+            selector='#otp', field='one-time-code'))
         receipt = fill_code(broker, message, target['target'])
         assert receipt == dict(ok=True, filled='one-time-code', code_delivery=route.DELIVERY)
         assert '482913' not in json.dumps(receipt) and extension.filled[-1] == dict(value='482913')
@@ -2167,16 +2172,17 @@ def test_a_card_purpose_pin_goes_only_to_an_extension_that_applies_it():
     assert card_pin(broker, channel, 'TOP', 'cc-exp-month', **purpose) == card_failure()
     assert 'pin' not in extension.calls
     channel.version = reported
-    # A purpose for another field, a field without a card purpose, or a processor frame refuses first.
-    for field, extra in (('cc-number', purpose), ('cc-exp', dict(field_purpose='cc-exp')),
+    # A purpose for another field, a purpose that is not a card field, or old vendor keys refuse first.
+    for field, extra in (('cc-number', purpose),
                          ('cc-number', dict(field_purpose='cc-number', processor='stripe', processor_protocol=1)),
+                         ('cc-exp', dict(field_purpose='postal-code')),
                          ('cc-number', dict(allow_autocomplete_off=True))):
         assert card_pin(broker, channel, 'TOP', field, **extra) == card_failure()
     assert 'pin' not in extension.calls
     pin = card_pin(broker, channel, 'TOP', 'cc-exp-month', **purpose, allow_autocomplete_off=True)
     assert pin['ok'], pin
     assert [p['spec'] for p in extension.pins.values()] == [dict(
-        selector='#number', field='cc-exp-month', processor=None, field_purpose='cc-exp-month',
+        selector='#number', field='cc-exp-month', field_purpose='cc-exp-month',
         allow_autocomplete_off=True)]
 
 
@@ -2406,7 +2412,7 @@ def test_a_phone_digit_pin_goes_only_to_an_extension_that_applies_it():
     target = pin(**digit)
     assert target['ok'], target
     assert [p['spec'] for p in extension.pins.values()] == [dict(
-        selector='#codeEntry-0', field='tel', processor=None, phone_digit=1, of_last=4)]
+        selector='#codeEntry-0', field='tel', phone_digit=1, of_last=4)]
     handle = broker.dispatch(dict(action='search-identities', identity_protocol=1, query='Phone'))['entries'][0]['handle']
     receipt = broker.dispatch(dict(action='fill-identity', identity_protocol=1, handle=handle, target=target['target'],
                                    field='tel', start_deadline=broker.clock() + 4))

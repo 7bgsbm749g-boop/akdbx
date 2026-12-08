@@ -8,6 +8,7 @@ are different sites, as in Chrome.
 from __future__ import annotations
 
 import functools
+import re
 from importlib import resources
 
 import idna
@@ -35,10 +36,17 @@ def _rules():
 
 
 def registrable_domain(host):
-    """Return the host's registrable domain, or None for a public suffix or invalid host."""
+    """Return the host's registrable domain, or None for a public suffix, an IP or an invalid host.
+
+    A browser reads a host whose last label is a number (127.0.0.1, 127.1,
+    0x7f.1) as an IPv4 address, and an IP has no registrable domain: without
+    this check 127.0.0.1 and 10.0.0.1 would both give "0.1", one site.
+    """
     if not isinstance(host, str) or not host or not host.isascii() or host.endswith('.') or '..' in host:
         return None
     labels = host.lower().split('.')
+    if ':' in host or re.fullmatch(r'0x[0-9a-f]*|[0-9]+', labels[-1]):
+        return None
     rules, exceptions = _rules()
     suffix_length = 1  # The implicit "*" rule.
     for start in range(len(labels)):

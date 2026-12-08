@@ -566,8 +566,8 @@ def test_unconfigured_browser_and_locked_broker_never_access_transport():
 CARD_PIN = ['pin-card-target', '--page-id', 'P', '--frame-id', 'F', '--top-url', 'https://shop.example/',
             '--frame-url', 'https://shop.example/', '--selector', '#month', '--field', 'cc-exp-month']
 CARD_CAPS = dict(ok=True, locked=False, cards_supported=True, card_protocol=1, card_delivery='cdp-card-element-v1',
-                 card_browser_configured=True, default_fill_route='cdp', card_processor_frames_protocol=1,
-                 card_processors=['adyen', 'computop', 'stripe'], stripe_card_element=True)
+                 card_browser_configured=True, default_fill_route='cdp', card_frame_protocol=1,
+                 card_frame_rule='merchant-site-or-processor-origin-v1')
 
 
 @pytest.mark.parametrize('extra, caps, error', [
@@ -576,8 +576,6 @@ CARD_CAPS = dict(ok=True, locked=False, cards_supported=True, card_protocol=1, c
      '--allow-autocomplete-off needs --field-purpose'),
     (['--field-purpose', 'cc-exp-year'], CARD_CAPS | dict(card_field_purpose_protocol=1),
      '--field-purpose must name the same detail as --field'),
-    (['--field-purpose', 'cc-exp-month', '--processor', 'stripe'], CARD_CAPS | dict(card_field_purpose_protocol=1),
-     '--field-purpose does not apply to a --processor frame'),
 ])
 def test_cli_refuses_card_purpose_options_before_sending(extra, caps, error, monkeypatch, capsys):
     from akdbx import cli
@@ -592,10 +590,10 @@ def test_cli_refuses_card_purpose_options_before_sending(extra, caps, error, mon
     assert json.loads(capsys.readouterr().out)['error'] == error + '; pin request not sent'
 
 
-def test_cli_refuses_a_card_purpose_the_card_route_does_not_take(capsys):
+def test_cli_refuses_a_purpose_that_is_not_a_card_field(capsys):
     from akdbx import cli
     with pytest.raises(SystemExit):
-        cli.main(CARD_PIN[:-1] + ['cc-exp', '--field-purpose', 'cc-exp'])
+        cli.main(CARD_PIN[:-1] + ['cc-exp', '--field-purpose', 'postal-code'])
     capsys.readouterr()
 
 

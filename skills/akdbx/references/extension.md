@@ -352,14 +352,11 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
 - `fill-generated` and `commit-password` work unchanged with a password-mode extension pin.
 - Cards: `pin-card-target --route extension` takes the same options. `--frame-url`
   is optional on this route: the broker uses the browser's own URL for the
-  document. Cards go only to frames of the merchant's top origin, or with
-  `--processor adyen|computop|stripe` to that processor's exact frame below
-  same-origin merchant frames. `--processor amazon` (broker 0.61.2+, fill
-  extension 0.24.1+) fills Amazon's `apx-security` card frame directly below
-  the same storefront's checkout page; the popup never serves that frame. `stripe` covers the Payment Element and, with
-  fill extension 0.2.0 or newer, the classic Card Element frame. Against a
-  broker without `stripe_card_element: true`, give the exact Stripe
-  `--frame-url`; without it the CLI refuses a `stripe` pin before it sends it.
+  document. Cards go only to a frame of the merchant's own site or of a listed
+  processor origin, below frames of the top origin: the
+  [card frame rule](cards.md#card-frames-one-rule-0630) (0.63.0). A frame of
+  another origin needs fill extension 0.27.0 or newer; the broker never asks
+  an older extension for one. `--processor` is ignored.
 - SMS codes (fill extension 0.13.0+): `pin-code-target --route extension`, then
   `fill-sms-code MESSAGE_ID --target PIN`. Require `extension_code_protocol: 1`
   and a paired browser in `extension_browsers` whose version is at least
@@ -547,11 +544,12 @@ and seal its code to that pin; if nothing reached the field, the extension
 puts the text back with a token sealed inside that release. See
 [SMS](sms.md#fill-from-the-toolbar-popup-fill-extension-0150).
 
-Stripe's classic Card Element frame (`elements-inner-card-<hash>.html`) is
-pin-route only. Its inputs have no ID, so the popup does not offer or fill a
-card there, at any frame depth; the content script and the broker both refuse
-it. Use `pin-card-target --processor stripe`, which checks the exact input
-type, autocomplete token, unique name, merchant iframe owner and hit test.
+From 0.63.0 (fill extension 0.27.0) the popup offers a card in every frame
+the [card frame rule](cards.md#card-frames-one-rule-0630) accepts, Stripe's
+Card Element and "habanero" form included, by the fields' autocomplete tokens;
+the broker checks the frame chain again at release. The popup takes no field
+purpose: fields without a card token (Computop, Amazon's name on card) need
+`pin-card-target`.
 
 ## Security model
 

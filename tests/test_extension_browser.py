@@ -91,6 +91,9 @@ STRIPE_PATH = '/v3/elements-inner-accessory-target-' + 'b' * 32 + '.html'
 STRIPE = 'https://js.stripe.com' + STRIPE_PATH
 CARD_ELEMENT_PATH = '/v3/elements-inner-card-' + 'd' * 32 + '.html'
 CARD_ELEMENT = 'https://js.stripe.com' + CARD_ELEMENT_PATH + '#__shared_params__[version]=v3&componentName=card'
+# Stripe's "habanero" card form (hosted Checkout, setup-mode invoice pages).
+HABANERO_PATH = '/v3/elements-inner-habanero-' + 'e' * 32 + '.html'
+HABANERO = 'https://js.stripe.com' + HABANERO_PATH
 DIGEST = '''<script>
 window.syntheticEvents = [];
 document.addEventListener('input', e => syntheticEvents.push({field: e.target.id, trusted: e.isTrusted}));
@@ -327,6 +330,19 @@ decoy.addEventListener('load', () => decoy.contentWindow.addEventListener('messa
     STRIPE_PATH: '''<!doctype html><meta charset="utf-8"><style>input{display:block;width:200px;height:24px}</style>
 <input id="payment-numberInput" name="number" autocomplete="cc-number">
 <input id="payment-expiryInput" name="expiry" autocomplete="cc-exp">''' + DIGEST,
+    '/habanero': f'''<!doctype html><meta charset="utf-8"><h1>Invoice</h1>
+<iframe id="stripe" src="{HABANERO}" style="width:400px;height:320px;border:0"></iframe>''',
+    HABANERO_PATH: '''<!doctype html><meta charset="utf-8"><style>input{display:block;width:200px;height:24px}</style>
+<form><label for="payment-numberInput">Card number</label>
+<input id="payment-numberInput" name="number" autocomplete="cc-number" inputmode="numeric">
+<label for="payment-expiryInput">Expiry (MM/YY)</label>
+<input id="payment-expiryInput" name="expiry" autocomplete="cc-exp" placeholder="MM / YY">
+<label for="payment-cvcInput">Security code</label>
+<input id="payment-cvcInput" name="cvc" autocomplete="cc-csc">
+<label for="payment-nameInput">Name on card</label>
+<input id="payment-nameInput" name="name" autocomplete="cc-name">
+<input id="payment-hiddenNumber" autocomplete="cc-number" tabindex="-1" aria-hidden="true"
+ style="position:absolute;opacity:0;width:1px;height:1px"></form>''' + DIGEST,
     '/card-element': f'''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
 <iframe name="__privateStripeFrame5551" title="Secure card payment input frame" src="{CARD_ELEMENT}"
  style="width:400px;height:240px;border:0"></iframe>''',
@@ -922,7 +938,7 @@ def test_every_extension_pin_refuses_a_hidden_field_or_secret(harness, private_d
     assert all(lab.digest(field) == EMPTY for field in ('number', 'tel', 'otp'))
 
 
-def test_cards_go_only_to_the_supported_processor_frame_below_the_merchant(harness):
+def test_cards_go_only_to_a_listed_processor_frame_below_the_merchant(harness):
     lab, broker = harness.lab, harness.broker
     url = lab.navigate('/checkout')
     lab.wait("document.readyState === 'complete'")
@@ -937,10 +953,10 @@ def test_cards_go_only_to_the_supported_processor_frame_below_the_merchant(harne
         return broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
                                     frame_id=frame['frame_id'], top_url=url, selector='#payment-numberInput',
                                     field='cc-number', route='extension', **extra))
-    stripe_route = dict(processor='stripe', processor_protocol=1)
-    assert pin(fake, **stripe_route) == card_failure()   # Same markup, wrong host.
-    assert pin(stripe) == card_failure()                 # Cross-origin without the processor route.
-    target = pin(stripe, **stripe_route)
+    assert pin(fake) == card_failure()                   # Same markup, an origin the rule does not list.
+    assert pin(fake, frame_url='https://evil.example.net' + STRIPE_PATH) == card_failure()
+    assert pin(stripe, processor='stripe', processor_protocol=1) == card_failure()   # Retired vendor keys.
+    target = pin(stripe)
     assert target['ok'] and target['card_delivery'] == route.DELIVERY, target
     handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
     receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
@@ -960,8 +976,8 @@ PAGES[AMAZON_POST_PATH] = AMAZON_FRAME
 
 @pytest.mark.parametrize('top_path', [AMAZON_TOP_PATH, AMAZON_POSTED_TOP])
 def test_amazon_card_frame_fills_its_four_inputs_on_the_extension_route(harness, top_path):
-    """`--processor amazon` on the extension route: the same field bindings and merchant owner guard as CDP,
-    for an iframe with the frame URL as src and for one that a unique POST form loads by name."""
+    """The storefront's own card frame (the same site) on the extension route: the same merchant owner guard
+    as CDP, for an iframe with the frame URL as src and for one that a unique POST form loads by name."""
     lab, broker = harness.lab, harness.broker
     observer = lab.observer
     url = 'https://www.amazon.co.uk' + top_path + AMAZON_TOP_QUERY
@@ -992,12 +1008,12 @@ def test_amazon_card_frame_fills_its_four_inputs_on_the_extension_route(harness,
         return broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
                                     frame_id=frame['frame_id'], top_url=url, field=field, route='extension',
                                     selector=selector or AMAZON_FIELD_SELECTORS[field], **extra))
-    amazon = dict(processor='amazon', processor_protocol=1)
-    assert pin('cc-number') == card_failure()                                        # Not claimed.
-    assert pin('cc-number', AMAZON_FIELD_SELECTORS['cc-csc'], **amazon) == card_failure()   # Another field.
-    assert pin('cc-name', AMAZON_FIELD_SELECTORS['cc-number'], **amazon) == card_failure()
+    name = dict(field_purpose='cc-name')  # Its token is the generic `name`.
+    assert pin('cc-number', AMAZON_FIELD_SELECTORS['cc-csc']) == card_failure()   # Another field.
+    assert pin('cc-name', AMAZON_FIELD_SELECTORS['cc-number'], **name) == card_failure()
+    assert pin('cc-name') == card_failure()                                     # No purpose for `name`.
     for field, options in (('cc-number', {}), ('cc-exp', {'format': 'MM/YY'}), ('cc-csc', {}), ('cc-name', {})):
-        target = pin(field, **amazon)
+        target = pin(field, **(name if field == 'cc-name' else {}))
         assert target['ok'] and target['card_delivery'] == route.DELIVERY, (field, target)
         handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
         receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
@@ -1015,12 +1031,11 @@ def test_card_element_fills_its_three_inputs_and_never_a_decoy(harness):
     session = harness.frame_session(CARD_ELEMENT)
     frames = harness.frames(url)
     frame = {f['origin']: f for f in frames['frames']}['https://js.stripe.com']
-    stripe_route = dict(processor='stripe', processor_protocol=1)
 
     def pin(selector, field):
         return broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
                                     frame_id=frame['frame_id'], top_url=url, selector=selector, field=field,
-                                    route='extension', **stripe_route))
+                                    route='extension'))
     assert pin('form > input:first-child', 'cc-number') == card_failure()   # Decoy.
     assert pin('input[name="cardnumber"]', 'cc-exp') == card_failure()      # Wrong field.
     for name, field, options, expected in (('cardnumber', 'cc-number', {}, CARD['number']),
@@ -1035,6 +1050,63 @@ def test_card_element_fills_its_three_inputs_and_never_a_decoy(harness):
         assert lab.observer.evaluate(f"digestName('{name}')", session, await_promise=True) == sha(expected)
     for index in (0, 1):
         assert lab.observer.evaluate(f"digestName('hidden', {index})", session, await_promise=True) == EMPTY
+
+
+def habanero(harness):
+    lab = harness.lab
+    url = lab.navigate('/habanero')
+    lab.wait("document.readyState === 'complete'")
+    session = harness.frame_session(HABANERO)
+    for _ in range(100):
+        if lab.observer.evaluate("!!document.getElementById('payment-nameInput')", session):
+            break
+        time.sleep(.05)
+    return url, session
+
+
+def test_habanero_fills_its_four_fields_on_the_extension_route(harness):
+    """Stripe's habanero card form (netcup's invoice payment): the one rule takes js.stripe.com as a listed
+    processor origin, and each field binds by its standard token."""
+    lab, broker = harness.lab, harness.broker
+    url, session = habanero(harness)
+    frames = harness.frames(url)
+    frame = {f['origin']: f for f in frames['frames']}['https://js.stripe.com']
+
+    def pin(selector, field, **extra):
+        return broker.dispatch(dict(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
+                                         frame_id=frame['frame_id'], top_url=url, selector=selector, field=field,
+                                         route='extension'), **extra))
+    assert pin('#payment-hiddenNumber', 'cc-number') == card_failure()        # Hidden field.
+    assert pin('#payment-nameInput', 'cc-number') == card_failure()           # Another field's token.
+    assert pin('#payment-numberInput', 'cc-number', top_url=url + '?other') == card_failure()   # Wrong top page.
+    for field, selector, options, expected in (
+            ('cc-number', '#payment-numberInput', {}, CARD['number']),
+            ('cc-exp', '#payment-expiryInput', {'format': 'MM/YY'}, '09/31'),
+            ('cc-csc', '#payment-cvcInput', {}, CARD['csc']),
+            ('cc-name', '#payment-nameInput', {}, CARD['name'])):
+        target = pin(selector, field, frame_url=HABANERO)
+        assert target['ok'] and target['card_delivery'] == route.DELIVERY, (field, target)
+        handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+        receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                       field=field, **options))
+        assert receipt == dict(ok=True, filled=field, card_delivery=route.DELIVERY), field
+        assert lab.observer.evaluate(f"digest('{selector[1:]}')", session, await_promise=True) == sha(expected)
+    assert lab.observer.evaluate("digest('payment-hiddenNumber')", session, await_promise=True) == EMPTY
+
+
+def test_user_click_route_fills_a_habanero_frame(harness):
+    lab = harness.lab
+    _url, session = habanero(harness)
+    lab.observer.evaluate("document.getElementById('payment-numberInput').focus()", session)
+    tab = "(await chrome.tabs.query({url: 'https://signup.example.com/*'}))[0].id"
+    found = harness.worker_call(f'(async () => popupProbe({{tab_id: {tab}}}))()')
+    assert found['ok'] and found['kind'] == 'card', found
+    result = harness.worker_call(f'popupFill({{session: {json.dumps(found["session"])}, index: 0}})')
+    assert result == {'ok': True}
+    for field, expected in (('payment-numberInput', CARD['number']), ('payment-expiryInput', '09/31'),
+                            ('payment-cvcInput', CARD['csc']), ('payment-nameInput', CARD['name'])):
+        assert lab.observer.evaluate(f"digest('{field}')", session, await_promise=True) == sha(expected), field
+    assert lab.observer.evaluate("digest('payment-hiddenNumber')", session, await_promise=True) == EMPTY
 
 
 def test_user_click_route_fills_the_focused_login_and_skips_hidden_fields(harness):
@@ -1794,7 +1866,7 @@ def processor_pin(harness, page):
     stripe = {f['origin']: f for f in frames['frames']}['https://js.stripe.com']
     return session, broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
                                          frame_id=stripe['frame_id'], top_url=url, selector='#payment-numberInput',
-                                         field='cc-number', route='extension', processor='stripe', processor_protocol=1))
+                                         field='cc-number', route='extension'))
 
 
 def test_a_processor_field_refuses_an_opaque_cover_in_the_merchant_page(harness):
@@ -3040,7 +3112,7 @@ def test_the_extension_checks_a_closed_shadow_wrapper_around_a_processor_frame(h
     for _ in range(8):  # The processor frame lays out again after the body is slotted (slower on macOS).
         target = broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
                                       frame_id=stripe['frame_id'], top_url=url, selector='#payment-numberInput',
-                                      field='cc-number', route='extension', processor='stripe', processor_protocol=1))
+                                      field='cc-number', route='extension'))
         if target.get('ok') or not fills:
             break
         time.sleep(.25)

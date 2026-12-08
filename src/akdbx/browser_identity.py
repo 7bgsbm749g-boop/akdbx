@@ -55,8 +55,8 @@ def _digit_pin(script: str) -> str:
     box, so the focus check no longer applies to the confirmation.
     """
     replacements = (
-        ("(selector, field, frameURL, topURL, processor=false, identity=false, purpose=false, allowOff=false, shadowRootOf=null) => {",
-         "(selector, field, frameURL, topURL, processor=false, identity=false, purpose=false, allowOff=false, shadowRootOf=null, digit=null) => {"),
+        ("(selector, field, frameURL, topURL, crossOrigin=false, identity=false, purpose=false, allowOff=false, shadowRootOf=null) => {",
+         "(selector, field, frameURL, topURL, crossOrigin=false, identity=false, purpose=false, allowOff=false, shadowRootOf=null, digit=null) => {"),
         ("  if (!input && !select && !textarea && !aria) return null;\n",
          "  if (!input && !select && !textarea && !aria) return null;\n"
          "  // One single-character box among the boxes for the last digits of a phone number.\n"
