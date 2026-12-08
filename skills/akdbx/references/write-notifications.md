@@ -25,7 +25,7 @@ private storage as [card-save notifications](card-save-notifications.md).
 Require broker `write_notifications_supported: true`, integer
 `write_notifications_protocol: 1` and `write_notifications_until_result: true`.
 `write_notification_kinds` lists the page kinds (`password`, `totp`,
-`identity`, `card`). The CLI refuses an older broker before it registers
+`identity`, `card`, and `url` for a cross-site URL approval page from 0.62.0). The CLI refuses an older broker before it registers
 anything; installing a newer CLI does not update a running broker. Coordinate
 a normal deployment with its owner; never start a second broker. On an older
 broker, a card page still has `subscribe-card-save`. The state file is the

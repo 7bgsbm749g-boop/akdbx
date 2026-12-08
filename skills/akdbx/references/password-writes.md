@@ -434,9 +434,9 @@ Rules:
   `www.example.com` permits `secure.example.com`, but `www.github.io` does
   not permit `attacker.github.io`, because `github.io` is a private suffix.
   A saved host that is itself a public suffix, or an IP address, permits only
-  its own host (other ports). Only the user can add other origins, in
-  KeePassXC. A stale list can miss a new private suffix; update it with each
-  release.
+  its own host (other ports). An origin on another site needs the user's
+  approval: use [`add-url --cross-site`](#cross-site-urls-0620). A stale list
+  can miss a new private suffix; update it with each release.
 - `remove-url` removes every field with that exact origin and refuses when
   none exists.
 - Card records refuse. Passwordless records may list additional origins for
@@ -463,6 +463,67 @@ successful receipt is:
 
 If the CLI reports an unconfirmed or uncertain outcome, search again before
 any retry; a duplicate addition refuses harmlessly.
+
+## Cross-site URLs (0.62.0)
+
+Some services sign in on another site than the one the entry is saved for,
+for example a provider whose control panel has its own domain. `add-url
+--cross-site` stages one exact HTTPS origin on another site and returns a
+private approval page. It writes nothing. Only the user's approval on that
+page writes the `KP2A_URL*` field, through the same verified save as
+`add-url`. Require integer `cross_site_url_protocol: 1` and
+`cross_site_url_approval: "private-page-master-password-v1"` in `status`; the
+CLI refuses an older broker before it sends.
+
+```bash
+akdbx search 'example.com'
+akdbx add-url --cross-site --valid-minutes 30 --url https://login.example-panel.net/ -- HANDLE_FROM_SEARCH
+```
+
+The receipt (no secret, no vault value besides the entry's metadata):
+
+```json
+{"ok": true, "state": "pending", "write_handle": "…64 hex…",
+ "private_url": "https://…/url?token=…", "expires_in": 1800, "expires_at": "2026-12-08T12:30:00Z",
+ "url": "https://login.example-panel.net/",
+ "metadata": {"title": "…", "username": "…", "url": "https://www.example.com/", "group": "…"}}
+```
+
+Give the user `private_url` and its expiry, register `subscribe-write
+WRITE_HANDLE` (kind `url`), and end the turn; never poll. The page shows the
+entry title, username, saved URL, group and the exact new origin in plain
+words, with two buttons:
+
+- **Decline** takes one click. Nothing is written; `write-status` reports
+  `state: "cancelled"` with `error: "declined on the approval page"`.
+- **Approve** also needs the master password (or, for a vault without one,
+  its key file or hardware key). You hold the page link, so a click alone
+  could come from you; you never know the master password, so you can never
+  approve your own request. There is no CLI or broker action that approves.
+  A wrong password counts toward the unlock link's three failed attempts, as
+  on the pairing page. On success `write-status` reports `state: "saved"`;
+  search to see the new `additional_urls`.
+
+Rules:
+
+- The origin follows the `add-url` value rules: an exact HTTPS origin, no
+  http, wildcard, path, query, fragment, credentials, upper case or `:443`.
+  It refuses the main URL's origin, an origin that is already listed, more
+  than 32 additional URLs, cards and identities, and an entry without an
+  HTTPS main URL.
+- The origin must be on another site: a same-site origin refuses (use plain
+  `add-url`). Its host must be a DNS name with a registrable domain, never an
+  IP address (also not a short form such as `127.1`) or a public suffix.
+- The page names the entry by its title, username, URL and group, so a
+  request refuses while another entry has the same four values.
+- The page is single use and has the private save page lifetime:
+  `--valid-minutes N` (1 to 30, at most the vault lock timeout), default 5.
+  It stops when the vault locks, when another vault write makes it stale
+  (`state: "failed"`, stale), and when the unlock link is blocked or
+  replaced (`state: "failed"`). Then stage a new request with a fresh handle.
+  A page that ends while the user submits it counts no failed attempt.
+- The approval re-checks every rule against the vault as it is then, and the
+  save verifies that the password is unchanged.
 
 ## Move or delete an entry (0.38.0)
 

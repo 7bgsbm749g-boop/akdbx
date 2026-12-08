@@ -2,8 +2,9 @@
 
 A private save page waits for the user: a chosen password (``create-entry``,
 ``update-password``), an authenticator key or private import
-(``setup-totp``), identity details (``create-identity``, ``update-identity``)
-or a card (``create-card``, ``update-card``). An agent registers a webhook for
+(``setup-totp``), identity details (``create-identity``, ``update-identity``),
+a card (``create-card``, ``update-card``) or the approval of a cross-site URL
+(``add-url --cross-site``, 0.62.0; a decline is ``cancelled``). An agent registers a webhook for
 the page's write handle and ends its turn. When the page reaches a result
 (saved, failed, cancelled, expired, or interrupted by a broker restart), the
 broker posts one ``akdbx.write-result`` event.
@@ -20,7 +21,7 @@ from .card_notifications import RESULTS, CardSaveNotifications
 
 PROTOCOL = 1
 # The write kinds whose private page a subscription can follow.
-KINDS = ('password', 'totp', 'identity', 'card')
+KINDS = ('password', 'totp', 'identity', 'card', 'url')
 COMMANDS = ('subscribe-write', 'write-subscription-status', 'unsubscribe-write')
 
 __all__ = ['COMMANDS', 'KINDS', 'PROTOCOL', 'RESULTS', 'WriteNotifications', 'capabilities']
