@@ -1014,9 +1014,9 @@ def test_a_card_purpose_never_overrides_another_hint_or_off(chrome):
     # A hint for another detail, or with a section the card grammar refuses, still refuses.
     assert hintless_pin(chrome, page, '#conflict', 'cc-number', field_purpose='cc-number') == failure()
     assert hintless_pin(chrome, page, '#sub-hint', 'cc-number', field_purpose='cc-number') == failure()
-    # A purpose for another field, or a field without its own purpose, refuses.
+    # A purpose for another field, or one that is not a card detail, refuses.
     assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-number', field_purpose='cc-csc') == failure()
-    assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-exp', field_purpose='cc-exp') == failure()
+    assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-number', field_purpose='postal-code') == failure()
     # autocomplete=off needs its own flag, which needs the purpose.
     assert hintless_pin(chrome, page, '#hint-off', 'cc-number', field_purpose='cc-number') == failure()
     assert hintless_pin(chrome, page, '#hint-off', 'cc-number', allow_autocomplete_off=True) == failure()
