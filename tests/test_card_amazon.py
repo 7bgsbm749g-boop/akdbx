@@ -1,8 +1,9 @@
-"""Amazon's own card form (`--processor amazon`) in a real Chrome, with synthetic pages and a public test card.
+"""Amazon's own card form in a real Chrome, with synthetic pages and a public test card.
 
 The storefront `www.amazon.<domain>` and its card frame `apx-security.amazon.<domain>` are one site, so
-Chrome normally draws the frame in the merchant's own process; with origin isolation it is an OOPIF.
-Both shapes fill, and only the exact Amazon field bindings under the same storefront's top page do.
+the one card frame rule takes the frame as the merchant's own site, with no Amazon-specific code. Chrome
+normally draws it in the merchant's own process; with origin isolation it is an OOPIF. Both shapes fill.
+The name on card says autocomplete="name", so its pin names the purpose `cc-name`.
 """
 import json
 import re
@@ -12,7 +13,8 @@ import pytest
 
 from akdbx import cli
 from akdbx.browser_card import DELIVERY
-from akdbx.card_processor import AMAZON_DOMAINS, amazon_pair, document_url, supported_request
+from akdbx.browser_card import BrowserCards, CardTargetError
+from akdbx.card_processor import RULE, document_url, frame_kind
 from card_form_fixtures import (AMAZON_FIELD_SELECTORS as SELECTORS, AMAZON_FRAME_PATH, AMAZON_FRAME_QUERY,
                                 AMAZON_POST_PATH, AMAZON_POST_QUERY,
                                 AMAZON_TOP_PATH, AMAZON_TOP_QUERY)
@@ -20,7 +22,6 @@ from test_card_chromium import chrome, evaluate, fill, pin
 from test_cards import CARD
 from test_target import isolated_x11
 
-AMAZON = dict(processor='amazon', processor_protocol=1)
 TOP = 'https://www.amazon.co.uk' + AMAZON_TOP_PATH + AMAZON_TOP_QUERY
 FRAME = 'https://apx-security.amazon.co.uk' + AMAZON_FRAME_PATH + AMAZON_FRAME_QUERY
 # The live checkout's shape: a form POSTed into a named iframe with no src.
@@ -83,13 +84,15 @@ def amazon(chrome, top=TOP, *, in_process=True):
                 url = document_url(local[0]) if local else remote[0]['url']
                 frame = Frame(chrome, frame_id, bool(local))
                 if frame("document.readyState === 'complete' && document.querySelectorAll('input').length === 4"):
-                    return dict(top_url=top, frame_url=url, frame_id=frame_id, **AMAZON), frame
+                    return dict(top_url=top, frame_url=url, frame_id=frame_id), frame
         time.sleep(.05)
     pytest.fail('synthetic Amazon card frame did not load')
 
 
 def pin_amazon(chrome, request, field, selector=None):
-    return pin(chrome, field, selector or SELECTORS[field], **request)
+    # The name field's token is the generic `name`: the agent names its purpose.
+    purpose = {'field_purpose': 'cc-name'} if field == 'cc-name' else {}
+    return pin(chrome, field, selector or SELECTORS[field], **request, **purpose)
 
 
 def fills_every_field(chrome, request, frame):
@@ -109,11 +112,13 @@ def fills_every_field(chrome, request, frame):
     assert not chrome.broker.typer.events
 
 
-def test_the_cause_a_cross_origin_amazon_frame_without_the_processor_route_refuses(chrome):
-    """The reported failure: the merchant route needs the top page's own origin."""
+def test_the_card_frame_is_the_merchant_site_and_the_name_needs_its_purpose(chrome):
     request, frame = amazon(chrome)
-    plain = {k: v for k, v in request.items() if not k.startswith('processor')}
-    assert pin_amazon(chrome, plain, 'cc-number')['delivery'] == 'not-started'
+    assert frame_kind(request['top_url'], request['frame_url']) == 'site'
+    # Without the purpose, the generic `name` token is not a card field.
+    assert pin(chrome, 'cc-name', SELECTORS['cc-name'], **request)['delivery'] == 'not-started'
+    # The retired vendor keys are not part of a pin request.
+    assert not pin_amazon(chrome, dict(request, processor='amazon', processor_protocol=1), 'cc-number')['ok']
     assert frame.values() == ['', '', '', '']
 
 
@@ -182,15 +187,23 @@ def test_other_storefronts_fill_their_own_card_frame(chrome, domain):
 
 
 @pytest.mark.parametrize('query', [
-    '&frame=apx-security.amazon.com',   # Another storefront's card frame.
+    '&frame=apx-security.amazon.com',   # Another storefront's card frame: another site.
     '&frame=login.example.test',        # Same markup on a host that is not Amazon's.
-    '&layout=nested',                   # Not a direct child of the checkout page.
 ])
-def test_frames_outside_the_storefront_rule_refuse(chrome, query):
+def test_frames_of_another_site_refuse(chrome, query):
     request, frame = amazon(chrome, TOP + query, in_process=None)
     for field in SELECTORS:
         assert pin_amazon(chrome, request, field)['delivery'] == 'not-started'
     assert frame.values() == ['', '', '', '']
+
+
+def test_a_frame_below_a_frame_of_the_top_origin_fills(chrome):
+    """Every frame between the top page and the card frame has the top page's own origin."""
+    request, frame = amazon(chrome, TOP + '&layout=nested', in_process=None)
+    target = pin_amazon(chrome, request, 'cc-number')
+    assert target['ok'], target
+    assert fill(chrome, target) == dict(ok=True, filled='cc-number', card_delivery=DELIVERY)
+    assert frame.values()[0] == EXPECTED['cc-number']
 
 
 def test_a_wrong_or_changed_top_url_refuses(chrome):
@@ -204,22 +217,17 @@ def test_a_wrong_or_changed_top_url_refuses(chrome):
     assert frame.values() == ['', '', '', '']
 
 
-DECOY = "document.getElementById('card').append(Object.assign(document.createElement('input'), {%s}))"
-
-
 @pytest.mark.parametrize('field,mutation', [
-    ('cc-number', DECOY % "type: 'text', autocomplete: 'cc-number'"),             # A second cc-number field.
     ('cc-number', "document.querySelector('[data-testid=\"cvv-text-input\"]').dataset.testid = 'card-text-input'"),
     ('cc-number', "document.querySelector('[data-testid=\"card-text-input\"]').autocomplete = 'off'"),
     ('cc-number', "document.querySelector('[data-testid=\"card-text-input\"]').type = 'email'"),
+    ('cc-number', "document.querySelector('[data-testid=\"card-text-input\"]').style.opacity = '0'"),
     ('cc-exp', "document.querySelector('[data-testid=\"date-expiration-text-input\"]').autocomplete = 'cc-exp-month'"),
     ('cc-csc', "document.querySelector('[data-testid=\"cvv-text-input\"]').removeAttribute('data-testid')"),
-    ('cc-name', DECOY % "type: 'text', autocomplete: 'name'"),                      # A second name field.
-    ('cc-name', "document.querySelector('[data-testid=\"input-text-input\"]').autocomplete = 'cc-name'"),
-    ('cc-name', "document.body.append(document.querySelector('[data-testid=\"input-text-input\"]'))"),  # Other form.
-    ('cc-name', "document.querySelector('[data-testid=\"card-text-input\"]').remove()"),
-    ('cc-name', "document.querySelector('[data-testid=\"input-text-input\"]').type = 'tel'"),
-    ('cc-name', "document.querySelector('[data-testid=\"card-text-input\"]').type = 'hidden'"),
+    ('cc-name', "document.querySelector('[data-testid=\"input-text-input\"]').autocomplete = 'email'"),
+    ('cc-name', "document.querySelector('[data-testid=\"input-text-input\"]').type = 'email'"),
+    ('cc-name', "document.getElementById('card').insertAdjacentHTML('beforeend', "
+                "'<input type=text data-testid=input-text-input autocomplete=name>')"),   # Not one exact input.
 ])
 def test_decoys_and_changed_bindings_refuse_pin_and_fill(chrome, field, mutation):
     request, frame = amazon(chrome)
@@ -301,13 +309,6 @@ def test_each_field_binds_only_its_own_input(chrome, field, selector):
     assert frame.values() == ['', '', '', '']
 
 
-def test_the_expiry_takes_only_mm_yy(chrome):
-    request, frame = amazon(chrome)
-    target = pin_amazon(chrome, request, 'cc-exp')
-    assert fill(chrome, target, 'cc-exp', format='MM/YYYY')['delivery'] == 'not-started'
-    assert frame.values() == ['', '', '', '']
-
-
 def test_an_owner_whose_src_is_not_the_frame_url_refuses(chrome):
     """The owner's src must be the exact frame URL, as for every processor; the same origin is not enough."""
     request, frame = amazon(chrome, TOP + '&owner=redirect')
@@ -319,7 +320,7 @@ def test_an_owner_whose_src_is_not_the_frame_url_refuses(chrome):
     assert frame.values() == ['', '', '', '']
 
 
-def test_a_nested_frame_with_the_same_url_is_ambiguous(chrome):
+def test_two_frames_with_the_same_url_are_told_apart_by_frame_id(chrome):
     request, frame = amazon(chrome, TOP + '&layout=both', in_process=None)
     tree = chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']
     direct = [c['frame'] for c in tree['childFrames'] if c['frame']['url'].startswith('https://apx-')]
@@ -329,12 +330,18 @@ def test_a_nested_frame_with_the_same_url_is_ambiguous(chrome):
         assert time.monotonic() < deadline, 'nested card frame did not load'
         time.sleep(.05)
         tree = chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']
+    nested = [g['frame'] for c in tree['childFrames'] for g in c.get('childFrames', [])
+              if g['frame']['url'].startswith('https://apx-')]
     request = dict(request, frame_id=direct[0]['id'], frame_url=document_url(direct[0]))
-    assert pin_amazon(chrome, request, 'cc-number')['delivery'] == 'not-started'
-    assert Frame(chrome, direct[0]['id'], True).values() == ['', '', '', '']
+    target = pin_amazon(chrome, request, 'cc-number')
+    assert target['ok'], target
+    assert fill(chrome, target)['ok']
+    assert Frame(chrome, direct[0]['id'], True).values()[0] == EXPECTED['cc-number']
+    if nested:  # The copy in the merchant frame is another frame: it stays empty.
+        assert Frame(chrome, nested[0]['id'], True).values() == ['', '', '', '']
 
 
-def test_a_second_card_frame_with_the_same_url_is_ambiguous(chrome):
+def test_a_second_card_frame_with_the_same_url_stays_empty(chrome):
     request, frame = amazon(chrome)
     evaluate(chrome, f"""const f = document.createElement('iframe');
         f.src = {json.dumps(request['frame_url'])}; f.style.cssText = 'width:10px;height:10px';
@@ -343,8 +350,16 @@ def test_a_second_card_frame_with_the_same_url_is_ambiguous(chrome):
     while len(chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree'].get('childFrames', [])) < 2:
         assert time.monotonic() < deadline
         time.sleep(.05)
-    assert pin_amazon(chrome, request, 'cc-number')['delivery'] == 'not-started'
-    assert frame.values() == ['', '', '', '']
+    second = [c['frame'] for c in chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']['childFrames']
+              if c['frame']['id'] != request['frame_id']]
+    target = pin_amazon(chrome, request, 'cc-number')
+    assert target['ok'], target
+    assert fill(chrome, target)['ok'] and frame.values()[0] == EXPECTED['cc-number']
+    deadline = time.monotonic() + 8
+    while not Frame(chrome, second[0]['id'], True)("document.querySelectorAll('input').length === 4"):
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+    assert Frame(chrome, second[0]['id'], True).values() == ['', '', '', '']
 
 
 @pytest.mark.parametrize('where', ['merchant', 'frame'])
@@ -388,55 +403,48 @@ def test_a_changed_iframe_owner_refuses_the_fill(chrome):
     (TOP.replace('https:', 'http:'), FRAME),
     (TOP, FRAME.replace('https:', 'http:')),
     (TOP, FRAME.replace('amazon.co.uk', 'amazon.com')),
-    (TOP.replace('www.', 'smile.'), FRAME),
-    (TOP.replace('www.amazon.co.uk', 'amazon.co.uk'), FRAME),
-    (TOP, FRAME.replace('apx-security.', 'www.')),
     (TOP, FRAME.replace('apx-security.amazon.co.uk', 'apx-security.amazon.co.uk.evil.test')),
-    (TOP, FRAME.replace('apx-security.amazon.co.uk', 'apx-security.amazon.co.uk:444')),
     (TOP, FRAME.replace('apx-security.amazon.co.uk', 'user@apx-security.amazon.co.uk')),
     (TOP, FRAME.replace('apx-security.amazon.co.uk', 'apx-security.amazon.co.uk:bad')),
     (TOP, FRAME.replace('apx-security.amazon.co.uk', 'apx-security.amazon.example')),
     (TOP, FRAME.replace('apx-security.amazon.co.uk', 'apx-security.evilamazon.co.uk')),
-    (TOP, FRAME.replace('apx-security.amazon.co.uk', 'xapx-security.amazon.co.uk')),
     (TOP.replace('www.amazon.co.uk', 'www.amazon.co.uk.evil.test'), FRAME),
 ])
-def test_only_https_amazon_card_frames_under_the_same_storefront(top, frame):
-    assert not amazon_pair(top, frame)
-    assert not supported_request('amazon', frame, 'cc-number', top)
+def test_only_https_frames_of_the_same_storefront_site(top, frame):
+    assert frame_kind(top, frame) is None
+    calls = []
+    cards = BrowserCards('/synthetic/profile', connector=lambda _: calls.append(True))
+    with pytest.raises(CardTargetError):
+        cards.pin(dict(action='pin-card-target', card_protocol=1, page_id='P', frame_id='F', top_url=top,
+                       frame_url=frame, selector=SELECTORS['cc-number'], field='cc-number'))
+    assert not calls
 
 
-def test_supported_fields_and_storefronts():
-    for field in ('cc-number', 'cc-exp', 'cc-csc', 'cc-name'):
-        assert supported_request('amazon', FRAME, field, TOP)
-    for field in ('cc-exp-month', 'cc-exp-year'):
-        assert not supported_request('amazon', FRAME, field, TOP)
-    assert not supported_request('amazon', FRAME, 'cc-number')   # The top page is required.
-    assert {'amazon.com', 'amazon.co.uk'} <= set(AMAZON_DOMAINS)
-    for domain in AMAZON_DOMAINS:
-        assert amazon_pair(f'https://www.{domain}/checkout', f'https://apx-security.{domain}/x?y=1')
+@pytest.mark.parametrize('top', [TOP, TOP.replace('www.', 'smile.'), TOP.replace('www.amazon.co.uk', 'amazon.co.uk')])
+def test_any_storefront_host_of_the_site_takes_its_card_frame(top):
+    assert frame_kind(top, FRAME) == 'site'
+    # A port does not change the site, as for passwords (same-site-chain-v1).
+    assert frame_kind(top, FRAME.replace('amazon.co.uk/', 'amazon.co.uk:444/')) == 'site'
+    for domain in ('com', 'de', 'co.jp', 'com.au'):
+        assert frame_kind(f'https://www.amazon.{domain}/checkout', f'https://apx-security.amazon.{domain}/x?y=1') == 'site'
 
 
-def test_status_advertises_the_amazon_processor(chrome):
-    caps = chrome.broker.dispatch(dict(action='ping'))
-    assert 'amazon' in caps['card_processors'] and caps['card_processor_frames_protocol'] == 1
-
-
-@pytest.mark.parametrize('processors,sent', [(['adyen', 'amazon', 'computop', 'stripe'], True),
-                                             (['adyen', 'computop', 'stripe'], False)])
-def test_cli_sends_an_amazon_pin_only_to_a_broker_that_lists_it(monkeypatch, capsys, processors, sent):
+@pytest.mark.parametrize('caps,sent', [(dict(card_frame_rule=RULE), True),
+                                       (dict(card_processor_frames_protocol=1, card_processors=['amazon']), False)])
+def test_cli_sends_a_frame_of_another_origin_only_to_a_broker_with_the_rule(monkeypatch, capsys, caps, sent):
     calls = []
 
     def request(_socket, payload, **kwargs):
         calls.append(payload)
         return dict(ok=True, cards_supported=True, card_protocol=1, card_delivery=DELIVERY,
-                    card_processor_frames_protocol=1, card_processors=processors, extension_protocol=1)
+                    extension_protocol=1, **caps)
     monkeypatch.setattr(cli, 'request', request)
     code = cli.main(['pin-card-target', '--page-id', 'P', '--frame-id', 'F', '--top-url', TOP, '--frame-url', FRAME,
                      '--selector', SELECTORS['cc-number'], '--field', 'cc-number', '--processor', 'amazon'])
     out = capsys.readouterr().out
     if sent:
-        assert len(calls) == 2 and calls[1]['processor'] == 'amazon' and calls[1]['processor_protocol'] == 1
+        assert len(calls) == 2 and not any(k.startswith('processor') for k in calls[1])
         assert calls[1]['frame_url'] == FRAME and calls[1]['top_url'] == TOP
     else:
         assert code == 1 and calls == [{'action': 'ping'}]
-        assert 'broker lacks requested card processor frame protocol' in out
+        assert RULE in out

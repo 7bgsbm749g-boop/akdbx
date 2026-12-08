@@ -1,64 +1,44 @@
-"""Explicit production processor frame pins; no card values or keyboard here."""
+"""One frame rule for card fields: the merchant's site or a listed processor origin.
+
+No card values or keyboard here. A card field may be in a document of:
+
+* the top page's own origin (the in-page route in ``browser_card``);
+* another HTTPS origin of the top page's own site: the same registrable domain
+  under the vendored Public Suffix List, as logins use (``same-site-chain-v1``).
+  This covers, for example, Amazon's ``apx-security.amazon.<domain>`` card frame
+  under ``www.amazon.<domain>``;
+* an exact HTTPS origin in ``PROCESSOR_ORIGINS``, a short reviewed list of
+  payment processors that host card inputs in their own frame.
+
+Every frame between the top page and the card frame must have the top page's
+own origin: the merchant-side owner guard below reads each of them. Inside the
+frame, fields bind by their standard autocomplete token or the agent's field
+purpose, the same rule as in the merchant's own page; nothing depends on a
+vendor, a frame path or an input table.
+"""
 import json
-import re
 from urllib.parse import urlsplit
 
 from . import card_hit_test
+from .public_suffix import registrable_domain
 
 
 PROTOCOL = 1
-PROCESSORS = ('adyen', 'amazon', 'computop', 'stripe')
-COMPUTOP_FIELDS = ('cc-name', 'cc-number', 'cc-exp', 'cc-csc')
-# Stripe serves two card iframes under the one `stripe` processor. The broker
-# tells them apart by the frame path alone; each path has its own exact inputs.
-# Payment Element: inputs are bound by their (id, name) pair.
-STRIPE_FIELDS = {
-    'cc-number': ('payment-numberInput', 'number'),
-    'cc-exp': ('payment-expiryInput', 'expiry'),
-    'cc-csc': ('payment-cvcInput', 'cvc'),
-}
-# Classic Card Element: its inputs have no id (None: the input must have no id
-# attribute), so the name must be unique in the frame. Its decoy inputs
-# (name="hidden", autocomplete="fake") match no entry and are never targeted.
-STRIPE_CARD_ELEMENT_FIELDS = {
-    'cc-number': (None, 'cardnumber'),
-    'cc-exp': (None, 'exp-date'),
-    'cc-csc': (None, 'cvc'),
-}
-STRIPE_ELEMENTS = {
-    'payment-element': (r'/v3/elements-inner-accessory-target-[0-9a-f]{32}\.html', STRIPE_FIELDS),
-    'card-element': (r'/v3/elements-inner-card-[0-9a-f]{32}\.html', STRIPE_CARD_ELEMENT_FIELDS),
-}
-# The same table for the in-frame scripts (CDP pin script and extension).
-STRIPE_ELEMENTS_JSON = json.dumps({name: {'path': '^' + path + '$', 'fields': fields}
-                                   for name, (path, fields) in STRIPE_ELEMENTS.items()})
-
-
-# Amazon's own card form: an `apx-security.amazon.<domain>` frame placed by the
-# checkout page of the same storefront `www.amazon.<domain>`. Only these retail
-# domains; never a lookalike or another Amazon host.
-AMAZON_DOMAINS = (
-    'amazon.ae', 'amazon.ca', 'amazon.co.jp', 'amazon.co.uk', 'amazon.com', 'amazon.com.au',
-    'amazon.com.be', 'amazon.com.br', 'amazon.com.mx', 'amazon.com.tr', 'amazon.de', 'amazon.eg',
-    'amazon.es', 'amazon.fr', 'amazon.ie', 'amazon.in', 'amazon.it', 'amazon.nl', 'amazon.pl',
-    'amazon.sa', 'amazon.se', 'amazon.sg',
+RULE = 'merchant-site-or-processor-origin-v1'
+# The trust decision is the origin that receives the card number. Any page of a
+# listed origin belongs to that processor, so no path or input table narrows it.
+# Keep the list short; add an origin only after review.
+PROCESSOR_ORIGINS = (
+    'https://checkoutshopper-live.adyen.com',  # Adyen secured fields
+    'https://js.stripe.com',                   # Stripe Elements, Checkout and its card form
+    'https://www.computop-paygate.com',        # Computop hosted card page
 )
-# Its inputs have no id or name: each is bound by its exact (data-testid,
-# autocomplete) pair, both unique in the frame. The name on card has the plain
-# `name` token, so only this pair and the card number beside it admit it.
-AMAZON_FIELDS = {
-    'cc-number': ('card-text-input', 'cc-number'),
-    'cc-exp': ('date-expiration-text-input', 'cc-exp'),
-    'cc-csc': ('cvv-text-input', 'cc-csc'),
-    'cc-name': ('input-text-input', 'name'),
-}
-AMAZON_FIELDS_JSON = json.dumps(AMAZON_FIELDS)
 
 
 # Shared by the merchant iframe guard and the input's isolated-world checks.
 # Rectangles and elementFromPoint cannot prove visual exposure through masks or
-# filters or blending. Stripe dialogs can translate the frame without changing
-# its axes. The offset is already included in getBoundingClientRect().
+# filters or blending. A dialog may translate a card frame without changing its
+# axes (a moved dialog). The offset is already included in getBoundingClientRect().
 # One clip shape is provable: an ancestor's `clip-path: inset(...)` hides nothing
 # of a node whose whole border box lies inside the inset rectangle (a side drawer
 # that trims only its own shadow). The caller passes `clipped` to check that, and
@@ -184,98 +164,57 @@ def document_url(frame):
     return url + fragment
 
 
-def adyen_url(url):
-    """Only the production secured-field endpoint, never an arbitrary frame."""
-    parsed = urlsplit(url)
-    return (parsed.scheme == 'https' and parsed.hostname == 'checkoutshopper-live.adyen.com'
-            and parsed.port in (None, 443) and parsed.username is None and parsed.password is None
-            and not parsed.fragment and bool(re.fullmatch(
-                r'/checkoutshopper/securedfields/[A-Za-z0-9_-]+/[0-9]+(?:\.[0-9]+){1,3}/securedFields\.html',
-                parsed.path)))
+def https_origin(url):
+    """The exact serialized HTTPS origin of a URL (no user name, port 443 omitted), else None."""
+    if (not isinstance(url, str) or not 0 < len(url) <= 4096 or not url.isascii() or '\\' in url
+            or any(ord(c) <= 32 or ord(c) == 127 for c in url)):
+        return None
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname
+    if (parsed.scheme != 'https' or not host or parsed.username is not None or parsed.password is not None
+            or port == 0):
+        return None
+    return 'https://' + (f'[{host}]' if ':' in host else host) + ('' if port in (None, 443) else f':{port}')
 
 
-def computop_url(url):
-    """Only Computop's production hosted card page, with no URL parameters."""
-    parsed = urlsplit(url)
-    return (parsed.scheme == 'https' and parsed.hostname == 'www.computop-paygate.com'
-            and parsed.port in (None, 443) and parsed.username is None and parsed.password is None
-            and parsed.path == '/payssl.aspx' and not parsed.query and not parsed.fragment)
+def frame_kind(top_url, frame_url):
+    """How a card frame relates to the top page.
 
-
-def stripe_element(url):
-    """'payment-element' (Cloudflare) or 'card-element' (classic, Namecheap); else None.
-
-    Only the exact production card-entry endpoints; the fragment is kept.
+    'merchant': the top page's own origin; 'site': another origin of the top
+    page's registrable domain; 'processor': a listed processor origin; None
+    refuses (not HTTPS, another site, or a host with no registrable domain such
+    as an IP, which then needs the exact top origin).
     """
-    try:
-        parsed = urlsplit(url)
-        port = parsed.port
-    except ValueError:
+    top, frame = https_origin(top_url), https_origin(frame_url)
+    if top is None or frame is None:
         return None
-    if not (parsed.scheme == 'https' and parsed.hostname == 'js.stripe.com'
-            and port in (None, 443) and parsed.username is None and parsed.password is None
-            and '?' not in url.partition('#')[0]):
-        return None
-    for name, (path, _fields) in STRIPE_ELEMENTS.items():
-        if re.fullmatch(path, parsed.path):
-            return name
-    return None
-
-
-def stripe_url(url):
-    return stripe_element(url) is not None
-
-
-def amazon_domain(url, host):
-    """The retail domain of an HTTPS ``host.amazon.<domain>`` URL on port 443, else None."""
-    try:
-        parsed = urlsplit(url)
-        port = parsed.port
-    except ValueError:
-        return None
-    if (parsed.scheme != 'https' or port not in (None, 443) or parsed.username is not None
-            or parsed.password is not None or not isinstance(parsed.hostname, str)):
-        return None
-    name = parsed.hostname
-    return next((d for d in AMAZON_DOMAINS if name == host + '.' + d), None)
-
-
-def amazon_url(url):
-    return amazon_domain(url, 'apx-security') is not None
-
-
-def amazon_pair(top_url, frame_url):
-    """An Amazon card frame under the checkout of the same storefront."""
-    domain = amazon_domain(frame_url, 'apx-security')
-    return domain is not None and amazon_domain(top_url, 'www') == domain
-
-
-def supported_request(processor, url, field, top_url=None):
-    if processor == 'adyen':
-        return adyen_url(url)
-    if processor == 'amazon':
-        return field in AMAZON_FIELDS and isinstance(top_url, str) and amazon_pair(top_url, url)
-    if processor == 'stripe':
-        element = stripe_element(url)
-        return element is not None and field in STRIPE_ELEMENTS[element][1]
-    return processor == 'computop' and field in COMPUTOP_FIELDS and computop_url(url)
+    if frame == top:
+        return 'merchant'
+    site = registrable_domain(urlsplit(frame).hostname)
+    if site is not None and site == registrable_domain(urlsplit(top).hostname):
+        return 'site'
+    return 'processor' if frame in PROCESSOR_ORIGINS else None
 
 
 # Executed on the actual iframe element in its merchant parent's isolated world.
 # Retain the owner element, parent, document and same-origin ancestor chain.
 # Only coordinates and booleans cross contexts; no card value enters this guard.
-GUARD = r'''function(frameURL, topURL, processor, shadowRootOf=null) {
+GUARD = r'''function(frameURL, topURL, shadowRootOf=null) {
   __STYLE_GUARD__
   const frame = this, doc = document, parent = frame.parentElement;
   if (!(frame instanceof HTMLIFrameElement) || frame.getRootNode() !== doc) return null;
   const childWindow = frame.contentWindow;
   const source = frame.src;
   const attributes = ['src','srcdoc','sandbox','name'].map(k => frame.getAttribute(k));
-  // Hosted Computop pages, and Amazon's card frame, are POSTed into a named,
-  // initially blank iframe. The browser ancestry/URL proof still attests the
-  // loaded document. Also retain the unique merchant POST form (method post,
-  // target = the iframe's name, action = the exact frame URL) rather than
-  // trusting a blank src. An Amazon iframe with a src keeps the exact-src rule.
+  // A hosted card page may be POSTed into a named, initially blank iframe. The
+  // browser ancestry/URL proof still attests the loaded document. Also retain
+  // the unique merchant POST form (method post, target = the iframe's name,
+  // action = the exact frame URL) rather than trusting a blank src. An iframe
+  // with a src keeps the exact-src rule.
   // The prototype getters: a form control named action, method or target (or an
   // element named forms) must not hide the real values.
   const formGet = name => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get;
@@ -287,7 +226,7 @@ GUARD = r'''function(frameURL, topURL, processor, shadowRootOf=null) {
     return Array.from(all).filter(f => formMethod.call(f) === 'post' &&
       formTarget.call(f) === frame.name && formAction.call(f) === frameURL);
   }
-  const posted = ['computop', 'amazon'].includes(processor) && (source === '' || source === 'about:blank');
+  const posted = source === '' || source === 'about:blank';
   const forms = posted ? postForms() : [];
   if (posted ? forms.length !== 1 : source !== frameURL) return null;
   const post = forms[0], postParent = post?.parentElement;
@@ -307,7 +246,7 @@ GUARD = r'''function(frameURL, topURL, processor, shadowRootOf=null) {
     for (let e=node, i=0; e !== null; e=drawnBy(e, shadowRootOf), ++i) {
       if (e === false || i >= 64) return false;
       const s=owner.defaultView.getComputedStyle(e);
-      if (!supportedStyle(s, true, processor === 'stripe' || processor === 'amazon') ||
+      if (!supportedStyle(s, true, true) ||
           e.hasAttribute('inert')) return false;
     }
     return owner.visibilityState === 'visible';
@@ -353,8 +292,16 @@ def _object(result, error):
     return obj['objectId']
 
 
+def _merchant_chain(parents, request, secure_url, error):
+    """Every frame from the top page to the card frame's parent has the top page's origin."""
+    if not parents or len(parents) > 16 or any(
+            secure_url(document_url(f)) != secure_url(request['top_url']) for f in parents):
+        raise error()
+    return [(f['id'], document_url(f)) for f in parents]
+
+
 def route(cdp, top_session, request, secure_url, error):
-    """Prove the OOPIF belongs to this tab through same-origin merchant parents."""
+    """Prove an out-of-process card frame belongs to this tab through merchant parents."""
     info = cdp.call('Target.getTargetInfo', {'targetId':request['frame_id']})['targetInfo']
     if (info.get('type') != 'iframe' or info.get('url') != request['frame_url']
             or info.get('parentId') != request['page_id'] or not info.get('parentFrameId')):
@@ -370,60 +317,48 @@ def route(cdp, top_session, request, secure_url, error):
         frame = node['frame']
         chain = parents + (frame,)
         if frame['id'] == info['parentFrameId']:
-            if len(chain) > 16 or any(secure_url(document_url(f)) != secure_url(request['top_url']) for f in chain):
-                raise error()
-            return {'parent_id':frame['id'], 'chain':[(f['id'],document_url(f)) for f in chain]}
+            return {'parent_id':frame['id'], 'chain':_merchant_chain(chain, request, secure_url, error)}
         pending.extend((child,chain) for child in node.get('childFrames', []))
     raise error()
 
 
-def amazon_route(cdp, top_session, request, secure_url, error):
-    """Prove the Amazon card frame is the tab's one such frame, a child of the main frame.
+def prove(cdp, top_session, request, secure_url, error):
+    """Prove the card frame and its merchant parents, wherever the browser draws it.
 
-    The storefront and the card host are one site, so the browser usually draws
-    the frame in the merchant's own process (it is then only in the tab's frame
-    tree); with stricter site isolation it is an OOPIF target. Either way exactly
-    one frame of the tab may have the frame URL: two would be ambiguous. The
-    in-process count covers the whole frame tree, nested frames included.
+    A same-site frame is usually drawn in the merchant's own process: it is then
+    in the tab's frame tree, and the tab's own session reaches it. A frame of
+    another site is an out-of-process target (``route``). The frame id is the
+    browser's own, so the exact frame is known either way.
     """
     tree = cdp.call('Page.getFrameTree', session=top_session)['frameTree']
-    root = tree['frame']
-    if document_url(root) != request['top_url']:
+    if document_url(tree['frame']) != request['top_url']:
         raise error()
-    local, pending = [], [tree]
+    pending, found = [(tree, ())], None
     for _ in range(256):
         if not pending:
             break
-        node = pending.pop()
+        node, parents = pending.pop()
         children = node.get('childFrames') or []
         if not isinstance(children, list):
             raise error()
-        local += [c['frame'] for c in children if document_url(c['frame']) == request['frame_url']]
-        pending.extend(children)
+        frame = node['frame']
+        if frame['id'] == request['frame_id']:
+            if found is not None:
+                raise error()
+            found = (frame, parents)
+        pending.extend((child, parents + (frame,)) for child in children)
     if pending:
+        raise error()  # An unfinished walk proves nothing.
+    if found is None:
+        return route(cdp, top_session, request, secure_url, error)
+    frame, parents = found
+    if document_url(frame) != request['frame_url'] or frame.get('parentId') != (parents[-1]['id'] if parents else None):
         raise error()
-    remote = [t for t in cdp.call('Target.getTargets')['targetInfos']
-              if t.get('type') == 'iframe' and t.get('url') == request['frame_url']
-              and t.get('parentId') == request['page_id']]
-    if len(local) + len(remote) != 1:
-        raise error()
-    if local:
-        if local[0]['id'] != request['frame_id'] or local[0].get('parentId') != root['id']:
-            raise error()
-        return {'parent_id':root['id'], 'chain':[(root['id'],request['top_url'])], 'in_process':True}
-    proof = route(cdp, top_session, request, secure_url, error)
-    if len(proof['chain']) != 1:
-        raise error()
-    return proof
+    return {'parent_id':parents[-1]['id'], 'chain':_merchant_chain(parents, request, secure_url, error),
+            'in_process':True}
 
 
-def prove(cdp, top_session, request, secure_url, error):
-    if request['processor'] == 'amazon':
-        return amazon_route(cdp, top_session, request, secure_url, error)
-    return route(cdp, top_session, request, secure_url, error)
-
-
-def pin(cdp, top_session, request, pin_script, secure_url, error, clock):
+def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose=False, allow_off=False):
     proof = prove(cdp, top_session, request, secure_url, error)
     if proof.get('in_process'):
         # The frame shares the tab's renderer: the tab's own session reaches it.
@@ -439,13 +374,13 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock):
     owner = cdp.call('DOM.getFrameOwner',{'frameId':request['frame_id']},top_session)['backendNodeId']
     owner_obj = cdp.call('DOM.resolveNode',{'backendNodeId':owner,'executionContextId':parent_context},top_session)['object']['objectId']
     guard = _object(cdp.call('Runtime.callFunctionOn', {'objectId':owner_obj,
-        'functionDeclaration':GUARD, 'arguments':[{'value':request['frame_url']},{'value':request['top_url']},
-                                              {'value':request['processor']}],
+        'functionDeclaration':GUARD, 'arguments':[{'value':request['frame_url']},{'value':request['top_url']}],
         'silent':True},top_session),error)
     context = cdp.call('Page.createIsolatedWorld',
-        {'frameId':request['frame_id'],'worldName':'akdbx-card-processor-v1'},session)['executionContextId']
-    expression='('+pin_script+')('+','.join(json.dumps(request[k]) for k in
-        ('selector','field','frame_url','top_url'))+','+json.dumps(request['processor'])+')'
+        {'frameId':request['frame_id'],'worldName':'akdbx-card-frame-v1'},session)['executionContextId']
+    # The pin script's cross-origin mode: the merchant guard above checks the ancestors.
+    arguments = [request[k] for k in ('selector','field','frame_url','top_url')] + [True, False, purpose, allow_off]
+    expression = '(' + pin_script + ')(' + ','.join(map(json.dumps, arguments)) + ')'
     result = cdp.call('Runtime.evaluate',{'expression':expression,'contextId':context,
         'silent':True,'timeout':1000},session)
     # The browser's pin clock starts just before the reply. This upper bound
@@ -471,7 +406,7 @@ def check(cdp, state, request, secure_url, error):
         raise error()
     geometry=card_hit_test.input_point(cdp,state['session'],state['obj'],
         state['input_node'],request['frame_id'])
-    # The processor frame cannot see the merchant page: check its owner's ancestors there.
+    # The card frame cannot see the merchant page: check its owner's ancestors there.
     if geometry is None or card_hit_test.closed_shadow(cdp,state['top_session'],state['guard']):
         return False
     checked=cdp.call('Runtime.callFunctionOn',{'objectId':state['guard'],
@@ -482,7 +417,7 @@ def check(cdp, state, request, secure_url, error):
 
 
 def _check_in_process(cdp, state, request):
-    """An in-process processor frame: one native hit test in the tab's coordinates.
+    """An in-process card frame: one native hit test in the tab's coordinates.
 
     The frame's own point is in its viewport. The merchant guard maps it through
     the retained <iframe> owner to the top document, and the browser's hit test

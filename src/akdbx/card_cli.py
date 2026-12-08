@@ -1,4 +1,5 @@
 """Strict, receipt-only CLI for card operations; no secret arguments."""
+import argparse
 import json
 import os
 import re
@@ -61,12 +62,14 @@ def add_parsers(commands):
     page_url.add(p, 'frame-url', required=False,
                  help='exact frame URL; required on the cdp route, optional on the extension route')
     p.add_argument('--field', required=True, choices=FILL_FIELDS)
-    p.add_argument('--processor', choices=card_processor.PROCESSORS,
-                   help='explicitly pin an attested supported production card processor iframe')
+    # Before 0.63.0 a processor frame needed --processor NAME. The frame's origin
+    # now decides (card_processor.frame_kind); the old flag is accepted and ignored.
+    p.add_argument('--processor', help=argparse.SUPPRESS)
     p.add_argument('--field-purpose', choices=CARD_PURPOSE_FIELDS, metavar='FIELD',
                    help='you verified on the page that the field takes this card detail (the same value as --field); '
-                        'accepts a field with no autocomplete token or only "on", and an expiry month or year '
-                        'dropdown button; a token for another detail still refuses. Not with --processor')
+                        'accepts a field with no autocomplete token or only "on", an expiry month or year '
+                        'dropdown button, and for cc-name the generic "name" token; a token for another detail '
+                        'still refuses')
     p.add_argument('--allow-autocomplete-off', action='store_true',
                    help='with --field-purpose: also accept autocomplete="off"')
     p.add_argument('--route', choices=ROUTES, help="cdp (debugging port) or extension (paired browser extension); default: the broker's")
@@ -86,8 +89,6 @@ def purpose_refusal(args, caps):
         return None
     if args.field_purpose != args.field:
         return '--field-purpose must name the same detail as --field'
-    if args.processor is not None:
-        return '--field-purpose does not apply to a --processor frame'
     if (type(caps.get('card_field_purpose_protocol')) is not int
             or caps['card_field_purpose_protocol'] != CARD_PURPOSE_PROTOCOL):
         return 'broker lacks card field purpose protocol 1'
@@ -224,26 +225,12 @@ def run(args, request):
                 print(json.dumps(dict(ok=False, error=refusal)))
                 return 1
             payload.update(slot)
-            if args.processor is not None:
-                if (type(caps.get('card_processor_frames_protocol')) is not int
-                        or caps['card_processor_frames_protocol'] != card_processor.PROTOCOL
-                        or not isinstance(caps.get('card_processors'), list)
-                        or args.processor not in caps.get('card_processors', [])):
-                    print(json.dumps(dict(ok=False, error='broker lacks requested card processor frame protocol; pin request not sent')))
-                    return 1
-                if args.processor == 'stripe' and caps.get('stripe_card_element') is not True:
-                    # An older broker refuses a Card Element pin only with a
-                    # generic error. Without the frame URL (optional on the
-                    # extension route) the CLI cannot tell the two frames apart.
-                    if not args.frame_url:
-                        print(json.dumps(dict(ok=False, error=(
-                            'broker lacks Stripe Card Element support; give the exact Stripe frame URL with '
-                            '--frame-url or --frame-url-file so akdbx can check it; pin request not sent'))))
-                        return 1
-                    if card_processor.stripe_element(args.frame_url) == 'card-element':
-                        print(json.dumps(dict(ok=False, error='broker lacks Stripe Card Element support; pin request not sent')))
-                        return 1
-                payload.update(processor=args.processor, processor_protocol=card_processor.PROTOCOL)
+            if (args.frame_url and card_processor.https_origin(args.frame_url) != card_processor.https_origin(args.top_url)
+                    and caps.get('card_frame_rule') != card_processor.RULE):
+                # An older broker takes another origin's frame only with --processor NAME.
+                print(json.dumps(dict(ok=False, error='broker lacks the card frame rule ' + card_processor.RULE
+                                      + ' for a frame of another origin; pin request not sent')))
+                return 1
         else:
             payload.update(handle=args.handle, target=args.target, field=args.field, start_deadline=time.monotonic() + 4)
             if args.format is not None:

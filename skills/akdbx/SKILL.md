@@ -775,9 +775,13 @@ instead of asking them for it.
 group, brand and last four. Pin each card field with `pin-card-target` (fields
 `cc-name`, `cc-number`, `cc-exp`, `cc-exp-month`, `cc-exp-year`, `cc-csc`) and
 fill with `fill-card`, using a fresh handle and pin per field. Combined expiry
-needs `--format MM/YY` or `MM/YYYY`. Processor iframes need `--processor
-adyen|amazon|computop|stripe` and the exact supported inputs (`amazon`: Amazon's
-own `apx-security` card frame at checkout, broker 0.61.4+ on CDP; extension route: broker 0.61.2+ and fill extension 0.24.1+). A main-frame card field
+needs `--format MM/YY` or `MM/YYYY`. A card frame of another origin needs no
+option (0.63.0, one rule): it must be the merchant's own site (Amazon's
+`apx-security` frame, Stripe-hosted Checkout) or an exact listed processor
+origin (`card_processor_origins` in `status`: Adyen, Stripe with its
+"habanero" card form, Computop), below frames of the top origin; an unlisted
+processor refuses. Fields bind by their autocomplete token, as on any page;
+`--processor` is ignored. A card field
 with no autocomplete hint (or only `on`) needs `--field-purpose FIELD` after
 you verify its purpose on the page (`autocomplete="off"` also needs
 `--allow-autocomplete-off`); a hint for another detail still refuses. An expiry

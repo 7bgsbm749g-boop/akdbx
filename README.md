@@ -424,7 +424,8 @@ private page shows the same code and asks for the master password. Every value
 is sealed with AES-256-GCM to the extension, so the native host relays only
 ciphertext. This adds `cryptography` as a runtime dependency. Origin
 and frame identity come from the browser, never from page content; cards go
-only to merchant frames or to the supported processor frames below them. On
+only to a frame of the merchant's own site or of a listed processor origin,
+below frames of the top page's origin. On
 Linux, Chromium-family hosts use the browser’s `NativeMessagingHosts` folder.
 Run `akdbx extension info` to see each location. From 0.49.0,
 `extension_host_browsers` in `status` lists the supported installer names. From 0.31.1 the Linux and macOS launcher names the folder
@@ -883,8 +884,9 @@ search handle and pin for each field. Supported types are `cc-name`, `cc-number`
 `--format MM/YY` or `MM/YYYY`; expiry year requires `--format YY` or `YYYY`.
 Month/year selects are supported when the value matches an unambiguous option.
 From 0.54.0, `pin-card-target --field-purpose FIELD` (with
-`--allow-autocomplete-off` for `off`) pins a main-frame or same-origin card
-field with no autocomplete token after the agent verified its purpose; a token
+`--allow-autocomplete-off` for `off`) pins a card field with no autocomplete
+token (from 0.63.0 in every frame the card frame rule accepts, and also for
+`cc-exp`) after the agent verified its purpose; a token
 for another detail still refuses. With `cc-exp-month` or `cc-exp-year` it also
 pins an ARIA dropdown button that owns one listbox (`aria-controls` or
 `aria-owns`): the broker opens it and chooses the one option that names the
@@ -938,11 +940,29 @@ as two click-through divs over the input (`outline-outer`, `outline-inner`,
 fields, processor frames, Android) skips click-through layers, as
 `elementFromPoint` and the extension route do, so no click-through cover
 refuses a pin or a fill. A cover that takes pointer events still refuses.
-Other cross-origin frames, shadow DOM and unrecognised fields remain
-unsupported. Native applications use native field pins (0.44.0+). Merchant verification uses part of the pin's
+
+Version 0.63.0 replaces these vendor routes with one rule for every card frame
+(`card_frame_rule: "merchant-site-or-processor-origin-v1"`). A card field may
+be in a frame of the top page's origin, in another HTTPS origin of the top
+page's own site (the same registrable domain under the Public Suffix List, the
+rule framed passwords use: Amazon's `apx-security` frame, Stripe-hosted
+Checkout), or in an exact HTTPS origin from a short, reviewed table of payment
+processors, kept as data and listed in `status` as `card_processor_origins`:
+`https://checkoutshopper-live.adyen.com`, `https://js.stripe.com` (Stripe
+Elements, Checkout and its "habanero" card form) and
+`https://www.computop-paygate.com`. Every frame above the card frame must have
+the top page's origin. Inside the frame, fields bind by their standard
+autocomplete token or the agent's `--field-purpose`, as on the merchant's own
+page; the per-vendor path patterns, input tables and expiry-format rules are
+gone. A POST-loaded blank frame and a moved (translated) dialog pass the owner
+guard for every frame. `--processor` is accepted and ignored. DOM-bound
+delivery, top-page origin binding, visibility and hit tests, single-use pins
+and receipts are unchanged. Frames of other sites, shadow DOM and unrecognised
+fields remain unsupported. Native applications use native field pins (0.44.0+). Merchant verification uses part of the pin's
 lifetime, while the four-second fill deadline starts with the fill request.
-An already expired pin is not issued. See the skill's card guide for the exact
-processor pin command and independent merchant verification requirements.
+An already expired pin is not issued. See the skill's card guide for the
+card frame rule, the processor table and independent merchant verification
+requirements.
 
 The success receipt contains only the field type and transport, never a card
 value. It confirms the element accepted the value at dispatch; it does not

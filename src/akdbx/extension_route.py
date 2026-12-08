@@ -38,13 +38,10 @@ Security model:
 * Origin and frame identity come from the browser (``tabs``, ``webNavigation``
   and injection results), never from page content. The broker applies the
   same frame policies as the CDP route: logins need the exact credential
-  origin in a same-site frame chain; cards go only to the merchant's own
-  frames or to the supported processor frames (Adyen, Computop, Stripe) below
-  same-origin merchant frames, or (agent pins only) to Amazon's own card frame
-  directly below the same storefront's checkout page; identities and verification codes go only to
+  origin in a same-site frame chain; cards go only to a frame of the merchant's
+  own site or of a listed processor origin (``card_processor.frame_kind``),
+  below frames of the top origin; identities and verification codes go only to
   frames of the top origin.
-  The user-click popup never serves Stripe's classic Card Element frame; only
-  the agent pin route fills it.
 * Values exist only in the broker, the relay, the extension's memory and the
   field that receives them. There is no clipboard, no storage and no logging.
 * Secret capture (``pin-password-target --mode read`` and ``capture-secret``)
@@ -123,11 +120,11 @@ FIELD_PURPOSE_VERSION = (0, 7, 0)
 PHONE_DIGIT_VERSION = (0, 20, 0)
 # Card pins with an explicit field purpose, and ARIA expiry dropdowns (pin-card-target --field-purpose).
 CARD_PURPOSE_VERSION = (0, 18, 0)
-# Amazon card frame pins (pin-card-target --processor amazon): the first build whose
-# pin script binds its exact data-testid/autocomplete pairs (0.24.0) and whose owner
-# guard accepts the live checkout's POSTed, named iframe (0.24.1). An older one is
-# never asked for one.
-AMAZON_CARD_VERSION = (0, 24, 1)
+# Card pins in a frame of another origin (the merchant's site or a listed processor):
+# the first build that finds such a frame from the browser's own frame chain and
+# binds its fields by token or field purpose, with no vendor tables. An older one is
+# never asked for one when the frame URL shows it.
+CARD_FRAME_VERSION = (0, 27, 0)
 # The toolbar popup offers the inbox's texted codes for a focused one-time-code field.
 POPUP_SMS_VERSION = (0, 15, 0)
 MAX_POPUP_TEXTS = 8
@@ -316,46 +313,18 @@ def login_origin(chain):
     return origins[-1]
 
 
-def processor_for(url):
-    from . import card_processor
-    for name, check in (('adyen', card_processor.adyen_url), ('computop', card_processor.computop_url),
-                        ('stripe', card_processor.stripe_url)):
-        if check(url):
-            return name
-    return None
+def card_route(chain):
+    """One rule for card frames, on pins and the popup.
 
-
-def card_route(chain, processor):
-    """Merchant frames only, or one supported processor frame under them.
-
-    ``amazon`` is only for agent pins: its card frame must be a direct child of
-    the same storefront's top page. The user-click popup never names it
-    (``processor_for``), so a popup on that frame stays refused.
+    Every frame above the card frame has the top page's origin; the card frame
+    has it too, or is another origin of the top page's site, or a listed
+    processor origin (``card_processor.frame_kind``). The browser reports the
+    chain, never the page.
     """
+    from . import card_processor
     top = _secure(chain[0]['url'])
-    if processor == 'amazon':
-        from . import card_processor
-        if len(chain) != 2 or not card_processor.amazon_pair(chain[0]['url'], chain[1]['url']):
-            raise ExtensionError()
-        return
-    if processor is None:
-        if any(_secure(hop['url']) != top for hop in chain):
-            raise ExtensionError()
-        return
-    if (len(chain) < 2 or len(chain) > 16 or processor_for(chain[-1]['url']) != processor
-            or _secure(chain[-1]['url']) == top or any(_secure(hop['url']) != top for hop in chain[:-1])):
-        raise ExtensionError()
-
-
-def popup_route(chain):
-    """The user-click popup never serves a Stripe classic Card Element document.
-
-    Its inputs have no id, so only the agent pin route, which checks the exact
-    type, autocomplete token, unique name, merchant iframe owner and hit test,
-    may target them. This holds at any depth, including a top-level document.
-    """
-    from . import card_processor
-    if any(card_processor.stripe_element(hop['url']) == 'card-element' for hop in chain):
+    if (len(chain) > 16 or any(_secure(hop['url']) != top for hop in chain[:-1])
+            or card_processor.frame_kind(chain[0]['url'], chain[-1]['url']) is None):
         raise ExtensionError()
 
 
@@ -592,7 +561,6 @@ class ExtensionPin:
     chain: list
     created: float
     expires: float
-    processor: str | None = None
     spec: dict | None = None
     closed: bool = dataclass_field(default=False)
 
@@ -990,7 +958,6 @@ class ExtensionHub:
         if set(message) != required:
             raise ExtensionError()
         tab_id, document_id, top_url, chain = _facts(message)
-        popup_route(chain)
         kind = message['kind']
         from .versions import live_entries
         from .cards import is_card, metadata, read_card
@@ -1019,7 +986,7 @@ class ExtensionHub:
             if kind == 'totp' and channel.supports(POPUP_SMS_VERSION):
                 entries.extend(self._texts())
         elif kind == 'card':
-            card_route(chain, processor_for(chain[-1]['url']) if len(chain) > 1 else None)
+            card_route(chain)
             from datetime import datetime, timezone
             now = datetime.fromtimestamp(self.broker.wall_clock(), timezone.utc)
             for entry in live_entries(vault):
@@ -1089,7 +1056,6 @@ class ExtensionHub:
         tab_id, document_id, top_url, chain = _facts(message)
         if (tab_id, document_id, chain) != (selection.tab_id, selection.document_id, selection.chain):
             raise ExtensionError()  # A navigation or another frame: match again.
-        popup_route(chain)
         roles, formats = message.get('roles'), message.get('formats')
         if (not isinstance(roles, list) or not 0 < len(roles) <= 16 or len(set(roles)) != len(roles)
                 or not all(isinstance(r, str) for r in roles) or not isinstance(formats, dict)
@@ -1142,16 +1108,11 @@ class ExtensionHub:
                 self.restores[token] = (text, channel.id, self.clock() + RESTORE_TTL)
             values.update(code=text.code, restore=token)
         elif selection.kind == 'card':
-            from . import card_processor
             from .cards import FILL_FIELDS, value_for
-            processor = processor_for(chain[-1]['url']) if len(chain) > 1 else None
-            card_route(chain, processor)
+            card_route(chain)
             for role in roles:
                 fmt = formats.get(role)
-                if role not in FILL_FIELDS or (processor and not card_processor.supported_request(
-                        processor, chain[-1]['url'], role)):
-                    raise ExtensionError()
-                if processor in {'computop', 'stripe'} and role == 'cc-exp' and fmt != 'MM/YY':
+                if role not in FILL_FIELDS:
                     raise ExtensionError()
                 try:
                     values[role] = value_for(entry, role, fmt, self.broker.wall_clock())
@@ -1498,9 +1459,6 @@ class ExtensionHub:
         protocol = kind + '_protocol'
         allowed = {'action', protocol, 'page_id', 'frame_id', 'top_url', 'selector', 'field', 'route'}
         allowed |= set(request) & {'frame_url'}
-        processor = request.get('processor')
-        if kind == 'card' and 'processor' in request:
-            allowed |= {'processor', 'processor_protocol'}
         fields = {'card': CARD_FIELDS, 'identity': IDENTITY_FIELDS, 'code': CODE_FIELDS}[kind]
         from .browser_card import CardTargetError, field_purpose
         try:
@@ -1522,18 +1480,16 @@ class ExtensionHub:
                 or ('frame_url' in request and not _text(request['frame_url']))
                 or (kind == 'code' and 'frame_url' not in request)):
             raise ExtensionError()
-        if processor is not None and (processor not in card_processor.PROCESSORS
-                                      or type(request.get('processor_protocol')) is not int
-                                      or request['processor_protocol'] != card_processor.PROTOCOL):
-            raise ExtensionError()
         _secure(request['top_url'])
-        spec = dict(selector=request['selector'], field=request['field'], processor=processor)
+        spec = dict(selector=request['selector'], field=request['field'])
         if purpose is not False:
             # Fill extension 0.7.0 (identities) and 0.18.0 (cards) and newer apply the
             # field purpose; an older one ignores it, and so refuses the field.
             spec.update(field_purpose=purpose, allow_autocomplete_off=allow_off)
         # An extension older than 0.13.0 has no code pin; it is never asked for one.
-        needs = (CODE_VERSION if kind == 'code' else AMAZON_CARD_VERSION if processor == 'amazon' else
+        cross = (kind == 'card' and 'frame_url' in request
+                 and card_processor.https_origin(request['frame_url']) != card_processor.https_origin(request['top_url']))
+        needs = (CODE_VERSION if kind == 'code' else CARD_FRAME_VERSION if cross else
                  None if purpose is False else CARD_PURPOSE_VERSION if kind == 'card' else FIELD_PURPOSE_VERSION)
         if digit is not None:
             # Fill extension 0.20.0 and newer pin one box of a split phone-digit challenge;
@@ -1544,9 +1500,10 @@ class ExtensionHub:
                                                             needs=needs)
         try:
             if kind == 'card':
-                card_route(chain, processor)
-                if processor is not None and not card_processor.supported_request(processor, chain[-1]['url'],
-                                                                                   request['field'], chain[0]['url']):
+                card_route(chain)
+                # Without a frame URL the broker learns only now that the frame has
+                # another origin; an older extension pins it under other rules.
+                if _secure(chain[-1]['url']) != _secure(chain[0]['url']) and not channel.supports(CARD_FRAME_VERSION):
                     raise ExtensionError()
             else:
                 identity_route(chain)  # Identities and codes: only frames of the top origin.
@@ -1557,7 +1514,7 @@ class ExtensionHub:
             channel.notify('release', tab_id=tab_id, document_id=request['frame_id'], pin_id=pin_id, chain=chain)
             raise ExtensionError()
         pin = ExtensionPin(self, channel, tab_id, request['frame_id'], pin_id, kind, request['field'],
-                           request['top_url'], chain[-1]['url'], chain, created, created + TTL, processor, spec=spec)
+                           request['top_url'], chain[-1]['url'], chain, created, created + TTL, spec=spec)
         token = self._publish(pin)
         return dict(ok=True, target=token, expires_in=TTL, field=request['field'], **{kind + '_delivery': DELIVERY})
 

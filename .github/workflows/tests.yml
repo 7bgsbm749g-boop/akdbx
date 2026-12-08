@@ -143,6 +143,8 @@ jobs:
             tests/test_cdp_profile_chromium.py tests/test_sms_chromium.py \
             tests/test_card_chromium.py::test_private_identity_save_and_cli_fill_on_real_loopback_https \
             tests/test_card_processor.py::test_stripe_card_element_fills_each_exact_field_once \
+            tests/test_card_processor.py::test_habanero_fills_its_four_fields_once_by_their_tokens \
+            tests/test_card_processor.py::test_the_same_form_on_an_unlisted_or_lookalike_origin_is_refused \
             tests/test_card_chromium.py::test_real_transport_fills_only_pinned_field_and_reports_no_values \
             tests/test_card_processor.py::test_attested_oopif_fills_retained_field_without_secret_receipts \
             tests/test_card_computop.py::test_computop_fills_only_the_attested_field \
@@ -492,6 +494,8 @@ jobs:
           tests/test_windows_chromium.py::test_saved_values_reach_only_the_pinned_fields_without_keys_or_tab
           tests/test_card_processor.py::test_attested_oopif_fills_retained_field_without_secret_receipts
           tests/test_card_processor.py::test_stripe_fills_three_exact_fields_and_handles_spaced_expiry
+          tests/test_card_processor.py::test_habanero_fills_its_four_fields_once_by_their_tokens
+          tests/test_card_processor.py::test_the_same_form_on_an_unlisted_or_lookalike_origin_is_refused
           tests/test_card_computop.py::test_computop_fills_only_the_attested_field
           tests/test_card_amazon.py::test_an_in_process_amazon_frame_fills_each_exact_field_once
           tests/test_card_amazon.py::test_an_out_of_process_amazon_frame_fills_each_exact_field_once

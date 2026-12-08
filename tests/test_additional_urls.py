@@ -230,6 +230,24 @@ def test_add_url_same_site_uses_public_suffix_list(main, new, allowed):
     assert _same_owner_host(('https', main, 443), ('https', new, 8443)) is allowed
 
 
+@pytest.mark.parametrize('host,site', [
+    ('127.0.0.1', None), ('10.0.0.1', None), ('127.1', None), ('0x7f.1', None), ('2130706433', None),
+    ('::1', None), ('2001:db8::1', None),
+    ('www.example.com', 'example.com'), ('1password.com', '1password.com'), ('a.b.example.co.uk', 'example.co.uk'),
+])
+def test_an_ip_address_has_no_registrable_domain(host, site):
+    """A host whose last label is a number is an IPv4 address to a browser: 127.0.0.1 and 10.0.0.1 are not one site."""
+    from akdbx.public_suffix import registrable_domain
+    assert registrable_domain(host) == site
+
+
+def test_framed_logins_on_two_ip_addresses_are_not_one_site():
+    from akdbx.extension_route import ExtensionError, login_origin
+    with pytest.raises(ExtensionError):
+        login_origin([dict(url='https://127.0.0.1/'), dict(url='https://10.0.0.1/login')])
+    assert login_origin([dict(url='https://127.0.0.1/'), dict(url='https://127.0.0.1/login')]) == 'https://127.0.0.1'
+
+
 def test_vendored_public_suffix_list_provenance():
     from importlib import resources
     import hashlib
