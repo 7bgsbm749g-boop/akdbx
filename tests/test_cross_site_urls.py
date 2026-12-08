@@ -80,7 +80,7 @@ def test_stage_writes_nothing_and_returns_a_private_approval_page(deployed):
     code, body = call(socket, 'GET', page(result))
     assert code == 200
     for shown in ('Synthetic site', 'synthetic-account', 'https://example.test/login', OTHER.rstrip('/'),
-                  'Approve', 'Decline', 'name="password"'):
+                  '<dt>Group</dt><dd>Web</dd>', 'Approve', 'Decline', 'name="password"'):
         assert shown in body
     assert OLD not in body and MASTER not in body
     assert call(socket, 'GET', page(result), identity=False)[0] == 404
@@ -153,6 +153,8 @@ def test_three_wrong_passwords_block_the_link_and_end_the_page(deployed):
     assert approve(socket, result, password='wrong-2')[0] == 401
     assert approve(socket, result, password='wrong-3')[0] == 403
     assert broker.unlock_link.blocked
+    # The block ends the page at once: a waiting agent hears it without another visit.
+    assert status(broker, result) == {'ok': True, 'state': 'failed', 'error': 'unlock link blocked or replaced; start again'}
     code, body = approve(socket, result)
     assert code == 404 and 'unlock link was blocked' in body and path.read_bytes() == before
     assert status(broker, result)['state'] == 'failed'
@@ -212,6 +214,8 @@ def test_lifetime_and_request_shape(deployed):
     ('https://example.test/', 'duplicate URL'),                       # the main origin
     ('https://secure.example.test/', 'without --cross-site'),         # same site: plain add-url
     ('https://192.0.2.10/', 'not an IP address'),
+    ('https://127.1/', 'not an IP address'),                          # browsers read it as 127.0.0.1
+    ('https://0x7f.1/', 'not an IP address'),
     ('https://github.io/', 'public suffix'),
     ('https://co.uk/', 'public suffix'),
 ])
@@ -332,3 +336,44 @@ def test_cli_refuses_old_broker_and_bad_receipts(monkeypatch, capsys):
         monkeypatch.setattr(cli, 'request', answer({**receipt, **bad}))
         assert cli.main(['--socket', '/nonexistent', 'add-url', '--cross-site', '--url', OTHER, '--', 'a' * 64]) == 2
         assert 'receipt rejected' in capsys.readouterr().err
+
+
+def test_entries_with_the_same_four_fields_refuse(deployed):
+    broker, _, path, socket = deployed
+    result = stage(broker)
+    # A copy with the same title, username, URL and group would look the same on the page.
+    vault = broker.vault
+    group = vault.find_groups(name='Web', first=True)
+    vault.add_entry(group, 'Synthetic site', 'synthetic-account', 'other-synthetic', url='https://example.test/login',
+                    force_creation=True)
+    before = path.read_bytes()
+    code, body = approve(socket, result)
+    assert code == 409 and 'same title, username, URL and group' in body
+    assert path.read_bytes() == before
+    handle = broker.dispatch({'action': 'search', 'query': 'Synthetic site'})['entries'][0]['handle']
+    assert 'same title, username, URL and group' in stage_error(broker, handle=handle)
+
+
+@pytest.mark.parametrize('change', ['lock', 'new-link'])
+def test_a_page_that_ends_during_the_post_counts_no_attempt(deployed, monkeypatch, change):
+    broker, _, path, socket = deployed
+    before = path.read_bytes()
+    result = stage(broker)
+    link = broker.unlock_link
+    original = link.reserve_attempt
+
+    def racing(identity=''):
+        # The page ends after its first check and before the password check.
+        if change == 'lock':
+            broker.lock()
+        else:
+            link.generation += 1
+        return original(identity)
+    monkeypatch.setattr(link, 'reserve_attempt', racing)
+    code, body = approve(socket, result)
+    assert code == 404 and 'not correct' not in body
+    assert link.failures == 0 and not link.pending and path.read_bytes() == before
+    if change == 'new-link':
+        assert 'unlock link was blocked or replaced' in body
+        code, _ = approve(socket, result, password='synthetic-wrong-guess')
+        assert code == 404 and link.failures == 0

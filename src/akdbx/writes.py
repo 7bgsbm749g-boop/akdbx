@@ -338,7 +338,18 @@ def _site_host(host):
         ipaddress.ip_address(host)
         return False
     except ValueError:
-        return registrable_domain(host) is not None
+        pass
+    # Browsers read a host whose last label is a number (127.1, 0x7f.1) as IPv4.
+    if re.fullmatch(r'(?:0x[0-9a-f]*|[0-9]+)', host.rsplit('.', 1)[-1]):
+        return False
+    return registrable_domain(host) is not None
+
+
+def _unique_metadata(vault, values):
+    """The approval page names the entry by its four fields; they must pick one entry."""
+    if sum(metadata(e) == values for e in active_entries(vault)) != 1:
+        raise WriteError('another entry has the same title, username, URL and group; '
+                         'make them different before a cross-site request')
 
 
 def _check_url_change(selected, origin, *, adding, cross_site=False):
@@ -932,6 +943,7 @@ class WriteManager:
         serialized, origin = _additional_origin_input(request.get('url'))
         entry = self._url_entry(request.get('handle'))
         _check_url_change(entry, origin, adding=True, cross_site=True)
+        _unique_metadata(self.broker.vault, metadata(entry))
         _entry_write_clock(entry, self.broker.wall_clock)
         link = getattr(self.broker, 'unlock_link', None)
         receipt = prepared_page(self.broker, 'url', request, metadata(entry), uuid=entry.uuid,
@@ -954,6 +966,7 @@ class WriteManager:
             if len(current) != 1 or metadata(current[0]) != op.values:
                 raise WriteError('entry changed; search again')
             _check_url_change(current[0], origin, adding=True, cross_site=True)
+            _unique_metadata(self.broker.vault, op.values)
             self._save_url_change(op.uuid, op.values, origin, serialized, adding=True, cross_site=True)
             self.invalidate_revision(op)
             op.state = 'saved'

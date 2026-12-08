@@ -94,20 +94,34 @@ def handle_cross_site_url(handler, state) -> bool:
         if op is None:
             gone()
             return True
+        staged = op
         facts = dict(op.values)
         origin = op.url[:-1]
         expires_at = op.expires_at
 
-    def by_keys():
+    def by_keys(vault=None):
         # An open vault with no master password: its key file or hardware key decides.
-        held = getattr(broker.vault, 'password', None)
+        held = getattr(vault if vault is not None else broker.vault, 'password', None)
         return not (isinstance(held, str) and held)
+
+    def authorized():
+        # Called under the link's lock just before the password check: the page
+        # must still be pending, unexpired, of this link generation and unlocked.
+        return (not broker.locked and broker.vault is not None and staged.state == 'pending'
+                and staged.link_generation == state.generation and staged.expires > broker.clock())
+
+    def ended():
+        """Send why the page ended; fail a page that a block or new link ended."""
+        with broker._vault_lock:
+            current()
+            gone()
 
     def form(error=''):
         action = ROUTE + '?token=' + html.escape(token, quote=True)
         message = f'<p class="error" role="alert">{html.escape(error)}</p>' if error else ''
         rows = ''.join(f'<dt>{label}</dt><dd>{html.escape(value)}</dd>' for label, value in (
-            ('Entry', facts['title']), ('Username', facts['username']), ('Saved website', facts['url'])))
+            ('Entry', facts['title']), ('Username', facts['username']), ('Saved website', facts['url']),
+            ('Group', facts['group'] or 'Top level (no folder)')))
         rows += f'<dt>New website</dt><dd><strong>{html.escape(origin)}</strong></dd>'
         stamp = expiry_text(expires_at) if expires_at is not None else ''
         expiry = (f'<p class="page-expiry" id="page-expiry">This page works until '
@@ -189,23 +203,27 @@ def handle_cross_site_url(handler, state) -> bool:
         with state.unlock_lock:
             if handler._expired():
                 return True
-            status = state.pairing_status(attempt, lambda: True)
-            if status != 'ready':
+            # Not counted as an attempt: a block, a new link, a lock or the
+            # expiry may have ended the page while its form was read.
+            status = state.pairing_status(attempt, authorized)
+            vault = broker.vault
+            if status != 'ready' or vault is None:
                 password = keys = None
+                state.cancel_attempt(attempt)
                 if status == 'blocked':
                     send(HTTPStatus.FORBIDDEN, BLOCKED)
                 else:
-                    send(HTTPStatus.CONFLICT, form('The attempt was not checked. Try again.'))
+                    ended()
                 return True
             keys_used = keys is not None
             try:
-                if by_keys():
+                if by_keys(vault):
                     if keys is not None and keys.broker_key and hasattr(handler, 'server'):  # the key's touch
                         from .hardware_key import TOUCH_TIMEOUT
                         handler.server.extend_request(handler.request, TOUCH_TIMEOUT + 20)
-                    ok = held_keys_match(broker.vault, password, keys, state.keyfile)
+                    ok = held_keys_match(vault, password, keys, state.keyfile)
                 else:
-                    held = getattr(broker.vault, 'password', None)
+                    held = getattr(vault, 'password', None)
                     ok = isinstance(held, str) and bool(held) and isinstance(password, str) and hmac.compare_digest(
                         password.encode('utf-8'), held.encode('utf-8'))
             except (ChallengeChanged, HardwareKeyError) as exc:
@@ -222,6 +240,9 @@ def handle_cross_site_url(handler, state) -> bool:
                 password = keys = None
             if not ok:
                 if state.record_failure(attempt) or state.blocked:
+                    # The block ends this page now, so a waiting agent hears at once.
+                    with broker._vault_lock:
+                        current()
                     send(HTTPStatus.FORBIDDEN, BLOCKED)
                     return True
                 send(HTTPStatus.UNAUTHORIZED, form(

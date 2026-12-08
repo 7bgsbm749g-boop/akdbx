@@ -491,8 +491,8 @@ The receipt (no secret, no vault value besides the entry's metadata):
 
 Give the user `private_url` and its expiry, register `subscribe-write
 WRITE_HANDLE` (kind `url`), and end the turn; never poll. The page shows the
-entry title, username, saved URL and the exact new origin in plain words, with
-two buttons:
+entry title, username, saved URL, group and the exact new origin in plain
+words, with two buttons:
 
 - **Decline** takes one click. Nothing is written; `write-status` reports
   `state: "cancelled"` with `error: "declined on the approval page"`.
@@ -513,12 +513,15 @@ Rules:
   HTTPS main URL.
 - The origin must be on another site: a same-site origin refuses (use plain
   `add-url`). Its host must be a DNS name with a registrable domain, never an
-  IP address or a public suffix.
+  IP address (also not a short form such as `127.1`) or a public suffix.
+- The page names the entry by its title, username, URL and group, so a
+  request refuses while another entry has the same four values.
 - The page is single use and has the private save page lifetime:
   `--valid-minutes N` (1 to 30, at most the vault lock timeout), default 5.
   It stops when the vault locks, when another vault write makes it stale
   (`state: "failed"`, stale), and when the unlock link is blocked or
-  replaced. Then stage a new request with a fresh handle.
+  replaced (`state: "failed"`). Then stage a new request with a fresh handle.
+  A page that ends while the user submits it counts no failed attempt.
 - The approval re-checks every rule against the vault as it is then, and the
   save verifies that the password is unchanged.
 
