@@ -10,11 +10,14 @@ import re
 import sys
 import time
 
-from . import android_lifecycle, android_setup
-from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
-                           load_devices)
+from urllib.parse import urlsplit
 
-DELIVERIES = {DELIVERY, CHROME_DELIVERY}
+from . import android_lifecycle, android_setup, page_lifetime
+from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
+                           WEBVIEW_DELIVERY, load_devices)
+
+DELIVERIES = {DELIVERY, CHROME_DELIVERY, WEBVIEW_DELIVERY}
+APP_APPROVAL_PROTOCOL = 1
 
 COMMAND = 'android'
 FILL_ERROR = re.compile(r"(autofill (not started|outcome uncertain|failed)|vault locked|identity record|card record"
@@ -24,7 +27,7 @@ FILLS = {'fill', 'fill-totp', 'google-sign-in'}
 # Response budgets in seconds. The fill-start deadline stays 4 seconds; a fill
 # that started may take the helper's whole run (android_route.FILL_REPLY_TIMEOUT).
 TIMEOUTS = {'devices': 180, 'inspect': 60, 'pin': 60, 'fill': FILL_REPLY_TIMEOUT, 'fill-totp': FILL_REPLY_TIMEOUT,
-            'google-sign-in': 150}
+            'google-sign-in': 150, 'approve-app': 60}
 TOKEN = re.compile(r'[0-9a-f]{64}')
 
 
@@ -50,7 +53,13 @@ def add_parser(commands):
     pin.add_argument('--username-field', help='field value of the username field; login mode only')
 
     pin.add_argument('--app-site', help=('exact HTTPS origin whose Digital Asset Links name this app; needed for '
-                                         'apps other than Chrome and Google account sign-in'))
+                                         'native fields of apps other than Chrome and Google account sign-in'))
+    approve = sub.add_parser('approve-app', help=(
+        'ask the user to approve that the focused app (package and signing key) may receive one login in its '
+        'web view; prints a private page link for the user, who approves there with the master password'))
+    approve.add_argument('handle', help='fresh handle from akdbx search: the one login this app may receive')
+    approve.add_argument('--device', required=True)
+    page_lifetime.add_argument(approve)
     google = sub.add_parser('google-sign-in', help=(
         'open a new Google account sign-in, fill the entry\'s email, submit it, then fill the password (and with '
         '--code the authenticator code) on the pages Google shows next, in one run; @gmail.com accounts only'))
@@ -93,6 +102,8 @@ def valid(command, response):
                 and isinstance(response['target'], str) and TOKEN.fullmatch(response['target']) is not None
                 and response['android_delivery'] in DELIVERIES and response['expires_in'] == 30
                 and response['mode'] in MODES and _short(response['origin']) and _short(response['package']))
+    if command == 'approve-app':
+        return _approval_receipt(response)
     if command == 'google-sign-in':
         return (set(response) - {'stopped_at'} == {'ok', 'filled', 'target_delivery'}
                 and response['target_delivery'] == DELIVERY and isinstance(response['filled'], list)
@@ -100,6 +111,23 @@ def valid(command, response):
                 and response.get('stopped_at', 'email') in ('email', 'password', 'code', 'submit'))
     return (set(response) == {'ok', 'filled', 'target_delivery'} and response['target_delivery'] in DELIVERIES
             and response['filled'] in MODES)
+
+
+def _approval_receipt(response):
+    """A staged app approval: a pending private page that names one app and one login."""
+    rest = {key: value for key, value in response.items() if key not in {'metadata', 'app'}}
+    if set(rest) != page_lifetime.RECEIPT | page_lifetime.LIFETIME or rest['state'] != 'pending':
+        return False
+    page = urlsplit(rest['private_url']) if isinstance(rest['private_url'], str) else None
+    meta, app = response.get('metadata'), response.get('app')
+    return (isinstance(rest['write_handle'], str) and TOKEN.fullmatch(rest['write_handle']) is not None
+            and page is not None and page.scheme == 'https' and page.path == '/app'
+            and re.fullmatch(r'token=[A-Za-z0-9_-]{43}', page.query) is not None
+            and type(rest['expires_in']) is int and isinstance(rest['expires_at'], str)
+            and isinstance(meta, dict) and set(meta) == {'title', 'username', 'url', 'group'}
+            and all(isinstance(value, str) for value in meta.values())
+            and isinstance(app, dict) and set(app) == {'package', 'signer'}
+            and _short(app['package']) and re.fullmatch('[0-9A-F]{64}', str(app['signer'])) is not None)
 
 
 def run(args, request):
@@ -156,6 +184,14 @@ def _request(args, request, leases):
             leases.enter_context(android_lifecycle.use(device))
         if command == 'fill-totp' and getattr(args, 'pending', False) and caps.get('android_pending_totp') is not True:
             raise AndroidError('broker lacks pending Android authenticator delivery; request not sent')
+        if command == 'approve-app':
+            if (type(caps.get('android_app_approval_protocol')) is not int
+                    or caps['android_app_approval_protocol'] != APP_APPROVAL_PROTOCOL):
+                raise AndroidError('broker lacks Android app approval protocol 1; require broker 0.64.0 or newer; '
+                                   'request not sent')
+            refused = page_lifetime.refusal(args, caps)
+            if refused:
+                raise AndroidError(refused)
         if command == 'devices':
             payload = {'action': 'android-devices'}
         elif command == 'inspect':
@@ -174,6 +210,11 @@ def _request(args, request, leases):
             if args.app_site is not None:
                 payload['app_site'] = args.app_site
 
+        elif command == 'approve-app':
+            payload = {'action': 'android-request-app-approval', 'android_protocol': PROTOCOL, 'device': args.device,
+                       'handle': args.handle, 'android_app_approval_protocol': APP_APPROVAL_PROTOCOL}
+            if args.valid_minutes is not None:
+                payload['valid_minutes'] = args.valid_minutes
         elif command == 'google-sign-in':
             payload = {'action': 'android-google-sign-in', 'android_protocol': PROTOCOL, 'device': args.device,
                        'handle': args.handle, 'code': args.code, 'start_deadline': time.monotonic() + 4}

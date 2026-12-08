@@ -1,0 +1,372 @@
+"""Card processor lists (0.64.0): the built-in list, the user's vault list and signed submissions.
+
+The vault list grows only by the user's approval on a private page with the
+master password. All vaults, keys, origins and shops are synthetic.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+from datetime import datetime, timedelta, timezone
+from importlib import resources
+
+import pytest
+
+from akdbx import card_processor, processor_list, processor_records
+from akdbx.card_processor import PROCESSOR_ORIGINS, frame_kind
+from akdbx.extension_route import ExtensionError, card_route
+from akdbx.processor_records import RecordError
+from akdbx.writes import CROSS_SITE_DECLINED
+from test_cross_site_urls import call, page
+from test_writes import MASTER, OLD, deployed, reopened, template  # noqa: F401  (fixtures)
+
+PROCESSOR = 'https://pay.processor.test'
+SHOP = 'https://shop.example.test/checkout?cart=synthetic'
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+needs_ssh_keygen = pytest.mark.skipif(shutil.which('ssh-keygen') is None, reason='needs ssh-keygen')
+
+
+def stage(broker, origin=PROCESSOR, shop=SHOP, **extra):
+    return broker.dispatch({'action': 'request-processor-approval', 'origin': origin, 'shop': shop,
+                            'card_processor_approval_protocol': 1, **extra})
+
+
+def send(broker, origin=PROCESSOR, remove=False):
+    return broker.dispatch({'action': 'request-processor-submission', 'origin': origin, 'remove': remove,
+                            'card_processor_submission_protocol': 1})
+
+
+def approve(socket, result, password=MASTER, **fields):
+    return call(socket, 'POST', page(result), {'decision': 'approve', 'password': password, **fields})
+
+
+def status(broker, result):
+    return broker.dispatch({'action': 'write-status', 'write_handle': result['write_handle']})
+
+
+def listed(path):
+    vault = reopened(path)
+    return processor_list.vault_origins(vault)
+
+
+def trust_vault_key(broker, monkeypatch):
+    """Create the vault's submission key and make this release trust it; return its public line."""
+    public = broker.dispatch({'action': 'processor-key'})['submission_key']
+    kind, blob = public.split()[:2]
+    monkeypatch.setattr(processor_list, 'trusted_keys', lambda text=None: {(kind, blob)})
+    return public
+
+
+def submitters(public):
+    return f'owner namespaces="{processor_records.NAMESPACE}" {" ".join(public.split()[:2])}\n'
+
+
+# ----- the built-in list file ---------------------------------------------
+
+def test_the_bundled_list_is_canonical_and_loads():
+    text = resources.files('akdbx').joinpath('card_processors.json').read_text(encoding='utf-8')
+    origins, removed = processor_records.parse(text)
+    assert processor_records.dumps(origins, removed) == text
+    assert PROCESSOR_ORIGINS == tuple(r['origin'] for r in origins)
+    assert all(card_processor.processor_origin(o) == o for o in PROCESSOR_ORIGINS)
+
+
+@pytest.mark.parametrize('value', [
+    'http://pay.processor.test', 'https://pay.processor.test/', 'https://pay.processor.test/path',
+    'https://PAY.processor.test', 'https://192.0.2.10', 'https://[2001:db8::1]', 'https://github.io',
+    'https://user@pay.processor.test', 'https://pay.processor.test:443', 'https://*.processor.test', '', None, 7])
+def test_processor_origins_are_exact_https_origins_on_a_registrable_domain(value):
+    assert card_processor.processor_origin(value) is None
+
+
+def test_frame_kind_takes_the_vault_list_as_well_as_the_built_in_list():
+    top = 'https://shop.example.test/checkout'
+    assert frame_kind(top, PROCESSOR + '/card') is None
+    assert frame_kind(top, PROCESSOR + '/card', (PROCESSOR,)) == 'processor'
+    assert frame_kind(top, 'https://other.processor.test/card', (PROCESSOR,)) is None
+    assert frame_kind(top, PROCESSOR_ORIGINS[0] + '/x') == 'processor'
+    chain = [{'url': top}, {'url': PROCESSOR + '/card'}]
+    with pytest.raises(ExtensionError):
+        card_route(chain)
+    card_route(chain, (PROCESSOR,))
+
+
+def test_the_vault_list_fails_closed_on_two_entries_and_reads_only_origins():
+    class Entry:
+        def __init__(self, notes):
+            self.notes = notes
+            self.uuid = id(self)
+
+        def get_custom_property(self, name):
+            return 'v1' if name == processor_list.LIST_MARKER else None
+
+    notes = (processor_list.LIST_HEADER + '\n' + PROCESSOR + '  (approved 2026-12-08, first seen on '
+             'https://shop.example.test)\nnot an origin\nhttp://plain.processor.test\n')
+    assert processor_list.parse_notes(notes) == (PROCESSOR,)
+
+    class Vault:
+        def __init__(self, entries):
+            self.entries = entries
+
+    import akdbx.processor_list as module
+    original = module.live_entries
+    try:
+        module.live_entries = lambda vault: vault.entries
+        assert processor_list.vault_origins(Vault([Entry(notes)])) == (PROCESSOR,)
+        assert processor_list.vault_origins(Vault([Entry(notes), Entry(notes)])) == ()
+        assert processor_list.vault_origins(None) == ()
+    finally:
+        module.live_entries = original
+
+
+# ----- the approval page ----------------------------------------------------
+
+def test_stage_writes_nothing_and_the_page_shows_the_processor_and_the_shop(deployed):
+    broker, typer, path, socket = deployed
+    before = path.read_bytes()
+    result = stage(broker)
+    assert result['ok'] and result['state'] == 'pending' and result['origin'] == PROCESSOR
+    assert result['shop'] == 'https://shop.example.test'
+    assert set(result) == {'ok', 'state', 'write_handle', 'private_url', 'expires_in', 'expires_at', 'origin', 'shop'}
+    assert path.read_bytes() == before
+    code, body = call(socket, 'GET', page(result))
+    assert code == 200
+    for shown in ('Approve a payment processor', '<strong>processor.test</strong>', PROCESSOR,
+                  'https://shop.example.test', 'Approve', 'Decline', 'name="password"', 'KeePassXC'):
+        assert shown in body
+    # No trusted submission key in this vault: no box to send it on.
+    assert 'name="send"' not in body
+    assert OLD not in body and MASTER not in body and typer.events == []
+
+
+def test_approval_with_the_master_password_adds_one_line_for_every_card_and_shop(deployed):
+    broker, _, path, socket = deployed
+    result = stage(broker)
+    code, body = approve(socket, result)
+    assert code == 200 and 'Approved' in body and MASTER not in body
+    assert listed(path) == (PROCESSOR,)
+    entry = reopened(path).find_entries(title=processor_list.LIST_TITLE, first=True)
+    assert 'approved 2026-' in entry.notes and 'first seen on https://shop.example.test' in entry.notes
+    assert 'cart=synthetic' not in entry.notes and not entry.password
+    assert status(broker, result) == {'ok': True, 'state': 'saved'}
+    assert broker.approved_processors() == (PROCESSOR,)
+    assert frame_kind('https://another-shop.example.test/pay', PROCESSOR + '/frame',
+                      broker.approved_processors()) == 'processor'
+    # Single use; and a second approval of the same origin is refused before any page.
+    assert approve(socket, result)[0] == 404
+    assert 'already on your approved list' in stage(broker)['error']
+    second = stage(broker, origin='https://cards.second-processor.test')
+    assert approve(socket, second)[0] == 200
+    assert listed(path) == (PROCESSOR, 'https://cards.second-processor.test')
+    assert broker.dispatch({'action': 'processor-list'})['approved'] == [
+        PROCESSOR, 'https://cards.second-processor.test']
+
+
+def test_decline_writes_nothing(deployed):
+    broker, _, path, socket = deployed
+    before = path.read_bytes()
+    result = stage(broker)
+    code, body = call(socket, 'POST', page(result), {'decision': 'decline'})
+    assert code == 200 and 'Declined' in body
+    assert path.read_bytes() == before
+    assert status(broker, result) == {'ok': True, 'state': 'cancelled', 'error': CROSS_SITE_DECLINED}
+    assert approve(socket, result)[0] == 404 and path.read_bytes() == before
+
+
+def test_agent_cannot_approve_its_own_request(deployed):
+    broker, _, path, socket = deployed
+    before = path.read_bytes()
+    result = stage(broker)
+    assert call(socket, 'POST', page(result), {'decision': 'approve'})[0] == 400
+    assert approve(socket, result, password='')[0] == 400
+    assert call(socket, 'POST', page(result), {'decision': 'approve', 'password': MASTER},
+                origin='https://evil.example')[0] == 400
+    assert approve(socket, result, password='synthetic-wrong-guess')[0] == 401
+    # Without a trusted key, the page offers no box, so a 'send' field is refused.
+    assert approve(socket, result, send='yes')[0] == 400
+    assert broker.dispatch({'action': 'approve-processor', 'write_handle': result['write_handle']})['ok'] is False
+    assert path.read_bytes() == before
+
+
+def test_expired_page_writes_nothing(deployed):
+    broker, _, path, socket = deployed
+    before = path.read_bytes()
+    result = stage(broker)
+    broker.writes.operations[result['write_handle']].expires = broker.clock() - 1
+    assert approve(socket, result)[0] == 404
+    assert path.read_bytes() == before and listed(path) == ()
+
+
+@pytest.mark.parametrize('origin, shop, error', [
+    ('https://pay.processor.test/', SHOP, 'exact HTTPS origin'),
+    ('https://192.0.2.10', SHOP, 'exact HTTPS origin'),
+    (PROCESSOR, 'http://shop.example.test', 'shop must be'),
+    ('https://pay.shop.example.test', SHOP, "shop's own site"),
+    (PROCESSOR_ORIGINS[0], SHOP, 'built-in list'),
+])
+def test_requests_that_need_no_approval_or_cannot_be_approved_are_refused(deployed, origin, shop, error):
+    broker, _, path, _ = deployed
+    before = path.read_bytes()
+    result = stage(broker, origin=origin, shop=shop)
+    assert result['ok'] is False and error in result['error']
+    assert path.read_bytes() == before
+
+
+def test_the_list_command_shows_no_secret(deployed):
+    broker, _, _, _ = deployed
+    shown = broker.dispatch({'action': 'processor-list'})
+    assert shown == {'ok': True, 'built_in': list(PROCESSOR_ORIGINS), 'approved': [], 'list_entry': None,
+                     'submission_key': None, 'submission_key_trusted': False}
+    made = broker.dispatch({'action': 'processor-key'})
+    assert made['ok'] and made['created'] is True and made['submission_key'].startswith('ssh-ed25519 ')
+    again = broker.dispatch({'action': 'processor-key'})
+    assert again['created'] is False and again['submission_key'] == made['submission_key']
+    assert 'PRIVATE' not in json.dumps(again) and 'PRIVATE' not in json.dumps(
+        broker.dispatch({'action': 'processor-list'}))
+
+
+# ----- signed submissions -----------------------------------------------------
+
+@needs_ssh_keygen
+def test_trusted_user_sends_with_the_box_and_the_signature_verifies(deployed, monkeypatch):
+    broker, _, path, socket = deployed
+    public = trust_vault_key(broker, monkeypatch)
+    result = stage(broker)
+    code, body = call(socket, 'GET', page(result))
+    assert code == 200 and 'name="send"' in body and 'never the shop' in body
+    code, body = approve(socket, result, send='yes')
+    assert code == 200 and listed(path) == (PROCESSOR,)
+    record = status(broker, result)['submission']
+    assert set(record) == {'action', 'origin', 'added', 'signature'} and record['action'] == 'add'
+    assert 'shop' not in json.dumps(record)
+    data = processor_records.message('add', PROCESSOR, record['added'])
+    assert processor_records.ssh_verify(submitters(public), data, record['signature']) == 'owner'
+    # The record turns the built-in list into a list that the repository's check accepts.
+    base = resources.files('akdbx').joinpath('card_processors.json').read_text(encoding='utf-8')
+    head = processor_records.apply(base, record)
+    when = datetime.strptime(record['added'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    submission, signer = processor_records.check(base, head, submitters(public), when)
+    assert submission == record and signer == 'owner'
+
+
+@needs_ssh_keygen
+def test_send_command_signs_only_an_origin_from_the_vault_list(deployed, monkeypatch):
+    broker, _, path, socket = deployed
+    assert 'no trusted submission key' in send(broker)['error']
+    trust_vault_key(broker, monkeypatch)
+    assert 'approved list in the vault' in send(broker)['error']
+    assert approve(socket, stage(broker))[0] == 200
+    result = send(broker)
+    assert result['ok'] and result['submission_action'] == 'add'
+    code, body = call(socket, 'GET', page(result))
+    assert 'Send a payment processor to akdbx' in body and 'name="send"' not in body
+    assert status(broker, result)['state'] == 'pending' and 'submission' not in status(broker, result)
+    assert approve(socket, result)[0] == 200
+    assert status(broker, result)['submission']['origin'] == PROCESSOR
+    removal = send(broker, origin=PROCESSOR_ORIGINS[0], remove=True)
+    assert approve(socket, removal)[0] == 200
+    assert set(status(broker, removal)['submission']) == {'action', 'origin', 'removed', 'signature'}
+    assert 'not on the built-in list' in send(broker, remove=True)['error']
+
+
+def test_a_wrong_password_signs_nothing(deployed, monkeypatch):
+    broker, _, _, socket = deployed
+    trust_vault_key(broker, monkeypatch)
+    assert approve(socket, stage(broker))[0] == 200
+    result = send(broker)
+    assert approve(socket, result, password='synthetic-wrong-guess')[0] == 401
+    assert 'submission' not in status(broker, result)
+
+
+# ----- the repository's check -------------------------------------------------
+
+class Signer:
+    """A synthetic trusted key outside any vault, for the check's own rules."""
+
+    def __init__(self):
+        from akdbx.ssh_keys import generate, public_line
+        self.key, _ = generate('ed25519')
+        self.public = public_line(self.key)
+
+    def record(self, action, origin, when):
+        signature = processor_list.sshsig(self.key, processor_records.message(action, origin, when))
+        stamp = 'added' if action == 'add' else 'removed'
+        return {'action': action, 'origin': origin, stamp: when, 'signature': signature}
+
+
+def stamp(when):
+    return when.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+BASE = resources.files('akdbx').joinpath('card_processors.json').read_text(encoding='utf-8')
+
+
+@needs_ssh_keygen
+def test_the_check_accepts_one_signed_addition_and_one_signed_removal():
+    signer = Signer()
+    added = processor_records.apply(BASE, signer.record('add', PROCESSOR, stamp(NOW)))
+    submission, who = processor_records.check(BASE, added, submitters(signer.public), NOW)
+    assert submission['origin'] == PROCESSOR and who == 'owner'
+    removed = processor_records.apply(added, signer.record('remove', PROCESSOR, stamp(NOW + timedelta(hours=1))))
+    submission, _ = processor_records.check(added, removed, submitters(signer.public), NOW + timedelta(hours=1))
+    assert submission['action'] == 'remove'
+    assert PROCESSOR not in [r['origin'] for r in processor_records.parse(removed)[0]]
+
+
+@needs_ssh_keygen
+@pytest.mark.parametrize('case', ['untrusted', 'namespace', 'future', 'old', 'extra-edit', 'two-origins',
+                                  'tampered-origin', 'already-listed', 'replayed-removal'])
+def test_the_check_refuses(case):
+    signer, other = Signer(), Signer()
+    trusted = submitters(signer.public)
+    base, now = BASE, NOW
+    if case == 'untrusted':
+        head = processor_records.apply(base, other.record('add', PROCESSOR, stamp(now)))
+    elif case == 'namespace':
+        trusted = f'owner namespaces="git" {signer.public}\n'
+        head = processor_records.apply(base, signer.record('add', PROCESSOR, stamp(now)))
+    elif case == 'future':
+        head = processor_records.apply(base, signer.record('add', PROCESSOR, stamp(now + timedelta(hours=2))))
+    elif case == 'old':
+        head = processor_records.apply(base, signer.record('add', PROCESSOR, stamp(now - timedelta(days=31))))
+    elif case == 'extra-edit':
+        head = processor_records.apply(base, signer.record('add', PROCESSOR, stamp(now))).replace('"version": 1,',
+                                                                                                    '"version": 1, ')
+    elif case == 'two-origins':
+        head = processor_records.apply(base, signer.record('add', PROCESSOR, stamp(now)))
+        head = processor_records.apply(head, signer.record('add', 'https://b.processor.test', stamp(now)))
+    elif case == 'tampered-origin':
+        head = processor_records.apply(base, signer.record('add', PROCESSOR, stamp(now))).replace(
+            PROCESSOR, 'https://pay.attacker.test')
+    elif case == 'already-listed':
+        with pytest.raises(RecordError):
+            processor_records.apply(base, signer.record('add', PROCESSOR_ORIGINS[0], stamp(now)))
+        return
+    else:
+        added = processor_records.apply(base, signer.record('add', PROCESSOR, stamp(now)))
+        removal = signer.record('remove', PROCESSOR, stamp(now + timedelta(minutes=1)))
+        removed = processor_records.apply(added, removal)
+        readded = processor_records.apply(removed, signer.record('add', PROCESSOR, stamp(now + timedelta(minutes=2))))
+        # The old removal, sent again, is older than the new addition.
+        with pytest.raises(RecordError):
+            processor_records.apply(readded, removal)
+        return
+    with pytest.raises(RecordError):
+        processor_records.check(base, head, trusted, now)
+
+
+def test_the_bump_tool_raises_the_patch_version_everywhere(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    tool = Path(__file__).resolve().parents[1] / 'tools' / 'processor_submission.py'
+    spec = importlib.util.spec_from_file_location('processor_submission', tool)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    (tmp_path / 'src' / 'akdbx').mkdir(parents=True)
+    (tmp_path / 'tests').mkdir()
+    (tmp_path / 'pyproject.toml').write_text('[project]\nversion = "1.2.3"\n', encoding='utf-8')
+    (tmp_path / 'src' / 'akdbx' / '__init__.py').write_text('__version__ = "1.2.3"\n', encoding='utf-8')
+    (tmp_path / 'tests' / 'test_x.py').write_text("A = '1.2.3'\nB = \"1.2.3\"\nC = '11.2.3'\n", encoding='utf-8')
+    assert module.bump(tmp_path) == '1.2.4'
+    assert 'version = "1.2.4"' in (tmp_path / 'pyproject.toml').read_text()
+    assert (tmp_path / 'tests' / 'test_x.py').read_text() == "A = '1.2.4'\nB = \"1.2.4\"\nC = '11.2.3'\n"

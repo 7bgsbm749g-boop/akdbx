@@ -362,10 +362,11 @@ def test_login_mode_fills_both_fields_in_order(device_file):
     assert [(f['expect']['node_id'], f['value']) for f in request['fields']] == [('21', 'synthetic-user'), ('22', SECRET)]
 
 
-def test_a_web_field_inside_an_app_is_refused(device_file):
+def test_a_web_field_inside_an_app_takes_no_asset_link_site(device_file):
     # An app's web view shows no page URL; asset links name the app, not the page it shows.
     broker, _ = app_broker(device_file, fields=[field('22', password=True, web=True)])
-    assert 'web field inside an app' in pin(broker, mode='password', field='22', app_site='https://example.com')['error']
+    assert '--app-site is for native app fields' in pin(broker, mode='password', field='22',
+                                                        app_site='https://example.com')['error']
 
 
 @pytest.mark.parametrize('scene_change, request_change, error', [

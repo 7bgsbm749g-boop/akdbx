@@ -615,7 +615,7 @@ class UnlockState:
         self.pending: set[int] = set()
         self.next_attempt = 0
         # Grows with each block and new link; a cross-site URL approval page
-        # made before then stops working (url_web).
+        # made before then stops working (approval_web).
         self.generation = 0
         self.lock = threading.Lock()
         self.unlock_lock = threading.Lock()
@@ -1069,9 +1069,9 @@ def handler_for(state: UnlockState):
             from .import_web import handle_import
             from .extension_web import handle_pairing
             from .sms_web import handle_sms
-            from .url_web import handle_cross_site_url
+            from .approval_web import handle_approval
             if (handle_import(self, state) or handle_pairing(self, state) or handle_sms(self, state)
-                    or handle_cross_site_url(self, state)):
+                    or handle_approval(self, state)):
                 return True
             route = urlsplit(self.path).path
             kind = {'/write': 'password', '/totp': 'totp', '/card': 'card', '/identity': 'identity'}.get(route)

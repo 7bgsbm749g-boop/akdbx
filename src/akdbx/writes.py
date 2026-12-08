@@ -170,10 +170,52 @@ def additional_urls_capabilities():
 CROSS_SITE_URL_PROTOCOL = 1
 CROSS_SITE_URL_APPROVAL = 'private-page-master-password-v1'
 CROSS_SITE_DECLINED = 'declined on the approval page'
+# Every private page that widens trust: approve with the master password, or decline.
+APPROVAL_KINDS = ('url', 'processor', 'app')
 
 
 def cross_site_url_capabilities():
     return dict(cross_site_url_protocol=CROSS_SITE_URL_PROTOCOL, cross_site_url_approval=CROSS_SITE_URL_APPROVAL)
+
+
+# Android app approvals (0.64.0). The user approves on a private page, with the
+# master password, that one Android app (package and exact signing
+# certificate) may receive one login, for sign-in pages shown in that app's
+# web view. The approval follows Keepass2Android's convention for app
+# bindings, an ``androidapp://PACKAGE`` additional URL (KP2A_URL*), plus
+# akdbx's record of the app's signing certificate, which that convention lacks.
+# A fill needs both, so deleting either line in KeePassXC withdraws it.
+ANDROID_APP_SCHEME = 'androidapp://'
+ANDROID_APP_SIGNER = 'akdbx.android-app-signer.'
+ANDROID_PACKAGE = re.compile(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+')
+ANDROID_SIGNER = re.compile(r'[0-9A-F]{64}')
+APP_APPROVAL_PROTOCOL = 1
+# A signed submission stays readable (write-status) this long after the approval.
+SUBMISSION_KEEP = 30 * 60
+
+
+def android_package(value):
+    return isinstance(value, str) and len(value) <= 255 and ANDROID_PACKAGE.fullmatch(value) is not None
+
+
+def allowed_apps(entry):
+    """(package, signer) pairs approved for this login: an androidapp:// URL and akdbx's signer record."""
+    apps = set()
+    getter = getattr(entry, 'get_custom_property', None)
+    if getter is None:
+        return apps
+    for _, value in _additional_fields(entry)[:MAX_ADDITIONAL_URLS]:
+        package = value[len(ANDROID_APP_SCHEME):] if value.startswith(ANDROID_APP_SCHEME) else None
+        if package is not None and android_package(package):
+            signer = getter(ANDROID_APP_SIGNER + package)
+            if isinstance(signer, str) and ANDROID_SIGNER.fullmatch(signer):
+                apps.add((package, signer))
+    return apps
+
+
+def app_approval_capabilities():
+    return dict(android_app_approval_protocol=APP_APPROVAL_PROTOCOL,
+                android_app_approval='private-page-master-password-v1')
 
 
 ENTRY_ORGANIZE_PROTOCOL = 1
@@ -565,6 +607,11 @@ class Write:
     # the unlock link generation at staging (a block or a new link ends the page).
     url: str | None = None
     link_generation: int = 0
+    # Android app approvals: the app the page names (package, signer, label).
+    app: dict | None = None
+    # Card processor pages: the signed submission record (public data) and why signing failed.
+    submission: dict | None = None
+    submission_error: str | None = None
 
     @property
     def needs_destination(self):
@@ -981,12 +1028,286 @@ class WriteManager:
 
     def decline_cross_site_url(self, op):
         """The user declined: nothing is written, and the page is used up."""
-        if op.kind != 'url' or op.state != 'pending':
+        return self.decline_approval(op)
+
+    def decline_approval(self, op):
+        """The user declined an approval page: nothing is written, and the page is used up."""
+        if op.kind not in APPROVAL_KINDS or op.state != 'pending':
             return False
         op.state = 'cancelled'
         op.error = CROSS_SITE_DECLINED
         self.notify_result(op)
         return True
+
+    def _link_generation(self):
+        link = getattr(self.broker, 'unlock_link', None)
+        return getattr(link, 'generation', 0)
+
+    def _require_pages(self):
+        if not self.public_base:
+            raise WriteError('private pages unavailable; check activation')
+
+    # ----- card processors (the user's vault list and signed submissions) -----
+
+    def stage_processor(self, request):
+        """Stage one processor origin for the user's approval; nothing is written here."""
+        from . import processor_list
+        from .card_processor import PROCESSOR_ORIGINS, https_origin as page_origin, processor_origin
+        from .public_suffix import registrable_domain
+        base = {'action', 'origin', 'shop', 'card_processor_approval_protocol'}
+        if (not base <= set(request) <= base | {'valid_minutes'}
+                or type(request.get('card_processor_approval_protocol')) is not int
+                or request['card_processor_approval_protocol'] != processor_list.APPROVAL_PROTOCOL):
+            raise WriteError('processor approvals accept only one origin, the shop page and valid_minutes')
+        origin = processor_origin(request.get('origin'))
+        if origin is None:
+            raise WriteError('processor must be an exact HTTPS origin on a registrable domain, '
+                             'such as https://pay.example.com (no path, no IP address)')
+        shop = page_origin(request.get('shop')) if isinstance(request.get('shop'), str) else None
+        shop_site = registrable_domain(urlsplit(shop).hostname) if shop else None
+        if shop_site is None:
+            raise WriteError('shop must be the HTTPS checkout page where the card frame was met')
+        if registrable_domain(urlsplit(origin).hostname) == shop_site:
+            raise WriteError("processor is on the shop's own site; card frames there need no approval")
+        if origin in PROCESSOR_ORIGINS:
+            raise WriteError('processor is already on the built-in list; no approval needed')
+        self._require_available()
+        try:
+            entry = processor_list.list_entry(self.broker.vault)
+        except processor_list.ListError as exc:
+            raise WriteError(str(exc)) from None
+        if entry is not None and origin in processor_list.parse_notes(entry.notes):
+            raise WriteError('processor is already on your approved list')
+        receipt = prepared_page(self.broker, 'processor', request,
+                                {'origin': origin, 'shop': shop, 'mode': 'approve'},
+                                link_generation=self._link_generation())
+        return dict(receipt, origin=origin, shop=shop)
+
+    def stage_processor_submission(self, request):
+        """Stage a signed submission of one origin to the built-in list; the user approves it."""
+        from . import processor_list
+        base = {'action', 'origin', 'remove', 'card_processor_submission_protocol'}
+        if (not base <= set(request) <= base | {'valid_minutes'}
+                or type(request.get('card_processor_submission_protocol')) is not int
+                or request['card_processor_submission_protocol'] != processor_list.SUBMISSION_PROTOCOL
+                or type(request.get('remove')) is not bool):
+            raise WriteError('processor submissions accept only one origin, remove and valid_minutes')
+        self._require_pages()
+        try:
+            action = processor_list.submission_state(self.broker.vault, request.get('origin'), request['remove'])
+        except processor_list.ListError as exc:
+            raise WriteError(str(exc)) from None
+        origin = request['origin']
+        receipt = prepared_page(self.broker, 'processor', request, {'origin': origin, 'mode': 'send-' + action},
+                                link_generation=self._link_generation())
+        return dict(receipt, origin=origin, submission_action=action)
+
+    def approve_processor(self, op, send=False):
+        """After the user's master-password approval: add to the vault list and/or sign a submission."""
+        from . import processor_list
+        from .card_processor import PROCESSOR_ORIGINS
+        if op.kind != 'processor' or op.state != 'pending' or op.expires <= self.broker.clock():
+            return {'ok': False, 'error': 'unknown or expired request; start again'}
+        op.state = 'failed'
+        mode, origin = op.values.get('mode'), op.values.get('origin')
+        try:
+            if op.revision != self.revision:
+                raise WriteError('stale write; search and start again')
+            vault = self.broker.vault
+            if mode == 'approve':
+                self._require_available()
+                if origin in PROCESSOR_ORIGINS:
+                    raise WriteError('processor is already on the built-in list; no approval needed')
+                when = processor_list.now_text(self.broker.wall_clock())
+
+                def mutate(candidate):
+                    processor_list.append_origin(candidate, origin, op.values['shop'], when)
+
+                def verify_saved(candidate):
+                    if origin not in processor_list.vault_origins(candidate):
+                        raise WriteError('processor list save verification failed; vault update not confirmed')
+
+                self.broker.vault = vault._akdbx_store.commit(vault, mutate, verify_candidate=verify_saved)
+                self.invalidate_revision(op)
+                op.state = 'saved'
+                if send:
+                    try:
+                        if not processor_list.trusted(self.broker.vault):
+                            raise processor_list.ListError('this vault has no trusted submission key')
+                        op.submission = processor_list.sign_submission(self.broker.vault, 'add', origin,
+                                                                       self.broker.wall_clock())
+                    except processor_list.ListError as exc:
+                        op.submission_error = str(exc)
+                    except Exception:
+                        op.submission_error = 'the submission could not be signed'
+            elif mode in ('send-add', 'send-remove'):
+                action = processor_list.submission_state(vault, origin, mode == 'send-remove')
+                op.submission = processor_list.sign_submission(vault, action, origin, self.broker.wall_clock())
+                op.state = 'saved'
+            else:
+                raise WriteError('unknown or expired request; start again')
+            if op.submission is not None:
+                op.expires = max(op.expires, self.broker.clock() + SUBMISSION_KEEP)
+            self.notify_result(op)
+            return {'ok': True, 'state': 'saved'}
+        except (SaveError, WriteError, processor_list.ListError) as exc:
+            op.error = str(exc)
+        except Exception:
+            op.error = 'save failed; vault update not confirmed' if mode == 'approve' else 'the submission could not be signed'
+        self.notify_result(op)
+        return {'ok': False, 'error': op.error}
+
+    def processor_list(self, request):
+        """The built-in list, the user's vault list and the submission key's public line (no secrets)."""
+        from . import processor_list
+        from .card_processor import PROCESSOR_ORIGINS
+        if set(request) != {'action'}:
+            raise WriteError('processor-list takes no options')
+        vault = self.broker.vault
+        try:
+            entry = processor_list.list_entry(vault)
+            approved = list(processor_list.parse_notes(entry.notes)) if entry is not None else []
+            public = processor_list.public_line(vault)
+        except processor_list.ListError as exc:
+            raise WriteError(str(exc)) from None
+        return {'ok': True, 'built_in': list(PROCESSOR_ORIGINS), 'approved': approved,
+                'list_entry': processor_list.LIST_TITLE if entry is not None else None,
+                'submission_key': public, 'submission_key_trusted': processor_list.trusted(vault)}
+
+    def processor_key(self, request):
+        """Make the vault's submission key once; return only its public line.
+
+        The key signs nothing here: akdbx uses it only inside a master-password
+        approval, and the repository trusts it only after a reviewed change to
+        its submitters file.
+        """
+        from . import processor_list
+        if set(request) != {'action'}:
+            raise WriteError('processor-key takes no options')
+        self._require_available()
+        vault = self.broker.vault
+        try:
+            existing = processor_list.public_line(vault)
+        except processor_list.ListError as exc:
+            raise WriteError(str(exc)) from None
+        if existing is None:
+            def mutate(candidate):
+                processor_list.create_key(candidate)
+
+            def verify_saved(candidate):
+                if processor_list.public_line(candidate) is None:
+                    raise WriteError('submission key save verification failed; vault update not confirmed')
+
+            try:
+                self.broker.vault = vault._akdbx_store.commit(vault, mutate, verify_candidate=verify_saved)
+            except (SaveError, WriteError):
+                raise
+            except Exception:
+                raise WriteError('save failed; vault update not confirmed') from None
+            self.invalidate_revision()
+            existing = processor_list.public_line(self.broker.vault)
+        return {'ok': True, 'created': existing is not None and vault is not self.broker.vault,
+                'submission_key': existing, 'submission_key_trusted': processor_list.trusted(self.broker.vault),
+                'list_file': processor_list.SUBMITTERS_FILE}
+
+    # ----- Android app approvals -----
+
+    def stage_app(self, request, app):
+        """Stage the approval that one Android app may receive one login.
+
+        ``app`` comes from the device helper's focused-app facts, checked by the
+        Android route: package, signer (SHA-256 of the signing certificate) and label.
+        """
+        base = {'action', 'device', 'handle', 'android_protocol', 'android_app_approval_protocol'}
+        if (not base <= set(request) <= base | {'valid_minutes'}
+                or type(request.get('android_app_approval_protocol')) is not int
+                or request['android_app_approval_protocol'] != APP_APPROVAL_PROTOCOL):
+            raise WriteError('app approvals accept only a device, a fresh handle and valid_minutes')
+        package, signer = app.get('package'), app.get('signer')
+        if not android_package(package) or not isinstance(signer, str) or not ANDROID_SIGNER.fullmatch(signer):
+            raise WriteError('the focused app could not be identified')
+        entry = self._url_entry(request.get('handle'))
+        values = metadata(entry)
+        known = entry.get_custom_property(ANDROID_APP_SIGNER + package)
+        if (package, signer) in allowed_apps(entry):
+            raise WriteError('this app is already approved for this login')
+        if known is not None and known != signer:
+            raise WriteError('this app is approved for this login with another signing key; '
+                             'remove that approval in KeePassXC first')
+        if (ANDROID_APP_SCHEME + package not in [v for _, v in _additional_fields(entry)]
+                and len(_additional_fields(entry)) >= MAX_ADDITIONAL_URLS):
+            raise WriteError('too many additional URLs on this entry')
+        _unique_metadata(self.broker.vault, values)
+        _entry_write_clock(entry, self.broker.wall_clock)
+        label = app.get('label') if isinstance(app.get('label'), str) else ''
+        receipt = prepared_page(self.broker, 'app', request, values, uuid=entry.uuid,
+                                app={'package': package, 'signer': signer, 'label': label[:200]},
+                                link_generation=self._link_generation())
+        return dict(receipt, metadata=values, app={'package': package, 'signer': signer})
+
+    def approve_app(self, op):
+        """Save the app approval on the login after the user approved it on its page."""
+        if op.kind != 'app' or op.state != 'pending' or op.expires <= self.broker.clock():
+            return {'ok': False, 'error': 'unknown or expired request; start again'}
+        op.state = 'failed'
+        try:
+            if op.revision != self.revision:
+                raise WriteError('stale write; search and start again')
+            self._require_available()
+            package, signer = op.app['package'], op.app['signer']
+            vault = self.broker.vault
+            current = [e for e in active_entries(vault) if e.uuid == op.uuid]
+            if len(current) != 1 or metadata(current[0]) != op.values:
+                raise WriteError('entry changed; search again')
+            _unique_metadata(vault, op.values)
+            url = ANDROID_APP_SCHEME + package
+
+            def selected(candidate):
+                entries = [e for e in active_entries(candidate) if e.uuid == op.uuid]
+                if len(entries) != 1 or metadata(entries[0]) != op.values:
+                    raise WriteError('entry changed; search again')
+                return entries[0]
+
+            password = selected(vault).password
+
+            def mutate(candidate):
+                target = selected(candidate)
+                known = target.get_custom_property(ANDROID_APP_SIGNER + package)
+                if known is not None and known != signer:
+                    raise WriteError('this app is approved for this login with another signing key; '
+                                     'remove that approval in KeePassXC first')
+                changed_at = _entry_changed_at(target, self.broker.wall_clock)
+                target.save_history()
+                fields = _additional_fields(target)
+                if url not in [value for _, value in fields]:
+                    if len(fields) >= MAX_ADDITIONAL_URLS:
+                        raise WriteError('too many additional URLs on this entry')
+                    used = {key for key, _ in fields}
+                    key = next(k for k in ('KP2A_URL', *(f'KP2A_URL_{n}' for n in range(1, MAX_ADDITIONAL_URLS + 1)))
+                               if k not in used)
+                    target.set_custom_property(key, url)
+                target.set_custom_property(ANDROID_APP_SIGNER + package, signer)
+                target.mtime = changed_at
+
+            def verify_saved(candidate):
+                target = selected(candidate)
+                if target.password != password or (package, signer) not in allowed_apps(target):
+                    raise WriteError('app approval save verification failed; vault update not confirmed')
+
+            try:
+                self.broker.vault = vault._akdbx_store.commit(vault, mutate, verify_candidate=verify_saved)
+            finally:
+                password = None
+            self.invalidate_revision(op)
+            op.state = 'saved'
+            self.notify_result(op)
+            return {'ok': True, 'state': 'saved'}
+        except (SaveError, WriteError) as exc:
+            op.error = str(exc)
+        except Exception:
+            op.error = 'save failed; vault update not confirmed'
+        self.notify_result(op)
+        return {'ok': False, 'error': op.error}
 
     def edit_entry(self, request):
         """Change one selected login entry's title, username or main URL; never the password.
@@ -1338,6 +1659,10 @@ class WriteManager:
         if op.kind in {'card', 'identity'} and op.state == 'saved':
             # The page can change the title (and a card's group); report what was saved.
             result.update(title=op.values['title'], group=op.values['group'])
+        if op.submission is not None:
+            result['submission'] = dict(op.submission)
+        if op.submission_error is not None:
+            result['submission_error'] = op.submission_error
         return result
 
     def page_state(self, token, kind='card'):

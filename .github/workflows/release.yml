@@ -16,6 +16,9 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # A card processor removal releases at once (processor-submission.yml); a tag
+  # pushed with the workflow token starts no push run, so it starts this one.
+  workflow_dispatch:
 
 permissions:
   contents: read

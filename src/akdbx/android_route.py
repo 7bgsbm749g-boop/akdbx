@@ -32,7 +32,16 @@ The site that a pin may receive a credential for is one of:
   for an email pin and for the one-run google_sign_in (consumer accounts only);
 - a native field of any other app, when the agent names a site (--app-site)
   whose Digital Asset Links share its credentials with that app's package and
-  current signing certificate.
+  current signing certificate;
+- a sign-in page in a web view inside another app (0.64.0), one rule for every
+  app: prove first, otherwise approve once. When the app turned on web
+  contents debugging, the broker reads the page through that web view's
+  DevTools socket and proves the connection as for Chrome (typed keys that
+  only the pinned app's windows receive), so the page's exact origin decides
+  (``webview``). Otherwise the user approves, on a private page with the
+  master password, that this one app (package and signing certificate) may
+  receive one login (``writes.allowed_apps``); the fill then goes through the
+  accessibility helper (``app-approval``). Both serve sign-in modes only.
 """
 from __future__ import annotations
 
@@ -61,6 +70,19 @@ DELIVERY = 'android-accessibility-set-text-v1'
 # A value set on the exact Chrome page element over a DevTools connection that
 # typed key events (which only Chrome's windows receive) proved to be Chrome's.
 CHROME_DELIVERY = 'android-chrome-verified-dom-v1'
+# The same proof and delivery in a web view of another app, over its DevTools socket.
+WEBVIEW_DELIVERY = 'android-webview-verified-dom-v1'
+WEBVIEW_SOURCE = 'webview'
+APP_APPROVAL_SOURCE = 'app-approval'
+# Pins for an approved app carry (APP_SCHEME, package, signer), never an HTTPS origin.
+APP_SCHEME = 'androidapp'
+# A web view inside another app takes only sign-in values.
+SIGN_IN_MODES = ('login', 'username', 'password', 'totp')
+CHROME_SOCKET = 'chrome_devtools_remote'
+WEBVIEW_SOCKET = re.compile(r'webview_devtools_remote_[0-9]{1,10}')
+WEBVIEW_PROTOCOL = 1
+APPROVE_APP = ('ask the user to approve this app for one login: "akdbx android approve-app" gives a private '
+               'page; or turn on web contents debugging in the app')
 NONCE_ALPHABET = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 PIN_TTL = 30.0
 MAX_PINS = 64
@@ -76,7 +98,7 @@ SERIAL = re.compile(r'[A-Za-z0-9._:-]{1,64}')
 
 HELPER_ASSET = 'akdbx-android-helper.dex'
 # SHA-256 of the bundled helper; tests/test_android_route.py checks it.
-HELPER_SHA256 = '0fae7b1b8efebbfa53abd6d8262845f8300b04c54d58be77f67a7e8cfd188fbd'
+HELPER_SHA256 = '9660fd8c22a4eafd97a9e32f9f007c04559a277a94a0cf54f94b0e08c4f81498'
 HELPER_CLASS = 'org.akdbx.android.Helper'
 HELPER_PROTOCOL = 1
 RESULT_PREFIX = 'AKDBX-ANDROID-RESULT '
@@ -142,6 +164,9 @@ def capabilities(configured: bool) -> dict:
                 android_chrome_delivery=CHROME_DELIVERY,
                 android_generated_password=True, android_pending_totp=True, android_read_delivery=READ_DELIVERY,
                 android_fill_modes=list(MODES), android_devices_configured=configured,
+                # Sign-in in a web view inside an app: proven over its DevTools socket, or approved once.
+                android_webview_protocol=WEBVIEW_PROTOCOL, android_webview_delivery=WEBVIEW_DELIVERY,
+                android_webview_modes=list(SIGN_IN_MODES),
                 # Attached devices work on every broker host; managed emulators need systemd and KVM.
                 android_managed_emulators=sys.platform.startswith('linux'))
 
@@ -165,6 +190,9 @@ def default_config_path() -> Path:
 
 def serialize_origin(origin) -> str:
     scheme, host, port = origin
+    if scheme == APP_SCHEME:
+        # An approved app: (APP_SCHEME, package, signer); the package names it.
+        return f'androidapp://{host}'
     return f'{scheme}://' + (f'[{host}]' if ':' in host else host) + ('' if port == {'https': 443, 'http': 80}.get(scheme) else f':{port}')
 
 
@@ -476,9 +504,11 @@ class Adb:
             raise AndroidError('Android helper protocol mismatch')
         return result
 
-    def forward_devtools(self) -> int:
-        """Forward Chrome's DevTools socket to a new loopback port; only adbd may reach it."""
-        forwarded = self.run('forward', 'tcp:0', 'localabstract:chrome_devtools_remote')
+    def forward_devtools(self, name: str = CHROME_SOCKET) -> int:
+        """Forward Chrome's (or a web view's) DevTools socket to a new loopback port; only adbd may reach it."""
+        if name != CHROME_SOCKET and not WEBVIEW_SOCKET.fullmatch(name):
+            raise AndroidError('invalid DevTools socket name')
+        forwarded = self.run('forward', 'tcp:0', 'localabstract:' + name)
         port = forwarded.stdout.decode('ascii', 'replace').strip()
         if forwarded.returncode != 0 or not port.isdigit() or not 0 < int(port) < 65536:
             raise AndroidError("Chrome's DevTools socket is unavailable; is Chrome running?")
@@ -524,12 +554,13 @@ class ChromeDevTools:
     connection opens (release_endpoint); the open connection outlives it.
     """
 
-    def __init__(self, adb: Adb):
+    def __init__(self, adb: Adb, socket_name: str = CHROME_SOCKET):
         self.adb = adb
         self.port = None
+        self.socket_name = socket_name
 
     def devtools_endpoint(self) -> str:
-        self.port = self.adb.forward_devtools()
+        self.port = self.adb.forward_devtools(self.socket_name)
         return f'ws://127.0.0.1:{self.port}/devtools/browser'
 
     def release_endpoint(self) -> None:
@@ -541,8 +572,11 @@ class ChromeDevTools:
 class ManagedChromeDevTools:
     """Upgrade a stream through the private adb socket without publishing a forward."""
 
-    def __init__(self, adb: Adb):
+    def __init__(self, adb: Adb, socket_name: str = CHROME_SOCKET):
+        if socket_name != CHROME_SOCKET and not WEBVIEW_SOCKET.fullmatch(socket_name):
+            raise AndroidError('invalid DevTools socket name')
         self.adb = adb
+        self.socket_name = socket_name
 
     def devtools_endpoint(self):
         # The WebSocket handshake needs a Host and path. No TCP connection is made.
@@ -552,7 +586,7 @@ class ManagedChromeDevTools:
         connection = self.adb._connect(2)
         try:
             self.adb._request(connection, 'host:transport:' + self.adb.device.serial)
-            self.adb._request(connection, 'localabstract:chrome_devtools_remote')
+            self.adb._request(connection, 'localabstract:' + self.socket_name)
             return connection
         except BaseException:
             connection.close()
@@ -1011,6 +1045,16 @@ def _context(value) -> dict:
     return result
 
 
+def _type_request(pin, check: str) -> dict:
+    """The helper's 'type' request: keys go only to the pinned app's windows in the pinned task."""
+    request = {'op': 'type', 'boot_id': pin.boot_id, 'task_id': pin.context['task_id'], 'value': check}
+    if pin.source == WEBVIEW_SOURCE:
+        request['app'] = {key: pin.context[key] for key in ('package', 'signers', 'activity')}
+    else:
+        request['address_bar'] = pin.context['address_bar']
+    return request
+
+
 def _is_chrome(context) -> bool:
     return (context['package'] == CHROME_PACKAGE and context['signer_lineage'][0] == GOOGLE_SIGNER
             and context['activity'] in CHROME_ACTIVITIES)
@@ -1100,11 +1144,12 @@ class AndroidTargets:
 
     # ----- Chrome pages ------------------------------------------------
 
-    def _cdp(self, adb):
+    def _cdp(self, adb, socket_name=CHROME_SOCKET):
         if self.cdp_factory is not None:
-            return self.cdp_factory(adb)
+            return self.cdp_factory(adb) if socket_name == CHROME_SOCKET else self.cdp_factory(adb, socket_name)
         from .browser_password import CDP
-        profile = ManagedChromeDevTools(adb) if adb.device.managed else ChromeDevTools(adb)
+        profile = (ManagedChromeDevTools(adb, socket_name) if adb.device.managed
+                   else ChromeDevTools(adb, socket_name))
         return CDP(profile)
 
     def _chrome_page(self, connection, context) -> dict:
@@ -1146,7 +1191,7 @@ class AndroidTargets:
                 shown.append({'page_id': page['targetId'], 'url': page['url'], 'frame_id': frame['id'],
                               'session': session, 'world': world, 'secure': state.get('secure') is True})
         if len(shown) != 1:
-            raise AndroidError('no single visible, focused Chrome tab; bring the page to the front and try again')
+            raise AndroidError('no single visible, focused page; bring the page to the front and try again')
         page = shown[0]
         origin = _origin_of(page['url'])
         if origin is None or not page['secure']:
@@ -1160,6 +1205,13 @@ class AndroidTargets:
         connection = self._cdp(adb)
         try:
             page = self._chrome_page(connection, context)
+        except Exception:
+            connection.close()
+            raise
+        return self._page_inspect(connection, page, 'chrome')
+
+    def _page_inspect(self, connection, page, source) -> dict:
+        try:
             result = connection.call('Runtime.evaluate', {'expression': PAGE_FIELDS, 'contextId': page['world'],
                                                           'returnByValue': True}, page['session'])
             fields = result.get('result', {}).get('value')
@@ -1175,25 +1227,78 @@ class AndroidTargets:
             clean.append({'field': selector if isinstance(selector, str) and len(selector) <= 1000 else None, 'kind': 'page',
                           **{key: _clip(item.get(key)) for key in ('type', 'id', 'name', 'autocomplete', 'placeholder', 'label')},
                           **{key: item.get(key) is True for key in ('focused', 'has_value', 'disabled')}})
-        return {'site': {'origin': serialize_origin(page['origin']), 'source': 'chrome'},
+        return {'site': {'origin': serialize_origin(page['origin']), 'source': source},
                 'fields': clean}
 
     def _chrome_pin(self, request, mode, device, adb, context) -> dict:
         """Pin Chrome page fields: DevTools reads and focuses them; the helper types the values."""
-        selectors = [request.get('username_field'), request.get('field')] if mode == 'login' else [request.get('field')]
-        for value in selectors:
-            if not isinstance(value, str) or not 0 < len(value) <= 4096:
-                raise AndroidError('page fields are CSS selectors from android inspect')
+        selectors = self._selectors(request, mode)
         if request.get('app_site') is not None:
             raise AndroidError('--app-site is for apps; a Chrome page is verified by its own origin')
         if context['address_bar'] is None:
             raise AndroidError("Chrome's address bar is not shown; scroll up so it shows, then pin again")
-        kinds = {'login': ('username', 'password'), 'username': ('username',), 'password': ('password',),
-                 'totp': ('code',)}.get(mode, (mode,))
         connection = self._cdp(adb)
-        fields = []
         try:
             page = self._chrome_page(connection, context)
+        except Exception:
+            connection.close()
+            raise
+        return self._page_pin(request, mode, device, context, connection, page, selectors, 'chrome')
+
+    @staticmethod
+    def _selectors(request, mode):
+        selectors = [request.get('username_field'), request.get('field')] if mode == 'login' else [request.get('field')]
+        for value in selectors:
+            if not isinstance(value, str) or not 0 < len(value) <= 4096:
+                raise AndroidError('page fields are CSS selectors from android inspect')
+        return selectors
+
+    def _webview_page(self, adb, context):
+        """The focused page of the focused app's web view, over its DevTools socket, or None.
+
+        Returns (connection, page, context): the helper's answer also names the
+        focused app again, which must be the one the caller saw.
+        """
+        answer = adb.helper({'op': 'webviews'}, install=True)
+        fresh = self._helper_context(answer)
+        if any(fresh[key] != context[key] for key in ('package', 'signers', 'activity', 'task_id', 'boot_id')):
+            raise AndroidError('the focused app changed; inspect again')
+        sockets = answer.get('sockets')
+        if not isinstance(sockets, list) or len(sockets) > 8:
+            raise AndroidError('Android helper answer malformed')
+        for name in sockets:
+            if not isinstance(name, str) or not WEBVIEW_SOCKET.fullmatch(name):
+                raise AndroidError('Android helper answer malformed')
+            try:
+                connection = self._cdp(adb, name)
+            except Exception:
+                continue
+            try:
+                return connection, self._chrome_page(connection, context), fresh
+            except Exception:
+                connection.close()
+        return None
+
+    def _webview_pin(self, request, mode, device, adb, context) -> dict:
+        """Pin page fields of a web view inside an app, read and proven over its DevTools socket."""
+        if mode not in SIGN_IN_MODES:
+            raise AndroidError('a web view inside an app takes only login, username, password and totp pins')
+        if request.get('app_site') is not None:
+            raise AndroidError('--app-site is for native app fields; a web view page is verified by its own origin')
+        selectors = self._selectors(request, mode)
+        found = self._webview_page(adb, context)
+        if found is None:
+            raise AndroidError('app fields are the field values from android inspect: this app has no web view '
+                               "with a debugging connection, so its page's site cannot be read; " + APPROVE_APP)
+        connection, page, context = found
+        return self._page_pin(request, mode, device, context, connection, page, selectors, WEBVIEW_SOURCE)
+
+    def _page_pin(self, request, mode, device, context, connection, page, selectors, source) -> dict:
+        """Pin fields of a page read over a DevTools connection (Chrome, or a web view of an app)."""
+        kinds = {'login': ('username', 'password'), 'username': ('username',), 'password': ('password',),
+                 'totp': ('code',)}.get(mode, (mode,))
+        fields = []
+        try:
             for selector, kind in zip(selectors, kinds):
                 result = connection.call('Runtime.evaluate', {
                     'expression': (_structured_page_field(mode, selector, page['url'], request.get('purpose'))
@@ -1219,12 +1324,12 @@ class AndroidTargets:
         except Exception:
             connection.close()
             raise
-        return self._store(device, context, [], mode, page['origin'], 'chrome', dom=dom, purpose=request.get('purpose'))
+        return self._store(device, context, [], mode, page['origin'], source, dom=dom, purpose=request.get('purpose'))
 
     # ----- apps ----------------------------------------------------------
 
-    def _app_site(self, context: dict, fields: list, app_site):
-        """Decide the one HTTPS origin these app fields may receive a credential for."""
+    def _app_site(self, context: dict, fields: list, app_site, mode=None):
+        """Decide the one HTTPS origin (or approved app) these app fields may receive a credential for."""
         package, activity = context['package'], context['activity']
         google = context['signer_lineage'][0] == GOOGLE_SIGNER
         if any(f.get('in_frame') for f in fields):
@@ -1233,8 +1338,14 @@ class AndroidTargets:
                 and all(f['web'] for f in fields)):
             return GOOGLE_SIGN_IN_ORIGIN, 'google-sign-in'
         if any(f['web'] for f in fields):
-            # An app's web view shows no page URL to accessibility.
-            raise AndroidError("a web field inside an app is refused: its page's site cannot be read")
+            # An app's web view shows no page URL to accessibility: only a
+            # login the user approved for this exact app may go there.
+            if app_site is not None:
+                raise AndroidError('--app-site is for native app fields; a web view takes a login the user '
+                                   'approved for this app')
+            if mode is not None and mode not in SIGN_IN_MODES:
+                raise AndroidError('a web view inside an app takes only login, username, password and totp pins')
+            return (APP_SCHEME, package, context['signers'][0]), APP_APPROVAL_SOURCE
         if app_site is None:
             raise AndroidError('app not verified for any site; give --app-site with the HTTPS site whose '
                                'Digital Asset Links name this app')
@@ -1276,6 +1387,12 @@ class AndroidTargets:
         fields = [_field(f) for f in raw_fields]
         verified, note = None, None
         web = [f for f in fields if f['web']]
+        if (web and context['package'] != CHROME_PACKAGE and not context['debuggable']
+                and not (context['package'] == GMS_PACKAGE and context['activity'] == GMS_SIGN_IN_ACTIVITY)):
+            # Prove first: a web view with a debugging connection shows its page's real address.
+            found = self._webview_page(adb, context)
+            if found is not None:
+                return {**base, **self._page_inspect(*found[:2], WEBVIEW_SOURCE)}
         try:
             if context['package'] == CHROME_PACKAGE:
                 raise AndroidError('Chrome is not in a tab or Custom Tab, or is not signed by Google')
@@ -1285,6 +1402,9 @@ class AndroidTargets:
             verified = {'origin': serialize_origin(origin), 'source': source}
             if source == 'google-sign-in':
                 note = 'pin only the email here; use "akdbx android google-sign-in" for the password and code'
+            elif source == APP_APPROVAL_SOURCE:
+                note = ("this web view's page site cannot be read; it fills only a login the user approved for "
+                        'this app: ' + APPROVE_APP)
         except AndroidError as exc:
             note = exc.message
         return {**base, 'site': verified, **({'site_note': note} if note else {}),
@@ -1326,6 +1446,9 @@ class AndroidTargets:
         if mode == 'read':
             raise AndroidError('Android read pins require a focused Chrome page field')
         ids = [request.get('username_field'), request.get('field')] if mode == 'login' else [request.get('field')]
+        if not any(isinstance(i, str) and NODE_ID.fullmatch(i) for i in ids):
+            # CSS selectors from android inspect: a web view page read over its debugging connection.
+            return self._webview_pin(request, mode, device, adb, context)
         if not all(isinstance(i, str) and NODE_ID.fullmatch(i) for i in ids) or len(set(ids)) != len(ids):
             raise AndroidError('app fields are the field values from android inspect')
         answer = adb.helper({'op': 'check', 'node_ids': ids, 'wake': True}, install=True)
@@ -1350,12 +1473,34 @@ class AndroidTargets:
                                    else 'this mode needs a field that is not a password field')
         if len({f['web'] for f in fields}) != 1:
             raise AndroidError('login fields must both be web fields or both be app fields')
-        origin, source = self._app_site(context, fields, app_site)
+        origin, source = self._app_site(context, fields, app_site, mode)
         if source == 'google-sign-in' and mode != 'username':
             # The sign-in web view shows no page URL: a work account can move
             # it to another site. Only the one-run sign-in may fill secrets.
             raise AndroidError(GOOGLE_SECRETS_REFUSAL)
         return self._store(device, context, fields, mode, origin, source, purpose=request.get('purpose'))
+
+    def focused_app(self, request) -> dict:
+        """The focused app an approval names: package, current signing certificate and a label.
+
+        Refuses Chrome (its pages prove their own site), Google's account
+        sign-in, a debuggable app (another process could read its memory) and a
+        device that lets accessibility speak passwords.
+        """
+        if request.get('android_protocol') != PROTOCOL:
+            raise AndroidError('invalid Android app approval request')
+        device = self._device(request)
+        adb = self.adb_factory(device)
+        context = self._helper_context(adb.helper({'op': 'context'}, install=True))
+        if context['package'] == CHROME_PACKAGE:
+            raise AndroidError('Chrome pages are verified by their own site; no approval is needed')
+        if context['package'] == GMS_PACKAGE:
+            raise AndroidError(GOOGLE_SECRETS_REFUSAL)
+        if context['speak_password']:
+            raise AndroidError(SPEAK_PASSWORD_REFUSAL)
+        title = context['window_title']
+        return {'package': context['package'], 'signer': context['signers'][0],
+                'label': title if isinstance(title, str) and title.strip() else context['package']}
 
     def google_sign_in(self, request, values: dict, ready: Callable[[], bool], code=None) -> dict:
         """Fill the email, then the password (and a code) on the pages Google's flow shows next.
@@ -1416,7 +1561,7 @@ class AndroidTargets:
         for old in evicted:
             old.close()
         return {'ok': True, 'target': token, 'expires_in': int(PIN_TTL),
-                'android_delivery': CHROME_DELIVERY if dom is not None else DELIVERY,
+                'android_delivery': {'chrome': CHROME_DELIVERY, WEBVIEW_SOURCE: WEBVIEW_DELIVERY}.get(source, DELIVERY),
                 'mode': mode, 'origin': serialize_origin(origin), 'site_source': source,
                 'package': context['package']}
 
@@ -1438,12 +1583,19 @@ class AndroidTargets:
             raise TargetError()
         return pin
 
-    def check_entry(self, pin: AndroidPin, allowed_origins) -> None:
-        if pin.origin not in allowed_origins:
+    def check_entry(self, pin: AndroidPin, allowed_origins, allowed_apps=frozenset()) -> None:
+        """The login must allow the pin's exact origin, or (for a web view in an app) approve that exact app."""
+        if pin.source == APP_APPROVAL_SOURCE:
+            scheme, package, signer = pin.origin
+            if (scheme != APP_SCHEME or package != pin.context['package'] or signer != pin.context['signers'][0]
+                    or (package, signer) not in allowed_apps):
+                raise AndroidMismatch()
+            return
+        if pin.origin[0] != 'https' or pin.origin not in allowed_origins:
             raise AndroidMismatch()
 
     def delivery(self, pin: AndroidPin) -> str:
-        return CHROME_DELIVERY if pin.source == 'chrome' else DELIVERY
+        return {'chrome': CHROME_DELIVERY, WEBVIEW_SOURCE: WEBVIEW_DELIVERY}.get(pin.source, DELIVERY)
 
     def deliver(self, pin: AndroidPin, mode: str, values: list[str], ready: Callable[[], bool],
                 start_deadline: float, connected: Callable[[], bool] = lambda: True,
@@ -1500,8 +1652,7 @@ class AndroidTargets:
         if not ready():
             raise TargetError()
         check = ''.join(secrets.choice('abcdefghijkmnpqrstuvwxyz23456789') for _ in range(16))
-        answer = adb.helper({'op': 'type', 'boot_id': pin.boot_id, 'task_id': pin.context['task_id'],
-                             'address_bar': pin.context['address_bar'], 'value': check}, install=False)
+        answer = adb.helper(_type_request(pin, check), install=False)
         if answer.get('ok') is not True or answer.get('complete') is not True:
             raise TargetError()
         shown = dom.call(0, 'function() { return this.proof(); }')
@@ -1582,8 +1733,7 @@ class AndroidTargets:
                 # The first key event starts the fill: the start deadline bounds it.
                 if not (ready() if index == 0 else connected()):
                     raise TargetError()
-                answer = adb.helper({'op': 'type', 'boot_id': pin.boot_id, 'task_id': pin.context['task_id'],
-                                     'address_bar': pin.context['address_bar'], 'value': check}, install=False)
+                answer = adb.helper(_type_request(pin, check), install=False)
                 if answer.get('ok') is not True or answer.get('complete') is not True:
                     raise TargetError()
                 # Only Chrome received the keys, and only the focused element shows them. The

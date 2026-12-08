@@ -21,7 +21,7 @@ from .card_notifications import RESULTS, CardSaveNotifications
 
 PROTOCOL = 1
 # The write kinds whose private page a subscription can follow.
-KINDS = ('password', 'totp', 'identity', 'card', 'url')
+KINDS = ('password', 'totp', 'identity', 'card', 'url', 'processor', 'app')
 COMMANDS = ('subscribe-write', 'write-subscription-status', 'unsubscribe-write')
 
 __all__ = ['COMMANDS', 'KINDS', 'PROTOCOL', 'RESULTS', 'WriteNotifications', 'capabilities']

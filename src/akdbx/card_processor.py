@@ -7,8 +7,12 @@ No card values or keyboard here. A card field may be in a document of:
   under the vendored Public Suffix List, as logins use (``same-site-chain-v1``).
   This covers, for example, Amazon's ``apx-security.amazon.<domain>`` card frame
   under ``www.amazon.<domain>``;
-* an exact HTTPS origin in ``PROCESSOR_ORIGINS``, a short reviewed list of
-  payment processors that host card inputs in their own frame.
+* an exact HTTPS origin of a payment processor that hosts card inputs in its
+  own frame: on the built-in list (``PROCESSOR_ORIGINS``, the data file
+  ``card_processors.json``, changed only by a reviewed pull request or a
+  trusted user's signed submission, then a release), or on the user's own
+  list in the vault (``processor_list``), where only the user's approval on a
+  private page with the master password adds an origin.
 
 Every frame between the top page and the card frame must have the top page's
 own origin: the merchant-side owner guard below reads each of them. Inside the
@@ -17,6 +21,8 @@ purpose, the same rule as in the merchant's own page; nothing depends on a
 vendor, a frame path or an input table.
 """
 import json
+import re
+from importlib import resources
 from urllib.parse import urlsplit
 
 from . import card_hit_test
@@ -25,14 +31,40 @@ from .public_suffix import registrable_domain
 
 PROTOCOL = 1
 RULE = 'merchant-site-or-processor-origin-v1'
+BUILT_IN_FILE = 'card_processors.json'
+
+
+def processor_origin(value):
+    """``value`` if it is an exact serialized HTTPS origin on a registrable domain, else None.
+
+    The one rule for every processor list (built in, vault, submission): no
+    path, query, user name or trailing slash, lower case, port 443 omitted, a
+    DNS host that is not an IP address and not a public suffix.
+    """
+    from .password_frames import canonical_origin
+    try:
+        if canonical_origin(value) != value:
+            return None
+    except Exception:
+        return None
+    host = urlsplit(value).hostname
+    # DNS names only: a wildcard or any other character is no one origin.
+    if not host or not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+', host):
+        return None
+    return value if registrable_domain(host) is not None else None
+
+
+def load_built_in(text):
+    """The origins of a built-in list document (``processor_records``); refuse anything malformed."""
+    from .processor_records import parse
+    origins, _ = parse(text)
+    return tuple(record['origin'] for record in origins)
+
+
 # The trust decision is the origin that receives the card number. Any page of a
 # listed origin belongs to that processor, so no path or input table narrows it.
-# Keep the list short; add an origin only after review.
-PROCESSOR_ORIGINS = (
-    'https://checkoutshopper-live.adyen.com',  # Adyen secured fields
-    'https://js.stripe.com',                   # Stripe Elements, Checkout and its card form
-    'https://www.computop-paygate.com',        # Computop hosted card page
-)
+# Keep the list short; it changes only by review or a trusted signed submission.
+PROCESSOR_ORIGINS = load_built_in(resources.files('akdbx').joinpath(BUILT_IN_FILE).read_text(encoding='utf-8'))
 
 
 # Shared by the merchant iframe guard and the input's isolated-world checks.
@@ -181,13 +213,14 @@ def https_origin(url):
     return 'https://' + (f'[{host}]' if ':' in host else host) + ('' if port in (None, 443) else f':{port}')
 
 
-def frame_kind(top_url, frame_url):
+def frame_kind(top_url, frame_url, approved=()):
     """How a card frame relates to the top page.
 
     'merchant': the top page's own origin; 'site': another origin of the top
-    page's registrable domain; 'processor': a listed processor origin; None
-    refuses (not HTTPS, another site, or a host with no registrable domain such
-    as an IP, which then needs the exact top origin).
+    page's registrable domain; 'processor': a processor origin on the built-in
+    list or in ``approved`` (the user's vault list); None refuses (not HTTPS,
+    another site, or a host with no registrable domain such as an IP, which
+    then needs the exact top origin).
     """
     top, frame = https_origin(top_url), https_origin(frame_url)
     if top is None or frame is None:
@@ -197,7 +230,7 @@ def frame_kind(top_url, frame_url):
     site = registrable_domain(urlsplit(frame).hostname)
     if site is not None and site == registrable_domain(urlsplit(top).hostname):
         return 'site'
-    return 'processor' if frame in PROCESSOR_ORIGINS else None
+    return 'processor' if frame in PROCESSOR_ORIGINS or frame in approved else None
 
 
 # Executed on the actual iframe element in its merchant parent's isolated world.

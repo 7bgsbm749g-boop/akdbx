@@ -313,18 +313,18 @@ def login_origin(chain):
     return origins[-1]
 
 
-def card_route(chain):
+def card_route(chain, approved=()):
     """One rule for card frames, on pins and the popup.
 
     Every frame above the card frame has the top page's origin; the card frame
-    has it too, or is another origin of the top page's site, or a listed
-    processor origin (``card_processor.frame_kind``). The browser reports the
-    chain, never the page.
+    has it too, or is another origin of the top page's site, or a processor
+    origin on the built-in list or in ``approved``, the user's vault list
+    (``card_processor.frame_kind``). The browser reports the chain, never the page.
     """
     from . import card_processor
     top = _secure(chain[0]['url'])
     if (len(chain) > 16 or any(_secure(hop['url']) != top for hop in chain[:-1])
-            or card_processor.frame_kind(chain[0]['url'], chain[-1]['url']) is None):
+            or card_processor.frame_kind(chain[0]['url'], chain[-1]['url'], approved) is None):
         raise ExtensionError()
 
 
@@ -595,6 +595,11 @@ class Selection:
 
 class ExtensionHub:
     """Channels, pairings, pins and popup selections for the extension route."""
+
+    def _approved_processors(self):
+        """The user's approved card processor origins (vault list); none while locked."""
+        from . import processor_list
+        return processor_list.vault_origins(getattr(self.broker, 'vault', None))
 
     def __init__(self, broker, *, default_route=None):
         if default_route is None:
@@ -986,7 +991,7 @@ class ExtensionHub:
             if kind == 'totp' and channel.supports(POPUP_SMS_VERSION):
                 entries.extend(self._texts())
         elif kind == 'card':
-            card_route(chain)
+            card_route(chain, self._approved_processors())
             from datetime import datetime, timezone
             now = datetime.fromtimestamp(self.broker.wall_clock(), timezone.utc)
             for entry in live_entries(vault):
@@ -1109,7 +1114,7 @@ class ExtensionHub:
             values.update(code=text.code, restore=token)
         elif selection.kind == 'card':
             from .cards import FILL_FIELDS, value_for
-            card_route(chain)
+            card_route(chain, self._approved_processors())
             for role in roles:
                 fmt = formats.get(role)
                 if role not in FILL_FIELDS:
@@ -1500,7 +1505,7 @@ class ExtensionHub:
                                                             needs=needs)
         try:
             if kind == 'card':
-                card_route(chain)
+                card_route(chain, self._approved_processors())
                 # Without a frame URL the broker learns only now that the frame has
                 # another origin; an older extension pins it under other rules.
                 if _secure(chain[-1]['url']) != _secure(chain[0]['url']) and not channel.supports(CARD_FRAME_VERSION):

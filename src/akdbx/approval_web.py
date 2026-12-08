@@ -1,12 +1,21 @@
-"""Private approval page for a cross-site additional URL (0.62.0).
+"""Private approval pages: the one place where the user widens trust (0.62.0, 0.64.0).
 
-An agent stages one exact HTTPS origin on another site for a login entry
-(``add-url --cross-site``). This page shows the entry and that origin in plain
+An agent stages a request; this page shows exactly what would widen, in plain
 words. Decline takes one click. Approve also takes the master password: the
 agent holds this page's link, so a click alone could come from the agent, and
 the agent never knows the master password. As on the pairing page, a wrong
 password counts toward the unlock link's three failed attempts; a block or a
 new unlock link ends every approval page made before it.
+
+Kinds (route, what the approval writes):
+
+* ``/url``: a sign-in origin on another site for one login (a ``KP2A_URL*`` field);
+* ``/processor``: a payment processor origin on the user's vault list
+  (``processor_list``), for every card and shop; a trusted user can also have
+  akdbx sign a submission to the built-in list here, or sign one for an origin
+  already on the vault list (or a removal from the built-in list);
+* ``/app``: one Android app (package and signing certificate) may receive one
+  login in its web view (``writes.allowed_apps``).
 """
 from __future__ import annotations
 
@@ -17,29 +26,24 @@ from urllib.parse import urlsplit
 
 from .portal import field
 
-ROUTE = '/url'
 MAX_BODY = 4096
-TITLE = 'Approve another website'
-WAIT = 'Saving the website. Please wait.'
-UNCONFIRMED = 'The result is not confirmed. Ask the agent to search the entry before it tries again.'
 LINK_ENDED = 'unlock link blocked or replaced; start again'
 GONE = dict(
-    saved='This website was already approved. You may close this page.',
+    saved='This request was already approved. You may close this page.',
     cancelled='This request was declined or cancelled. Nothing was changed.',
     stale='The vault changed after this page opened, so nothing was changed. Ask the agent for a new approval page.',
-    failed='The change could not be confirmed. Ask the agent to search the entry before it tries again.',
+    failed='The change could not be confirmed. Ask the agent to check the result before it tries again.',
     expired='This page has expired or is no longer valid. Ask the agent for a new approval page.')
 BLOCKED = ('<p>Master-password attempts are blocked after three failures. Ask your agent for a new unlock '
            'link, then for a new approval page. If you did not make these attempts, tell your agent: '
            'someone else has the link.</p>')
-
-
 ENDED = ('This page ended when the unlock link was blocked or replaced. Nothing was changed. '
          'Ask the agent for a new approval page.')
+UNCONFIRMED = 'The result is not confirmed. Ask the agent to check the result before it tries again.'
 
 
 def not_confirmed(error: str) -> str:
-    return f'The website was not approved ({error}). Ask the agent to search the entry before it tries again.'
+    return f'The request was not approved ({error}). Ask the agent to check the result before it tries again.'
 
 
 def _result(reason: str, message: str, *, alert: bool) -> str:
@@ -48,25 +52,164 @@ def _result(reason: str, message: str, *, alert: bool) -> str:
             f'<p>{html.escape(message)}</p></div>')
 
 
-def handle_cross_site_url(handler, state) -> bool:
+def _rows(items):
+    """Definition rows; a value of (text, True) is shown in bold."""
+    out = ''
+    for label, value in items:
+        strong = isinstance(value, tuple)
+        text = html.escape(value[0] if strong else value)
+        out += f'<dt>{html.escape(label)}</dt><dd>{f"<strong>{text}</strong>" if strong else text}</dd>'
+    return f'<dl>{out}</dl>'
+
+
+def _group(name):
+    # Quoted, so no folder name can read as the top level.
+    return f'\u201c{name}\u201d' if name else 'Top level (no folder)'
+
+
+def _fingerprint(signer):
+    return ':'.join(signer[i:i + 2] for i in range(0, len(signer), 2))
+
+
+class UrlPage:
+    """A sign-in origin on another site for one login (0.62.0)."""
+    route, kind = '/url', 'url'
+    title = 'Approve another website'
+    wait = 'Saving the website. Please wait.'
+
+    def __init__(self, op):
+        self.facts, self.origin = dict(op.values), op.url[:-1]
+
+    def body(self, trusted):
+        facts, origin = self.facts, self.origin
+        rows = _rows((('Entry', facts['title']), ('Username', facts['username']), ('Saved website', facts['url']),
+                      ('Group', _group(facts['group'])), ('New website', (origin,))))
+        return (f'<p>An agent asks to use one saved login on another website.</p>{rows}'
+                f'<p>If you approve, akdbx can fill this login on <strong>{html.escape(origin)}</strong> too, '
+                'as it does on the saved website. Approve only if this website belongs to the same account. '
+                'You can remove it later in KeePassXC (Additional URLs).</p>')
+
+    def approve(self, writes, op, send):
+        return writes.approve_cross_site_url(op)
+
+    def approved(self):
+        return f'Approved. akdbx can now fill this login on {self.origin}. You may close this page.'
+
+
+class ProcessorPage:
+    """A payment processor origin for the vault list, or a signed submission to the built-in list (0.64.0)."""
+    route, kind = '/processor', 'processor'
+    title = 'Approve a payment processor'
+    wait = 'Saving your approval. Please wait.'
+
+    def __init__(self, op):
+        from .processor_list import site_of
+        self.mode, self.origin = op.values['mode'], op.values['origin']
+        self.shop, self.site = op.values.get('shop'), site_of(self.origin) or self.origin
+        self.title = {'approve': 'Approve a payment processor',
+                      'send-add': "Send a payment processor to akdbx's built-in list",
+                      'send-remove': "Ask akdbx to remove a payment processor from its built-in list"}[self.mode]
+
+    def offers_send(self, trusted):
+        return self.mode == 'approve' and trusted
+
+    @staticmethod
+    def send_box():
+        return ('<p><label><input type="checkbox" name="send" value="yes"> Also send it to akdbx\'s built-in '
+                'list</label></p><p class="hint">akdbx signs a public pull request with only this address, '
+                'the date and your signature, never the shop. Trusted users only.</p>')
+
+    def body(self, trusted):
+        site, origin = html.escape(self.site), html.escape(self.origin)
+        if self.mode == 'approve':
+            rows = _rows((('Payment processor', (self.site,)), ('Exact address', self.origin),
+                          ('Where the agent met it', self.shop + ' (as the agent reports)')))
+            return (f'<p>An agent asks to let card details go to a payment processor\'s card form.</p>{rows}'
+                    f'<p>If you approve, akdbx may fill card fields in card frames from <strong>{origin}</strong> '
+                    '(the company <strong>' + site + '</strong>) on any shop, for every card. Each fill still goes '
+                    'only to the checkout page that the agent verified. Approve only if you know that this company '
+                    'takes card payments for shops. You can remove it later in KeePassXC: the entry '
+                    '\u201cakdbx: approved payment processors\u201d, one line per address.</p>')
+        rows = _rows((('Payment processor', (self.site,)), ('Exact address', self.origin)))
+        if self.mode == 'send-add':
+            what = ('add this address to akdbx\'s built-in list, for every akdbx user. '
+                    'It ships in akdbx\'s next release')
+        else:
+            what = ('remove this address from akdbx\'s built-in list. '
+                    'It ships at once, in a release of its own')
+        return (f'<p>An agent asks to send a signed request to akdbx\'s public repository.</p>{rows}'
+                f'<p>If you approve, akdbx signs the request with your submission key: only the address, the date '
+                f'and your signature, never a shop or anything about a purchase. The agent then opens a public pull '
+                f'request to {what} once its checks pass.</p>')
+
+    def approve(self, writes, op, send):
+        return writes.approve_processor(op, send)
+
+    def approved(self):
+        if self.mode == 'approve':
+            return (f'Approved. akdbx may now fill card fields in card frames from {self.origin}. '
+                    'You may close this page.')
+        return 'Approved and signed. The agent opens the pull request now. You may close this page.'
+
+
+class AppPage:
+    """One Android app may receive one login in its web view (0.64.0)."""
+    route, kind = '/app', 'app'
+    title = 'Approve an Android app'
+    wait = 'Saving your approval. Please wait.'
+
+    def __init__(self, op):
+        self.facts, self.app = dict(op.values), dict(op.app)
+
+    def body(self, trusted):
+        facts, app = self.facts, self.app
+        rows = _rows((('App', (app['label'] or app['package'],)), ('Package', app['package']),
+                      ('Signing key (SHA-256)', _fingerprint(app['signer'])),
+                      ('Login', facts['title']), ('Username', facts['username']), ('Saved website', facts['url']),
+                      ('Group', _group(facts['group']))))
+        package = html.escape(app['package'])
+        return ('<p>An agent asks to let one Android app receive one saved login.</p>' + rows +
+                '<p>If you approve, akdbx can fill this login into sign-in pages that this app shows inside '
+                'itself (its web view), on the Android devices that akdbx uses. <strong>The app can read what '
+                'goes into its own web view, the same as if you typed it there.</strong> Approve only if you '
+                'trust this app with this account. You can remove it later in KeePassXC: the additional URL '
+                f'androidapp://{package} and the field akdbx.android-app-signer.{package}.</p>')
+
+    def approve(self, writes, op, send):
+        return writes.approve_app(op)
+
+    def approved(self):
+        return f'Approved. akdbx can now fill this login in {self.app["label"] or self.app["package"]}. ' \
+               'You may close this page.'
+
+
+PAGES = {page.route: page for page in (UrlPage, ProcessorPage, AppPage)}
+ROUTE = UrlPage.route
+
+
+def handle_approval(handler, state) -> bool:
     from .totp import https_origin
     from .unlock_keys import ChallengeChanged, held_keys_match, vault_seed
     from .hardware_key import HardwareKeyError
     from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, NO_CHALLENGE, _page, _submit, body_limit, computer_name,
                              hardware_problem, is_multipart, keys_section, parse_unlock_body, unlock_credentials)
     from .writes import expiry_text
-    if urlsplit(handler.path).path != ROUTE:
+    page_kind = PAGES.get(urlsplit(handler.path).path)
+    if page_kind is None:
         return False
+    kind = page_kind.kind
     broker = state.broker
     writes = broker.writes
     token = handler._token()
+    page = None
 
-    def send(status, body, title=TITLE):
-        handler._send(status, _page(title, body))
+    def send(status, body, title=None):
+        # A processor page names its own mode in the title.
+        handler._send(status, _page(title or getattr(page, 'title', None) or page_kind.title, body))
 
     def current():
         """The pending request of this token; call under the vault lock."""
-        op = writes.by_token(token, 'url')
+        op = writes.by_token(token, kind)
         if op is not None and op.link_generation != getattr(state, 'generation', 0):
             # A block or a new unlock link came after the agent staged it.
             op.state, op.error = 'failed', LINK_ENDED
@@ -77,13 +220,13 @@ def handle_cross_site_url(handler, state) -> bool:
     def end_old_pages():
         """After a block: fail every approval page of an older link generation; call under the vault lock."""
         for other in list(writes.operations.values()):
-            if (other.kind == 'url' and other.state == 'pending'
+            if (other.kind in PAGE_KINDS and other.state == 'pending'
                     and other.link_generation != getattr(state, 'generation', 0)):
                 other.state, other.error = 'failed', LINK_ENDED
                 writes.notify_result(other)
 
     def gone():
-        reason, error = writes.page_state(token, 'url')
+        reason, error = writes.page_state(token, kind)
         if reason == 'failed' and error == LINK_ENDED:
             reason, message = 'expired', ENDED
         elif reason == 'failed' and error:
@@ -103,9 +246,10 @@ def handle_cross_site_url(handler, state) -> bool:
             gone()
             return True
         staged = op
-        facts = dict(op.values)
-        origin = op.url[:-1]
+        page = page_kind(op)
         expires_at = op.expires_at
+        # Only a trusted user's page offers to send a processor to the built-in list.
+        offers_send = getattr(page, 'offers_send', lambda trusted: False)(_trusted(broker))
 
     def by_keys(vault=None):
         # An open vault with no master password: its key file or hardware key decides.
@@ -125,26 +269,20 @@ def handle_cross_site_url(handler, state) -> bool:
             gone()
 
     def form(error=''):
-        action = ROUTE + '?token=' + html.escape(token, quote=True)
+        action = page_kind.route + '?token=' + html.escape(token, quote=True)
         message = f'<p class="error" role="alert">{html.escape(error)}</p>' if error else ''
-        rows = ''.join(f'<dt>{label}</dt><dd>{html.escape(value)}</dd>' for label, value in (
-            ('Entry', facts['title']), ('Username', facts['username']), ('Saved website', facts['url']),
-            # Quoted, so no folder name can read as the top level.
-            ('Group', f'\u201c{facts["group"]}\u201d' if facts['group'] else 'Top level (no folder)')))
-        rows += f'<dt>New website</dt><dd><strong>{html.escape(origin)}</strong></dd>'
         stamp = expiry_text(expires_at) if expires_at is not None else ''
         expiry = (f'<p class="page-expiry" id="page-expiry">This page works until '
                   f'<time datetime="{stamp}" data-local-time>{stamp[11:16]} UTC</time>. '
                   'It stops sooner if the vault locks.</p>') if stamp else ''
         keys = keys_section(state, seed=vault_seed(broker.vault) or NO_CHALLENGE) if by_keys() else ''
         encoding = ' enctype="multipart/form-data"' if keys else ''
-        common = (f'data-unlock-form data-wait-text="{WAIT}" data-unconfirmed-text="{UNCONFIRMED}" '
+        common = (f'data-unlock-form data-wait-text="{page_kind.wait}" data-unconfirmed-text="{UNCONFIRMED}" '
                   f'method="post" action="{action}" autocomplete="off"')
-        return (f'{message}{expiry}<p>An agent asks to use one saved login on another website.</p><dl>{rows}</dl>'
-                f'<p>If you approve, akdbx can fill this login on <strong>{html.escape(origin)}</strong> too, '
-                'as it does on the saved website. Approve only if this website belongs to the same account. '
-                'You can remove it later in KeePassXC (Additional URLs).</p>'
-                f'<form {common}{encoding}><input type="hidden" name="decision" value="approve">'
+        explained = page.body(offers_send)
+        box = page.send_box() if offers_send else ''
+        return (f'{message}{expiry}{explained}'
+                f'<form {common}{encoding}><input type="hidden" name="decision" value="approve">' + box
                 + field('Master password', 'password', autocomplete='current-password', autofocus=True,
                         required=not keys) + keys
                 + _submit('Approve', 'Approving…') + '</form>'
@@ -174,11 +312,16 @@ def handle_cross_site_url(handler, state) -> bool:
         values = parse_unlock_body(handler.headers, raw)
         raw = b''
         decision = values.pop('decision', None)
+        send_too = False
         if decision == ['decline']:
             if values:
                 raise ValueError
             password = keys = None
-        elif decision == ['approve'] and set(values) <= {'password'} | KEY_FIELDS:
+        elif decision == ['approve'] and set(values) <= {'password', 'send'} | KEY_FIELDS:
+            choice = values.pop('send', None)
+            if choice not in (None, ['yes']) or choice is not None and not offers_send:
+                raise ValueError
+            send_too = choice == ['yes']
             password, keys = unlock_credentials(values, state.keyfile)
             if password is None and not by_keys():
                 raise ValueError  # The open vault has a master password: it decides.
@@ -196,7 +339,7 @@ def handle_cross_site_url(handler, state) -> bool:
             if op is None:
                 gone()
                 return True
-            writes.decline_cross_site_url(op)
+            writes.decline_approval(op)
         send(HTTPStatus.OK, _result('cancelled', 'Declined. Nothing was changed. You may close this page.',
                                     alert=False), 'Declined')
         return True
@@ -265,11 +408,10 @@ def handle_cross_site_url(handler, state) -> bool:
             if op is None:
                 gone()
                 return True
-            result = broker.session.run(lambda: writes.approve_cross_site_url(op),
+            result = broker.session.run(lambda: page.approve(writes, op, send_too),
                                         lambda: dict(ok=False, error=None))
         if result['ok']:
-            send(HTTPStatus.OK, _result('saved', f'Approved. akdbx can now fill this login on {origin}. '
-                                                  'You may close this page.', alert=False), 'Success')
+            send(HTTPStatus.OK, _result('saved', page.approved(), alert=False), 'Success')
         elif result['error'] is None:
             send(HTTPStatus.NOT_FOUND, _result('expired', GONE['expired'], alert=True), 'Not available')
         else:
@@ -277,3 +419,19 @@ def handle_cross_site_url(handler, state) -> bool:
         return True
     finally:
         state.cancel_attempt(attempt)
+
+
+PAGE_KINDS = tuple(page.kind for page in PAGES.values())
+
+
+def _trusted(broker):
+    """True when the vault holds a submission key that this release trusts; never raises."""
+    try:
+        from .processor_list import trusted
+        return broker.vault is not None and trusted(broker.vault)
+    except Exception:
+        return False
+
+
+# The name before 0.64.0.
+handle_cross_site_url = handle_approval
