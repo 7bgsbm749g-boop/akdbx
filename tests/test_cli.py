@@ -280,7 +280,7 @@ def test_serve_web_unlock_and_explicit_fill_without_approval(
             status["lock_event_sources"] = {}
             trust = status.pop("extension_trust")
             assert set(trust) == {"key_id", "origin", "seq"} and trust["seq"] == 1
-            assert status == {"ok": True, "locked": False, "version": "0.63.0", "lock_timeout_seconds": 3600, "lock_event_sources": {}, "unlock_notifications_supported": True, "unlock_notifications_protocol": 1, "unlock_notifications_until_unlock": True, "unlock_notifications_blocked_event": True, "unlock_link_protocol": 1, "unlock_link_max_failures": 3, "card_save_notifications_supported": True, "card_save_notifications_protocol": 1, "card_save_notifications_until_result": True, "write_notifications_supported": True, "write_notifications_protocol": 1, "write_notifications_until_result": True, "write_notification_kinds": ["password", "totp", "identity", "card", "url"], "pairing_notifications_supported": True, "pairing_notifications_protocol": 1, "pairing_notifications_until_paired": True, "writes_available": True, "recovery_required": False, **expected_merge_capabilities(available=True), **expected_sso_capabilities(), **expected_passwordless_capabilities(), "cards_supported": True, "card_protocol": 1, "card_delivery": "cdp-card-element-v1", "card_browser_configured": False, "card_frame_protocol": 1, "card_frame_rule": "merchant-site-or-processor-origin-v1", "card_processor_origins": ["https://checkoutshopper-live.adyen.com", "https://js.stripe.com", "https://www.computop-paygate.com"], "card_field_purpose_protocol": 1, "card_edit_protocol": 1, "blank_entry_protocol": 1, "generated_entry_protocol": 1, "generated_single_field": True, "generated_additional_urls": True, "totp_supported": True, "totp_protocol": 1, "totp_import_supported": True, "totp_import_protocol": 1, **target_capabilities(), **expected_extension_capabilities(), **expected_ssh_capabilities()}
+            assert status == {"ok": True, "locked": False, "version": "0.63.1", "lock_timeout_seconds": 3600, "lock_event_sources": {}, "unlock_notifications_supported": True, "unlock_notifications_protocol": 1, "unlock_notifications_until_unlock": True, "unlock_notifications_blocked_event": True, "unlock_link_protocol": 1, "unlock_link_max_failures": 3, "card_save_notifications_supported": True, "card_save_notifications_protocol": 1, "card_save_notifications_until_result": True, "write_notifications_supported": True, "write_notifications_protocol": 1, "write_notifications_until_result": True, "write_notification_kinds": ["password", "totp", "identity", "card", "url"], "pairing_notifications_supported": True, "pairing_notifications_protocol": 1, "pairing_notifications_until_paired": True, "writes_available": True, "recovery_required": False, **expected_merge_capabilities(available=True), **expected_sso_capabilities(), **expected_passwordless_capabilities(), "cards_supported": True, "card_protocol": 1, "card_delivery": "cdp-card-element-v1", "card_browser_configured": False, "card_frame_protocol": 1, "card_frame_rule": "merchant-site-or-processor-origin-v1", "card_processor_origins": ["https://checkoutshopper-live.adyen.com", "https://js.stripe.com", "https://www.computop-paygate.com"], "card_field_purpose_protocol": 1, "card_edit_protocol": 1, "blank_entry_protocol": 1, "generated_entry_protocol": 1, "generated_single_field": True, "generated_additional_urls": True, "totp_supported": True, "totp_protocol": 1, "totp_import_supported": True, "totp_import_protocol": 1, **target_capabilities(), **expected_extension_capabilities(), **expected_ssh_capabilities()}
             search = command("search", "example")
             assert typer.events == []  # Unlock/search must not trigger a fill.
             handle = search["entries"][0]["handle"]
@@ -871,6 +871,45 @@ def test_linux_default_unlock_block_survives_a_cleared_runtime_folder(monkeypatc
     capsys.readouterr()
 
 
+def test_linux_serve_starts_with_a_group_writable_state_folder_and_no_saved_block(monkeypatch, tmp_path, capsys):
+    # Umask 002 with user-private groups gives a 0775 ~/.local/state. With no
+    # saved block there is nothing to distrust: start, keep any block in memory.
+    runtime, state_home = tmp_path / "run", tmp_path / "state"
+    runtime.mkdir(mode=0o700)
+    state_home.mkdir()
+    state_home.chmod(0o775)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("XDG_STATE_HOME", str(state_home))
+    brokers = _serve_capturing_brokers(monkeypatch, restore_link=True)
+    serve = ["--unlock-origin", "https://node.example:9443", "serve", "synthetic.kdbx"]
+
+    assert cli.main(serve) == 0
+    err = capsys.readouterr().err
+    folder = state_home / "akdbx"
+    assert f"cannot save a blocked unlock link in {folder}" in err
+    assert f"chmod go-w {state_home}" in err and "token=" not in err.split("Vault locked")[0]
+    broker = brokers[-1]
+    assert not broker.unlock_blocked and broker.unlock_link.blocked is False
+
+    # Three failures still block the link; the block holds in memory and status says so.
+    link = broker.unlock_link
+    for _ in range(3):
+        link.record_failure(link.reserve_attempt())
+    capsys.readouterr()
+    assert broker.unlock_blocked and link.block_saved is False
+    assert broker._blocked_status()["unlock_block_saved"] is False
+    assert not list(state_home.rglob("unlock-blocked-*"))
+
+    # A saved block file under the untrusted folder still refuses start (H6).
+    flag = cli.default_unlock_block_state(runtime / "akdbx" / "akdbx.sock")
+    flag.parent.mkdir(mode=0o700, exist_ok=True)
+    flag.write_text('{"blocked": true}')
+    flag.chmod(0o600)
+    count = len(brokers)
+    assert cli.main(serve) == 2 and len(brokers) == count
+    assert f"the saved unlock-link block {flag} cannot be trusted" in capsys.readouterr().err
+
+
 def test_serve_with_a_restored_block_prints_no_unlock_url(monkeypatch, tmp_path, capsys):
     # H2: a blocked link answers 403, so serve must not offer it.
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
@@ -921,35 +960,47 @@ def test_refusal_message_survives_a_failed_notifier_close(monkeypatch, tmp_path,
         cls = getattr(notifications, name)
         if isinstance(cls, type) and hasattr(cls, "close"):
             monkeypatch.setattr(cls, "close", failing_close)
+    _save_synthetic_block(runtime)
     brokers = _serve_capturing_brokers(monkeypatch, restore_link=True)
     serve = ["--unlock-origin", "https://node.example:9443", "serve", "synthetic.kdbx"]
     assert cli.main(serve) == 2 and brokers == []
     err = capsys.readouterr().err
-    assert "refusing to start" in err and f"chmod 700 {state_home / 'akdbx'}" in err
+    assert "refusing to start" in err and f"chmod go-w {state_home}" in err
 
 
-def test_serve_refuses_a_group_writable_unlock_block_folder(monkeypatch, tmp_path, capsys):
-    # H6: a common mode-0775 state folder must not start a broker that is
-    # blocked with no way out: serve refuses and says how to fix it.
+def _save_synthetic_block(runtime):
+    """A saved block file for the default socket, in a private akdbx folder."""
+    flag = cli.default_unlock_block_state(runtime / "akdbx" / "akdbx.sock")
+    flag.parent.mkdir(mode=0o700, exist_ok=True)
+    flag.write_text('{"blocked": true}')
+    flag.chmod(0o600)
+    return flag
+
+
+def test_serve_refuses_a_saved_block_in_a_group_writable_folder(monkeypatch, tmp_path, capsys):
+    # H6: a saved block in a mode-0775 state folder must not start a broker
+    # that is blocked with no way out, or silently unblocked: serve refuses
+    # and says how to fix it. (With no saved block, serve starts: see above.)
     runtime, state_home = tmp_path / "run", tmp_path / "state"
     runtime.mkdir(mode=0o700)
     state_home.mkdir()
     state_home.chmod(0o775)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
     monkeypatch.setenv("XDG_STATE_HOME", str(state_home))
+    flag = _save_synthetic_block(runtime)
     brokers = _serve_capturing_brokers(monkeypatch, restore_link=True)
     serve = ["--unlock-origin", "https://node.example:9443", "serve", "synthetic.kdbx"]
 
     assert cli.main(serve) == 2 and brokers == []
     err = capsys.readouterr().err
     assert "refusing to start" in err and f"replaceable by another user: {state_home}" in err
-    assert f"chmod 700 {state_home / 'akdbx'}" in err and "--notification-state FILE" in err
+    assert f"chmod go-w {state_home}" in err and "--notification-state FILE" in err
     assert "Broker ready" not in err and "https://" not in err
+    assert json.loads(flag.read_text()) == {"blocked": True}
 
-    # A private folder starts; a missing akdbx folder is made 0700, and the
-    # block survives a restart.
+    # A private folder starts blocked, and the block survives a restart.
     state_home.chmod(0o700)
-    assert cli.main(serve) == 0 and not brokers[-1].unlock_blocked
+    assert cli.main(serve) == 0 and brokers[-1].unlock_blocked
     assert (state_home / "akdbx").stat().st_mode & 0o777 == 0o700
     brokers[-1].unlock_notifications.save_unlock_blocked(True)
     assert cli.main(serve) == 0 and brokers[-1].unlock_blocked

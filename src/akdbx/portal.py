@@ -348,30 +348,45 @@ SCRIPT = r""""use strict";
     count.textContent = index < 0 ? "Choose your iOS version" : "Step " + (index + 1) + " of " + steps.length;
     count.classList.toggle("is-label", index < 0);
     wizard.querySelector("[data-wizard-back]").hidden = index === first;
-    const next = wizard.querySelector("[data-wizard-next]");
-    next.hidden = index === last;
-    next.querySelector("span").textContent = index < 0 ? "Start" : "Next";
-    // The test step waits for the test text and offers to skip the test.
+    // A test step waits for its test text and offers to skip the test. A
+    // page can have several (one per Shortcuts automation).
     const testing = index >= 0 && steps[index].hasAttribute("data-test");
+    const next = wizard.querySelector("[data-wizard-next]");
+    // Skip test is the one way past a test that has not passed.
+    next.hidden = index === last || testing;
+    next.querySelector("span").textContent = index < 0 ? "Start" : "Next";
     wizard.querySelector("[data-wizard-skip]").hidden = !testing;
     const panel = wizard.querySelector("[data-wizard-test]");
     if (panel) {
       panel.hidden = !testing;
-      if (testing) watchTest(wizard, panel); else testRun += 1;
+      if (testing) {
+        panel.classList.remove("is-warning");
+        panel.querySelector(".sms-test-text").textContent = "Waiting for your test text…";
+        const words = (steps[index].getAttribute("data-words") || "").split(" ").filter(Boolean);
+        watchTest(wizard, panel, index === last, steps[index].getAttribute("data-test"), words);
+      } else testRun += 1;
     }
   }
   // The live test asks the broker for the next text (an 8-second wait per
   // request). The answer has only a count and a result, never the text.
   const TEST_RESULTS = {
     "empty": "A text arrived, but it was empty. Check that the text field in the automation uses Message.",
-    "no-code-word": "A text arrived, but it has no word such as code. Send: Your test code is 482913",
-    "no-code": "A text arrived, but it has no code of 4 to 8 digits. Send: Your test code is 482913",
-    "several-codes": "A text arrived, but it has more than one number. Send: Your test code is 482913",
+    "no-code-word": "A text arrived, but it has no word such as code. Send: ",
+    "no-code": "A text arrived, but it has no code of 4 to 8 digits. Send: ",
+    "several-codes": "A text arrived, but it has more than one number. Send: ",
+    "other-automation": "A code arrived, but not through this automation. Send: ",
     "expired": "This page has expired. Ask your agent for a new one."
   };
   let testRun = 0;
-  async function watchTest(wizard, panel) {
+  // A step with filter words passes only for a text with one of them and no
+  // other filter word: that text came through that step's automation.
+  function viaStep(reply, words) {
+    const got = Array.isArray(reply.words) ? reply.words : [];
+    return !words.length || got.length === 1 && words.includes(got[0]);
+  }
+  async function watchTest(wizard, panel, final, sample, words) {
     const run = ++testRun;
+    // The count is kept on the panel, so a later test waits only for newer texts.
     let count = Number(panel.getAttribute("data-count"));
     while (run === testRun) {
       let reply = null;
@@ -396,12 +411,17 @@ SCRIPT = r""""use strict";
       }
       if (reply.count > count) {
         count = reply.count;
-        if (reply.result === "code") {
-          finish(wizard, true);
+        panel.setAttribute("data-count", String(count));
+        if (reply.result === "code" && viaStep(reply, words)) {
+          // The next automation's steps follow a test that is not the last.
+          if (final) finish(wizard, true);
+          else showStep(wizard, Number(wizard.getAttribute("data-step")) + 1);
           return;
         }
         panel.classList.add("is-warning");
-        panel.querySelector(".sms-test-text").textContent = TEST_RESULTS[reply.result] || TEST_RESULTS["no-code"];
+        const message = reply.result === "code" ? TEST_RESULTS["other-automation"]
+          : TEST_RESULTS[reply.result] || TEST_RESULTS["no-code"];
+        panel.querySelector(".sms-test-text").textContent = message.endsWith("Send: ") ? message + sample : message;
       }
     }
   }
@@ -419,7 +439,13 @@ SCRIPT = r""""use strict";
   }
   document.addEventListener("click", event => {
     const skip = event.target.closest("[data-wizard-skip]");
-    if (skip) finish(skip.closest("[data-wizard]"), false);
+    if (skip) {
+      // Skipping a test that is not the last goes on to the next automation.
+      const wizard = skip.closest("[data-wizard]");
+      const steps = wizard.querySelectorAll("ol.setup-steps:not([hidden]) > li");
+      const index = Number(wizard.getAttribute("data-step"));
+      if (index < steps.length - 1) showStep(wizard, index + 1); else finish(wizard, false);
+    }
     const close = event.target.closest("[data-wizard-close]");
     if (!close) return;
     window.close();

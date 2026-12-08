@@ -1166,8 +1166,10 @@ For a native app, use `pin-native-target --mode code` and the same
 `sms_fill_routes`. Only a 0.49.x macOS broker reports an empty list: it can
 receive texts but has no supported desktop fill route. An Android `--mode sms` pin is a separate
 destination: check `android_fill_modes` and `android_devices_configured`.
-The iPhone filter forwards only texts with the word `code`; a second automation
-with `OTP` covers sites that say only that. See
+The iPhone setup page makes two Shortcuts automations, one for texts with the
+word `code` and one for texts with `OTP` (iOS matches one word per
+automation), and tests each one. A text with neither word (for example a
+Spanish `código` text or one that says only `PIN`) is not forwarded. See
 [the SMS workflow](skills/akdbx/references/sms.md).
 
 ## Authenticator codes (0.10.0)

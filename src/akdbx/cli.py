@@ -705,6 +705,31 @@ def default_sms_sources(args, notification_state: Path | None = None) -> Path:
     return block.with_name(block.name.replace('unlock-blocked-', 'sms-sources-', 1))
 
 
+def _folder_permission_fix(problem, folder: Path) -> str:
+    """The chmod that fixes a failed folder check: the folder that failed, else the state folder."""
+    from .runtime import UntrustedAncestor
+    if isinstance(problem, UntrustedAncestor) and 'replaceable' in str(problem):
+        return f'chmod go-w {problem.path}'
+    return f'chmod 700 {folder}'
+
+
+def warn_unsaved_unlock_block(manager) -> None:
+    """Linux: say when a block could not be saved, so a restart would undo it.
+
+    The broker still starts. The block after three failed attempts then holds
+    in memory, and `status` reports `unlock_block_saved: false`.
+    """
+    problem = manager.unlock_block_folder_problem()
+    if problem is None:
+        return
+    folder = manager._blocked_path().parent
+    fix = _folder_permission_fix(problem, folder)
+    print(f'akdbx: cannot save a blocked unlock link in {folder} ({problem}). The unlock link still blocks after '
+          'three failed attempts, but only until the broker stops. To keep a block across restarts, make each '
+          f'folder private to you (for example: {fix}), or start with --notification-state FILE in a private '
+          'folder.', file=sys.stderr)
+
+
 def refuse_untrusted_unlock_block(broker) -> bool:
     """Return True, after it prints why, when `serve` must not start.
 
@@ -714,18 +739,21 @@ def refuse_untrusted_unlock_block(broker) -> bool:
     manager = broker.unlock_notifications
     try:
         manager.load_unlock_blocked()
-        return False
     except Exception as exc:
         path = manager._blocked_path()
         # A folder failure names the folder; a file failure has no detail.
         detail = f' ({exc})' if isinstance(exc, RuntimeError) else ''
+        fix = _folder_permission_fix(exc, path.parent)
+    else:
+        warn_unsaved_unlock_block(manager)
+        return False
     if os.name == 'nt':
         rules = (f'{path.parent} must be a folder that only this user, SYSTEM and administrators can access, '
                  'and the file must be private to this user')
     else:
         rules = (f'{path.parent} and each folder above it must be owned by you or root and not writable by '
-                 f'group or others (for example: chmod 700 {path.parent}), and the file must be a regular file '
-                 'you own with mode 0600')
+                 f'group or others (for example: {fix}), and the file must be a regular file you own with '
+                 'mode 0600')
     # Print first: the notifiers have not started work, and a failed state
     # write while closing them must not hide which permissions to fix.
     print(f'refusing to start: the saved unlock-link block {path} cannot be trusted{detail}. {rules}. '

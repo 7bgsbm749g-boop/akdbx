@@ -49,6 +49,11 @@ SENDER_BYTES = 320
 ROUTE_IN = '/sms/in/'
 ROUTE_SETUP = '/sms/setup'
 ROUTE_SETUP_WAIT = '/sms/setup/wait'
+# The words of the iPhone setup page's Shortcuts automations, case-folded.
+FILTER_WORDS = ('code', 'otp')
+# A text with both words that arrives again from the same iPhone source within
+# this time is the second automation's copy (both run on one phone at once).
+DUPLICATE_WINDOW = 15
 # Why the last text was kept or dropped; never text content.
 RESULTS = ('code', 'empty', 'no-code-word', 'no-code', 'several-codes')
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
@@ -1035,6 +1040,9 @@ class Source:
     # many texts arrived since the broker started.
     last_result: str | None = None
     count: int = 0
+    # Which iPhone filter words the last text held (a setup page's live test
+    # checks each Shortcuts automation with it); never the text itself.
+    last_words: tuple = ()
 
 
 @dataclass
@@ -1070,6 +1078,10 @@ class SmsInbox:
         self.clock, self.wall_clock = clock, wall_clock
         self.sources: dict[str, Source] = {}
         self.messages: list[Message] = []
+        # Texts that both iPhone automations forward ("code" and "OTP" in one
+        # text): a hash of (source, code, preview) -> (arrival, message id,
+        # source), kept for DUPLICATE_WINDOW seconds, also after the code was used.
+        self.copies: dict[str, tuple[float, str, str]] = {}
         self.setups: dict[str, Setup] = {}
         self.waiters = 0
         self.condition = threading.Condition()
@@ -1189,6 +1201,7 @@ class SmsInbox:
     def _prune(self) -> None:
         now = self.clock()
         self.messages = [m for m in self.messages if now - m.arrived < MESSAGE_TTL]
+        self.copies = {k: v for k, v in self.copies.items() if now - v[0] < DUPLICATE_WINDOW}
         for key, setup in list(self.setups.items()):
             if setup.expires <= now:
                 del self.setups[key]
@@ -1234,6 +1247,7 @@ class SmsInbox:
                 self.sources[name] = previous
                 raise SmsError('SMS source not removed; nothing changed') from None
             self.messages = [m for m in self.messages if m.source != name]
+            self.copies = {k: v for k, v in self.copies.items() if v[2] != name}
             for key, setup in list(self.setups.items()):
                 if setup.source == name:
                     del self.setups[key]
@@ -1294,11 +1308,12 @@ class SmsInbox:
                 source = self.sources.get(setup.source) if setup is not None else None
                 if source is None or source.token_sha256 != setup.token_sha256:
                     return None
+                status = dict(count=source.count, result=source.last_result, words=list(source.last_words))
                 if not isinstance(after, int) or source.count > after:
-                    return dict(count=source.count, result=source.last_result)
+                    return status
                 remaining = deadline - self.clock()
                 if remaining <= 0:
-                    return dict(count=source.count, result=source.last_result)
+                    return status
                 self.condition.wait(remaining)
 
     # Messages ------------------------------------------------------------
@@ -1328,6 +1343,8 @@ class SmsInbox:
             source.last_received = _iso(self.wall_clock())
             reading = read(text)
             code, source.last_result = reading.code, reading.result
+            folded = text.casefold() if isinstance(text, str) else ''
+            source.last_words = tuple(word for word in FILTER_WORDS if word in folded)
             source.count += 1
             self.condition.notify_all()
             message = None
@@ -1335,8 +1352,26 @@ class SmsInbox:
                 self._prune()
                 message = Message(secrets.token_hex(16), source.name, clean_sender(sender, code), reading.preview,
                                   code, now, self.wall_clock())
-                self.messages.append(message)
-                del self.messages[:-MAX_MESSAGES]
+                # A hash, so the record never holds the code itself.
+                key = hashlib.sha256('\0'.join((source.name, code, reading.preview)).encode()).hexdigest()
+                both = source.kind == 'shortcut' and len(source.last_words) == len(FILTER_WORDS)
+                copy = self.copies.get(key) if both else None
+                if copy is not None:
+                    # The second automation's copy of one text: offer the code once. A copy still in the
+                    # inbox takes this arrival (it moves to the end, in arrival order) and a sender that
+                    # only this copy has; one already used is not offered again.
+                    kept = next((m for m in self.messages if m.id == copy[1]), None)
+                    if kept is not None:
+                        self.messages.remove(kept)
+                        kept.arrived, kept.received_at = now, message.received_at
+                        kept.sender = kept.sender or message.sender
+                        self.messages.append(kept)
+                    message = kept
+                else:
+                    if both:
+                        self.copies[key] = (now, message.id, source.name)
+                    self.messages.append(message)
+                    del self.messages[:-MAX_MESSAGES]
                 self.condition.notify_all()
             if self.on_any_text is not None:
                 # Only marks waits; the delivery worker posts them later.

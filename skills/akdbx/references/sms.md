@@ -51,16 +51,17 @@ end the turn. Do not poll `sms-sources`.
 The page shows the webhook URL (tap to copy) and the Shortcuts steps for the
 iPhone's iOS version: it detects the version from the browser and offers the
 other versions (iOS 27 and later, iOS 17 to 26, iOS 16 and earlier) in a list.
-The automation is a **Message** trigger (Message contains `code`) that runs
+The page sets up two automations: a **Message** trigger (Message contains
+`code`), then a second one (Message contains `OTP`), because iOS matches one
+word per automation and many banks and shops send only `OTP`. Each runs
 without confirmation and calls **Get Contents of URL** with Method POST and a
-JSON body: `text` = the message, `from` = its Sender (optional). The user must
-do this step on the phone; you cannot.
+JSON body: `text` = the message, `from` = its Sender (optional). Both use the
+same webhook URL, and the page tests each one with its own test text. The user
+must do these steps on the phone; you cannot.
 
-The filter forwards only texts that contain the word `code`. A site whose text
-says only `OTP`, `PIN` or `passcode` (common for banks) is not forwarded, and
-`sms-wait` stays empty. Then ask the user to add a second automation with the
-same steps and that word instead of `code` (iOS allows one word per
-automation); the same webhook URL works for both.
+A text with neither word (for example `código`, or one that says only `PIN`)
+is not forwarded, and `sms-wait` stays empty. The broker's reader still
+decides which forwarded text holds a code.
 
 For a virtual number, type the webhook URL straight into the provider's
 console field instead, so the URL never reaches your output:
