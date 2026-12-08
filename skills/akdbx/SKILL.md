@@ -38,7 +38,7 @@ session.
 | Which route works on this platform | [Routes by platform](#routes-by-platform), then the repository's [support matrix](https://github.com/7bgsbm749g-boop/akdbx/blob/main/docs/support-matrix.md) |
 | macOS host | [Routes by platform](#routes-by-platform). Check `native_field_accessibility_granted` for native apps, `lock_event_sources.macos` for desktop lock and `relay.connected` when using the relay. Android: attached devices only (`android_managed_emulators: false`). |
 | Windows host | [Windows operation](references/windows.md) |
-| Fill login, generated password, SMS, card or identity fields on Android, capture a shown-once value in Chrome, or wake an emulator for a mobile approval | [Android devices](references/android.md) |
+| Fill login, generated password, SMS, card or identity fields on Android, sign in inside an app's web view (prove first, otherwise the user approves the app once), capture a shown-once value in Chrome, or wake an emulator for a mobile approval | [Android devices](references/android.md) |
 | Set akdbx up for a user (first install, or add a part later) | [First-time setup](#first-time-setup) |
 | Broker missing, socket or Tailscale problems (Linux/VPS) | [VPS setup and recovery](references/vps-setup.md) |
 | akdbx itself is broken or lacks support | [Fixing akdbx](#when-akdbx-is-missing-something-or-broken), [repair-thread handoff](references/repair-thread.md) |
@@ -779,8 +779,9 @@ needs `--format MM/YY` or `MM/YYYY`. A card frame of another origin needs no
 option (0.63.0, one rule): it must be the merchant's own site (Amazon's
 `apx-security` frame, Stripe-hosted Checkout) or an exact listed processor
 origin (`card_processor_origins` in `status`: Adyen, Stripe with its
-"habanero" card form, Computop), below frames of the top origin; an unlisted
-processor refuses. Fields bind by their autocomplete token, as on any page;
+"habanero" card form, Computop) or one the user approved (0.64.0: `akdbx
+processors approve`, a private page, see the card guide), below frames of the
+top origin; an unlisted, unapproved processor refuses. Fields bind by their autocomplete token, as on any page;
 `--processor` is ignored. A card field
 with no autocomplete hint (or only `on`) needs `--field-purpose FIELD` after
 you verify its purpose on the page (`autocomplete="off"` also needs

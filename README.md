@@ -163,7 +163,8 @@ query, so this message
 depends only on the window and the tab, never on the page's elements, the
 selection or a secret. Every other refusal stays generic. The Android route
 already refused such a page with its own message (`no single visible, focused
-Chrome tab; bring the page to the front and try again`). Card, identity and code
+page; bring the page to the front and try again`; before 0.64.0 it said
+"Chrome tab"). Card, identity and code
 pins keep the generic message.
 
 From 0.61.8 (fill extension 0.25.2), a security key or passkey that the akdbx
@@ -298,10 +299,26 @@ or additional URL is the verified site:
   account's email, password and code on the pages Google's flow shows, in one
   helper run. Its web view shows no page URL, so separate password and code
   pins there are refused.
-- **Other apps** (native fields only): the site the agent names with
+- **Other apps** (native fields): the site the agent names with
   `--app-site`, only when that site's Digital Asset Links share its
   credentials (`get_login_creds`) with the app's package and current signing
   certificate.
+- **A sign-in page in an app's web view** (0.64.0, sign-in values only:
+  login, username, password, code). One rule for every app: prove first,
+  otherwise approve once. When the app turned on web contents debugging, the
+  broker reads the page through that web view's own DevTools socket
+  (`@webview_devtools_remote_PID`, of a process with the focused app's user
+  id) and proves the connection as for Chrome, with typed keys that only the
+  pinned app's windows receive; the page's exact origin decides
+  (`site_source: "webview"`, `android-webview-verified-dom-v1`). Otherwise
+  `akdbx android approve-app --device NAME -- HANDLE` gives a private page
+  where the user approves, with the master password, that this one app
+  (package and signing certificate) may receive this one login. akdbx saves
+  that as a KeePass2Android `androidapp://PACKAGE` additional URL plus the
+  field `akdbx.android-app-signer.PACKAGE` (the certificate's SHA-256). Pins
+  of that app's web fields then fill that login through the helper
+  (`site_source: "app-approval"`). The app can read what goes into its own
+  web view, as if the user typed it there; the page says so.
 
 App fields and Google sign-in use the same helper (`src/akdbx/android_assets`,
 built reproducibly from [`android/helper`](android/helper)), which finds the
@@ -424,8 +441,8 @@ private page shows the same code and asks for the master password. Every value
 is sealed with AES-256-GCM to the extension, so the native host relays only
 ciphertext. This adds `cryptography` as a runtime dependency. Origin
 and frame identity come from the browser, never from page content; cards go
-only to a frame of the merchant's own site or of a listed processor origin,
-below frames of the top page's origin. On
+only to a frame of the merchant's own site or of a processor origin on the
+built-in list or the user's approved list, below frames of the top page's origin. On
 Linux, Chromium-family hosts use the browser’s `NativeMessagingHosts` folder.
 Run `akdbx extension info` to see each location. From 0.49.0,
 `extension_host_browsers` in `status` lists the supported installer names. From 0.31.1 the Linux and macOS launcher names the folder
@@ -963,6 +980,22 @@ lifetime, while the four-second fill deadline starts with the fill request.
 An already expired pin is not issued. See the skill's card guide for the
 card frame rule, the processor table and independent merchant verification
 requirements.
+
+From 0.64.0 a processor origin that is not on the built-in list can still take
+card fields once the user approves it (`card_processor_approval_protocol: 1`).
+`akdbx processors approve --origin https://pay.example.com --shop
+CHECKOUT_URL` returns a private page; it writes nothing. The page shows the
+processor's registrable domain in large type, its exact origin and the shop
+where the agent met it. Approve needs the master password, so an agent never
+approves its own request. Then one line goes into one vault entry,
+"akdbx: approved payment processors", for every card and every shop; the
+user can read and delete lines there in KeePassXC. It syncs and stays
+encrypted with the vault, and is never a settings file. A trusted user can
+also send an approved origin to the built-in list: a box on the same page, or
+`akdbx processors send`, signs a submission with a dedicated vault key used
+only inside that approval, and `akdbx processors open-pr WRITE_HANDLE` opens
+the pull request with only the origin, the date and the signature. See
+[card processors](docs/card-processors.md).
 
 The success receipt contains only the field type and transport, never a card
 value. It confirms the element accepted the value at dispatch; it does not
