@@ -702,3 +702,22 @@ def test_a_resent_code_is_a_new_text_unless_both_automations_forwarded_it(inbox)
     both = 'Your OTP is 48291354. Never share this code.'
     assert inbox.receive(twilio, 'Example', both) == 'kept' and inbox.receive(twilio, 'Example', both) == 'kept'
     assert len(inbox.wait(source='twilio-us')) == 2
+
+
+def test_a_merged_copy_keeps_the_sender_the_order_and_no_code_after_its_window(inbox):
+    # The optional Sender may be set in only one automation, and another text may arrive between the copies.
+    token = inbox.add_source('iphone', 'shortcut')
+    text = ('Santander: Your OTP is 48291354 for a payment of £25.00 to EXAMPLE on card ending 1234. '
+            'Never share this code.')
+    assert inbox.receive(token, '', text) == 'kept'
+    inbox.test_clock.now += 1
+    assert inbox.receive(token, 'Microsoft', 'Microsoft account security code: 482913') == 'kept'
+    inbox.test_clock.now += 1
+    assert inbox.receive(token, 'Santander', text) == 'kept'
+    rows = inbox.wait()
+    assert len(rows) == 2 and rows[0]['sender'] == 'Santander'
+    assert inbox.newest('iphone', 0)[1] == rows[0]['id']  # subscriptions pick the same newest text
+    assert all('48291354' not in repr(k) + repr(v) for k, v in inbox.copies.items())
+    inbox.test_clock.now += 16
+    inbox.prune()
+    assert inbox.copies == {}
