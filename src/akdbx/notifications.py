@@ -292,8 +292,13 @@ class UnlockNotifications:
         """
         if self._state_path is None and self._blocked_file is None:
             return False
+        path = self._blocked_path()
+        if os.name != 'nt' and not os.path.lexists(path):
+            # Nothing saved: no folder to trust yet (as the SMS sources). A
+            # folder that fails the checks only keeps a later block in memory.
+            return False
         try:
-            data = self._load(self._blocked_path())
+            data = self._load(path)
         except (TypeError, json.JSONDecodeError, UnicodeDecodeError):
             raise ValueError('invalid unlock block state') from None
         if data is _MISSING:
@@ -301,6 +306,18 @@ class UnlockNotifications:
         if not isinstance(data, dict) or set(data) != {'blocked'} or type(data['blocked']) is not bool:
             raise ValueError('invalid unlock block state')
         return data['blocked']
+
+    def unlock_block_folder_problem(self) -> RuntimeError | None:
+        """Linux: why a block could not be saved (the folder check), or None."""
+        if os.name == 'nt' or (self._state_path is None and self._blocked_file is None):
+            return None
+        try:
+            os.close(self._directory(self._blocked_path()))
+        except RuntimeError as exc:
+            return exc
+        except OSError as exc:
+            return RuntimeError(f'the folder could not be opened ({exc.strerror})')
+        return None
 
     def save_unlock_blocked(self, blocked: bool) -> None:
         """Save or clear the unlock-link block so a restart keeps it."""
