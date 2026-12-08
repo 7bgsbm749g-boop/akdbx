@@ -41,7 +41,11 @@ def call(socket, method, path, fields=None, *, origin=PAGE_ORIGIN, identity=True
         headers['Tailscale-User-Login'] = 'owner@example.test'
     if origin:
         headers['Origin'] = origin
-    connection.request(method, path, body=None if fields is None else urlencode(fields), headers=headers)
+    try:
+        connection.request(method, path, body=None if fields is None else urlencode(fields), headers=headers)
+    except BrokenPipeError:
+        # A gone page is refused before the handler reads the form body.
+        pass
     response = connection.getresponse()
     data = response.read()
     connection.close()
