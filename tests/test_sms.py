@@ -604,12 +604,14 @@ def test_setup_status_wakes_on_the_next_text_and_reports_no_content(inbox):
     key = inbox.new_setup('iphone', token)
     assert inbox.setup_status('B' * 43) is None
     start = inbox.setup_status(key)
-    assert start == dict(count=0, result=None)
-    assert inbox.setup_status(key, 0, timeout=0) == dict(count=0, result=None)  # nothing new yet
+    assert start == dict(count=0, result=None, words=[])
+    assert inbox.setup_status(key, 0, timeout=0) == dict(count=0, result=None, words=[])  # nothing new yet
     inbox.receive(token, 'Me', 'hello')
-    assert inbox.setup_status(key, 0) == dict(count=1, result='no-code-word')
+    assert inbox.setup_status(key, 0) == dict(count=1, result='no-code-word', words=[])
     inbox.receive(token, 'Me', 'Your test code is 482913')
-    assert inbox.setup_status(key, 1) == dict(count=2, result='code')
+    assert inbox.setup_status(key, 1) == dict(count=2, result='code', words=['code'])
+    inbox.receive(token, 'Me', 'Your OTP is 482913')
+    assert inbox.setup_status(key, 2) == dict(count=3, result='code', words=['otp'])
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Linux loopback HTTPS fixture')
@@ -620,12 +622,13 @@ def test_setup_page_live_test_route_waits_for_the_test_text(served):
     status, _, body = https(served.port, served.cert, 'GET', page.path + '?' + page.query, host=served.host)
     assert status == 200 and f'data-wait="/sms/setup/wait?token={key}" data-count="0"'.encode() in body
     # One live test per Shortcuts automation, in each iOS version's steps: "code", then "OTP".
-    assert body.count(b'data-test="Your test code is 482913">') == 3 and body.count(b'data-test="Your OTP is 482913">') == 3
+    assert body.count(b'data-test="Your test code is 482913" data-words="code">') == 3
+    assert body.count(b'data-test="Your OTP is 482913" data-words="otp">') == 3
     assert b'class="wizard-done" hidden' in body and b'data-wizard-skip hidden' in body
     setup = served.broker.sms.setup(key)
     threading.Timer(0.3, served.broker.sms.receive, (setup.token, 'Me', 'Your test code is 482913')).start()
     status, _, body = https(served.port, served.cert, 'GET', f'/sms/setup/wait?token={key}&after=0', host=served.host)
-    assert status == 200 and json.loads(body) == dict(ok=True, count=1, result='code')
+    assert status == 200 and json.loads(body) == dict(ok=True, count=1, result='code', words=['code'])
     assert b'482913' not in body
     for path in (f'/sms/setup/wait?token={"B" * 43}&after=0', f'/sms/setup/wait?token={key}&after=x'):
         assert https(served.port, served.cert, 'GET', path, host=served.host)[0] == 404
@@ -642,7 +645,8 @@ def test_test_page_waits_for_a_text_without_showing_or_changing_the_webhook_url(
     page = urlsplit(receipt['private_url'])
     status, _, body = https(served.port, served.cert, 'GET', page.path + '?' + page.query, host=served.host)
     assert status == 200 and b'Test SMS forwarding' in body and b'data-wizard-test' in body
-    assert b'data-test="Your test code is 482913">' in body and b'data-test="Your OTP is 482913">' in body
+    # One test that either automation passes: a source set up before the OTP automation forwards only code.
+    assert body.count(b' data-test=') == 1 and b'data-words="code otp"' in body and b'Your OTP is 482913' in body
     assert token.encode() not in body and b'/sms/in/' not in body and b'class="copy-field"' not in body
     assert broker.sms.source_for(token).name == 'iphone'  # the webhook URL still works
     assert broker.dispatch(dict(action='sms-test-page', sms_protocol=1, name='nope')) == dict(
@@ -662,3 +666,15 @@ def test_each_shortcuts_automation_has_a_test_text_only_it_forwards():
         for word in WORDS:
             assert f'<code>{word}</code> and tap' in page or f'contains <code>{word}</code>' in page, (key, word)
         assert sum(step.startswith('Test it:') for step in steps) == len(WORDS)
+
+
+def test_one_text_forwarded_by_both_automations_is_kept_once(inbox):
+    # A text with both "OTP" and "code" (Santander UK in the real formats) matches both iPhone automations.
+    token = inbox.add_source('iphone', 'shortcut')
+    text = ('Santander: Your OTP is 48291354 for a payment of £25.00 to EXAMPLE on card ending 1234. '
+            'Never share this code.')
+    assert inbox.receive(token, 'Santander', text) == 'kept'
+    assert inbox.receive(token, 'Santander', text) == 'kept'
+    assert len(inbox.wait()) == 1 and inbox.list_sources()[0]['last_result'] == 'code'
+    assert inbox.receive(token, 'Santander', text.replace('48291354', '77112290')) == 'kept'
+    assert len(inbox.wait()) == 2  # a new code is a new text

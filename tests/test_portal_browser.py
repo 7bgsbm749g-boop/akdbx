@@ -854,6 +854,9 @@ def test_sms_setup_wizard_tests_each_shortcuts_automation_in_turn(synthetic_chro
         first, second = tests[0][0], tests[1][0]
         open_step(first)
         wait_for(cdp, session, "!document.querySelector('[data-wizard-test]').hidden")
+        # On a test step Skip test is the one way on.
+        assert evaluate("document.querySelector('[data-wizard-next]').hidden") is True
+        assert evaluate("document.querySelector('[data-wizard-skip]').hidden") is False
         # A text without a code word warns and names this step's test text.
         threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'See you at 1930 tomorrow')).start()
         until("document.querySelector('.sms-test-text').textContent.endsWith('Send: Your test code is 482913')", 20)
@@ -863,6 +866,10 @@ def test_sms_setup_wizard_tests_each_shortcuts_automation_in_turn(synthetic_chro
 
         open_step(second)
         wait_for(cdp, session, "document.querySelector('.sms-test-text').textContent === 'Waiting for your test text…'")
+        # A code that came through the first automation (a resent test text) does not pass the OTP test.
+        threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'Your test code is 482913')).start()
+        until("document.querySelector('.sms-test-text').textContent.startsWith('A code arrived, but not through this automation')", 20)
+        assert evaluate("document.querySelector('.wizard-done').hidden") is True
         threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'Your OTP is 482913')).start()
         until("!document.querySelector('.wizard-done').hidden", 20)
         assert evaluate("document.querySelector('.wizard-done-title').textContent") == 'Code received'

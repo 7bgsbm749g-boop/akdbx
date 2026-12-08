@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
@@ -1201,3 +1202,65 @@ def test_computer_name_is_the_short_machine_name(monkeypatch):
     assert web_unlock.computer_name(windows=True) == "desk-two"
     monkeypatch.setattr(web_unlock.socket, "gethostname", lambda: "")
     assert web_unlock.computer_name(windows=False) == "this computer"
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Linux and macOS state folder rules')
+def test_unlock_page_works_with_a_group_writable_block_folder_and_no_saved_block(tmp_path):
+    # The broker starts on a 0775 ~/.local/state with no saved block (#146). The page beside it must
+    # still load and unlock, quick unlock must not offer a setup it cannot save, and a block held
+    # only in memory must clear with a new link.
+    def opener(database, password, keyfile):
+        if password != "right master":
+            raise CredentialsError("bad credentials")
+        return Vault([Entry()])
+
+    shared = tmp_path / "state"
+    shared.mkdir()
+    shared.chmod(0o775)
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    broker = Broker(None, RecordingTyper(), notification_state_path=private / "n.json",
+                    unlock_block_path=shared / "akdbx" / "unlock-blocked-x.json")
+    assert broker.unlock_notifications.load_unlock_blocked() is False
+    socket_path = private / "unlock.sock"
+    server, url = start_unlock_server(broker, tmp_path / "vault.kdbx", None, socket_path,
+                                      "https://node.example:9443", opener=opener)
+    try:
+        link = broker.unlock_link
+        assert link.quick.available() is False
+        path = urlsplit(url).path + "?" + urlsplit(url).query
+        assert call(socket_path, "GET", path)[0] == 200
+        for _ in range(3):
+            assert call(socket_path, "POST", path, urlencode({"password": "wrong"}))[0] in (401, 403)
+        assert broker.unlock_blocked and link.block_saved is False
+        new = link.new_link()
+        assert new and not broker.unlock_blocked
+        path = urlsplit(new).path + "?" + urlsplit(new).query
+        status, _, page = call(socket_path, "POST", path, urlencode({"password": "right master"}))
+        assert status == 200 and not broker.locked
+        assert not list(shared.rglob("unlock-blocked-*")) and not list(shared.rglob("quick-unlock-*"))
+    finally:
+        server.shutdown()
+        server.server_close()
+        broker.unlock_notifications.close()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Linux and macOS state folder rules')
+def test_a_saved_block_that_cannot_be_looked_up_is_not_treated_as_absent(tmp_path):
+    # A folder without search permission hides a saved block from lexists; the checked load refuses.
+    folder = tmp_path / "state" / "akdbx"
+    folder.mkdir(parents=True, mode=0o700)
+    flag = folder / "unlock-blocked-x.json"
+    flag.write_text('{"blocked": true}')
+    flag.chmod(0o600)
+    from akdbx.notifications import UnlockNotifications
+    manager = UnlockNotifications(state_path=tmp_path / "n.json", blocked_path=flag)
+    folder.chmod(0o600)
+    try:
+        if os.access(folder / ".", os.X_OK):
+            pytest.skip('running as root: permissions do not apply')
+        with pytest.raises(Exception):
+            manager.load_unlock_blocked()
+    finally:
+        folder.chmod(0o700)
+        manager.close()

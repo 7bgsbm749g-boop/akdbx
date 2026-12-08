@@ -49,6 +49,11 @@ SENDER_BYTES = 320
 ROUTE_IN = '/sms/in/'
 ROUTE_SETUP = '/sms/setup'
 ROUTE_SETUP_WAIT = '/sms/setup/wait'
+# The words of the iPhone setup page's Shortcuts automations, case-folded.
+FILTER_WORDS = ('code', 'otp')
+# A second copy of the same text from the same source within this time is the
+# same text forwarded by a second automation.
+DUPLICATE_WINDOW = 60
 # Why the last text was kept or dropped; never text content.
 RESULTS = ('code', 'empty', 'no-code-word', 'no-code', 'several-codes')
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
@@ -1035,6 +1040,9 @@ class Source:
     # many texts arrived since the broker started.
     last_result: str | None = None
     count: int = 0
+    # Which iPhone filter words the last text held (a setup page's live test
+    # checks each Shortcuts automation with it); never the text itself.
+    last_words: tuple = ()
 
 
 @dataclass
@@ -1294,11 +1302,12 @@ class SmsInbox:
                 source = self.sources.get(setup.source) if setup is not None else None
                 if source is None or source.token_sha256 != setup.token_sha256:
                     return None
+                status = dict(count=source.count, result=source.last_result, words=list(source.last_words))
                 if not isinstance(after, int) or source.count > after:
-                    return dict(count=source.count, result=source.last_result)
+                    return status
                 remaining = deadline - self.clock()
                 if remaining <= 0:
-                    return dict(count=source.count, result=source.last_result)
+                    return status
                 self.condition.wait(remaining)
 
     # Messages ------------------------------------------------------------
@@ -1328,6 +1337,8 @@ class SmsInbox:
             source.last_received = _iso(self.wall_clock())
             reading = read(text)
             code, source.last_result = reading.code, reading.result
+            folded = text.casefold() if isinstance(text, str) else ''
+            source.last_words = tuple(word for word in FILTER_WORDS if word in folded)
             source.count += 1
             self.condition.notify_all()
             message = None
@@ -1335,6 +1346,11 @@ class SmsInbox:
                 self._prune()
                 message = Message(secrets.token_hex(16), source.name, clean_sender(sender, code), reading.preview,
                                   code, now, self.wall_clock())
+                if any(m.source == message.source and m.code == message.code and m.preview == message.preview
+                       and m.sender == message.sender and now - m.arrived < DUPLICATE_WINDOW for m in self.messages):
+                    # One text that matches two iPhone automations ("code" and "OTP") arrives twice:
+                    # keep one copy, so each code is offered once.
+                    return 'kept'
                 self.messages.append(message)
                 del self.messages[:-MAX_MESSAGES]
                 self.condition.notify_all()

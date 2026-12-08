@@ -154,6 +154,15 @@ def _test_step(word: str) -> str:
 
 
 TEST_STEP = _test_step('code')
+# The test page of a working iPhone source: one text, with either word. A
+# source set up before the OTP automation forwards only the first.
+ANY_TEST_STEP = (f'Test it: ask someone to text you <code>{SAMPLES["code"]}</code> (or <code>{SAMPLES["OTP"]}</code> '
+                 'to test the OTP automation), or send it to yourself. This page shows when the code arrives.')
+# The filter words a live test step accepts: the test passes only for a text
+# with one of them and no other filter word, so it shows which automation
+# forwarded it. A step not listed accepts any text with a code.
+STEP_WORDS = {_test_step(word): (word.casefold(),) for word in WORDS}
+STEP_WORDS[ANY_TEST_STEP] = tuple(word.casefold() for word in WORDS)
 
 
 def _second(word: str) -> str:
@@ -290,9 +299,8 @@ WEBHOOK_STEPS = (
     'Send JSON <code>{"text": "...", "from": "..."}</code>, or a form with <code>Body</code> and <code>From</code>.',
     'Test it: text <code>Your test code is 482913</code> to the number. This page shows when the code arrives.',
 )
-# The live test steps of each kind, for a test-only page.
-TEST_STEPS = {'shortcut': tuple(_test_step(word) for word in WORDS), 'twilio': (TWILIO_STEPS[-1],),
-              'webhook': (WEBHOOK_STEPS[-1],)}
+# The live test step of each kind, for a test-only page.
+TEST_STEPS = {'shortcut': ANY_TEST_STEP, 'twilio': TWILIO_STEPS[-1], 'webhook': WEBHOOK_STEPS[-1]}
 
 
 # The circle and the tick are drawn at the same time (pathLength 1, dash offset 1 to 0).
@@ -316,10 +324,11 @@ URL_STEPS = frozenset({URL_STEP, TWILIO_STEPS[1], WEBHOOK_STEPS[0]})
 
 def _steps(steps, attrs: str = '') -> str:
     def marks(step):
-        # A live test step names its test text; the page passes it when a code arrives after the step opens.
+        # A live test step names its test text and the filter words it accepts (none: any text with a code).
         sample = re.search(r'<code>([^<]+)</code>', step) if step.startswith('Test it:') else None
         return ((' data-url' if step in URL_STEPS else '')
-                + (f' data-test="{html.escape(sample.group(1), quote=True)}"' if sample else ''))
+                + (f' data-test="{html.escape(sample.group(1), quote=True)}"'
+                   f' data-words="{" ".join(STEP_WORDS.get(step, ()))}"' if sample else ''))
     return (f'<ol class="setup-steps"{attrs}>' + ''.join(f'<li{marks(step)}>{step}</li>' for step in steps) + '</ol>')
 
 
@@ -392,11 +401,11 @@ def _setup(handler, state) -> None:
     test = _live_test(setup.kind, f'{ROUTE_SETUP_WAIT}?token={token}', status['count'])
     if setup.token is None:
         # A test page for a working source: only the live test, no webhook URL.
-        steps = TEST_STEPS.get(setup.kind, TEST_STEPS['webhook'])
+        step = TEST_STEPS.get(setup.kind, TEST_STEPS['webhook'])
         body = ('<p data-wizard-first>Check that texts reach AKDBX. Send a test text; this page shows when the code '
                 'arrives. The agent never sees the code.</p>'
                 f'<div class="wizard" data-wizard><p class="wizard-count" aria-live="polite" hidden></p>'
-                f'{_steps(steps)}{test}' + WIZARD_NAV + '</div>')
+                f'{_steps((step,))}{test}' + WIZARD_NAV + '</div>')
         handler._send(HTTPStatus.OK, _page('Test SMS forwarding', body))
         return
     url = webhook_url(origin, setup.token)
