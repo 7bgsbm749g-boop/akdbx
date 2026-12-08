@@ -242,6 +242,15 @@ def test_a_socket_that_cannot_show_the_typed_check_never_gets_the_value(device_f
     assert cdp.set_values() == [] and SECRET not in json.dumps(cdp.calls)
 
 
+def test_a_debugging_socket_with_no_focused_page_asks_for_a_tap(device_file):
+    # A web view's page has the focus only after a tap in it.
+    broker, _, opened = webview_broker(device_file, FakeCDP('https://example.com/login', shown=False))
+    inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
+    assert inspected['site'] is None and 'tap a field' in inspected['site_note'] and opened == [SOCKET]
+    response = pin(broker, mode='password', field='#password')
+    assert response['ok'] is False and 'tap a field' in response['error']
+
+
 def test_without_a_debugging_socket_page_selectors_are_refused(device_file):
     broker, _, _ = webview_broker(device_file, FakeCDP('https://example.com/login'), sockets=())
     response = pin(broker, mode='password', field='#password')

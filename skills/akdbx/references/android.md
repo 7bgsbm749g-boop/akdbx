@@ -264,8 +264,9 @@ One rule for every app: prove first, otherwise approve once. Require
 `android_webview_protocol: 1` and `android_app_approval_protocol: 1` in
 `akdbx status`.
 
-1. Open the app's sign-in page on the device and run `akdbx android inspect
-   --device NAME`.
+1. Open the app's sign-in page on the device, tap its first field (a web
+   view's page has the focus only after a tap in it), and run `akdbx android
+   inspect --device NAME`.
    - `site.source: "webview"`: the app's web view has a debugging connection;
      the broker read the page's exact origin there. Pin the listed `field`
      values (CSS selectors) as for a Chrome page and fill. Nothing to approve.
