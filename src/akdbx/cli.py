@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import socket
 import stat
 import struct
@@ -26,7 +27,7 @@ from .local_https import is_loopback_origin, reload_certificate, start_local_unl
 from .notifications import validate_webhook_url
 from .writes import BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
 from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
-from . import android_cli, android_route, browser_slots, page_url, setup_cli, native_cli, write_cli
+from . import android_cli, android_route, browser_slots, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import site_access_cli
 from . import ssh_agent, ssh_cli
 from .native_fields import DELIVERY as NATIVE_DELIVERY
@@ -40,6 +41,24 @@ IDENTITY_CREATES = ('create-sso-entry', 'create-passwordless-entry')
 # The broker's writes.SSO_AUTH_METHODS (tests keep them equal); an older broker refuses a newer method.
 SSO_AUTH_METHODS = ('google', 'github', 'apple')
 URL_CHANGES = ('add-url', 'remove-url')
+CROSS_SITE_ACTION = 'request-cross-site-url'
+CROSS_SITE_APPROVAL = 'private-page-master-password-v1'
+
+
+def _cross_site_receipt(args, response):
+    """A staged cross-site URL: a pending approval page for exactly the requested origin."""
+    rest = {key: value for key, value in response.items() if key not in {'url', 'metadata'}}
+    if not page_lifetime.valid_receipt(args, rest) or set(rest) == page_lifetime.RECEIPT:
+        return False
+    page = urlsplit(response['private_url']) if isinstance(response['private_url'], str) else None
+    meta = response.get('metadata')
+    return (response['state'] == 'pending'
+            and isinstance(response['write_handle'], str) and re.fullmatch('[a-f0-9]{64}', response['write_handle'])
+            and page is not None and page.scheme == 'https' and page.path == '/url'
+            and re.fullmatch(r'token=[A-Za-z0-9_-]{43}', page.query) is not None
+            and response.get('url') == args.url.rstrip('/') + '/'
+            and isinstance(meta, dict) and set(meta) == {'title', 'username', 'url', 'group'}
+            and all(isinstance(value, str) for value in meta.values()))
 ENTRY_MOVES = ('move-entry', 'delete-entry')
 ENTRY_EDITS = ('edit-entry', 'create-group')
 
@@ -296,7 +315,7 @@ def _request_timeout(payload: dict) -> int:
         timeout = payload.get('timeout', 0)
         return (timeout if type(timeout) is int and 0 <= timeout <= 300 else 0) + 10
     slow = slow or action in {'pin-code-target', 'sms-add-source'}
-    return 240 if action in (*IDENTITY_CREATES, *URL_CHANGES, *ENTRY_MOVES, *ENTRY_EDITS, 'edit-card', 'commit-password', secret_cli.COMMAND, *capture_cli.COMMANDS) else 15 if slow else 5
+    return 240 if action in (*IDENTITY_CREATES, *URL_CHANGES, CROSS_SITE_ACTION, *ENTRY_MOVES, *ENTRY_EDITS, 'edit-card', 'commit-password', secret_cli.COMMAND, *capture_cli.COMMANDS) else 15 if slow else 5
 
 
 def request(
@@ -526,6 +545,11 @@ def parser() -> argparse.ArgumentParser:
                      if name == 'add-url' else 'metadata-only: remove one additional exact HTTPS origin from a selected entry')
         command = commands.add_parser(name, help=help_text, description=help_text)
         command.add_argument('--url', required=True, help='exact HTTPS origin, for example https://login.example.com/')
+        if name == 'add-url':
+            command.add_argument('--cross-site', action='store_true',
+                                 help='the origin is on another site: stage it and return a private approval page; '
+                                      'only the user\'s approval there, with the master password, saves it (broker 0.62.0+)')
+            page_lifetime.add_argument(command)
         command.add_argument('handle', help='fresh selected-entry handle from search')
     for name in ENTRY_MOVES:
         help_text = ('metadata-only: move a selected entry into another existing group'
@@ -1106,6 +1130,7 @@ def _command(args, *, blank_entry: bool) -> int:
         return capture_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
                                                           expected_unlock_origin=args.unlock_origin))
     payload = {"action": "ping" if args.command == "status" else args.command}
+    cross_site = args.command == 'add-url' and args.cross_site
     if args.command in {'unlock-subscription-status', 'unsubscribe-unlock'}:
         payload['subscription_id'] = args.subscription_id
     elif args.command == 'new-unlock-link':
@@ -1187,7 +1212,13 @@ def _command(args, *, blank_entry: bool) -> int:
             payload['auth_method'] = args.auth_method
         if args.command == 'setup-totp':
             payload['replace'] = args.replace
+    elif args.command in URL_CHANGES and cross_site:
+        payload.update(action=CROSS_SITE_ACTION, handle=args.handle, url=args.url, cross_site_url_protocol=1)
+        page_lifetime.add_request(args, payload)
     elif args.command in URL_CHANGES:
+        if getattr(args, 'valid_minutes', None) is not None:
+            print(json.dumps({'ok': False, 'error': '--valid-minutes needs --cross-site; change not sent'}))
+            return 1
         payload.update(handle=args.handle, url=args.url, additional_urls_protocol=1)
     elif args.command in ENTRY_MOVES:
         payload.update(handle=args.handle, entry_organize_protocol=1)
@@ -1406,7 +1437,19 @@ def _command(args, *, blank_entry: bool) -> int:
                            else '0.9.1')
                 print(json.dumps({'ok': False, 'error': f'broker lacks {identity_kind} identity protocol 1 for the requested method; require broker {minimum} or newer; {identity_kind} creation not sent'}))
                 return 1
-        if args.command in URL_CHANGES:
+        if cross_site:
+            capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
+                                   expected_unlock_origin=args.unlock_origin)
+            if (capabilities.get('ok') is not True or type(capabilities.get('cross_site_url_protocol')) is not int
+                    or capabilities['cross_site_url_protocol'] != 1
+                    or capabilities.get('cross_site_url_approval') != CROSS_SITE_APPROVAL):
+                print(json.dumps({'ok': False, 'error': 'broker lacks cross-site URL protocol 1; require broker 0.62.0 or newer; request not sent'}))
+                return 1
+            refused = page_lifetime.refusal(args, capabilities)
+            if refused:
+                print(json.dumps({'ok': False, 'error': refused + '; request not sent'}))
+                return 1
+        elif args.command in URL_CHANGES:
             capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
                                    expected_unlock_origin=args.unlock_origin)
             if (capabilities.get('ok') is not True or type(capabilities.get('additional_urls_protocol')) is not int
@@ -1483,6 +1526,8 @@ def _command(args, *, blank_entry: bool) -> int:
             print(_mutation_not_sent(args.command, exc), file=sys.stderr)
         elif args.command in {'merge', 'admit'}:
             print('merge outcome unconfirmed: broker response rejected; use merge-status ' + payload['operation_id'] + '; do not retry with a new ID', file=sys.stderr)
+        elif cross_site:
+            print('cross-site URL request outcome unconfirmed: broker response rejected; search before any retry', file=sys.stderr)
         elif args.command in URL_CHANGES:
             print('additional URL save outcome unconfirmed: broker response rejected; search before any retry', file=sys.stderr)
         elif args.command in (*ENTRY_MOVES, *ENTRY_EDITS):
@@ -1506,6 +1551,9 @@ def _command(args, *, blank_entry: bool) -> int:
             )
         elif args.command == 'commit-password':
             print('save outcome uncertain: check write-status before any retry; do not reset the site again', file=sys.stderr)
+        elif cross_site:
+            print('cross-site URL request outcome uncertain: nothing is saved without the user\'s approval; '
+                  'search before a new request', file=sys.stderr)
         elif args.command in URL_CHANGES:
             print('additional URL save outcome uncertain: search to check the entry before any retry', file=sys.stderr)
         elif args.command in (*ENTRY_MOVES, *ENTRY_EDITS):
@@ -1600,7 +1648,10 @@ def _command(args, *, blank_entry: bool) -> int:
                                     if response.get('unlock_blocked') else
                                     'Open unlock_url privately, then repeat the same command, policy and operation ID.')
         response['operation_id'] = payload['operation_id']
-    if args.command in URL_CHANGES and response.get('ok') and (
+    if cross_site and response.get('ok') and not _cross_site_receipt(args, response):
+        print('cross-site URL request receipt rejected: unexpected broker response; search before any retry', file=sys.stderr)
+        return 2
+    if args.command in URL_CHANGES and not cross_site and response.get('ok') and (
             set(response) != {'ok', 'state', 'metadata', 'additional_urls', 'changed', 'url'}
             or response.get('state') != 'saved'
             or response.get('changed') != ('added' if args.command == 'add-url' else 'removed')

@@ -308,7 +308,7 @@ a state.
 
 | Private page | Event to register |
 | --- | --- |
-| Save page: `create-entry`, `update-password`, `setup-totp` (and its private import), `create-identity`, `update-identity`, `create-card`, `update-card` | `subscribe-write WRITE_HANDLE` (0.53.0+, `write_notifications_protocol: 1`): [write-result notifications](references/write-notifications.md) |
+| Save page: `create-entry`, `update-password`, `setup-totp` (and its private import), `create-identity`, `update-identity`, `create-card`, `update-card`; approval page: `add-url --cross-site` (0.62.0+) | `subscribe-write WRITE_HANDLE` (0.53.0+, `write_notifications_protocol: 1`): [write-result notifications](references/write-notifications.md) |
 | SMS setup or test page: `sms-add-source`, `sms-test-page` | `subscribe-sms --source NAME --any-text` (0.53.0+, `sms_notifications_any_text: true`): [SMS notifications](references/sms-notifications.md#setup-and-test-pages-0530) |
 | Extension pairing page | `subscribe-pairing`: [pairing notifications](references/pairing-notifications.md) |
 | Unlock link | `subscribe-unlock`: [unlock notifications](references/unlock-notifications.md) |
@@ -632,8 +632,13 @@ Rules (full detail in [password field delivery](references/target-fill.md)):
   field's origin must equal the entry's main URL origin or one of its
   `additional_urls`. If the field is on another exact origin of the same site,
   ask the user before you add it with `akdbx add-url` (see
-  [additional URLs](references/password-writes.md#additional-urls-0180)). Never
-  edit the main URL or make a duplicate entry.
+  [additional URLs](references/password-writes.md#additional-urls-0180)). If
+  the sign-in page is on another site (for example the provider's control
+  panel domain), stage it with `akdbx add-url --cross-site` and give the user
+  its private approval page (see
+  [cross-site URLs](references/password-writes.md#cross-site-urls-0620)); never
+  ask the user to add it in KeePassXC. Never edit the main URL or make a
+  duplicate entry.
 - One pin per fill. A pin lives 30 seconds and is single-use.
 - URL with a private token (reset or activation code, for example
   `?code=...`): do not put it on the command line and do not ask the user.
@@ -894,7 +899,9 @@ capability checks and recovery. In short:
   --auth-method email_code`. Never invent a password, copy a provider password,
   or store a one-time code.
 - **Another exact origin for a login:** `add-url` / `remove-url` (metadata only,
-  same registrable domain only, with the user's authorization).
+  same registrable domain only, with the user's authorization). An origin on
+  another site: `add-url --cross-site` (0.62.0+), which saves nothing until the
+  user approves on a private page with the master password.
 - **Move or delete an entry the user named:** `move-entry --to-group GROUP` or
   `delete-entry` (to the recycle bin only), with a fresh handle from a checked
   search result (0.38.0, `entry_organize_protocol: 1`; see

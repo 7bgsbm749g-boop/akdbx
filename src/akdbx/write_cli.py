@@ -19,7 +19,7 @@ ERRORS = {'unknown or expired private write', 'unknown or expired write subscrip
 def add_parsers(commands):
     p = commands.add_parser('subscribe-write',
                             help='resume through a one-shot HTTPS webhook when a private save page '
-                                 '(password, TOTP, identity or card) has a result')
+                                 '(password, TOTP, identity, card or cross-site URL approval) has a result')
     p.add_argument('write_handle')
     p.add_argument('--webhook-url-file', required=True, type=Path,
                    help='owned mode-0600 file containing the private callback URL')

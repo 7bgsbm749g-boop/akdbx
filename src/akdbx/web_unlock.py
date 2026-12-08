@@ -614,6 +614,9 @@ class UnlockState:
         self.block_saved = True
         self.pending: set[int] = set()
         self.next_attempt = 0
+        # Grows with each block and new link; a cross-site URL approval page
+        # made before then stops working (url_web).
+        self.generation = 0
         self.lock = threading.Lock()
         self.unlock_lock = threading.Lock()
         # Security-key quick unlock setups, kept next to the unlock-link block.
@@ -751,6 +754,7 @@ class UnlockState:
             # sees unlock_blocked in its receipt, never neither.
             with self.broker._state_lock:
                 self.blocked = True
+                self.generation += 1
                 try:
                     self._save_block(True)
                 except OSError:
@@ -793,6 +797,7 @@ class UnlockState:
             self._save_block(False)
             # Pairing links issued before now must not get the new budget.
             self._revoke_pairings()
+            self.generation += 1
             self.token = secrets.token_urlsafe(32)
             self.failures = 0
             self.block_saved = True
@@ -1064,7 +1069,9 @@ def handler_for(state: UnlockState):
             from .import_web import handle_import
             from .extension_web import handle_pairing
             from .sms_web import handle_sms
-            if handle_import(self, state) or handle_pairing(self, state) or handle_sms(self, state):
+            from .url_web import handle_cross_site_url
+            if (handle_import(self, state) or handle_pairing(self, state) or handle_sms(self, state)
+                    or handle_cross_site_url(self, state)):
                 return True
             route = urlsplit(self.path).path
             kind = {'/write': 'password', '/totp': 'totp', '/card': 'card', '/identity': 'identity'}.get(route)

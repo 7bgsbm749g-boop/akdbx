@@ -163,6 +163,19 @@ def additional_urls_capabilities():
     return dict(additional_urls_protocol=ADDITIONAL_URLS_PROTOCOL, additional_urls_policy=ADDITIONAL_URLS_POLICY)
 
 
+# Cross-site additional URLs (0.62.0). An agent stages one exact HTTPS origin
+# on another site; only the user's approval on a private page writes it. The
+# agent holds the page link, so the approval needs the master password: a click
+# alone could come from the agent.
+CROSS_SITE_URL_PROTOCOL = 1
+CROSS_SITE_URL_APPROVAL = 'private-page-master-password-v1'
+CROSS_SITE_DECLINED = 'declined on the approval page'
+
+
+def cross_site_url_capabilities():
+    return dict(cross_site_url_protocol=CROSS_SITE_URL_PROTOCOL, cross_site_url_approval=CROSS_SITE_URL_APPROVAL)
+
+
 ENTRY_ORGANIZE_PROTOCOL = 1
 ORGANIZE_ACTIONS = ('move-entry', 'delete-entry')
 
@@ -316,6 +329,41 @@ def _same_owner_host(main, new):
     except ValueError:
         pass
     return site is not None and registrable_domain(new_host) == site
+
+
+def _site_host(host):
+    """True for a DNS host with a registrable domain: not an IP address, not a public suffix."""
+    from .public_suffix import registrable_domain
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        return registrable_domain(host) is not None
+
+
+def _check_url_change(selected, origin, *, adding, cross_site=False):
+    """The additional URL rules for one entry; return the keys that hold the origin."""
+    main = _optional_origin(selected.url or '')
+    if main is None:
+        raise WriteError('entry needs an HTTPS site URL before additional URLs can be changed')
+    present = [key for key, value in _additional_fields(selected) if _optional_origin(value) == origin]
+    if adding:
+        if origin == main or present:
+            raise WriteError('duplicate URL; origin already allowed for this entry')
+        same_site = _same_owner_host(main, origin)
+        if cross_site and same_site:
+            raise WriteError('origin is on the same site as the saved URL; use add-url without --cross-site')
+        if not cross_site and not same_site:
+            raise WriteError('additional URL must be on the same site as the saved URL; '
+                             'for another site use add-url --cross-site, which asks the user to approve')
+        if cross_site and not _site_host(origin[1]):
+            raise WriteError('cross-site URL must have a DNS host on a registrable domain, '
+                             'not an IP address or a public suffix')
+        if len(_additional_fields(selected)) >= MAX_ADDITIONAL_URLS:
+            raise WriteError('too many additional URLs on this entry')
+    elif not present:
+        raise WriteError('additional URL not found on this entry')
+    return present
 
 
 def validate_identity_metadata(values, kind):
@@ -502,6 +550,10 @@ class Write:
     # False for a generated password: it has no page, and the agent commits
     # it. Only page writes take write-result subscriptions.
     private_page: bool = True
+    # Cross-site URL approvals: the staged origin ('https://host[:port]/') and
+    # the unlock link generation at staging (a block or a new link ends the page).
+    url: str | None = None
+    link_generation: int = 0
 
     @property
     def needs_destination(self):
@@ -796,8 +848,19 @@ class WriteManager:
                 or request['additional_urls_protocol'] != ADDITIONAL_URLS_PROTOCOL):
             raise WriteError('additional URL changes accept only a fresh handle and one HTTPS origin')
         serialized, origin = _additional_origin_input(request.get('url'))
+        entry = self._url_entry(request.get('handle'))
+        uuid, values = entry.uuid, metadata(entry)
+        _check_url_change(entry, origin, adding=adding)
+        _entry_write_clock(entry, self.broker.wall_clock)
+        saved = self._save_url_change(uuid, values, origin, serialized, adding=adding)
+        self.invalidate_revision()
+        return dict(ok=True, state='saved', metadata=values, additional_urls=additional_urls(saved),
+                    changed='added' if adding else 'removed', url=serialized + '/')
+
+    def _url_entry(self, handle):
+        """The login entry a URL change selects, checked for a write."""
         try:
-            entry = self.broker._resolve(request.get('handle'))
+            entry = self.broker._resolve(handle)
         except ValueError:
             raise WriteError('unknown or expired handle; search again') from None
         from .cards import is_card
@@ -807,30 +870,13 @@ class WriteManager:
         if is_card(entry):
             raise WriteError('card record has no site URLs')
         self._require_available()
-        vault = self.broker.vault
-        uuid, values = entry.uuid, metadata(entry)
-        if sum(e.uuid == uuid for e in active_entries(vault)) != 1:
+        if sum(e.uuid == entry.uuid for e in active_entries(self.broker.vault)) != 1:
             raise WriteError('entry metadata mismatch; search again')
+        return entry
 
-        def check(selected):
-            main = _optional_origin(selected.url or '')
-            if main is None:
-                raise WriteError('entry needs an HTTPS site URL before additional URLs can be changed')
-            present = [key for key, value in _additional_fields(selected) if _optional_origin(value) == origin]
-            if adding:
-                if origin == main or present:
-                    raise WriteError('duplicate URL; origin already allowed for this entry')
-                if not _same_owner_host(main, origin):
-                    raise WriteError('additional URL must be on the same site as the saved URL; '
-                                     'add other origins in KeePassXC')
-                if len(_additional_fields(selected)) >= MAX_ADDITIONAL_URLS:
-                    raise WriteError('too many additional URLs on this entry')
-            elif not present:
-                raise WriteError('additional URL not found on this entry')
-            return present
-
-        check(entry)
-        _entry_write_clock(entry, self.broker.wall_clock)
+    def _save_url_change(self, uuid, values, origin, serialized, *, adding, cross_site=False):
+        """Add or remove one origin with the verified encrypted save; return the saved entry."""
+        vault = self.broker.vault
 
         def selected(candidate):
             entries = [e for e in active_entries(candidate) if e.uuid == uuid]
@@ -838,11 +884,11 @@ class WriteManager:
                 raise WriteError('entry changed; search again')
             return entries[0]
 
-        password = entry.password
+        password = selected(vault).password
 
         def mutate(candidate):
             target = selected(candidate)
-            present = check(target)
+            present = _check_url_change(target, origin, adding=adding, cross_site=cross_site)
             changed_at = _entry_changed_at(target, self.broker.wall_clock)
             target.save_history()
             if adding:
@@ -869,10 +915,65 @@ class WriteManager:
             raise WriteError('save failed; vault update not confirmed') from None
         finally:
             password = None
-        self.invalidate_revision()
-        saved = selected(self.broker.vault)
-        return dict(ok=True, state='saved', metadata=values, additional_urls=additional_urls(saved),
-                    changed='added' if adding else 'removed', url=serialized + '/')
+        return selected(self.broker.vault)
+
+    def stage_cross_site_url(self, request):
+        """Stage one exact HTTPS origin on another site for the user's approval.
+
+        Nothing is written here. The receipt's private page shows the entry and
+        the origin; only the user's approval there, with the master password,
+        saves it (``approve_cross_site_url``).
+        """
+        base = {'action', 'handle', 'url', 'cross_site_url_protocol'}
+        if (not base <= set(request) <= base | {'valid_minutes'}
+                or type(request.get('cross_site_url_protocol')) is not int
+                or request['cross_site_url_protocol'] != CROSS_SITE_URL_PROTOCOL):
+            raise WriteError('cross-site URL requests accept only a fresh handle, one HTTPS origin and valid_minutes')
+        serialized, origin = _additional_origin_input(request.get('url'))
+        entry = self._url_entry(request.get('handle'))
+        _check_url_change(entry, origin, adding=True, cross_site=True)
+        _entry_write_clock(entry, self.broker.wall_clock)
+        link = getattr(self.broker, 'unlock_link', None)
+        receipt = prepared_page(self.broker, 'url', request, metadata(entry), uuid=entry.uuid,
+                                url=serialized + '/', link_generation=getattr(link, 'generation', 0))
+        return dict(receipt, url=serialized + '/', metadata=metadata(entry))
+
+    def approve_cross_site_url(self, op):
+        """Save a staged cross-site origin after the user approved it on its page."""
+        if op.kind != 'url' or op.state != 'pending' or op.expires <= self.broker.clock():
+            return {'ok': False, 'error': 'unknown or expired request; start again'}
+        # One approval attempt consumes the page, including a failure.
+        op.state = 'failed'
+        try:
+            if op.revision != self.revision:
+                raise WriteError('stale write; search and start again')
+            self._require_available()
+            serialized = op.url[:-1]
+            origin = https_origin(serialized)
+            current = [e for e in active_entries(self.broker.vault) if e.uuid == op.uuid]
+            if len(current) != 1 or metadata(current[0]) != op.values:
+                raise WriteError('entry changed; search again')
+            _check_url_change(current[0], origin, adding=True, cross_site=True)
+            self._save_url_change(op.uuid, op.values, origin, serialized, adding=True, cross_site=True)
+            self.invalidate_revision(op)
+            op.state = 'saved'
+            self.notify_result(op)
+            return {'ok': True, 'state': 'saved'}
+        except (SaveError, WriteError) as exc:
+            op.error = str(exc)
+        except Exception:
+            op.error = 'save failed; vault update not confirmed'
+        self.notify_result(op)
+        return {'ok': False, 'error': op.error}
+
+    def decline_cross_site_url(self, op):
+        """The user declined: nothing is written, and the page is used up."""
+        if op.kind != 'url' or op.state != 'pending':
+            return False
+        op.state = 'cancelled'
+        op.error = CROSS_SITE_DECLINED
+        self.notify_result(op)
+        return True
 
     def edit_entry(self, request):
         """Change one selected login entry's title, username or main URL; never the password.
