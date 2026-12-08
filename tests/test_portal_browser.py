@@ -2,6 +2,7 @@
 import base64
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -811,3 +812,72 @@ def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromi
         worker.join(3)
         server.shutdown()
         server.server_close()
+
+
+def test_sms_setup_wizard_tests_each_shortcuts_automation_in_turn(synthetic_chromium, tmp_path):
+    # One Shortcuts automation per word ("code", then "OTP"), each with its own live test. A passed test that is
+    # not the last moves on to the next automation's steps; the page never shows a text.
+    _, _, cdp, session, _, _ = synthetic_chromium
+    broker = Broker(Vault([Entry()]), RecordingTyper(), sms_sources_path=tmp_path / 'state' / 'sms.json')
+    socket = tmp_path / 'private' / 'portal.sock'
+    server, url = start_unlock_server(broker, tmp_path / 'unused.kdbx', None, socket, 'https://node.example:9443')
+    bridge, worker = start_bridge(socket)
+    try:
+        receipt = broker.dispatch(dict(action='sms-add-source', sms_protocol=1, name='iphone', kind='shortcut'))
+        page = urlsplit(receipt['private_url'])
+        key = page.query.split('=', 1)[1]
+        token = broker.sms.setup(key).token
+        cdp.call('Emulation.setDeviceMetricsOverride', {
+            'width': 390, 'height': 844, 'deviceScaleFactor': 1, 'mobile': True}, session)
+        cdp.call('Page.navigate', {'url': f'http://127.0.0.1:{bridge.server_port}{page.path}?{page.query}'}, session)
+        wait_for(cdp, session, "document.readyState === 'complete' && !!document.querySelector('[data-wizard]')")
+
+        def evaluate(expression):
+            return cdp.evaluate(expression, session)
+
+        def until(expression, seconds):
+            deadline = time.monotonic() + seconds
+            while not evaluate(expression):
+                assert time.monotonic() < deadline, expression
+                time.sleep(.05)
+
+        visible = "Array.from(document.querySelectorAll('ol.setup-steps:not([hidden]) > li'))"
+        tests = evaluate(f"{visible}.map((li, i) => [i, li.getAttribute('data-test')]).filter(x => x[1])")
+        assert [sample for _, sample in tests] == ['Your test code is 482913', 'Your OTP is 482913']
+        assert 'contains <code>OTP</code>' in evaluate(f"{visible}.map(li => li.innerHTML).join('|')")
+
+        def open_step(index):
+            evaluate(f"document.querySelector('[data-wizard]').setAttribute('data-step', '{index - 1}');"
+                     "document.querySelector('[data-wizard-next]').click()")
+            wait_for(cdp, session, f"document.querySelector('[data-wizard]').getAttribute('data-step') === '{index}'")
+
+        first, second = tests[0][0], tests[1][0]
+        open_step(first)
+        wait_for(cdp, session, "!document.querySelector('[data-wizard-test]').hidden")
+        # On a test step Skip test is the one way on.
+        assert evaluate("document.querySelector('[data-wizard-next]').hidden") is True
+        assert evaluate("document.querySelector('[data-wizard-skip]').hidden") is False
+        # A text without a code word warns and names this step's test text.
+        threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'See you at 1930 tomorrow')).start()
+        until("document.querySelector('.sms-test-text').textContent.endsWith('Send: Your test code is 482913')", 20)
+        threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'Your test code is 482913')).start()
+        until(f"document.querySelector('[data-wizard]').getAttribute('data-step') === '{first + 1}'", 20)
+        assert evaluate("document.querySelector('.wizard-done').hidden") is True
+
+        open_step(second)
+        wait_for(cdp, session, "document.querySelector('.sms-test-text').textContent === 'Waiting for your test text…'")
+        # A code that came through the first automation (a resent test text) does not pass the OTP test.
+        threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'Your test code is 482913')).start()
+        until("document.querySelector('.sms-test-text').textContent.startsWith('A code arrived, but not through this automation')", 20)
+        assert evaluate("document.querySelector('.wizard-done').hidden") is True
+        threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'Your OTP is 482913')).start()
+        until("!document.querySelector('.wizard-done').hidden", 20)
+        assert evaluate("document.querySelector('.wizard-done-title').textContent") == 'Code received'
+        assert '482913' not in evaluate("document.body.innerText.replace(/Your (test code|OTP) is 482913/g, '')")
+    finally:
+        bridge.shutdown()
+        bridge.server_close()
+        worker.join(3)
+        server.shutdown()
+        server.server_close()
+        broker.unlock_notifications.close()

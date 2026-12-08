@@ -113,6 +113,23 @@ class Notice:
     attempts: int = 0
 
 
+def _absent(path) -> bool:
+    """Linux and macOS: True only when the file is known not to exist.
+
+    Any other lookup error (for example a folder without search permission)
+    returns False, so the checked load decides and refuses.
+    """
+    if os.name == 'nt':
+        return False
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 class UnlockNotifications:
     _label = 'unlock'
     def __init__(self, *, sender=post_event, clock=time.monotonic, state_path=None, blocked_path=None):
@@ -292,8 +309,13 @@ class UnlockNotifications:
         """
         if self._state_path is None and self._blocked_file is None:
             return False
+        path = self._blocked_path()
+        if _absent(path):
+            # Nothing saved: no folder to trust yet (as the SMS sources). A
+            # folder that fails the checks only keeps a later block in memory.
+            return False
         try:
-            data = self._load(self._blocked_path())
+            data = self._load(path)
         except (TypeError, json.JSONDecodeError, UnicodeDecodeError):
             raise ValueError('invalid unlock block state') from None
         if data is _MISSING:
@@ -302,12 +324,27 @@ class UnlockNotifications:
             raise ValueError('invalid unlock block state')
         return data['blocked']
 
+    def unlock_block_folder_problem(self) -> RuntimeError | None:
+        """Linux: why a block could not be saved (the folder check), or None."""
+        if os.name == 'nt' or (self._state_path is None and self._blocked_file is None):
+            return None
+        try:
+            os.close(self._directory(self._blocked_path()))
+        except RuntimeError as exc:
+            return exc
+        except OSError as exc:
+            return RuntimeError(f'the folder could not be opened ({exc.strerror})')
+        return None
+
     def save_unlock_blocked(self, blocked: bool) -> None:
         """Save or clear the unlock-link block so a restart keeps it."""
         if self._state_path is None and self._blocked_file is None:
             return
+        path = self._blocked_path()
+        if not blocked and _absent(path):
+            return  # Never saved (a block held in memory): nothing to clear.
         with self._lock:
-            self._write(self._blocked_path(), {'blocked': bool(blocked)}, create=bool(blocked))
+            self._write(path, {'blocked': bool(blocked)}, create=bool(blocked))
 
     def _quick_path(self):
         if self._state_path is None and self._blocked_file is None:
@@ -320,7 +357,8 @@ class UnlockNotifications:
         return blocked.with_name(name)
 
     def quick_unlock_available(self) -> bool:
-        return self._quick_path() is not None
+        # A folder that cannot hold the block cannot hold the setups either.
+        return self._quick_path() is not None and self.unlock_block_folder_problem() is None
 
     def load_quick_unlock(self) -> list:
         """The saved security-key quick unlock records (``quick_unlock``); [] without any.
@@ -328,11 +366,11 @@ class UnlockNotifications:
         Same private file checks as the block. Raise ValueError for an untrusted or malformed file.
         """
         path = self._quick_path()
-        if path is None:
+        if path is None or _absent(path):
             return []
         try:
             data = self._load(path)
-        except (TypeError, json.JSONDecodeError, UnicodeDecodeError):
+        except (TypeError, RuntimeError, json.JSONDecodeError, UnicodeDecodeError):
             raise ValueError('invalid quick unlock state') from None
         if data is _MISSING:
             return []
@@ -345,7 +383,10 @@ class UnlockNotifications:
         if path is None:
             raise OSError('quick unlock needs a private state folder')
         with self._lock:
-            self._write(path, {'records': records}, create=True)
+            try:
+                self._write(path, {'records': records}, create=True)
+            except RuntimeError:
+                raise OSError('the quick unlock state folder cannot be trusted') from None
 
     def _prune(self):
         now = self._clock()

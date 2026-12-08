@@ -15,11 +15,19 @@ if os.name != 'nt':
 SOCKET_PROBE_TIMEOUT = 0.2
 
 
+class UntrustedAncestor(RuntimeError):
+    """A runtime ancestor fails the trust check; ``path`` names that folder."""
+
+    def __init__(self, message: str, path: Path):
+        super().__init__(f"{message}: {path}")
+        self.path = path
+
+
 def _validate_trusted_ancestor(info: os.stat_result, path: Path, owner_uid: int, fd=None) -> None:
     if not stat.S_ISDIR(info.st_mode):
-        raise RuntimeError(f"runtime ancestor is not a directory: {path}")
+        raise UntrustedAncestor("runtime ancestor is not a directory", path)
     if info.st_uid not in {0, owner_uid}:
-        raise RuntimeError(f"runtime ancestor has an untrusted owner: {path}")
+        raise UntrustedAncestor("runtime ancestor has an untrusted owner", path)
     if sys.platform == 'darwin':
         from .macos import require_private_acl
         if fd is None:
@@ -30,7 +38,7 @@ def _validate_trusted_ancestor(info: os.stat_result, path: Path, owner_uid: int,
         # renaming a child it does not own. Other writable ancestors can be
         # used to replace the entire private runtime directory.
         if info.st_uid != 0 or not (info.st_mode & stat.S_ISVTX):
-            raise RuntimeError(f"runtime ancestor is replaceable by another user: {path}")
+            raise UntrustedAncestor("runtime ancestor is replaceable by another user", path)
 
 
 @contextmanager
