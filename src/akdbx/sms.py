@@ -51,9 +51,9 @@ ROUTE_SETUP = '/sms/setup'
 ROUTE_SETUP_WAIT = '/sms/setup/wait'
 # The words of the iPhone setup page's Shortcuts automations, case-folded.
 FILTER_WORDS = ('code', 'otp')
-# A second copy of the same text from the same source within this time is the
-# same text forwarded by a second automation.
-DUPLICATE_WINDOW = 60
+# A text with both words that arrives again from the same iPhone source within
+# this time is the second automation's copy (both run on one phone at once).
+DUPLICATE_WINDOW = 15
 # Why the last text was kept or dropped; never text content.
 RESULTS = ('code', 'empty', 'no-code-word', 'no-code', 'several-codes')
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
@@ -1078,6 +1078,10 @@ class SmsInbox:
         self.clock, self.wall_clock = clock, wall_clock
         self.sources: dict[str, Source] = {}
         self.messages: list[Message] = []
+        # Texts that both iPhone automations forward ("code" and "OTP" in one
+        # text): (source, code, preview) -> (arrival, message id), kept for
+        # DUPLICATE_WINDOW seconds, also after the code was used.
+        self.copies: dict[tuple, tuple[float, str]] = {}
         self.setups: dict[str, Setup] = {}
         self.waiters = 0
         self.condition = threading.Condition()
@@ -1242,6 +1246,7 @@ class SmsInbox:
                 self.sources[name] = previous
                 raise SmsError('SMS source not removed; nothing changed') from None
             self.messages = [m for m in self.messages if m.source != name]
+            self.copies = {k: v for k, v in self.copies.items() if k[0] != name}
             for key, setup in list(self.setups.items()):
                 if setup.source == name:
                     del self.setups[key]
@@ -1346,13 +1351,22 @@ class SmsInbox:
                 self._prune()
                 message = Message(secrets.token_hex(16), source.name, clean_sender(sender, code), reading.preview,
                                   code, now, self.wall_clock())
-                if any(m.source == message.source and m.code == message.code and m.preview == message.preview
-                       and m.sender == message.sender and now - m.arrived < DUPLICATE_WINDOW for m in self.messages):
-                    # One text that matches two iPhone automations ("code" and "OTP") arrives twice:
-                    # keep one copy, so each code is offered once.
-                    return 'kept'
-                self.messages.append(message)
-                del self.messages[:-MAX_MESSAGES]
+                key = (source.name, code, reading.preview)
+                self.copies = {k: v for k, v in self.copies.items() if now - v[0] < DUPLICATE_WINDOW}
+                both = source.kind == 'shortcut' and len(source.last_words) == len(FILTER_WORDS)
+                copy = self.copies.get(key) if both else None
+                if copy is not None:
+                    # The second automation's copy of one text: offer the code once. A copy still in the
+                    # inbox takes this arrival time; one already used is not offered again.
+                    kept = next((m for m in self.messages if m.id == copy[1]), None)
+                    if kept is not None:
+                        kept.arrived, kept.received_at = now, message.received_at
+                    message = kept
+                else:
+                    if both:
+                        self.copies[key] = (now, message.id)
+                    self.messages.append(message)
+                    del self.messages[:-MAX_MESSAGES]
                 self.condition.notify_all()
             if self.on_any_text is not None:
                 # Only marks waits; the delivery worker posts them later.

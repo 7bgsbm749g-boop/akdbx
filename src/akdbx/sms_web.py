@@ -158,11 +158,11 @@ TEST_STEP = _test_step('code')
 # source set up before the OTP automation forwards only the first.
 ANY_TEST_STEP = (f'Test it: ask someone to text you <code>{SAMPLES["code"]}</code> (or <code>{SAMPLES["OTP"]}</code> '
                  'to test the OTP automation), or send it to yourself. This page shows when the code arrives.')
-# The filter words a live test step accepts: the test passes only for a text
-# with one of them and no other filter word, so it shows which automation
-# forwarded it. A step not listed accepts any text with a code.
+# The filter word a setup test step accepts: the test passes only for a text
+# with that word and no other filter word, so it shows which automation
+# forwarded it. Any other test step (the test page of a working source)
+# accepts any text with a code.
 STEP_WORDS = {_test_step(word): (word.casefold(),) for word in WORDS}
-STEP_WORDS[ANY_TEST_STEP] = tuple(word.casefold() for word in WORDS)
 
 
 def _second(word: str) -> str:

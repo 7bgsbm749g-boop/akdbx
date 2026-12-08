@@ -645,8 +645,9 @@ def test_test_page_waits_for_a_text_without_showing_or_changing_the_webhook_url(
     page = urlsplit(receipt['private_url'])
     status, _, body = https(served.port, served.cert, 'GET', page.path + '?' + page.query, host=served.host)
     assert status == 200 and b'Test SMS forwarding' in body and b'data-wizard-test' in body
-    # One test that either automation passes: a source set up before the OTP automation forwards only code.
-    assert body.count(b' data-test=') == 1 and b'data-words="code otp"' in body and b'Your OTP is 482913' in body
+    # One test that any forwarded code passes: a source set up before the OTP automation forwards only code,
+    # and a real text can hold both words.
+    assert body.count(b' data-test=') == 1 and b'data-words=""' in body and b'Your OTP is 482913' in body
     assert token.encode() not in body and b'/sms/in/' not in body and b'class="copy-field"' not in body
     assert broker.sms.source_for(token).name == 'iphone'  # the webhook URL still works
     assert broker.dispatch(dict(action='sms-test-page', sms_protocol=1, name='nope')) == dict(
@@ -670,11 +671,34 @@ def test_each_shortcuts_automation_has_a_test_text_only_it_forwards():
 
 def test_one_text_forwarded_by_both_automations_is_kept_once(inbox):
     # A text with both "OTP" and "code" (Santander UK in the real formats) matches both iPhone automations.
+    calls = []
+    inbox.on_any_text = lambda *args: calls.append(args)
     token = inbox.add_source('iphone', 'shortcut')
     text = ('Santander: Your OTP is 48291354 for a payment of £25.00 to EXAMPLE on card ending 1234. '
             'Never share this code.')
     assert inbox.receive(token, 'Santander', text) == 'kept'
-    assert inbox.receive(token, 'Santander', text) == 'kept'
-    assert len(inbox.wait()) == 1 and inbox.list_sources()[0]['last_result'] == 'code'
+    first = inbox.wait()[0]['id']
+    inbox.test_clock.now += 3
+    since = 1_800_000_000 + inbox.test_clock.now
+    assert inbox.receive(token, '', text) == 'kept'  # the other automation, without the optional sender
+    assert [m['id'] for m in inbox.wait()] == [first] and len(calls) == 2 and calls[1][1] == first
+    assert [m['id'] for m in inbox.wait(since=since)] == [first]  # it takes the later arrival time
     assert inbox.receive(token, 'Santander', text.replace('48291354', '77112290')) == 'kept'
     assert len(inbox.wait()) == 2  # a new code is a new text
+    # A copy that arrives after the code was used does not offer it again.
+    inbox.take(first)
+    assert inbox.receive(token, 'Santander', text) == 'dropped'
+    assert all(m['id'] != first for m in inbox.wait()) and len(inbox.wait()) == 1
+
+
+def test_a_resent_code_is_a_new_text_unless_both_automations_forwarded_it(inbox):
+    # A service can resend the same code; only a text that both iPhone automations match is merged.
+    token = inbox.add_source('iphone', 'shortcut')
+    text = 'Your Example verification code is 482913'
+    assert inbox.receive(token, 'Example', text) == 'kept'
+    assert inbox.receive(token, 'Example', text) == 'kept'
+    assert len(inbox.wait()) == 2
+    twilio = inbox.add_source('twilio-us', 'twilio')
+    both = 'Your OTP is 48291354. Never share this code.'
+    assert inbox.receive(twilio, 'Example', both) == 'kept' and inbox.receive(twilio, 'Example', both) == 'kept'
+    assert len(inbox.wait(source='twilio-us')) == 2
