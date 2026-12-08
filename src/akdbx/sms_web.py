@@ -131,11 +131,35 @@ def _inbound(handler, state, token: str) -> None:
 
 
 # The URL box shows only on this step, so the URL is copied right before it is pasted.
+# The URL box shows only on this step, so the URL is copied right before it is pasted.
 URL_STEP = ('Tap the <strong>Webhook URL</strong> box below to copy it. Then tap the grey <strong>URL</strong> in '
             'the action and paste. The action now shows the <code>https://</code> address.')
-TEST_STEP = ('Test it: ask someone to text you <code>Your test code is 482913</code>, or send it to yourself. '
-             'The first time, iOS can ask for permission: tap <strong>Allow</strong>, then '
-             '<strong>Always Allow</strong>. This page shows when the code arrives.')
+
+# Each Shortcuts automation matches one word ("Message Contains" takes one
+# phrase, and several criteria must all match), so the page sets up one
+# automation per word. "code" alone misses texts that say only "OTP" (Amazon,
+# Paytm, most Indian banks: 14 of the 113 real formats in
+# tests/test_sms_real_formats.py). No real format there says only "PIN", and
+# "pin" would also forward texts with words such as "shopping", so there is no
+# PIN automation. The broker's reader still decides which text holds a code.
+WORDS = ('code', 'OTP')
+# The test text of each word: only that word's automation forwards it.
+SAMPLES = {'code': 'Your test code is 482913', 'OTP': 'Your OTP is 482913'}
+
+
+def _test_step(word: str) -> str:
+    return (f'Test it: ask someone to text you <code>{SAMPLES[word]}</code>, or send it to yourself. '
+            'The first time, iOS can ask for permission: tap <strong>Allow</strong>, then '
+            '<strong>Always Allow</strong>. This page shows when the code arrives.')
+
+
+TEST_STEP = _test_step('code')
+
+
+def _second(word: str) -> str:
+    """The step that starts the automation for one more word."""
+    return (f'Now make a second automation the same way, for texts that say <code>{word}</code> instead of '
+            '<code>code</code> (many banks and shops send only <code>OTP</code>). It uses the same webhook URL.')
 
 
 def _variable_steps(variable: str, where: str) -> tuple:
@@ -149,16 +173,14 @@ def _variable_steps(variable: str, where: str) -> tuple:
     )
 
 
-# Each group: (id, label, steps). The page opens the group that matches the
-# iPhone's iOS version (from the User-Agent) and offers the others in a list.
-SHORTCUT_GROUPS = (
-    ('ios27', 'iOS 27 and later', (
+def _ios27(word: str) -> tuple:
+    return (
         'Open the <strong>Shortcuts</strong> app. Tap <strong>+</strong> to make a new shortcut. (If it shows '
         '<strong>Describe a shortcut</strong>, tap <strong>Edit</strong>.)',
         'In the list at the bottom, tap <strong>Automation</strong>, then <strong>Message</strong>. A box '
         '<strong>When I receive a message</strong> appears at the top.',
         'In that box, tap the arrow next to <strong>where</strong>. Set the filter to <strong>Message</strong> '
-        'contains <code>code</code>. (If the filter starts with <strong>Sender</strong>, tap it and choose '
+        f'contains <code>{word}</code>. (If the filter starts with <strong>Sender</strong>, tap it and choose '
         '<strong>Message</strong>.)',
         'Keep <strong>Automation</strong> on and <strong>Confirm Before Run</strong> off.',
         'In the <strong>Search</strong> bar at the bottom, type <code>Get Contents of URL</code> and tap it. A second '
@@ -169,14 +191,16 @@ SHORTCUT_GROUPS = (
         *_variable_steps('Message', 'Above the keyboard, tap <strong>Select Variable</strong>. Then tap the blue '
                                     '<strong>Message</strong> that shows between the two boxes.'),
         'Tap the back arrow at the top left. Shortcuts saves the automation.',
-        TEST_STEP,
-    )),
-    ('ios17', 'iOS 17 to iOS 26', (
+    )
+
+
+def _ios17(word: str) -> tuple:
+    return (
         'Open the <strong>Shortcuts</strong> app. Tap the <strong>Automation</strong> tab at the bottom, then '
         '<strong>+</strong> (or <strong>New Automation</strong>).',
         'Scroll the list and tap <strong>Message</strong>.',
-        'Tap <strong>Message Contains</strong>, type <code>code</code> and tap <strong>Done</strong>. Do not choose '
-        'a sender.',
+        f'Tap <strong>Message Contains</strong>, type <code>{word}</code> and tap <strong>Done</strong>. Do not '
+        'choose a sender.',
         'Select <strong>Run Immediately</strong>. If you see <strong>Notify When Run</strong>, turn it off. Tap '
         '<strong>Next</strong>.',
         'Tap <strong>New Blank Automation</strong> (on some versions: <strong>Create New Shortcut</strong>).',
@@ -187,15 +211,15 @@ SHORTCUT_GROUPS = (
         '<strong>Request Body</strong> as <strong>JSON</strong> (the default).',
         *_variable_steps('Shortcut Input', 'Above the keyboard, tap <strong>Shortcut Input</strong>.'),
         'Tap <strong>Done</strong> at the top right.',
-        TEST_STEP,
-    )),
-    ('ios16', 'iOS 16 and earlier', (
-        'On iOS 16 and earlier, iOS can ask you to confirm each time a message automation runs. Then a text is '
-        'forwarded only after you tap the notification. Update to iOS 17 or later if you can.',
+    )
+
+
+def _ios16(word: str) -> tuple:
+    return (
         'Open the <strong>Shortcuts</strong> app. Tap the <strong>Automation</strong> tab at the bottom, then '
         '<strong>Create Personal Automation</strong> (or <strong>+</strong> first).',
         'Scroll the list and tap <strong>Message</strong>.',
-        'Tap <strong>Message Contains</strong>, type <code>code</code> and tap <strong>Done</strong>. Tap '
+        f'Tap <strong>Message Contains</strong>, type <code>{word}</code> and tap <strong>Done</strong>. Tap '
         '<strong>Next</strong>.',
         'Tap <strong>Add Action</strong>, type <code>Get Contents of URL</code> in the search bar and tap it.',
         URL_STEP,
@@ -204,8 +228,29 @@ SHORTCUT_GROUPS = (
         *_variable_steps('Shortcut Input', 'Above the keyboard, tap <strong>Shortcut Input</strong>.'),
         'Tap <strong>Next</strong>. Turn off <strong>Ask Before Running</strong> and tap <strong>Don\'t Ask</strong>. '
         'Tap <strong>Done</strong>.',
-        TEST_STEP,
-    )),
+    )
+
+
+def _automations(steps) -> tuple:
+    """One automation per word, each followed by its own live test."""
+    out = []
+    for index, word in enumerate(WORDS):
+        if index:
+            out.append(_second(word))
+        out.extend(steps(word))
+        out.append(_test_step(word))
+    return tuple(out)
+
+
+IOS16_CONFIRM = ('On iOS 16 and earlier, iOS can ask you to confirm each time a message automation runs. Then a '
+                 'text is forwarded only after you tap the notification. Update to iOS 17 or later if you can.')
+
+# Each group: (id, label, steps). The page opens the group that matches the
+# iPhone's iOS version (from the User-Agent) and offers the others in a list.
+SHORTCUT_GROUPS = (
+    ('ios27', 'iOS 27 and later', _automations(_ios27)),
+    ('ios17', 'iOS 17 to iOS 26', _automations(_ios17)),
+    ('ios16', 'iOS 16 and earlier', (IOS16_CONFIRM, *_automations(_ios16))),
 )
 
 
@@ -245,8 +290,9 @@ WEBHOOK_STEPS = (
     'Send JSON <code>{"text": "...", "from": "..."}</code>, or a form with <code>Body</code> and <code>From</code>.',
     'Test it: text <code>Your test code is 482913</code> to the number. This page shows when the code arrives.',
 )
-# The live test step of each kind, for a test-only page.
-TEST_STEPS = {'shortcut': TEST_STEP, 'twilio': TWILIO_STEPS[-1], 'webhook': WEBHOOK_STEPS[-1]}
+# The live test steps of each kind, for a test-only page.
+TEST_STEPS = {'shortcut': tuple(_test_step(word) for word in WORDS), 'twilio': (TWILIO_STEPS[-1],),
+              'webhook': (WEBHOOK_STEPS[-1],)}
 
 
 # The circle and the tick are drawn at the same time (pathLength 1, dash offset 1 to 0).
@@ -270,8 +316,10 @@ URL_STEPS = frozenset({URL_STEP, TWILIO_STEPS[1], WEBHOOK_STEPS[0]})
 
 def _steps(steps, attrs: str = '') -> str:
     def marks(step):
-        # The last step is the live test.
-        return (' data-url' if step in URL_STEPS else '') + (' data-test' if step.startswith('Test it:') else '')
+        # A live test step names its test text; the page passes it when a code arrives after the step opens.
+        sample = re.search(r'<code>([^<]+)</code>', step) if step.startswith('Test it:') else None
+        return ((' data-url' if step in URL_STEPS else '')
+                + (f' data-test="{html.escape(sample.group(1), quote=True)}"' if sample else ''))
     return (f'<ol class="setup-steps"{attrs}>' + ''.join(f'<li{marks(step)}>{step}</li>' for step in steps) + '</ol>')
 
 
@@ -344,11 +392,11 @@ def _setup(handler, state) -> None:
     test = _live_test(setup.kind, f'{ROUTE_SETUP_WAIT}?token={token}', status['count'])
     if setup.token is None:
         # A test page for a working source: only the live test, no webhook URL.
-        step = TEST_STEPS.get(setup.kind, TEST_STEPS['webhook'])
+        steps = TEST_STEPS.get(setup.kind, TEST_STEPS['webhook'])
         body = ('<p data-wizard-first>Check that texts reach AKDBX. Send a test text; this page shows when the code '
                 'arrives. The agent never sees the code.</p>'
                 f'<div class="wizard" data-wizard><p class="wizard-count" aria-live="polite" hidden></p>'
-                f'{_steps((step,))}{test}' + WIZARD_NAV + '</div>')
+                f'{_steps(steps)}{test}' + WIZARD_NAV + '</div>')
         handler._send(HTTPStatus.OK, _page('Test SMS forwarding', body))
         return
     url = webhook_url(origin, setup.token)

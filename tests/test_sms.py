@@ -619,7 +619,9 @@ def test_setup_page_live_test_route_waits_for_the_test_text(served):
     page = urlsplit(receipt['private_url'])
     status, _, body = https(served.port, served.cert, 'GET', page.path + '?' + page.query, host=served.host)
     assert status == 200 and f'data-wait="/sms/setup/wait?token={key}" data-count="0"'.encode() in body
-    assert b'data-test>' in body and b'class="wizard-done" hidden' in body and b'data-wizard-skip hidden' in body
+    # One live test per Shortcuts automation, in each iOS version's steps: "code", then "OTP".
+    assert body.count(b'data-test="Your test code is 482913">') == 3 and body.count(b'data-test="Your OTP is 482913">') == 3
+    assert b'class="wizard-done" hidden' in body and b'data-wizard-skip hidden' in body
     setup = served.broker.sms.setup(key)
     threading.Timer(0.3, served.broker.sms.receive, (setup.token, 'Me', 'Your test code is 482913')).start()
     status, _, body = https(served.port, served.cert, 'GET', f'/sms/setup/wait?token={key}&after=0', host=served.host)
@@ -639,8 +641,24 @@ def test_test_page_waits_for_a_text_without_showing_or_changing_the_webhook_url(
     assert sms_cli.valid_receipt(SimpleNamespace(command='sms-test-page', name='iphone'), receipt)
     page = urlsplit(receipt['private_url'])
     status, _, body = https(served.port, served.cert, 'GET', page.path + '?' + page.query, host=served.host)
-    assert status == 200 and b'Test SMS forwarding' in body and b'data-test>' in body and b'data-wizard-test' in body
+    assert status == 200 and b'Test SMS forwarding' in body and b'data-wizard-test' in body
+    assert b'data-test="Your test code is 482913">' in body and b'data-test="Your OTP is 482913">' in body
     assert token.encode() not in body and b'/sms/in/' not in body and b'class="copy-field"' not in body
     assert broker.sms.source_for(token).name == 'iphone'  # the webhook URL still works
     assert broker.dispatch(dict(action='sms-test-page', sms_protocol=1, name='nope')) == dict(
         ok=False, error='unknown SMS source')
+
+
+def test_each_shortcuts_automation_has_a_test_text_only_it_forwards():
+    # iOS matches one phrase per automation, so a test text must contain its own word and no other.
+    from akdbx.sms import extract
+    from akdbx.sms_web import SAMPLES, SHORTCUT_GROUPS, WORDS
+    assert WORDS == ('code', 'OTP')
+    for word, sample in SAMPLES.items():
+        assert extract(sample)[1] == 'code'
+        assert [w for w in WORDS if w.lower() in sample.lower()] == [word]
+    for key, _, steps in SHORTCUT_GROUPS:
+        page = ' '.join(steps)
+        for word in WORDS:
+            assert f'<code>{word}</code> and tap' in page or f'contains <code>{word}</code>' in page, (key, word)
+        assert sum(step.startswith('Test it:') for step in steps) == len(WORDS)
