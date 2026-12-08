@@ -12,7 +12,8 @@ import pytest
 from akdbx import cli, extension_host
 from akdbx.browser_card import BrowserCards, CardTargetError, DELIVERY
 from akdbx.browser_identity import BrowserIdentities
-from akdbx.card_processor import PROCESSOR_ORIGINS, RULE, document_url, frame_kind, https_origin
+from akdbx.card_processor import RULE, document_url, frame_kind, https_origin
+from conftest import TEST_PROCESSORS as PROCESSOR_ORIGINS
 from test_card_chromium import (CHECKOUT_URL, STRIPE_CARD_ELEMENT_FRAME, STRIPE_CARD_FRAME, STRIPE_HABANERO_FRAME,
                                 UNLISTED_HOSTS, chrome, evaluate, pin, fill)
 from test_cards import CARD
@@ -101,9 +102,13 @@ def test_frames_of_another_site_need_the_table(top, frame):
     assert frame_kind(top, frame) is None
 
 
-def test_the_processor_table_is_a_short_list_of_exact_https_origins():
-    assert 0 < len(PROCESSOR_ORIGINS) <= 16 and len(set(PROCESSOR_ORIGINS)) == len(PROCESSOR_ORIGINS)
-    for origin in PROCESSOR_ORIGINS:
+def test_the_built_in_list_is_a_list_of_exact_https_origins():
+    from importlib import resources
+
+    from akdbx.card_processor import BUILT_IN_FILE, load_built_in
+    built_in = load_built_in(resources.files('akdbx').joinpath(BUILT_IN_FILE).read_text(encoding='utf-8'))
+    assert len(set(built_in)) == len(built_in)
+    for origin in built_in:
         assert https_origin(origin + '/any/path?q#f') == origin
 
 

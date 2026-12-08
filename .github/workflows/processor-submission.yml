@@ -15,14 +15,81 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: processor-submission
-  cancel-in-progress: false
-
 jobs:
-  submission:
+  check:
+    # Each pull request is checked on its own. Only a verified submission goes on
+    # to the merge job's queue, so an unsigned pull request never replaces one there.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      action: ${{ steps.check.outputs.action }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE: ${{ github.event.pull_request.base.ref }}
+    steps:
+      - name: Only the default branch takes submissions
+        run: test "$BASE" = "${{ github.event.repository.default_branch }}"
+      - name: Fix the base commit
+        id: base
+        run: echo "sha=$(gh api "repos/$REPO/git/refs/heads/$BASE" --jq .object.sha)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'idna>=3.7,<4'
+      - name: Between these two commits, the pull request changes only the list file
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          # Every read below names an immutable commit: the file list, both list
+          # texts and the merge all belong to the same pair.
+          gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/compare.json"
+          for sha in "$BASE_SHA" "$HEAD_SHA"; do
+            gh api "repos/$REPO/git/trees/$sha?recursive=1" \
+              --jq '[.truncated, (.tree[] | select(.path == "src/akdbx/card_processors.json") | .mode)] | @tsv' \
+              >> "$RUNNER_TEMP/modes.tsv"
+          done
+          python - "$RUNNER_TEMP/compare.json" "$RUNNER_TEMP/modes.tsv" "$BASE_SHA" <<'PY'
+          import json, sys
+          compare = json.load(open(sys.argv[1]))
+          # The branch starts at the current base, so the checked base list is the one it changes.
+          if compare['merge_base_commit']['sha'] != sys.argv[3]:
+              sys.exit('update the branch: it must start at the current default branch')
+          files = [(f['filename'], f['status'], f.get('previous_filename')) for f in compare['files']]
+          if files != [('src/akdbx/card_processors.json', 'modified', None)]:
+              sys.exit(f'a submission changes only src/akdbx/card_processors.json: {files}')
+          modes = open(sys.argv[2]).read().split()
+          if modes != ['false', '100644', 'false', '100644']:
+              sys.exit(f'the list must stay a regular file: {modes}')
+          PY
+      - name: Check the signed record
+        id: check
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/$REPO/contents/src/akdbx/card_processors.json?ref=$HEAD_SHA" > "$RUNNER_TEMP/head.json"
+          python tools/processor_submission.py check --base src/akdbx/card_processors.json \
+            --head "$RUNNER_TEMP/head.json" --submitters src/akdbx/card_processor_submitters > "$RUNNER_TEMP/result.json"
+          python -c 'import json, sys; print("action=" + json.load(open(sys.argv[1]))["action"])' \
+            "$RUNNER_TEMP/result.json" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/result.json"
+
+  merge:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # One verified submission at a time: merges, the main branch and removal
+    # releases never race each other.
+    concurrency:
+      group: processor-submission-merge
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -31,50 +98,28 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
-      HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       BASE: ${{ github.event.pull_request.base.ref }}
+      ACTION: ${{ needs.check.outputs.action }}
     steps:
-      - name: Only the default branch takes submissions
-        run: test "$BASE" = "${{ github.event.repository.default_branch }}"
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.ref }}
-          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'idna>=3.7,<4'
-      - name: The pull request changes only the list file
-        run: |
-          gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | [.filename, .status] | @tsv' > "$RUNNER_TEMP/files.tsv"
-          printf 'src/akdbx/card_processors.json\tmodified\n' > "$RUNNER_TEMP/expected.tsv"
-          cmp "$RUNNER_TEMP/files.tsv" "$RUNNER_TEMP/expected.tsv"
-      - name: Check the signed record
-        id: check
-        run: |
-          gh api -H 'Accept: application/vnd.github.raw' \
-            "repos/$HEAD_REPO/contents/src/akdbx/card_processors.json?ref=$HEAD_SHA" > "$RUNNER_TEMP/head.json"
-          python tools/processor_submission.py check --base src/akdbx/card_processors.json \
-            --head "$RUNNER_TEMP/head.json" --submitters src/akdbx/card_processor_submitters > "$RUNNER_TEMP/result.json"
-          python -c 'import json, sys; print("action=" + json.load(open(sys.argv[1]))["action"])' \
-            "$RUNNER_TEMP/result.json" >> "$GITHUB_OUTPUT"
-          cat "$RUNNER_TEMP/result.json"
-      - name: Merge and keep main equal to the default branch
+      - name: Merge exactly the checked head and keep main equal to the default branch
         run: |
           gh pr merge "$PR" --repo "$REPO" --merge --match-head-commit "$HEAD_SHA"
           merged=$(gh api "repos/$REPO/git/refs/heads/$BASE" --jq .object.sha)
           gh api -X PATCH "repos/$REPO/git/refs/heads/main" -f sha="$merged" -F force=false
           echo "MERGED=$merged" >> "$GITHUB_ENV"
       - name: A removal ships at once in its own release
-        if: steps.check.outputs.action == 'remove'
+        if: env.ACTION == 'remove'
         uses: actions/checkout@v4
         with:
           ref: ${{ env.MERGED }}
           path: release
           fetch-depth: 0
       - name: Release the removal
-        if: steps.check.outputs.action == 'remove'
+        if: env.ACTION == 'remove'
         working-directory: release
         run: |
           version=$(python tools/processor_submission.py bump)

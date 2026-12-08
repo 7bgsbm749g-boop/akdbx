@@ -309,7 +309,10 @@ or additional URL is the verified site:
   broker reads the page through that web view's own DevTools socket
   (`@webview_devtools_remote_PID`, of a process with the focused app's user
   id) and proves the connection as for Chrome, with typed keys that only the
-  pinned app's windows receive; the page's exact origin decides
+  pinned app's windows receive. An app controls its own web view, so the
+  page's exact origin must be the login's site and the app must be proven
+  for that site: its Digital Asset Links name the app's package and signing
+  certificate, or the user approved the app for that login as below
   (`site_source: "webview"`, `android-webview-verified-dom-v1`). Otherwise
   `akdbx android approve-app --device NAME -- HANDLE` gives a private page
   where the user approves, with the master password, that this one app

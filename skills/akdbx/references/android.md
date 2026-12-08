@@ -252,7 +252,7 @@ For generated passwords the existing password field check applies.
 | Chrome tab or Custom Tab (`com.android.chrome`, Google signing key) | Set on the element after the typed check proves the connection is Chrome's (`android-chrome-verified-dom-v1`) | The exact origin of the one visible, focused tab; its host must match Chrome's address bar (which hides `www.` and shows Unicode hosts) |
 | Google account sign-in (`com.google.android.gms`, Google signing lineage) | Accessibility helper (`android-accessibility-set-text-v1`) | `https://accounts.google.com`: the email pin, and `android google-sign-in` |
 | Any other app, native fields | Accessibility helper | The site named with `--app-site https://...`, only if that site's `/.well-known/assetlinks.json` shares its credentials with the app's package and current signing certificate (`delegate_permission/common.get_login_creds`; App Links alone are not enough) |
-| Any other app, a sign-in page in its web view, with web contents debugging on (0.64.0) | Set on the element after the typed check proves the connection is that app's web view (`android-webview-verified-dom-v1`) | The exact origin of the web view's one visible, focused page (`site_source: "webview"`); pin with the CSS selectors that `android inspect` lists |
+| Any other app, a sign-in page in its web view, with web contents debugging on (0.64.0) | Set on the element after the typed check proves the connection is that app's web view (`android-webview-verified-dom-v1`) | The exact origin of the web view's one visible, focused page (`site_source: "webview"`), and the app must be proven for it: that site's Digital Asset Links name the app's package and signer (`app_proof: "asset-links"`), or the user approved the app for the login (`app_proof: "approval"`); pin with the CSS selectors that `android inspect` lists |
 | Any other app, a sign-in page in its web view, no debugging (0.64.0) | Accessibility helper | No site: only a login the user approved for this exact app (package and signing certificate) on a private page (`site_source: "app-approval"`, origin `androidapp://PACKAGE`); see [Sign-in in an app's web view](#sign-in-in-an-apps-web-view-0640) |
 
 Web views inside apps take sign-in values only (login, username, password,
@@ -268,8 +268,14 @@ One rule for every app: prove first, otherwise approve once. Require
    view's page has the focus only after a tap in it), and run `akdbx android
    inspect --device NAME`.
    - `site.source: "webview"`: the app's web view has a debugging connection;
-     the broker read the page's exact origin there. Pin the listed `field`
-     values (CSS selectors) as for a Chrome page and fill. Nothing to approve.
+     the broker read the page's exact origin there. An app controls its own
+     web view, so the page's address alone proves nothing: with
+     `site.app_proof: "asset-links"` that site's Digital Asset Links name this
+     app (package and signer); pin the listed `field` values (CSS selectors)
+     as for a Chrome page and fill. Nothing to approve. With
+     `site.app_proof: "approval"` (and `site_note`), do step 2 first, then pin
+     by the same selectors: the fill needs both the approval and a page of the
+     login's own site.
    - `site.source: "app-approval"` (origin `androidapp://PACKAGE`): the page's
      site cannot be read. Continue with step 2 once per app and login.
 2. `akdbx search QUERY`, then `akdbx android approve-app --device NAME
@@ -284,7 +290,10 @@ One rule for every app: prove first, otherwise approve once. Require
 3. After `state: "saved"`: `akdbx android pin --device NAME --mode login
    --username-field ID --field ID` with the node ids from `android inspect`
    (tap the field first), then `akdbx android fill --mode login --target
-   TOKEN HANDLE`. Later sign-ins in that app need no new approval.
+   TOKEN HANDLE`. Later sign-ins in that app need no new approval. If the
+   app's web view has a debugging connection, node ids are refused: pin by
+   the CSS selectors that `android inspect` lists, so the page's site is
+   checked too.
 
 akdbx saves the approval on that login as the KeePass2Android additional URL
 `androidapp://PACKAGE` plus the field `akdbx.android-app-signer.PACKAGE` (the

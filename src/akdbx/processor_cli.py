@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -172,7 +173,8 @@ def open_pr(args, request):
         action, origin = submission['action'], submission['origin']
         stamp = submission['added' if action == 'add' else 'removed']
         host = urlsplit(origin).hostname
-        branch = f'processor/{action}-{host}-{stamp[:10]}'
+        # A retry after a failed attempt must not meet the branch that attempt left behind.
+        branch = f'processor/{action}-{host}-{stamp[:10]}-{secrets.token_hex(3)}'
         target = args.repo if repository.get('permissions', {}).get('push') else _fork(args.repo)
         _gh('-X', 'POST', f'repos/{target}/git/refs', data={'ref': 'refs/heads/' + branch, 'sha': head_sha})
         title = (f'feat(cards): add {origin} to the built-in card processor list' if action == 'add'

@@ -1551,6 +1551,12 @@ class ExtensionHub:
         if pin.closed or pin.expires <= self.clock() or remaining <= 0 or not ready():
             return 'refused'
         max_age_ms = max(0, min(TTL * 1000, (deadline - pin.created) * 1000))
+        if pin.kind == 'card':
+            # The user may have withdrawn the processor since the pin: check the frame chain again.
+            try:
+                card_route(pin.chain, self._approved_processors())
+            except ExtensionError:
+                return 'refused'
         try:
             # The pinned field spec and the deadline are authorized here, not by the relay.
             facts = dict(tab_id=pin.tab_id, document_id=pin.document_id, chain=pin.chain, kind=pin.kind,

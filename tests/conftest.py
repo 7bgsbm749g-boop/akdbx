@@ -19,6 +19,21 @@ def no_terminal_input(monkeypatch):
     monkeypatch.setattr("getpass.getpass", reject_input)
 
 
+# The built-in card processor list is data that signed submissions change
+# (docs/card-processors.md): a submission pull request holds only that file, and
+# a removal ships at once. So tests never read it: they use this fixed list of
+# the origins their fixture pages model, and a list change needs no test change.
+TEST_PROCESSORS = ('https://checkoutshopper-live.adyen.com', 'https://js.stripe.com',
+                   'https://www.computop-paygate.com')
+
+
+@pytest.fixture(autouse=True)
+def fixed_processor_list(monkeypatch):
+    from akdbx import card_processor, processor_list
+    monkeypatch.setattr(card_processor, 'PROCESSOR_ORIGINS', TEST_PROCESSORS)
+    monkeypatch.setattr(processor_list, 'PROCESSOR_ORIGINS', TEST_PROCESSORS)
+
+
 @pytest.fixture
 def tmp_path(tmp_path_factory):
     # Evidence roots can be long. Keep AF_UNIX test sockets below sun_path.

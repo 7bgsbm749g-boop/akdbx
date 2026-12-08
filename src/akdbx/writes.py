@@ -219,6 +219,10 @@ def app_approval_capabilities():
 
 
 ENTRY_ORGANIZE_PROTOCOL = 1
+# akdbx's own trust records (processor_list.is_trust_entry) widen what may receive a
+# secret, so an agent can never move, restore or edit them.
+TRUST_ENTRY_REFUSAL = ("this is akdbx's approved-processor list or submission key: only the private approval "
+                       'page or KeePassXC changes it')
 ORGANIZE_ACTIONS = ('move-entry', 'delete-entry')
 
 
@@ -927,6 +931,9 @@ class WriteManager:
             raise WriteError('identity record has no site URLs')
         if is_card(entry):
             raise WriteError('card record has no site URLs')
+        from .processor_list import is_trust_entry
+        if is_trust_entry(entry):
+            raise WriteError(TRUST_ENTRY_REFUSAL)
         self._require_available()
         if sum(e.uuid == entry.uuid for e in active_entries(self.broker.vault)) != 1:
             raise WriteError('entry metadata mismatch; search again')
@@ -1119,12 +1126,22 @@ class WriteManager:
                 if origin in PROCESSOR_ORIGINS:
                     raise WriteError('processor is already on the built-in list; no approval needed')
                 when = processor_list.now_text(self.broker.wall_clock())
+                # An update is a new version: a strictly newer time, so merges keep it.
+                current = processor_list.list_entry(vault)
+                changed_at = (_entry_changed_at(current, self.broker.wall_clock)
+                              if current is not None else None)
 
                 def mutate(candidate):
-                    processor_list.append_origin(candidate, origin, op.values['shop'], when)
+                    entry = processor_list.append_origin(candidate, origin, op.values['shop'], when)
+                    if changed_at is not None and current is not None and entry.uuid == current.uuid:
+                        entry.mtime = changed_at
 
                 def verify_saved(candidate):
                     if origin not in processor_list.vault_origins(candidate):
+                        raise WriteError('processor list save verification failed; vault update not confirmed')
+                    if changed_at is not None and not any(
+                            e.uuid == current.uuid and e.mtime == changed_at
+                            for e in processor_list.list_entries(candidate)):
                         raise WriteError('processor list save verification failed; vault update not confirmed')
 
                 self.broker.vault = vault._akdbx_store.commit(vault, mutate, verify_candidate=verify_saved)
@@ -1336,8 +1353,11 @@ class WriteManager:
             raise WriteError('unknown or expired handle; search again') from None
         from .cards import is_card
         from .identities import is_identity
+        from .processor_list import is_trust_entry
         if is_card(entry) or is_identity(entry):
             raise WriteError('only login entries can be edited here; use KeePassXC for cards and identities')
+        if is_trust_entry(entry):
+            raise WriteError(TRUST_ENTRY_REFUSAL)
         values = metadata(entry)
         updated = {**values, **changes}
         previous_method = None
@@ -1483,8 +1503,11 @@ class WriteManager:
             raise WriteError('unknown or expired handle; search again') from None
         from .cards import is_card
         from .identities import is_identity
+        from .processor_list import is_trust_entry
         if is_card(entry) or is_identity(entry):
             raise WriteError('only login entries can be moved or deleted here; use KeePassXC for cards and identities')
+        if is_trust_entry(entry):
+            raise WriteError(TRUST_ENTRY_REFUSAL)
         values = metadata(entry)
         self._require_available()
         vault = self.broker.vault

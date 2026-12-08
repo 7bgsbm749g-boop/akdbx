@@ -26,9 +26,12 @@ akdbx processors approve --origin https://pay.example.com --shop https://shop.ex
 The command writes nothing. It prints a private page link (`/processor`) for
 the user. The page shows the processor's registrable domain in large type, its
 exact origin and the shop where the agent met it (as the agent reports it).
-Decline takes one click. Approve needs the master password: the agent holds the
+Decline takes one click. Approve needs the master password (for a vault with
+no master password, its key file or hardware key, as on every private page:
+whoever holds that key can open the whole vault anyway): the agent holds the
 link, so it must never approve its own request. Then akdbx adds one line to the
-vault entry:
+vault entry, as a new version of it (a strictly newer modification time, so a
+vault merge keeps it):
 
 ```text
 https://pay.example.com  (approved 2026-12-08, first seen on https://shop.example.net)
@@ -37,8 +40,13 @@ https://pay.example.com  (approved 2026-12-08, first seen on https://shop.exampl
 The user can read and delete lines in KeePassXC; the first word of each line is
 the origin, and akdbx ignores any line that is not one. The entry syncs and
 stays encrypted with the vault; akdbx never keeps the list in a settings file.
-While the vault is locked, or if two entries carry the list, no vault origin is
-trusted. The page refuses an origin on the shop's own site (it needs no
+While the vault is locked, no vault origin is trusted. If two entries carry the
+list (two brokers approved before their vaults synced), the origins of both
+count, and new approvals extend the older one. Agent commands never move,
+delete, restore or edit this entry or the submission key (`move-entry`,
+`delete-entry`, `edit-entry`, `add-url` refuse them): only this page or the
+user in KeePassXC changes them, so a list the user moved to the recycle bin
+stays withdrawn. The page refuses an origin on the shop's own site (it needs no
 approval), one already on either list, and anything that is not a processor
 origin. It is single use, has the save page lifetime (default 5 minutes, at
 most 30), and stops when the vault locks or the unlock link is blocked or
@@ -60,8 +68,10 @@ for every akdbx user, or ask to remove one.
    not a KeeAgent SSH key, so the SSH agent never offers it.
 2. To send: tick "Also send it to akdbx's built-in list" on the approval page
    (shown only when this release trusts the vault's key), or run
-   `akdbx processors send --origin ORIGIN` (`--remove` to ask for a removal)
-   and approve its page with the master password. akdbx signs this text with
+   `akdbx processors send --origin ORIGIN` (`--remove` to ask for a removal;
+   the repository's list decides, so an addition that merged after the user's
+   release can be withdrawn before it ships) and approve its page with the
+   master password. akdbx signs this text with
    OpenSSH's signature format (`ssh-keygen -Y sign`, SHA-512):
 
    ```text
@@ -78,11 +88,13 @@ for every akdbx user, or ask to remove one.
 
 The `Card processor submission` workflow runs from the base branch with
 `pull_request_target`; it never checks out or runs the pull request's code. It
-reads the one changed file through the API and checks, with the base branch's
+fixes the base branch's commit, reads the one changed file of the pull
+request's head commit through the API and checks, with that base commit's
 `tools/processor_submission.py` and submitters file:
 
-- the pull request changes only the list file, by exactly one record in the
-  canonical format;
+- between exactly these two commits (the branch must start at that base), the
+  pull request changes only the list file, which stays a regular file, by
+  exactly one record in the canonical format;
 - the signature verifies with `ssh-keygen -Y verify` against a trusted key in
   the namespace `akdbx-card-processor`; one trusted signature is enough;
 - the origin is a processor origin (exact HTTPS, no IP address, Public Suffix
@@ -92,7 +104,9 @@ reads the one changed file through the API and checks, with the base branch's
   the last removal (or addition) of the same origin, so an old signature cannot
   be sent again.
 
-Then it merges the pull request (a merge commit) and keeps `main` equal to the
-default branch. An addition ships in the next normal release. A removal ships
+Then a separate job merges exactly that head commit (`--match-head-commit`, a
+merge commit) and keeps `main` equal to the default branch. Only a submission
+that passed the checks waits for that job, one at a time, so a pull request
+without a valid signature can never replace a waiting one. An addition ships in the next normal release. A removal ships
 at once: the workflow raises the patch version, tags it and starts the Release
 workflow. The origin stays on the sender's vault list either way.
