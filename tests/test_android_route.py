@@ -378,7 +378,7 @@ def test_a_web_field_inside_an_app_takes_no_asset_link_site(device_file):
     ({}, {'mode': 'password', 'field': '21'}, 'password value needs a password field'),
     ({}, {'mode': 'username', 'field': '22'}, 'not a password field'),
     ({}, {'mode': 'password', 'field': '99'}, 'field not found'),
-    ({}, {'mode': 'password', 'field': '#password'}, 'field values from android inspect'),
+    ({}, {'mode': 'password', 'field': '#password', 'app_site': None}, 'field values from android inspect'),
     ({}, {'mode': 'login', 'field': '22'}, 'required in login mode'),
 ])
 def test_unsafe_or_wrong_targets_are_refused(device_file, scene_change, request_change, error):
@@ -780,8 +780,8 @@ def test_forwarded_devtools_port_is_removed_once_connected():
     calls = []
 
     class Adb:
-        def forward_devtools(self):
-            calls.append('forward')
+        def forward_devtools(self, name):
+            calls.append(('forward', name))
             return 40000
 
         def remove_forward(self, port):
@@ -790,7 +790,7 @@ def test_forwarded_devtools_port_is_removed_once_connected():
     assert endpoint.devtools_endpoint() == 'ws://127.0.0.1:40000/devtools/browser'
     endpoint.release_endpoint()
     endpoint.release_endpoint()
-    assert calls == ['forward', ('remove', 40000)]
+    assert calls == [('forward', 'chrome_devtools_remote'), ('remove', 40000)]
 
 
 # ----- the adb process: values only on standard input ----------------------
@@ -888,7 +888,8 @@ class _Forward:
     def __init__(self, port):
         self.port, self.calls = port, []
 
-    def forward_devtools(self):
+    def forward_devtools(self, name):
+        assert name == 'chrome_devtools_remote'
         self.calls.append('forward')
         return self.port
 
