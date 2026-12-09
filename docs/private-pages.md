@@ -741,14 +741,14 @@ broker on the default pipe keeps it in
 pipe's name changes with the logon session. It applies to every vault and
 address of the broker. A choice that the broker cannot read counts as hidden.
 If the page loses the reply, it does not say that the choice was saved: the
-page after your next unlock shows it. A key that is already set up still
+page after your next master-password unlock shows it. A key that is already set up still
 unlocks: remove it if you do not want it.
 
 To set up or remove a key after you hid the setup, select **Show security key
 setup after this unlock** under the password field of the unlock page, and
 unlock with the master password (and the key file or hardware key that the
 vault needs). The page after that unlock shows the setup, and the box under it
-stays selected. Clear the box to show the setup after every unlock again. The
+stays selected. Clear the box to show the setup after every master-password unlock again. The
 security-key unlock form has no such box.
 
 The setup stays safe. Whoever has a setup token can add a key that opens the

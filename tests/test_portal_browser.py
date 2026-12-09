@@ -967,7 +967,7 @@ def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromi
         cdp.evaluate("document.querySelector('[data-quick-offer]').click()", session)
         wait_for(cdp, session, "document.getElementById('quick-status').textContent !== ''")
         assert cdp.evaluate("document.getElementById('quick-status').textContent", session) == (
-            'AKDBX did not confirm this choice. The page after your next unlock shows whether it was saved.')
+            'AKDBX did not confirm this choice. The page after your next master-password unlock shows whether it was saved.')
         assert cdp.evaluate("[document.querySelector('[data-quick-offer]').checked, "
                             "document.querySelector('[data-quick-offer]').disabled]", session) == [True, True]
 

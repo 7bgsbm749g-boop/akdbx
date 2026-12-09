@@ -916,7 +916,7 @@ SCRIPT = r""""use strict";
     } catch {
       // No reply: the broker may have saved the choice and used the token, so the box stays as set.
       setStatus(document.getElementById("quick-status"),
-        "AKDBX did not confirm this choice. The page after your next unlock shows whether it was saved.", "is-error");
+        "AKDBX did not confirm this choice. The page after your next master-password unlock shows whether it was saved.", "is-error");
     }
   });
   async function unlock(form) {

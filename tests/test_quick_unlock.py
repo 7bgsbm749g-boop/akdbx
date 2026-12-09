@@ -565,9 +565,9 @@ def test_the_unlock_form_shows_a_hidden_setup_after_that_unlock(tmp_path):
         broker.lock()
         status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER, 'show_key_setup': 'on'})
         assert status == 200 and b'Remove the security key set up here' in page
-        # Clearing the box shows the setup after every unlock again.
+        # Clearing the box shows the setup after every master-password unlock again.
         status, _, page = choose(socket_path, page, 'show')
-        assert status == 200 and b'Security key setup shows after each unlock again.' in page
+        assert status == 200 and b'Security key setup shows after each master-password unlock again.' in page
         assert offer_box(page)[1] is False and broker.unlock_notifications.load_key_setup_hidden() is False
         broker.lock()
         assert SHOW_OPTION not in call(socket_path, 'GET', route(broker.unlock_url))[2]

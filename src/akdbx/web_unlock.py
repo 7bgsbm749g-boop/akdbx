@@ -72,7 +72,7 @@ THREAT_MODEL = ('If a key that can replace the master password does not fit your
                 'the box below.')
 SETUP_HIDDEN = (f'Security key setup is hidden from now on. To show it once, select “{SHOW_SETUP_LABEL}” '
                 'on the unlock page.')
-SETUP_SHOWN = 'Security key setup shows after each unlock again.'
+SETUP_SHOWN = 'Security key setup shows after each master-password unlock again.'
 
 
 def quick_credentials(values: dict[str, list]):
