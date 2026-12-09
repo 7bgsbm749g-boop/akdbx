@@ -41,7 +41,10 @@ the delivery, a fill-time check) stays generic.
 `--explain` on `pin-password-target` runs every check, arms nothing and lists
 each failed check in order. For card, identity and code pins the broker reads
 the first reason after the pin script refused, with the same rules on the same
-page.
+page; `akdbx capture-page-shape` (below) lists every reason for any kind and
+arms nothing. Named reasons come from the CDP route. A pin through the fill
+extension still refuses with a generic message: capture the shape through CDP
+to see the reason.
 
 ## Page shapes
 
