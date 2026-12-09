@@ -107,9 +107,10 @@ request's head commit through the API and checks, with that base commit's
 
 Then a separate job runs the same checks again with the default branch's
 commit at that moment (its list, tools and trusted keys), and makes a merge
-commit of exactly that commit and the checked head. The default branch moves
-to it only by fast-forward, so a commit that lands in between refuses the
-merge until the check runs again; `main` stays equal to the default branch.
+commit of exactly that commit and the checked head. The push names that
+commit as the branch's expected old value, so GitHub refuses it if anything
+landed in between, and the check must run again; `main` stays equal to the
+default branch.
 Only a submission that passed the checks waits for that job, in order and one
 at a time, so no submission replaces a waiting one. An addition ships in the next normal release. A removal ships
 at once: the workflow raises the patch version, tags it and starts the Release

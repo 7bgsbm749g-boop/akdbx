@@ -136,19 +136,18 @@ jobs:
         run: |
           # The merge commit names both checked commits; the list file is the head's,
           # everything else is NOW's (the head changes nothing else, and NOW's list is
-          # the one it changes). The branch moves only by fast-forward from NOW, so
-          # a commit that lands after the check refuses this update; run it again.
-          base_tree=$(gh api "repos/$REPO/git/commits/$NOW" --jq .tree.sha)
-          blob=$(gh api "repos/$REPO/contents/src/akdbx/card_processors.json?ref=$HEAD_SHA" --jq .sha)
-          tree=$(jq -n --arg base "$base_tree" --arg blob "$blob" \
-            '{base_tree: $base, tree: [{path: "src/akdbx/card_processors.json", mode: "100644", type: "blob", sha: $blob}]}' \
-            | gh api "repos/$REPO/git/trees" --input - --jq .sha)
-          merged=$(jq -n --arg tree "$tree" --arg now "$NOW" --arg head "$HEAD_SHA" \
-            --arg message "Merge pull request #$PR from ${HEAD_LABEL/://}" \
-            '{message: $message, tree: $tree, parents: [$now, $head]}' \
-            | gh api "repos/$REPO/git/commits" --input - --jq .sha)
-          gh api -X PATCH "repos/$REPO/git/refs/heads/$BASE" -f sha="$merged" -F force=false
-          gh api -X PATCH "repos/$REPO/git/refs/heads/main" -f sha="$merged" -F force=false
+          # the one it changes). The push carries NOW as the branch's expected old
+          # value, so GitHub refuses it unless the branch is still exactly NOW: any
+          # commit that landed after the check means the check must run again.
+          git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/merge-index"
+          git read-tree "$NOW"
+          git update-index --cacheinfo "100644,$(git rev-parse "$HEAD_SHA:src/akdbx/card_processors.json"),src/akdbx/card_processors.json"
+          merged=$(git -c user.name='github-actions[bot]' -c user.email='41898299+github-actions[bot]@users.noreply.github.com' \
+            commit-tree "$(git write-tree)" -p "$NOW" -p "$HEAD_SHA" -m "Merge pull request #$PR from ${HEAD_LABEL/://}")
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          git push "$remote" "$merged:refs/heads/$BASE" --force-with-lease="refs/heads/$BASE:$NOW"
+          git push "$remote" "$merged:refs/heads/main"
           echo "MERGED=$merged" >> "$GITHUB_ENV"
       - name: A removal ships at once in its own release
         if: env.ACTION == 'remove'
