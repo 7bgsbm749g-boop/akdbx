@@ -29,6 +29,23 @@ After that the broker has up to two minutes for its own work, such as the wait
 for the vault, the key check and the encrypted save (0.65.1). On a busy computer the page then still
 shows the saved result, not "not confirmed".
 
+A page that loses the reply to its form asks the broker for the result again
+(0.67.1). This happens when the network drops, when a proxy or the relay ends the
+connection, or when the broker's work takes longer than its two minutes. The page
+script sends a random request ID with each form (`X-Akdbx-Request`), and the
+broker keeps its reply to that request for 10 minutes, in memory only. The page
+then asks with its own link and the same ID (`X-Akdbx-Result`) and shows the
+real result: the saved, approved, paired or unlocked page, or the broker's
+refusal. While the work still runs, the broker holds each ask for up to 10
+seconds, and the page asks again. If the request stopped before any work (its
+form did not arrive whole, or its deadline ended first), the page says that
+nothing changed. The page says that the result is not confirmed only when the
+broker cannot say: it never got the request, it restarted, or the page cannot
+reach it for about a minute. A kept reply is bound to its page link, route and
+caller, and to an ID that only the page knows. This applies to the unlock page,
+the save pages (password, authenticator, card, identity), the approval pages
+(`/url`, `/processor`, `/app`) and the extension pairing page.
+
 `akdbx setup` (0.27.0+) sets up the loopback page and one access route in
 the order of [Unlock from the internet](#unlock-from-the-internet). It checks
 the certificate with the broker's own load and requires the host name that

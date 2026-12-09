@@ -148,7 +148,13 @@ def test_page_script_reads_card_values_only_for_local_checks():
     # The form is sent only by the standard same-origin POST to its own action.
     # The other requests are the SMS setup page's bodiless status GET and the security-key setup's
     # same-origin POST, whose fields come from the button and the key's answer, never from an input.
-    assert script.count('fetch(') == 3 and 'fetch(form.action, {' in script
+    # After a lost reply, the page asks its own form's action for the kept reply: a bodiless GET
+    # with only the random request ID (0.67.1).
+    assert script.count('fetch(') == 4 and 'fetch(form.action, {' in script
+    ask = ('fetch(action, {headers: {"X-Akdbx-Result": id},\n'
+           '          signal: AbortSignal.timeout?.(Math.min(20000, Math.ceil(left))),\n'
+           '          credentials: "same-origin", cache: "no-store", redirect: "error"});')
+    assert ask in script and script.count('askAgain(') == 2 and 'return await askAgain(form.action, id);' in script
     assert ('await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, credentials: "same-origin",'
             in script)
     status = 'fetch(panel.getAttribute("data-wait") + "&after=" + count,\n          {credentials: "same-origin", cache: "no-store", redirect: "error"});'

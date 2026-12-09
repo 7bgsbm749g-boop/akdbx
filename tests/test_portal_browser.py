@@ -1,6 +1,7 @@
 """Isolated synthetic Chromium. Never uses a user desktop/profile or real vault."""
 import base64
 import json
+import socket as sockets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +22,27 @@ from test_totp import KEY, prepare as prepare_totp
 from test_writes import begin as begin_password, deployed, template
 
 
+# The page script's request ID on a form, and its ask for a lost reply.
+PAGE_HEADERS = ('X-Akdbx-Request', 'X-Akdbx-Result')
+
+
+def cut_post(socket, path, body, headers):
+    """Send a form that stops before its end, as a dropped connection does."""
+    client = sockets.socket(sockets.AF_UNIX, sockets.SOCK_STREAM)
+    client.settimeout(12)
+    try:
+        client.connect(str(socket))
+        lines = [f'POST {path} HTTP/1.1', 'Host: localhost', 'Tailscale-User-Login: owner@example.test',
+                 'Content-Type: application/x-www-form-urlencoded', f'Content-Length: {len(body) + 10}']
+        lines += [f'{name}: {value}' for name, value in headers.items()]
+        client.sendall(('\r\n'.join(lines) + '\r\n\r\n').encode() + body)
+        client.shutdown(sockets.SHUT_WR)
+        while client.recv(4096):
+            pass
+    finally:
+        client.close()
+
+
 def start_bridge(socket):
     class Bridge(BaseHTTPRequestHandler):
         # Only this disposable loopback listener adds a synthetic identity.
@@ -28,18 +50,35 @@ def start_bridge(socket):
             length = int(self.headers.get('Content-Length', 0))
             assert 0 <= length <= 49152
             body = self.rfile.read(length) if length else None
+            asked = {name: self.headers[name] for name in PAGE_HEADERS if name in self.headers}
+            posting = self.command == 'POST'
+            stall = getattr(self.server, 'stall_ask', None)
+            if stall is not None and 'X-Akdbx-Result' in asked and not getattr(self.server, 'stalled', False):
+                # The first ask stalls on the way: no answer while the test runs.
+                self.server.stalled = True
+                stall.wait(60)
+                self.close_connection = True
+                return
+            if posting and (getattr(self.server, 'lose_request', False) or getattr(self.server, 'cut_request', False)):
+                # The form never reaches the broker, or reaches it only in part;
+                # either way the browser gets no reply.
+                if getattr(self.server, 'cut_request', False):
+                    cut_post(socket, self.path, body or b'', asked)
+                self.close_connection = True
+                return
             # The unlock form posts multipart when it has a key file field.
             code, headers, page = call(socket, self.command, self.path, body, timeout=12,
                                        content_type=self.headers.get('Content-Type',
-                                                                     'application/x-www-form-urlencoded'))
+                                                                     'application/x-www-form-urlencoded'),
+                                       headers=asked)
             self.send_response(code)
             for key, value in headers.items():
                 if key.lower() not in {'server', 'date'}:
                     self.send_header(key, value)
             self.end_headers()
-            if getattr(self.server, 'drop_response', False):
+            if posting and getattr(self.server, 'drop_response', False):
                 # Deliver headers but truncate the response after the server
-                # acts, so the browser cannot confirm the result or retry POST.
+                # acts, so the browser never gets the whole reply to its POST.
                 self.wfile.write(page[:16])
                 self.close_connection = True
                 return
@@ -218,7 +257,7 @@ def test_csp_blocks_unapproved_scripts_and_history_restores_controls(synthetic_c
     assert not attempts
 
 
-def test_network_failure_restores_controls_without_claiming_success(synthetic_chromium, portal_lab):
+def test_a_lost_unlock_reply_shows_the_brokers_result(synthetic_chromium, portal_lab):
     _, _, cdp, session, _, _ = synthetic_chromium
     address, _, release, attempts, broker, bridge = portal_lab
     navigate(cdp, session, address)
@@ -227,15 +266,38 @@ def test_network_failure_restores_controls_without_claiming_success(synthetic_ch
     cdp.call('Input.insertText', {'text': 'public-synthetic-test-only'}, session)
     cdp.evaluate("document.querySelector('.unlock-submit').click()", session)
     wait_for(cdp, session, "!!document.querySelector('[role=alert]')")
-    # The next POST succeeds in the synthetic broker, but its response is lost.
+    # The next POST unlocks the synthetic broker, but its reply is lost: the
+    # page asks the broker again and shows the real result (until 0.67.0 it
+    # said "not confirmed").
     bridge.drop_response = True
     cdp.evaluate("document.querySelector('#password').focus()", session)
     cdp.call('Input.insertText', {'text': 'public-synthetic-test-only'}, session)
     cdp.evaluate("document.querySelector('.unlock-submit').click()", session)
-    wait_for(cdp, session, "document.querySelector('#unlock-status').classList.contains('is-error')")
+    wait_for(cdp, session, "document.querySelector('h1').textContent === 'Vault unlocked'")
     assert not broker.locked and len(attempts) == 2
+    assert cdp.evaluate("document.querySelector('.sheet').textContent.includes('The AKDBX broker is ready.')", session)
+    assert cdp.evaluate("document.querySelector('form') === null", session)
+
+
+@pytest.mark.parametrize('mode, text', [
+    # The broker never got the form: it cannot say, so the page says so.
+    ('lose_request', 'AKDBX unlock result not confirmed. Check its status before trying again.'),
+    # The broker got only part of the form and did nothing.
+    ('cut_request', 'Nothing was changed: the request stopped before AKDBX acted on it. Try again.'),
+])
+def test_an_unlock_without_a_result_restores_the_controls(synthetic_chromium, portal_lab, mode, text):
+    _, _, cdp, session, _, _ = synthetic_chromium
+    address, _, release, attempts, broker, bridge = portal_lab
+    navigate(cdp, session, address)
+    release.set()
+    setattr(bridge, mode, True)
+    cdp.evaluate("document.querySelector('#password').focus()", session)
+    cdp.call('Input.insertText', {'text': 'public-synthetic-test-only'}, session)
+    cdp.evaluate("document.querySelector('.unlock-submit').click()", session)
+    wait_for(cdp, session, "document.querySelector('#unlock-status').classList.contains('is-error')")
+    assert broker.locked and not attempts
     assert cdp.evaluate("document.querySelector('[role=alert]') === null", session)
-    assert cdp.evaluate("document.querySelector('#unlock-status').textContent", session) == 'AKDBX unlock result not confirmed. Check its status before trying again.'
+    assert cdp.evaluate("document.querySelector('#unlock-status').textContent", session) == text
     assert cdp.evaluate("!document.querySelector('.unlock-submit').disabled && document.querySelector('.unlock-progress').hidden", session)
     assert cdp.evaluate("document.querySelector('#password').checkValidity()", session) is False
     assert cdp.evaluate("getComputedStyle(document.querySelector('#unlock-status')).position", session) == 'static'
@@ -490,6 +552,68 @@ def test_save_page_keeps_a_correctable_form_and_shows_a_final_error(synthetic_ch
     assert cancelled['disabled'] and cancelled['label'] == 'Cancelled'
     assert cancelled['status'] == 'This page was cancelled. Ask for a new save page.'
     assert cdp.evaluate("document.getElementById('portal-title').textContent", session) == 'Failure'
+
+
+@pytest.fixture
+def password_page(deployed):
+    broker, _, _, socket = deployed
+    bridge, worker = start_bridge(socket)
+    try:
+        yield broker, bridge, f'http://127.0.0.1:{bridge.server_port}'
+    finally:
+        bridge.shutdown()
+        bridge.server_close()
+        worker.join(3)
+
+
+@pytest.mark.parametrize('mode', ['drop_response', 'lose_request', 'cut_request'])
+def test_a_save_page_that_lost_its_reply_shows_what_the_broker_knows(synthetic_chromium, password_page, mode):
+    _, _, cdp, session, _, _ = synthetic_chromium
+    broker, bridge, base = password_page
+    prepare, _, title, idle, _, values = SAVES['password']
+    prepared = prepare(broker)
+    open_save_page(cdp, session, base, prepared, title)
+    enter(cdp, session, values)
+    cdp.evaluate("document.querySelector('input[name=confirmed]').click()", session)
+    setattr(bridge, mode, True)
+    cdp.evaluate("document.querySelector('.portal-submit').click()", session)
+
+    def state():
+        return broker.dispatch(dict(action='write-status', write_handle=prepared['write_handle']))['state']
+    if mode == 'drop_response':
+        # The broker saved; the page asks again and ends on the saved screen.
+        assert saved_screen(cdp, session)['lines'] == ['Password saved to vault. You may close this page.']
+        assert state() == 'saved'
+        return
+    wait_for(cdp, session, "document.getElementById('save-status').classList.contains('is-error')")
+    shown = button(cdp, session)
+    assert not shown['disabled'] and not shown['error'] and shown['label'] == idle
+    assert shown['status'] == ('Save result not confirmed. Ask for the save status before you try again.'
+                               if mode == 'lose_request' else
+                               'Nothing was saved: the request stopped before the save started. Try again.')
+    assert state() == 'pending'
+
+
+def test_a_save_page_whose_ask_stalls_ends_it_and_asks_again(synthetic_chromium, password_page):
+    _, _, cdp, session, _, _ = synthetic_chromium
+    broker, bridge, base = password_page
+    prepare, _, title, _, _, values = SAVES['password']
+    prepared = prepare(broker)
+    open_save_page(cdp, session, base, prepared, title)
+    enter(cdp, session, values)
+    cdp.evaluate("document.querySelector('input[name=confirmed]').click()", session)
+    bridge.drop_response, bridge.stall_ask = True, threading.Event()
+    try:
+        cdp.evaluate("document.querySelector('.portal-submit').click()", session)
+        # The first ask gets no answer; the page ends it after 20 seconds and asks again.
+        deadline = time.monotonic() + 40
+        while not cdp.evaluate("document.querySelector('[data-save-result=saved]') !== null", session):
+            assert time.monotonic() < deadline, 'the page still waits for the stalled ask'
+            time.sleep(.2)
+        assert bridge.stalled
+    finally:
+        bridge.stall_ask.set()
+    assert saved_screen(cdp, session)['lines'] == ['Password saved to vault. You may close this page.']
 
 
 @pytest.fixture

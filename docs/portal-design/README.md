@@ -26,8 +26,12 @@ with a dashed error state on the button (`Page expired`, `Vault changed`,
 `Cancelled`, `Not confirmed`). A broker
 refusal of the form, such as a duplicate card title or a password mismatch,
 returns the button to its idle label with the message below it. Each server
-result carries `data-save-result`, so the page shows the real broker state; a
-lost response reports that the result is not confirmed.
+result carries `data-save-result`, so the page shows the real broker state. A
+page that loses the response asks the broker for it again with the form's
+request ID (0.67.1, see [Private HTTPS pages](../private-pages.md)): it shows the
+saved result, says that nothing was saved when the request stopped before the
+save, and reports that the result is not confirmed only when the broker cannot
+say.
 
 The save result page is titled `Success` or `Failure`. A success says
 "<Kind> saved to vault. You may close this page." (a card also names its saved
@@ -50,8 +54,12 @@ are blocked while the same-origin POST is pending. The status is announced outsi
 busy form; no percentage or inferred success is shown. Reduced motion keeps a
 static bar. The real server response replaces the form: a failed password or rate
 limit returns a fresh, empty retry form, and success shows the AKDBX ready message.
-A network failure clears the form, restores enabled controls, and visibly reports
-that the unlock result is not confirmed. It does not retry or claim an unlock.
+A lost response is asked for again with the form's request ID; the page then
+shows the broker's real result page, and never repeats the unlock attempt. When
+the broker says that the request stopped before any work, or cannot say what
+happened (it never got the request), the page clears the form, restores enabled
+controls, and says that nothing was changed or that the unlock result is not
+confirmed. It never claims an unlock that the broker did not report.
 
 ## Before and after
 
