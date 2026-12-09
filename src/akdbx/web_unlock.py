@@ -1590,6 +1590,7 @@ def handler_for(state: UnlockState):
                 if show_setup not in (None, ['on']) or show_setup and QUICK_FIELDS & set(values):
                     raise ValueError
                 quick = quick_credentials(values)
+                by_key = quick is not None
                 password, keys = (None, None) if quick else unlock_credentials(values, state.keyfile)
             except ValueError:
                 self._bad_request()
@@ -1676,9 +1677,10 @@ def handler_for(state: UnlockState):
                     state.record_success(attempt)  # invalidate the submitted URL
                     # Pages from before this unlock are old: their security-key challenges end here.
                     state.quick.end_challenges()
-                    # A hidden setup shows only when this unlock's own form asked for it.
+                    # Only a master-password unlock gets a setup token (0.68.0): a held key never adds
+                    # more keys. A hidden setup shows only when this unlock's own form asked for it.
                     self._send(HTTPStatus.OK, unlocked_page(
-                        state, offer=show_setup is not None or not state.quick.offer_hidden()))
+                        state, offer=not by_key and (show_setup is not None or not state.quick.offer_hidden())))
             finally:
                 state.cancel_attempt(attempt)
 

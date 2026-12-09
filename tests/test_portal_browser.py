@@ -929,8 +929,15 @@ def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromi
         wait_for(cdp, session, "document.querySelector('h1').textContent === 'Vault unlocked'")
         assert not broker.locked
         assert broker.vault.find_entries(title='Synthetic site', first=True) is not None
+        # A security-key unlock never offers the setup: a held key adds no keys (0.68.0).
+        assert cdp.evaluate("document.querySelector('.quick-setup') === null", session)
 
-        # The box under the setup hides it from later unlocks; the page keeps it until then.
+        # After a master-password unlock, the box under the setup hides it from later unlocks; the page keeps it.
+        broker.lock()
+        page_for(broker.unlock_url)
+        type_into(cdp, session, '#password', MASTER)
+        cdp.evaluate("document.querySelector('form:not([data-quick-form]) .unlock-submit').click()", session)
+        wait_for(cdp, session, "!!document.querySelector('[data-quick-offer]')")
         cdp.evaluate("document.querySelector('[data-quick-offer]').click()", session)
         wait_for(cdp, session, "!!document.querySelector('.quick-done')")
         assert cdp.evaluate("document.querySelector('.quick-done').textContent", session) == SETUP_HIDDEN

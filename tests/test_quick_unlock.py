@@ -288,6 +288,11 @@ def test_set_up_a_security_key_then_unlock_with_it(tmp_path):
         status, _, page = post(socket_path, link, quick_fields(page, key))
         assert status == 200 and b'Vault unlocked' in page and not broker.locked
         assert broker.vault.find_entries(title='Synthetic site', first=True) is not None
+        # A held key never adds more keys: only a master-password unlock offers the setup (0.68.0).
+        assert b'data-token' not in sheet(page) and b'security key' not in sheet(page).lower()
+        broker.lock()
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert status == 200 and b'Set up another security key' in page
         # An old page's challenge (from a page that was never used) costs no attempt.
         broker.lock()
         status, _, page = post(socket_path, route(broker.unlock_url), stale)
