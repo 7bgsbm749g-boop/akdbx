@@ -128,6 +128,7 @@ class Broker:
         card_browser_profile: Path | None = None,
         notification_state_path=None,
         unlock_block_path=None,
+        key_offer_path=None,
         password_browser_profile=None,
         secret_sinks_path=None,
         default_fill_route=None,
@@ -189,7 +190,8 @@ class Broker:
         # The akdbx relay client, when the private pages are reached through it.
         self.relay = None
         self.unlock_notifications = UnlockNotifications(state_path=notification_state_path,
-                                                        blocked_path=unlock_block_path)
+                                                        blocked_path=unlock_block_path,
+                                                        offer_path=key_offer_path)
         self.card_save_notifications = CardSaveNotifications(
             expire_handler=self._expire_card_save, clock=clock,
             state_path=(Path(str(notification_state_path) + '.card-saves')

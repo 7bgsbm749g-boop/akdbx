@@ -648,3 +648,44 @@ def test_a_choice_that_cannot_be_saved_says_so(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_default_windows_broker_keeps_the_choice_across_logon_sessions(tmp_path):
+    from akdbx.cli import KEY_OFFER_DEFAULT, default_key_offer_state
+    sid = 'S-1-5-21-1111111111-2222222222-3333333333-1001'
+    session_1, session_2 = (rf'\\.\pipe\akdbx-{sid}-{n}' for n in (1, 2))
+    folder = tmp_path / 'akdbx'
+    # Each sign-in gets a new default pipe name, and so a new notification state file; the choice stays in one file.
+    first = default_key_offer_state(session_1, windows=True, default_pipe=session_1, folder=folder)
+    assert first == default_key_offer_state(session_2, windows=True, default_pipe=session_2, folder=folder)
+    assert first == folder / KEY_OFFER_DEFAULT
+    # Another pipe has a stable name of its own, and Linux and macOS keep the choice beside the setups.
+    assert default_key_offer_state(r'\\.\pipe\akdbx-work', windows=True, default_pipe=session_1, folder=folder) is None
+    assert default_key_offer_state(tmp_path / 'broker.sock', windows=False) is None
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    hidden = Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-1.json',
+                    key_offer_path=state / KEY_OFFER_DEFAULT)
+    hidden.unlock_notifications.save_key_setup_hidden(True)
+    later = Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-2.json',
+                   key_offer_path=state / KEY_OFFER_DEFAULT)
+    assert later.unlock_notifications.load_key_setup_hidden() is True
+    assert (state / KEY_OFFER_DEFAULT).stat().st_mode & 0o777 == 0o600
+    assert not list(state.glob('*.quick-unlock-offer'))
+
+
+def test_a_failed_unlock_keeps_the_show_setup_tick(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    try:
+        broker.unlock_notifications.save_key_setup_hidden(True)
+        link = route(broker.unlock_url)
+        status, _, page = post(socket_path, link, {'password': 'wrong synthetic', 'show_key_setup': 'on'})
+        assert status == 401 and SHOW_OPTION.replace(b'value="on">', b'value="on" checked>') in page
+        status, _, page = post(socket_path, link, {'password': 'wrong synthetic'})
+        assert status == 401 and SHOW_OPTION in page
+        status, _, page = post(socket_path, link, {'password': MASTER, 'show_key_setup': 'on'})
+        assert status == 200 and b'Set up a security key' in page
+    finally:
+        server.shutdown()
+        server.server_close()

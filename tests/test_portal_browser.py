@@ -955,6 +955,14 @@ def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromi
         assert cdp.evaluate("document.querySelector('.quick-done').textContent", session) == SETUP_SHOWN
         assert broker.unlock_notifications.load_key_setup_hidden() is False
         assert cdp.evaluate("document.documentElement.scrollWidth <= innerWidth", session) is True
+        # A lost reply: the broker may have saved the choice, so the box stays as set and says so.
+        cdp.evaluate("window.fetch = () => Promise.reject(new TypeError('network'))", session)
+        cdp.evaluate("document.querySelector('[data-quick-offer]').click()", session)
+        wait_for(cdp, session, "document.getElementById('quick-status').textContent !== ''")
+        assert cdp.evaluate("document.getElementById('quick-status').textContent", session) == (
+            'AKDBX did not confirm this choice. The page after your next unlock shows whether it was saved.')
+        assert cdp.evaluate("[document.querySelector('[data-quick-offer]').checked, "
+                            "document.querySelector('[data-quick-offer]').disabled]", session) == [True, True]
 
     finally:
         bridge.shutdown()

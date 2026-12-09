@@ -102,3 +102,18 @@ def test_windows_quick_unlock_setup_is_private_and_opens_the_store(private_dir):
     vault = WindowsVaultStore(path).open(password, None, UnlockKeys(material=held))
     assert [entry.title for entry in vault.entries] == ['Demo entry']
     assert vault_challenge(serialize_encrypted(vault)) == YUBIKEY_SEED
+
+
+def test_windows_keeps_the_security_key_choice_private_across_logon_sessions(private_dir):
+    from akdbx.cli import KEY_OFFER_DEFAULT
+    from akdbx.notifications import UnlockNotifications
+    state = private_dir / 'state'
+    offer = state / KEY_OFFER_DEFAULT
+    UnlockNotifications(state_path=state / 'akdbx-s-1.unlock-notifications.json',
+                        offer_path=offer).save_key_setup_hidden(True)
+    security.read_private(offer, limit=512 * 1024)  # the same private checks as the block file
+    later = UnlockNotifications(state_path=state / 'akdbx-s-2.unlock-notifications.json', offer_path=offer)
+    assert later.load_key_setup_hidden() is True
+    later.save_key_setup_hidden(False)
+    assert UnlockNotifications(state_path=state / 'akdbx-s-3.unlock-notifications.json',
+                               offer_path=offer).load_key_setup_hidden() is False

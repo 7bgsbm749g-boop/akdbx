@@ -132,7 +132,8 @@ def _absent(path) -> bool:
 
 class UnlockNotifications:
     _label = 'unlock'
-    def __init__(self, *, sender=post_event, clock=time.monotonic, state_path=None, blocked_path=None):
+    def __init__(self, *, sender=post_event, clock=time.monotonic, state_path=None, blocked_path=None,
+                 offer_path=None):
         self._sender = sender
         self._clock = clock
         self._lock = threading.Lock()
@@ -144,6 +145,9 @@ class UnlockNotifications:
         # Linux only: a separate, persistent file for the unlock-link block.
         # Without it the block sits next to the notification state.
         self._blocked_file = Path(blocked_path) if blocked_path is not None else None
+        # Windows default broker only: its choice about the security key setup, in one file for every
+        # logon session (the notification state's name changes with the session). Else beside the setups.
+        self._offer_file = Path(offer_path) if offer_path is not None else None
         self._restore()
 
     def _directory(self, path=None):
@@ -389,6 +393,8 @@ class UnlockNotifications:
                 raise OSError('the quick unlock state folder cannot be trusted') from None
 
     def _offer_path(self):
+        if self._offer_file is not None:
+            return self._offer_file
         quick = self._quick_path()
         if quick is None:
             return None

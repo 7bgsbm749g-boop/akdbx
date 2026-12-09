@@ -914,9 +914,9 @@ SCRIPT = r""""use strict";
       await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, credentials: "same-origin",
         cache: "no-store", redirect: "error"}));
     } catch {
-      box.checked = !box.checked;
-      box.disabled = false;
-      setStatus(document.getElementById("quick-status"), "AKDBX could not save this choice. Try again.", "is-error");
+      // No reply: the broker may have saved the choice and used the token, so the box stays as set.
+      setStatus(document.getElementById("quick-status"),
+        "AKDBX did not confirm this choice. The page after your next unlock shows whether it was saved.", "is-error");
     }
   });
   async function unlock(form) {

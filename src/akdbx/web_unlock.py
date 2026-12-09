@@ -293,11 +293,15 @@ def quick_setup_section(state, message: str = '', error: bool = False) -> str:
             f'{forget}{hide}<p id="quick-status" class="portal-status" role="status" aria-live="polite"></p></div>')
 
 
-def setup_option(state) -> str:
-    """The unlock form's box that shows a hidden security key setup after this unlock; '' when not hidden."""
+def setup_option(state, checked: bool = False) -> str:
+    """The unlock form's box that shows a hidden security key setup after this unlock; '' when not hidden.
+
+    ``checked``: a failed attempt keeps the user's tick on the page that asks again.
+    """
     if not state.rp_id or not state.quick.vault or not state.quick.available() or not state.quick.offer_hidden():
         return ''
-    return f'<label><input type="checkbox" name="{SHOW_SETUP}" value="on">{SHOW_SETUP_LABEL}</label>'
+    return (f'<label><input type="checkbox" name="{SHOW_SETUP}" value="on"{" checked" if checked else ""}>'
+            f'{SHOW_SETUP_LABEL}</label>')
 
 
 def unlocked_page(state, message: str = '', error: bool = False, *, offer: bool = True) -> bytes:
@@ -1423,7 +1427,7 @@ def handler_for(state: UnlockState):
             return True
 
         def _unlock_page(self, token: str, error: str = "", *, keys_open: bool = False,
-                         browsing_key: bool = False) -> bytes:
+                         browsing_key: bool = False, show_setup: bool = False) -> bytes:
             # Always the token that authorized this request, never state.token:
             # a caller with an old link must not see its replacement.
             action = "?token=" + html.escape(token, quote=True)
@@ -1433,7 +1437,7 @@ def handler_for(state: UnlockState):
             encoding = ' enctype="multipart/form-data"' if keys else ''
             body = (f'{message}<p>{self._unlock_line()}</p>{quick_unlock_form(state, action)}'
                     f'<form data-unlock-form method="post" action="{action}"{encoding} autocomplete="off">'
-                    f'{password_field}{keys}{setup_option(state)}'
+                    f'{password_field}{keys}{setup_option(state, show_setup)}'
                     '<button type="submit" class="portal-submit unlock-submit"'
                     ' data-idle-label="Unlock AKDBX" data-busy-label="Unlocking AKDBX\u2026">'
                     '<span class="button-label">Unlock AKDBX</span>'
@@ -1601,7 +1605,8 @@ def handler_for(state: UnlockState):
                 else:
                     # Every remaining attempt of this link is already running.
                     self._send(HTTPStatus.TOO_MANY_REQUESTS, self._unlock_page(
-                        submitted_token, "Another unlock attempt is in progress. Wait for its result."))
+                        submitted_token, "Another unlock attempt is in progress. Wait for its result.",
+                        show_setup=show_setup is not None))
                 return
 
             try:
@@ -1641,14 +1646,14 @@ def handler_for(state: UnlockState):
                             self._send(HTTPStatus.CONFLICT, self._unlock_page(
                                 submitted_token, HARDWARE_CHANGED if isinstance(exc, ChallengeChanged)
                                 else hardware_problem(exc, computer_name()), keys_open=True,
-                                browsing_key=browsing))
+                                browsing_key=browsing, show_setup=show_setup is not None))
                             return
                         if not is_wrong_credentials(exc):
                             # A store or I/O error says nothing about the
                             # password: it never counts toward the block.
                             state.cancel_attempt(attempt)
                             self._send(HTTPStatus.SERVICE_UNAVAILABLE, self._unlock_page(
-                                submitted_token, OPEN_FAILED))
+                                submitted_token, OPEN_FAILED, show_setup=show_setup is not None))
                             return
                         if state.record_failure(attempt) or state.blocked:
                             self._send_blocked()
@@ -1662,7 +1667,7 @@ def handler_for(state: UnlockState):
                              "AKDBX could not unlock the database. Check your master password and try again. ")
                             + (f"{left} attempts left for this link." if left != 1 else
                                "1 attempt left for this link; another failure blocks it."),
-                            keys_open=keys_used, browsing_key=browsing))
+                            keys_open=keys_used, browsing_key=browsing, show_setup=show_setup is not None))
                         return
                     finally:
                         password, keys = "", None

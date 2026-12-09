@@ -728,10 +728,15 @@ the box **Do not show security key setup again**. Select it, and the pages
 after later unlocks show only "The AKDBX broker is ready", as before 0.61.0.
 The page that you are on keeps the setup until you close it. The broker
 saves the choice in its private state folder (`quick-unlock-offer-<socket>`,
-or `<state file>.quick-unlock-offer`), so it stays after a lock, a broker
-restart and a new release. It applies to every vault and address of the
-broker. A choice that the broker cannot read counts as hidden. A key that is
-already set up still unlocks: remove it if you do not want it.
+or `<state file>.quick-unlock-offer` with `--notification-state`), so it
+stays after a lock, a broker restart and a new release. On Windows, the
+broker on the default pipe keeps it in
+`%LOCALAPPDATA%\akdbx\quick-unlock-offer-default.json`, because the default
+pipe's name changes with the logon session. It applies to every vault and
+address of the broker. A choice that the broker cannot read counts as hidden.
+If the page loses the reply, it does not say that the choice was saved: the
+page after your next unlock shows it. A key that is already set up still
+unlocks: remove it if you do not want it.
 
 To set up or remove a key after you hid the setup, select **Show security key
 setup after this unlock** under the password field of the unlock page, and
