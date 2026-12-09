@@ -697,6 +697,7 @@ def default_notification_state(socket_path: Path) -> Path:
 
 
 KEY_OFFER_DEFAULT = 'quick-unlock-offer-default.json'
+QUICK_UNLOCK_DEFAULT = 'quick-unlock-default.json'
 
 
 def default_key_offer_state(socket_path, *, windows=None, default_pipe=None, folder=None) -> Path | None:
@@ -707,6 +708,18 @@ def default_key_offer_state(socket_path, *, windows=None, default_pipe=None, fol
     (as ``broker_identity.file_name``). None for another pipe or system: the
     choice then sits beside the setups, which have a stable name there.
     """
+    return _default_pipe_file(socket_path, KEY_OFFER_DEFAULT, windows, default_pipe, folder)
+
+
+def default_quick_unlock_state(socket_path, *, windows=None, default_pipe=None, folder=None) -> Path | None:
+    """Windows: one file for the default broker's security key setups, for the same reason (0.69.0).
+
+    None for another pipe or system: the setups then sit beside the unlock-link block.
+    """
+    return _default_pipe_file(socket_path, QUICK_UNLOCK_DEFAULT, windows, default_pipe, folder)
+
+
+def _default_pipe_file(socket_path, name, windows, default_pipe, folder) -> Path | None:
     windows = os.name == 'nt' if windows is None else windows
     if not windows:
         return None
@@ -715,7 +728,7 @@ def default_key_offer_state(socket_path, *, windows=None, default_pipe=None, fol
         default_pipe = current_default()
     if str(socket_path).lower() != str(default_pipe).lower():
         return None
-    return (Path(os.environ['LOCALAPPDATA']) / 'akdbx' if folder is None else folder) / KEY_OFFER_DEFAULT
+    return (Path(os.environ['LOCALAPPDATA']) / 'akdbx' if folder is None else folder) / name
 
 
 def default_unlock_block_state(socket_path: Path) -> Path:
@@ -1042,6 +1055,8 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
                             # An explicit --notification-state keeps the choice beside it.
                             key_offer_path=(None if args.notification_state is not None
                                             else default_key_offer_state(args.socket)),
+                            quick_unlock_path=(None if args.notification_state is not None
+                                               else default_quick_unlock_state(args.socket)),
                             default_fill_route=args.default_fill_route,
                             sms_sources_path=default_sms_sources(args, state),
                             android_devices_path=args.android_devices)

@@ -140,9 +140,22 @@ def _frame_session(cdp, top, request):
 # The document is not the one read: no shape of it, and no further check.
 CHANGED = frozenset({'page-changed', 'frame-changed'})
 # Reasons after which the field has no point for the merchant page's hit test. A disabled field
-# is not checked further (field_rules.shown), so its point is unknown too.
+# is not checked further (field_rules.shown), so its point is unknown too. A style reason keeps
+# the field's point: the browser's hit test still finds it there (0.69.0).
 NO_POINT = frozenset({'page-focus', 'selector-none', 'selector-many', 'field-disabled', 'field-hidden',
-                      'field-offscreen', 'field-covered', 'field-style'})
+                      'field-offscreen', 'field-covered'})
+# Reasons after which there is no one field to check.
+NO_FIELD = frozenset({'selector-none', 'selector-many'})
+
+
+def _closed_root(cdp, session, context, selector):
+    """Whether a closed shadow root draws the field: the card, identity and code pins check it over CDP."""
+    result = cdp.call('Runtime.evaluate', dict(expression='(' + PROBE + ')(' + json.dumps(selector) + ')',
+                                                contextId=context, silent=True), session)
+    obj = result.get('result', {}).get('objectId')
+    if 'exceptionDetails' in result or not obj:
+        return False
+    return card_hit_test.closed_root(cdp, session, obj) is True
 
 
 def _merchant_reason(cdp, top, session, context, request, point=True):
@@ -248,6 +261,10 @@ def capture(cards, request):
             if not isinstance(diagnosed, list):
                 raise ShapeError()
             diagnosed = [r for r in diagnosed if isinstance(r, str)]
+            # The page cannot see a closed shadow root; the pins see it over CDP (0.69.0).
+            if (kind in ('card', 'identity', 'code') and not (CHANGED | NO_FIELD) & set(diagnosed)
+                    and _closed_root(cdp, session, context, request['selector'])):
+                diagnosed.append('field-shadow')
             if kind == 'card' and relation in ('site', 'processor') and not CHANGED & set(diagnosed):
                 # The card pin's checks of the frame's owner on the merchant page, also after a reason
                 # of the field itself: a capture lists every reason.

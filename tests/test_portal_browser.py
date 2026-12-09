@@ -962,14 +962,25 @@ def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromi
         assert cdp.evaluate("document.querySelector('.quick-done').textContent", session) == SETUP_SHOWN
         assert broker.unlock_notifications.load_key_setup_hidden() is False
         assert cdp.evaluate("document.documentElement.scrollWidth <= innerWidth", session) is True
-        # A lost reply: the broker may have saved the choice, so the box stays as set and says so.
-        cdp.evaluate("window.fetch = () => Promise.reject(new TypeError('network'))", session)
+        # A lost reply that the broker kept: the page asks for it and shows it (0.69.0).
+        cdp.evaluate("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
+          const reply = await real(url, options);
+          if (options?.method === 'POST') throw new TypeError('network');
+          return reply; }; })()""", session)
+        cdp.evaluate("document.querySelector('[data-quick-offer]').click()", session)
+        wait_for(cdp, session, f"document.querySelector('.quick-done')?.textContent === {json.dumps(SETUP_HIDDEN)}")
+        assert broker.unlock_notifications.load_key_setup_hidden() is True
+        assert cdp.evaluate("document.querySelector('[data-quick-offer]').checked", session) is True
+        # A request that never reached the broker: the ask finds no reply, so the box stays as set and says so.
+        cdp.evaluate("""(() => { const real = window.fetch; window.fetch = (url, options) =>
+          options?.method === 'POST' ? Promise.reject(new TypeError('network')) : real(url, options); })()""", session)
         cdp.evaluate("document.querySelector('[data-quick-offer]').click()", session)
         wait_for(cdp, session, "document.getElementById('quick-status').textContent !== ''")
         assert cdp.evaluate("document.getElementById('quick-status').textContent", session) == (
             'AKDBX did not confirm this choice. The page after your next master-password unlock shows whether it was saved.')
         assert cdp.evaluate("[document.querySelector('[data-quick-offer]').checked, "
-                            "document.querySelector('[data-quick-offer]').disabled]", session) == [True, True]
+                            "document.querySelector('[data-quick-offer]').disabled]", session) == [False, True]
+        assert broker.unlock_notifications.load_key_setup_hidden() is True
 
     finally:
         bridge.shutdown()

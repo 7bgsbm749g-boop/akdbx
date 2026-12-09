@@ -566,7 +566,8 @@ SCRIPT = r""""use strict";
   }
   // A lost reply: ask the broker for the reply it kept for this request, with
   // this page's own URL and token. The broker holds each ask while the request
-  // still runs. Asks are tried again until a minute passes without an answer.
+  // still runs. Asks are tried again until a minute passes without an answer;
+  // no ask and no pause runs past that minute (0.69.0).
   async function askAgain(action, id) {
     for (let since = performance.now(); ;) {
       const left = 60000 - (performance.now() - since);
@@ -585,23 +586,28 @@ SCRIPT = r""""use strict";
       if (answer === "none") throw new NothingDone();
       if (answer === "unknown") throw new Error();
       if (answer === "working") since = performance.now();
-      await new Promise(resume => setTimeout(resume, answer === "working" ? 250 : 2000));
+      const pause = Math.min(answer === "working" ? 250 : 2000, 60000 - (performance.now() - since));
+      if (pause <= 0) throw new Error();
+      await new Promise(resume => setTimeout(resume, pause));
+    }
+  }
+  // One same-origin POST with a new random request ID; a reply lost on the way is asked for again.
+  async function request(action, body) {
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    try {
+      return await brokerPage(await fetch(action, {
+        method: "POST", body, headers: {"X-Akdbx-Request": id}, credentials: "same-origin", cache: "no-store",
+        redirect: "error"
+      }));
+    } catch {
+      return await askAgain(action, id);
     }
   }
   async function post(form) {
     // Standard form encoding is used only for the authorized same-origin POST.
     // A form with a key file field posts multipart, so the file bytes stay exact.
     const data = new FormData(form);
-    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-    try {
-      return await brokerPage(await fetch(form.action, {
-        method: "POST", body: form.enctype === "multipart/form-data" ? data : new URLSearchParams(data),
-        headers: {"X-Akdbx-Request": id}, credentials: "same-origin", cache: "no-store", redirect: "error"
-      }));
-    } catch {
-      // The broker's reply was lost on the way.
-      return await askAgain(form.action, id);
-    }
+    return await request(form.action, form.enctype === "multipart/form-data" ? data : new URLSearchParams(data));
   }
   function today() {
     const now = new Date();
@@ -849,19 +855,22 @@ SCRIPT = r""""use strict";
     setStatus(status, "Unlocking AKDBX. Please wait.", "");
     return true;
   }
-  async function replaceSheet(response) {
-    if (!response.headers.get("Content-Type")?.startsWith("text/html")) throw new Error();
-    const page = new DOMParser().parseFromString(await response.text(), "text/html");
-    const sheet = page.querySelector("main > .sheet");
-    if (!sheet || !sheet.querySelector("#portal-title")) throw new Error();
-    document.querySelector("main > .sheet").replaceWith(sheet);
+  // The security key setup posts with its one-time token in the address too, which binds the
+  // reply that the broker keeps for a page that loses it (0.69.0).
+  async function quickRequest(token, fields) {
+    const page = await request("/quick-unlock?token=" + encodeURIComponent(token), fields);
+    document.querySelector("main > .sheet").replaceWith(page.querySelector("main > .sheet"));
     document.title = page.title;
   }
+  const QUICK_UNCONFIRMED = "AKDBX did not confirm this. Unlock with the master password again to see the " +
+    "security keys set up here.";
   document.addEventListener("click", async event => {
     const button = event.target.closest("[data-quick-setup], [data-quick-forget]");
     if (!button || button.disabled) return;
     const status = document.getElementById("quick-status");
-    const fields = new URLSearchParams({token: button.getAttribute("data-token")});
+    const token = button.getAttribute("data-token");
+    const fields = new URLSearchParams({token});
+    let sent = false;
     button.disabled = true;
     try {
       if (button.matches("[data-quick-forget]")) {
@@ -897,26 +906,37 @@ SCRIPT = r""""use strict";
         fields.set("public_key", toB64u(key));
         fields.set("alg", String(alg));
       }
-      await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, credentials: "same-origin",
-        cache: "no-store", redirect: "error"}));
+      sent = true;
+      await quickRequest(token, fields);
     } catch (error) {
-      setStatus(status, error && error.message ? error.message : "The security key setup failed. Try again.", "is-error");
-      button.disabled = false;
+      // After the request: only the broker's own answer says whether anything changed.
+      const unknown = sent && !(error instanceof NothingDone);
+      setStatus(status, unknown ? QUICK_UNCONFIRMED : error instanceof NothingDone ? NOTHING_CHANGED :
+        error && error.message ? error.message : "The security key setup failed. Try again.", "is-error");
+      button.disabled = unknown;  // The broker may have used the one-time token.
     }
   });
   // The box under the security key setup saves whether later unlocks show it.
   document.addEventListener("change", async event => {
     const box = event.target.closest("[data-quick-offer]");
     if (!box) return;
-    const fields = new URLSearchParams({token: box.getAttribute("data-token"), action: box.checked ? "hide" : "show"});
+    const token = box.getAttribute("data-token");
+    const fields = new URLSearchParams({token, action: box.checked ? "hide" : "show"});
     box.disabled = true;
     try {
-      await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, credentials: "same-origin",
-        cache: "no-store", redirect: "error"}));
-    } catch {
-      // No reply: the broker may have saved the choice and used the token, so the box stays as set.
-      setStatus(document.getElementById("quick-status"),
-        "AKDBX did not confirm this choice. The page after your next master-password unlock shows whether it was saved.", "is-error");
+      await quickRequest(token, fields);
+    } catch (error) {
+      const status = document.getElementById("quick-status");
+      if (error instanceof NothingDone) {
+        // The broker did nothing with it: the box shows the saved choice again and works.
+        box.checked = !box.checked;
+        box.disabled = false;
+        setStatus(status, NOTHING_CHANGED, "is-error");
+        return;
+      }
+      // No answer: the broker may have saved the choice and used the token, so the box stays as set.
+      setStatus(status, "AKDBX did not confirm this choice. The page after your next master-password unlock shows " +
+        "whether it was saved.", "is-error");
     }
   });
   async function unlock(form) {

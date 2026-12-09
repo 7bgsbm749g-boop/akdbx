@@ -133,7 +133,7 @@ def _absent(path) -> bool:
 class UnlockNotifications:
     _label = 'unlock'
     def __init__(self, *, sender=post_event, clock=time.monotonic, state_path=None, blocked_path=None,
-                 offer_path=None):
+                 offer_path=None, quick_path=None):
         self._sender = sender
         self._clock = clock
         self._lock = threading.Lock()
@@ -148,6 +148,8 @@ class UnlockNotifications:
         # Windows default broker only: its choice about the security key setup, in one file for every
         # logon session (the notification state's name changes with the session). Else beside the setups.
         self._offer_file = Path(offer_path) if offer_path is not None else None
+        # Windows default broker only: its security key setups, in one file for the same reason (0.69.0).
+        self._quick_file = Path(quick_path) if quick_path is not None else None
         self._restore()
 
     def _directory(self, path=None):
@@ -351,6 +353,12 @@ class UnlockNotifications:
             self._write(path, {'blocked': bool(blocked)}, create=bool(blocked))
 
     def _quick_path(self):
+        if self._quick_file is not None:
+            return self._quick_file
+        return self._beside_block()
+
+    def _beside_block(self):
+        """The setups file beside the unlock-link block (the default before 0.69.0 on every system)."""
         if self._state_path is None and self._blocked_file is None:
             return None
         blocked = self._blocked_path()
@@ -370,17 +378,27 @@ class UnlockNotifications:
         Same private file checks as the block. Raise ValueError for an untrusted or malformed file.
         """
         path = self._quick_path()
-        if path is None or _absent(path):
+        if path is None:
             return []
-        try:
-            data = self._load(path)
-        except (TypeError, RuntimeError, json.JSONDecodeError, UnicodeDecodeError):
-            raise ValueError('invalid quick unlock state') from None
+        data = self._load_quick(path)
+        if data is _MISSING:
+            # Before 0.69.0 the Windows default broker kept its setups beside the block, under a
+            # name of this logon session; a restart in that session still finds them there.
+            legacy = self._legacy_quick()
+            data = _MISSING if legacy is None else self._load_quick(legacy)
         if data is _MISSING:
             return []
         if not isinstance(data, dict) or not isinstance(data.get('records'), list):
             raise ValueError('invalid quick unlock state')
         return data['records']
+
+    def _load_quick(self, path):
+        if _absent(path):
+            return _MISSING
+        try:
+            return self._load(path)
+        except (TypeError, RuntimeError, json.JSONDecodeError, UnicodeDecodeError):
+            raise ValueError('invalid quick unlock state') from None
 
     def save_quick_unlock(self, records: list) -> None:
         path = self._quick_path()
@@ -391,11 +409,24 @@ class UnlockNotifications:
                 self._write(path, {'records': records}, create=True)
             except RuntimeError:
                 raise OSError('the quick unlock state folder cannot be trusted') from None
+            legacy = self._legacy_quick()
+            if legacy is not None and not _absent(legacy):
+                try:
+                    legacy.unlink()  # Its setups are in the new file now.
+                except OSError:
+                    pass  # A later save tries again; the new file wins over it.
+
+    def _legacy_quick(self):
+        """The setups file of the same broker before 0.69.0, when it had another name; else None."""
+        if self._quick_file is None:
+            return None
+        legacy = self._beside_block()
+        return legacy if legacy is not None and legacy != self._quick_file else None
 
     def _offer_path(self):
         if self._offer_file is not None:
             return self._offer_file
-        quick = self._quick_path()
+        quick = self._beside_block()
         if quick is None:
             return None
         # Beside the setups: quick-unlock-offer-<socket>, or <state file>.quick-unlock-offer.

@@ -20,6 +20,49 @@
     invalidate();
     for (const element of [images, camera, manual, hidden]) element.value = "";
   }
+  const NOT_CONFIRMED = "Import not confirmed. Check the request status; use a complete supported export or a fresh request.";
+  const NOTHING_IMPORTED = "Nothing was imported: the request stopped before AKDBX acted on it. Try again.";
+  class NothingDone extends Error {}
+  // A whole page from the broker; a cut reply or a proxy's error page is not one.
+  async function brokerPage(response) {
+    if (!response.headers.get("Content-Type")?.startsWith("text/html")) throw new Error();
+    const page = new DOMParser().parseFromString(await response.text(), "text/html");
+    if (!page.querySelector("main > .sheet #portal-title")) throw new Error();
+    return {ok: response.ok, text: page.querySelector("main > .sheet p")?.textContent ?? ""};
+  }
+  // A lost reply is asked for again with the same request ID, as on the other
+  // private pages, until a minute passes without an answer (0.69.0).
+  async function askAgain(id) {
+    for (let since = performance.now(); ;) {
+      const left = 60000 - (performance.now() - since);
+      if (left <= 0) throw new Error();
+      let answer = null;
+      try {
+        const response = await fetch(form.action, {headers: {"X-Akdbx-Result": id},
+          signal: AbortSignal.timeout?.(Math.min(20000, Math.ceil(left))),
+          credentials: "same-origin", cache: "no-store", redirect: "error"});
+        answer = response.headers.get("X-Akdbx-Result");
+        if (answer === "done") return await brokerPage(response);
+      } catch {
+        answer = null;
+      }
+      if (answer === "none") throw new NothingDone();
+      if (answer === "unknown") throw new Error();
+      if (answer === "working") since = performance.now();
+      const pause = Math.min(answer === "working" ? 250 : 2000, 60000 - (performance.now() - since));
+      if (pause <= 0) throw new Error();
+      await new Promise(resume => setTimeout(resume, pause));
+    }
+  }
+  async function request(body) {
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    try {
+      return await brokerPage(await fetch(form.action, {method: "POST", body, headers: {"X-Akdbx-Request": id},
+        cache: "no-store", credentials: "same-origin", redirect: "error"}));
+    } catch {
+      return await askAgain(id);
+    }
+  }
   images.onchange = () => { camera.value = ""; invalidate(); };
   camera.onchange = () => { images.value = ""; invalidate(); };
   manual.oninput = invalidate;
@@ -83,14 +126,15 @@
       const body = new URLSearchParams({payloads: JSON.stringify(payloads)});
       clear();
       revision = inputRevision;
-      const response = await fetch(form.action, {method: "POST", body, cache: "no-store", credentials: "same-origin", redirect: "error"});
+      const reply = await request(body);
       if (revision !== inputRevision) return;
-      if (!response.ok) throw new Error();
+      // The broker's own refusal: nothing was imported, and the page says why.
+      if (!reply.ok) { message.textContent = reply.text || NOT_CONFIRMED; return; }
       location.replace("/totp/review" + location.search);
-    } catch {
+    } catch (error) {
       if (revision === inputRevision) {
         clear();
-        message.textContent = "Import not confirmed. Check the request status; use a complete supported export or a fresh request.";
+        message.textContent = error instanceof NothingDone ? NOTHING_IMPORTED : NOT_CONFIRMED;
       }
     } finally { busy = false; }
   };

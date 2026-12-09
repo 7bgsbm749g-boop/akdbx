@@ -107,7 +107,27 @@ test("popup rejects secret-bearing native responses without reflecting them",asy
   assert.ok(!p.elements.status.textContent.includes(fixture.uri));
 });
 
-function importPage() {
+// A whole broker page, as the private import route sends it; asks get X-Akdbx-Result.
+function brokerPage(text) {
+  return '<main><section class="sheet"><h1 id="portal-title">Private authenticator import</h1><p>' + text + "</p></section></main>";
+}
+function reply(status, body, result, type = "text/html; charset=utf-8") {
+  const headers = {"Content-Type": type, ...(result ? {"X-Akdbx-Result": result} : {})};
+  return {ok: status >= 200 && status < 300, status, headers: {get: name => headers[name] ?? null}, text: async () => body};
+}
+// Only the two queries the page script makes.
+class FakeDOMParser {
+  parseFromString(text) {
+    const paragraph = /<p>(.*?)<\/p>/.exec(text);
+    return {querySelector: selector => selector === "main > .sheet #portal-title"
+      ? (text.includes('id="portal-title"') ? {} : null)
+      : selector === "main > .sheet p" && paragraph ? {textContent: paragraph[1]} : null};
+  }
+}
+const REVIEW = () => reply(200, brokerPage("Choose exactly one account."));
+const LOST = () => { throw new TypeError("synthetic lost reply"); };
+
+function importPage(replies = []) {
   function fileInput() {
     return {files: [], get value() { return this.files.length ? "synthetic.png" : ""; },
       set value(value) { if (value === "") this.files = []; }};
@@ -116,7 +136,7 @@ function importPage() {
     payloads: {value: ""}, message: {textContent: ""}, decode: {}};
   const form = {action: "https://private.example/totp/import?token=synthetic"};
   elements.payloads.form = form;
-  const pending = [], submissions = [], redirects = [], revoked = [], buffers = [];
+  const pending = [], submissions = [], asks = [], redirects = [], revoked = [], buffers = [];
   const events = {}, urls = new Map(), uris = new Map();
   let sequence = 0;
   const context = {
@@ -142,9 +162,12 @@ function importPage() {
     URLSearchParams,
     jsQR: data => ({data: uris.get(data[0])}),
     fetch: async (url, options) => {
-      submissions.push({url, payloads: JSON.parse(options.body.get("payloads"))});
-      return {ok: true};
+      if (options.method === "POST") {
+        submissions.push({url, payloads: JSON.parse(options.body.get("payloads")), id: options.headers["X-Akdbx-Request"]});
+      } else asks.push({url, id: options.headers["X-Akdbx-Result"]});
+      return (replies.shift() ?? REVIEW)();
     },
+    DOMParser: FakeDOMParser, crypto, performance, setTimeout, AbortSignal,
     location: {search: "?token=synthetic", replace: url => redirects.push(url)},
     addEventListener: (name, callback) => { events[name] = callback; }
   };
@@ -155,7 +178,7 @@ function importPage() {
     });
     elements[input].onchange();
   }
-  return {elements, pending, submissions, redirects, revoked, buffers, events, select,
+  return {elements, pending, submissions, asks, redirects, revoked, buffers, events, select,
     read: () => elements.decode.onclick(), submit: () => form.onsubmit({preventDefault() {}})};
 }
 
@@ -224,4 +247,46 @@ test("multipart decode discards earlier results when inputs change", async () =>
   assert.equal(page.revoked.length, 2);
   assert.ok(page.buffers.every(buffer => buffer.every(byte => byte === 0)));
   await page.submit(); assert.equal(page.submissions.length, 0);
+});
+
+// A reply lost on the way is asked for with the same request ID, and the page
+// shows what the broker said instead of "not confirmed" (0.69.0).
+async function submitted(replies) {
+  const page = importPage(replies);
+  page.elements.manual.value = fixture.uri; page.elements.manual.oninput();
+  await page.submit();
+  assert.equal(page.submissions.length, 1);
+  assert.match(page.submissions[0].id, /^[0-9a-f]{32}$/);
+  assert.ok(page.asks.every(ask => ask.id === page.submissions[0].id && ask.url === page.submissions[0].url));
+  return page;
+}
+
+test("a lost import reply is asked for again and opens the review", async () => {
+  const page = await submitted([LOST, () => reply(202, "", "working", "text/plain"),
+    () => reply(200, brokerPage("Choose exactly one account."), "done")]);
+  assert.equal(page.asks.length, 2);
+  assert.deepEqual(page.redirects, ["/totp/review?token=synthetic"]);
+});
+
+test("the broker's refusal of an import is shown as it is", async () => {
+  const refusal = "Import rejected, expired or unavailable. Use a complete supported export and a fresh request.";
+  for (const replies of [[() => reply(400, brokerPage(refusal))], [LOST, () => reply(400, brokerPage(refusal), "done")]]) {
+    const page = await submitted(replies);
+    assert.deepEqual(page.redirects, []);
+    assert.equal(page.elements.message.textContent, refusal);
+  }
+});
+
+test("an import that never reached the broker says nothing was imported", async () => {
+  const page = await submitted([LOST, () => reply(200, "", "none", "text/plain")]);
+  assert.deepEqual(page.redirects, []);
+  assert.match(page.elements.message.textContent, /^Nothing was imported/);
+});
+
+test("a proxy error page is not a reply, and an unknown result is not confirmed", async () => {
+  const page = await submitted([() => reply(502, "Bad gateway", null, "text/plain"),
+    () => reply(404, "", "unknown", "text/plain")]);
+  assert.equal(page.asks.length, 1);
+  assert.deepEqual(page.redirects, []);
+  assert.match(page.elements.message.textContent, /^Import not confirmed/);
 });

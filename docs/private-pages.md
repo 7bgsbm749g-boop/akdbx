@@ -41,10 +41,16 @@ seconds, and the page asks again. If the request stopped before any work (its
 form did not arrive whole, or its deadline ended first), the page says that
 nothing changed. The page says that the result is not confirmed only when the
 broker cannot say: it never got the request, it restarted, or the page cannot
-reach it for about a minute. A kept reply is bound to its page link, route and
-caller, and to an ID that only the page knows. This applies to the unlock page,
-the save pages (password, authenticator, card, identity), the approval pages
-(`/url`, `/processor`, `/app`) and the extension pairing page.
+reach it for a minute after its last answer (0.69.0: never later). A kept reply
+is bound to its page link, route and caller, and to an ID that only the page
+knows. This applies to the unlock page, the save pages (password,
+authenticator, card, identity), the approval pages (`/url`, `/processor`,
+`/app`), the extension pairing page and, from 0.69.0, the security key buttons
+of the **Vault unlocked** page and the authenticator import page. The broker
+keeps a reply only for a request whose link token it issued and that is still
+valid, so requests with made-up tokens cannot push real replies out of its
+store (0.69.0). A save form that the broker cannot read (400) says that nothing
+was saved and keeps the page usable.
 
 `akdbx setup` (0.27.0+) sets up the loopback page and one access route in
 the order of [Unlock from the internet](#unlock-from-the-internet). It checks
@@ -758,7 +764,9 @@ one of them brought by the page). The unlock link alone does not get it: without
 the box changes nothing, and a page for a vault that is already unlocked has
 no setup. No `akdbx` command or broker action shows the setup or changes the
 choice. The box under the setup uses the same one-time token as the setup
-(valid once, for 10 minutes); each answer gives the page a new token.
+(valid once, for 10 minutes); each answer gives the page a new token. A lock
+ends every setup token (0.69.0): a page from before the lock changes nothing
+after a later unlock.
 
 A WebAuthn credential belongs to a host name, so the setup works only on a
 page with a host name: the relay (`<id>.akdbx.link`), a Tailscale name or
@@ -766,8 +774,11 @@ page with a host name: the relay (`<id>.akdbx.link`), a Tailscale name or
 setup, and a setup on one address does not appear on another. The setups
 are saved next to the [link block](#failed-attempts-block-the-link), in the
 same private folder with the same checks (`quick-unlock-<socket>`, or
-`<state file>.quick-unlock` with `--notification-state`). A broker with no
-private state folder offers no setup.
+`<state file>.quick-unlock` with `--notification-state`). On Windows, the
+broker on the default pipe keeps them in
+`%LOCALAPPDATA%\akdbx\quick-unlock-default.json` (0.69.0), because the default
+pipe's name changes with the logon session; it still reads setups from the
+old file, and its next save moves them. A broker with no private state folder offers no setup.
 
 ## Failed attempts block the link
 

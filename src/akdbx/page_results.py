@@ -82,9 +82,14 @@ class PageResults:
             return request
 
     def record(self, request: Request, status: int, content_type: str, body: bytes) -> None:
-        """Keep the reply; called before it is written, so a closed connection does not lose it."""
+        """Keep the reply; called before it is written, so a closed connection does not lose it.
+
+        The first reply is the request's result. A handler that sends an error page because the
+        connection closed under that reply must not replace it (0.69.0).
+        """
         with self._changed:
-            request.reply = (int(status), content_type, bytes(body))
+            if request.reply is None:
+                request.reply = (int(status), content_type, bytes(body))
 
     def cut(self, request: Request) -> None:
         """The form did not arrive whole, so no work runs for it."""

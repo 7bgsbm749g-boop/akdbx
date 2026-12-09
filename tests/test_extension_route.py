@@ -27,6 +27,7 @@ from akdbx.browser_card import failure as card_failure
 from akdbx.cards import FIELDS as CARD_FIELDS, MARKER as CARD_MARKER
 from akdbx.identities import MARKER as IDENTITY_MARKER, property_key
 from akdbx.protocol import MAX_MESSAGE, receive_message, send_message
+from akdbx.reasons import refusal
 from akdbx.target import failure, focus_failure
 from test_broker import Entry, RecordingTyper, Vault
 
@@ -516,7 +517,13 @@ def test_card_pin_refuses_frames_outside_the_rule(case):
         'old-extension': ('HABANERO', {}),
         'old-extension-asserted': ('HABANERO', dict(frame_url=HABANERO)),
     }[case]
-    assert card_pin(broker, channel, document, **extra) == card_failure()
+    # A frame chain outside the rule names the CDP route's reason (fill extension 0.29.0); a request of
+    # another shape and an old extension stay generic.
+    reason = {'foreign-frame': 'frame-not-processor', 'lookalike': 'frame-not-processor',
+              'processor-other-host': 'frame-not-processor', 'processor-under-foreign-parent': 'frame-cross-site',
+              'site-under-foreign-parent': 'frame-cross-site', 'insecure-frame': 'page-insecure',
+              'asserted-url': 'frame-changed', 'listed-asserted-url': 'frame-changed'}.get(case)
+    assert card_pin(broker, channel, document, **extra) == (refusal(reason, 'card fill') if reason else card_failure())
     assert not broker.extension.pins and not extension.pins
     if case in ('old-processor-keys', 'old-extension-asserted'):
         assert 'pin' not in extension.calls  # Refused before the extension is asked.
@@ -562,7 +569,8 @@ def test_amazon_frames_follow_the_same_site_rule(case, fills):
     if fills:
         assert amazon_pin(broker, channel, document)['ok']
     else:
-        assert amazon_pin(broker, channel, document) == card_failure()
+        reason = 'frame-cross-site' if case == 'under-other-storefront' else 'frame-not-processor'
+        assert amazon_pin(broker, channel, document) == refusal(reason, 'card fill')
         assert not broker.extension.pins and not extension.pins
 
 
@@ -575,7 +583,7 @@ def test_identity_goes_only_to_frames_of_the_top_origin():
         return broker.dispatch(dict(action='pin-identity-target', identity_protocol=1, page_id=f'{channel.id}.5',
                                     frame_id=document, top_url=TOP, selector='#given', field='given-name',
                                     route='extension'))
-    assert pin('FOREIGN') == card_failure(kind='identity')
+    assert pin('FOREIGN') == refusal('frame-cross-site', 'identity fill')
     target = pin('TOP')
     assert target['identity_delivery'] == route.DELIVERY
     handle = broker.dispatch(dict(action='search-identities', identity_protocol=1, query='Home'))['entries'][0]['handle']
@@ -2271,7 +2279,10 @@ def test_a_code_pin_needs_its_exact_frame_url_in_a_frame_of_the_top_origin(case)
         assert result == dict(ok=False, error='browser slot applies only to the cdp route; omit --browser-slot '
                                               'with --route extension')
     else:
-        assert result == card_failure(kind='code')
+        # The CDP route's reason for a frame or page outside the rule (fill extension 0.29.0); else generic.
+        reason = {'other-frame-url': 'frame-changed', 'foreign-frame': 'frame-cross-site',
+                  'same-site-frame': 'frame-cross-site', 'insecure-top': 'page-insecure'}.get(case)
+        assert result == (refusal(reason, 'code fill') if reason else card_failure(kind='code'))
     # A pin the browser made for a refused request is released at once.
     assert not broker.extension.pins and not extension.pins
 
@@ -2499,3 +2510,29 @@ def test_a_password_or_read_pin_names_only_the_no_focus_refusal():
     extension.pin_reason = None
     assert pin_password(broker, channel, 7, 'TOP', LOGIN, selector='#missing') == failure()
     assert pin_password(broker, channel, 7, 'TOP', LOGIN)['ok']
+
+
+@pytest.mark.parametrize('kind', ['card', 'identity', 'code'])
+def test_a_card_identity_or_code_pin_refusal_names_the_extensions_check(kind):
+    """Fill extension 0.29.0 names the first failed check of a refused card, identity or code pin with the
+    CDP route's code; the broker passes on only a code of that table, and only for these kinds."""
+    broker = make_broker([CardEntry(), IdentityEntry(title='Home')])
+    channel, extension = attach(broker, {5: [Document('TOP', TOP)]})
+
+    def pin():
+        if kind == 'code':
+            return code_pin(broker, channel)
+        if kind == 'card':
+            return card_pin(broker, channel, 'TOP')
+        return broker.dispatch(dict(action='pin-identity-target', identity_protocol=1, page_id=f'{channel.id}.5',
+                                    frame_id='TOP', top_url=TOP, selector='#given', field='given-name',
+                                    route='extension'))
+    extension.pin_reason = 'field-hidden'
+    assert pin() == refusal('field-hidden', f'{kind} fill')
+    for other in ('no-such-check', 'tab-url', 'field hidden', 7):
+        extension.pin_reason = other
+        assert pin() == card_failure(kind=kind)
+    assert not broker.extension.pins
+    # A password pin keeps its own refusals: a code of this table from the extension is not one of them.
+    extension.pin_reason = 'field-hidden'
+    assert pin_password(broker, channel, 5, 'TOP', TOP) == failure()

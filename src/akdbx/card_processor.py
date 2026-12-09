@@ -466,6 +466,9 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose
            'proof':proof,'created':created,'input_node':input_node,'owner_node':owner}
     held = check(cdp,state,request,secure_url,error)
     if not held:
+        # A cause in the field's own frame: only a closed shadow root that draws the field is named (0.69.0).
+        if held is None and diagnose is not None and card_hit_test.closed_root(cdp, session, obj):
+            raise error('field-shadow')
         raise error(owner_reason if held is False else None)
     return state
 

@@ -543,6 +543,29 @@ def test_a_hidden_setup_offer_stays_hidden_after_locks_and_restarts(tmp_path):
         server.server_close()
 
 
+def test_a_lock_ends_the_setup_tokens_of_pages_from_before_it(tmp_path):
+    """A page from before a lock cannot set up a key, or change the choice, after a later unlock."""
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    key = Key()
+    try:
+        status, _, before = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert status == 200 and setup_button(before)[0] in broker.unlock_link.quick.pending
+        broker.lock()
+        assert broker.unlock_link.quick.pending == {}
+        status, _, after = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert status == 200 and not broker.locked
+        # The old page's token no longer works; the new page's does.
+        assert set_up(socket_path, before, key)[0] == 403
+        assert choose(socket_path, before, 'hide')[0] == 403
+        assert broker.unlock_notifications.load_quick_unlock() == []
+        assert broker.unlock_notifications.load_key_setup_hidden() is False
+        assert set_up(socket_path, after, key)[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_the_unlock_form_shows_a_hidden_setup_after_that_unlock(tmp_path):
     database = vault_file(tmp_path)
     broker, server, socket_path = serve(tmp_path, database)
@@ -677,6 +700,40 @@ def test_the_default_windows_broker_keeps_the_choice_across_logon_sessions(tmp_p
     assert later.unlock_notifications.load_key_setup_hidden() is True
     assert (state / KEY_OFFER_DEFAULT).stat().st_mode & 0o777 == 0o600
     assert not list(state.glob('*.quick-unlock-offer'))
+
+
+def test_the_default_windows_broker_keeps_its_setups_across_logon_sessions(tmp_path):
+    from akdbx.cli import QUICK_UNLOCK_DEFAULT, default_quick_unlock_state
+    sid = 'S-1-5-21-1111111111-2222222222-3333333333-1001'
+    session_1, session_2 = (rf'\\.\pipe\akdbx-{sid}-{n}' for n in (1, 2))
+    folder = tmp_path / 'akdbx'
+    first = default_quick_unlock_state(session_1, windows=True, default_pipe=session_1, folder=folder)
+    assert first == default_quick_unlock_state(session_2, windows=True, default_pipe=session_2, folder=folder)
+    assert first == folder / QUICK_UNLOCK_DEFAULT
+    assert default_quick_unlock_state(r'\\.\pipe\akdbx-work', windows=True, default_pipe=session_1,
+                                      folder=folder) is None
+    assert default_quick_unlock_state(tmp_path / 'broker.sock', windows=False) is None
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    record = enrolled()[0].store.records[0]
+    # A broker of 0.68.0 kept the setups beside the block, under the name of its logon session.
+    old = Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-1.json')
+    old.unlock_notifications.save_quick_unlock([record])
+    legacy = state / f'akdbx-{sid}-1.json.quick-unlock'
+    assert legacy.is_file()
+
+    def broker(session):
+        return Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-{session}.json',
+                      quick_unlock_path=state / QUICK_UNLOCK_DEFAULT)
+    # A restart in that session still finds them, and the next save moves them to the one file.
+    restarted = broker(1).unlock_notifications
+    assert restarted.load_quick_unlock() == [record]
+    restarted.save_quick_unlock([record, {**record, 'credential': 'another'}])
+    assert not legacy.exists() and (state / QUICK_UNLOCK_DEFAULT).stat().st_mode & 0o777 == 0o600
+    # The next sign-in has a new pipe name, and the same setups.
+    later = broker(2).unlock_notifications
+    assert [r['credential'] for r in later.load_quick_unlock()] == [record['credential'], 'another']
+    assert later.quick_unlock_available() and not list(state.glob('*.quick-unlock'))
 
 
 def test_a_failed_unlock_keeps_the_show_setup_tick(tmp_path):

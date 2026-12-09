@@ -757,6 +757,18 @@ class WriteManager:
         self._prune()
         return self.operations.get(handle) if isinstance(handle, str) else None
 
+    def issued(self, token, kind):
+        """Whether a private page of this kind has this token, in any state (page_results, 0.69.0).
+
+        It reads a snapshot without the vault lock, which a save holds while it
+        works: a form must not wait here. CPython builds the tuple in one step.
+        """
+        if not isinstance(token, str):
+            return False
+        given = token.encode('utf-8', 'surrogatepass')
+        return any(op.kind == kind and secrets.compare_digest(op.token.encode(), given)
+                   for op in tuple(self.operations.values()))
+
     def by_token(self, token, kind='password'):
         """Return a pending private operation for the current vault revision."""
         if self.broker.session.closing or self.broker.session.due():

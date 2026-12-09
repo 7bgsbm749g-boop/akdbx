@@ -246,6 +246,17 @@ class QuickUnlock:
                 del self.pending[next(iter(self.pending))]
         return token, salt
 
+    def end_setups(self) -> None:
+        """A lock ends every setup token, so a page from before it changes nothing after a later unlock."""
+        with self.lock:
+            self.pending.clear()
+
+    def issued(self, token: object) -> bool:
+        """Whether this setup token is live now (page_results keeps replies only for issued tokens)."""
+        with self.lock:
+            item = self.pending.get(token) if isinstance(token, str) else None
+        return item is not None and item[2] > self.clock()
+
     def take_setup(self, token: str, rp_id: str) -> bytes | None:
         """The salt of a valid setup token for this address; the token works once."""
         with self.lock:

@@ -150,7 +150,9 @@ DIGIT_BOXES = r"""
   }
 """
 
-DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, allowOff, digit=false) => {
+# `shadowRootOf`: the fill extension's closed-root accessor, as its pin scripts take it; the CDP route passes none.
+DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, allowOff, digit=false,
+              shadowRootOf=null) => {
   __STYLE_GUARD__
   __DIGIT_BOXES__
   const rules = __FIELD_RULES__, found = [];
@@ -191,7 +193,7 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
   if (wrong) add(wrong);
   const hidden = rules.shown(el, true, false);  // page-focus is noted above
   if (hidden) add(hidden);
-  else if (guarded && styleChain(el, document) === false) add('field-style');
+  else if (guarded && styleChain(el, document, false, shadowRootOf) === false) add('field-style');
   if (kind !== 'card' && document.activeElement !== el) add('field-focus');
   if (!hidden) {
     const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -207,7 +209,7 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
       if (!frame) break;
       const owner = frame.ownerDocument;
       let held = i < 16 && frame && !rules.shown(frame, false, false) && frame.offsetWidth && frame.offsetHeight &&
-        !(guarded && styleChain(frame, owner, true) === false);
+        !(guarded && styleChain(frame, owner, true, shadowRootOf) === false);
       if (held) {
         const box = frame.getBoundingClientRect();
         x = box.left + (frame.clientLeft + x) * box.width / frame.offsetWidth;

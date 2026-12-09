@@ -13,9 +13,11 @@ All vaults, credentials and origins are synthetic.
 from __future__ import annotations
 
 import html
+import json
 import re
 import secrets
 import shutil
+import subprocess
 import socket as sockets
 import threading
 import time
@@ -24,7 +26,7 @@ from urllib.parse import urlencode, urlsplit
 
 import pytest
 
-from akdbx import page_results, persistence, web_unlock
+from akdbx import page_results, persistence, portal, web_unlock
 from akdbx.broker import Broker, open_vault_with_password
 from akdbx.page_results import KEEP, KEEP_SECONDS, PageResults
 from akdbx.web_unlock import RESULT_ROUTES, start_unlock_server
@@ -336,10 +338,86 @@ def test_the_broker_says_unknown_only_when_it_cannot_tell(deployed):
     assert ask(socket, path, rid)[1]['X-Akdbx-Result'] == 'done'
 
 
+@pytest.mark.parametrize('route', ['/card', '/', '/url', '/extension/pair', '/quick-unlock', '/totp/import'])
+def test_requests_with_made_up_tokens_never_push_out_a_kept_reply(deployed, route):
+    """Someone who reaches the relay but has no page token keeps nothing (0.69.0, follow-up A2 of 0.67.1)."""
+    broker, _, _, socket = deployed
+    path, form, _ = stage('card', broker)
+    rid = request_id()
+    assert send(socket, 'POST', path, form, {'X-Akdbx-Request': rid})[0] == 200
+    for _ in range(KEEP + 4):
+        made_up = f'{route}?token={secrets.token_urlsafe(32)}'
+        assert send(socket, 'POST', made_up, {'password': 'x'}, {'X-Akdbx-Request': request_id()}) is not None
+    code, headers, body = ask(socket, path, rid)
+    assert code == 200 and headers['X-Akdbx-Result'] == 'done' and 'data-save-result="saved"' in body
+
+
+def test_only_a_token_that_the_broker_issued_keeps_a_reply(deployed):
+    broker, _, _, socket = deployed
+    state = broker.unlock_link
+    path, form, _ = stage('card', broker)
+    token = urlsplit(path).query.split('token=')[1]
+    assert state.issued('/card', token) and not state.issued('/identity', token)
+    assert not state.issued('/card', token[:-1]) and not state.issued('/card', 'é' * 8)
+    assert state.issued('/', state.token) and not state.issued('/', token)
+    assert not state.issued('/elsewhere', token) and not state.issued('/card', '')
+    # A saved page's token stays issued: its page may still ask for that save's reply.
+    assert send(socket, 'POST', path, form)[0] == 200 and state.issued('/card', token)
+    # The issued check never waits for the vault lock, which a slow save holds.
+    taken, done = threading.Event(), threading.Event()
+
+    def hold():
+        with broker._vault_lock:
+            taken.set()
+            done.wait(5)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    try:
+        assert taken.wait(5)
+        started = time.monotonic()
+        assert state.issued('/card', token) and time.monotonic() - started < 1
+    finally:
+        done.set()
+        holder.join(5)
+
+
+def test_a_save_form_the_broker_cannot_read_says_nothing_was_saved(deployed):
+    """A refusal is a result page that the page script reads: no "not confirmed" (0.69.0)."""
+    broker, _, _, socket = deployed
+    path, form, state = stage('card', broker)
+    code, _, body = send(socket, 'POST', path, form | {'unexpected': 'field'})
+    assert code == 400 and 'data-save-result="rejected"' in body and 'nothing was saved' in body
+    assert state() == 'pending' and 'data-save-form' in send(socket, 'GET', path)[2]
+
+
+def test_the_authenticator_import_page_gets_its_lost_reply(deployed, short_work, monkeypatch):
+    broker, _, _, socket = deployed
+    prepared = begin_totp(broker)
+    path = page(prepared).replace('/totp?', '/totp/import?')
+    stage_import = broker.writes.stage_totp_import
+
+    def slow(*args, **kwargs):
+        time.sleep(WORK)
+        return stage_import(*args, **kwargs)
+
+    monkeypatch.setattr(broker.writes, 'stage_totp_import', slow)
+    rid = request_id()
+    assert send(socket, 'POST', path, {'payloads': f'["{URI}"]'}, {'X-Akdbx-Request': rid}) is None
+    code, headers, body = result(socket, path, rid)
+    assert code == 200 and headers['X-Akdbx-Result'] == 'done' and 'Choose exactly one account' in body
+
+
 def test_every_route_of_the_page_script_keeps_its_replies(deployed, app_vault, tmp_path, template):  # noqa: F811
     """The script posts every form to one of these routes, and each of them keeps its replies."""
     broker, _, _, socket = deployed
     routes = {form_route(socket, stage(kind, broker)[0]) for kind in KINDS}
+    # Pages with their own requests (0.69.0): the security key setup and the authenticator import.
+    assert 'request("/quick-unlock?token=" + encodeURIComponent(' in portal.SCRIPT
+    routes.add('/quick-unlock')
+    importer = page(begin_totp(broker)).replace('/totp?', '/totp/import?')
+    assert '<form method="post" action="/totp/import?token=' in send(socket, 'GET', importer)[2]
+    routes.add('/totp/import')
     locked = Broker(None, RecordingTyper())
     unlock_socket = tmp_path / 'private' / 'locked.sock'
     database = tmp_path / 'locked.kdbx'
@@ -438,3 +516,53 @@ def test_what_an_ended_request_answers(reply, raised, expired, cut, outcome):
     assert results.answer(rid, '/url', 'token', LOGIN)[0] == outcome
     # Whatever it answers, a request ID runs once.
     assert results.begin(rid, '/url', 'token', LOGIN) is None
+
+
+# The page script's ask loop, in Node with a virtual clock: every ask stalls until its own time limit,
+# fails at once, or hears "working" for a while and then nothing.
+ASK_LOOP = r"""
+let now = 0;
+const timers = [];
+globalThis.performance = {now: () => now};
+globalThis.setTimeout = (resume, ms) => timers.push([now + ms, resume]);
+AbortSignal.timeout = ms => ({ms});
+const answers = JSON.parse(require("fs").readFileSync(0, "utf8"));
+let asks = 0;
+globalThis.fetch = (url, options) => new Promise((resolve, reject) => {
+  const answer = answers[Math.min(asks++, answers.length - 1)];
+  if (answer === "stall") timers.push([now + options.signal.ms, () => reject(new Error("timeout"))]);
+  else if (answer === "fail") reject(new Error("network"));
+  else timers.push([now + 1000, () => resolve({headers: {get: () => answer}})]);
+});
+class NothingDone extends Error {}
+async function brokerPage() { throw new Error(); }
+__ASK__
+(async () => {
+  let ended = false;
+  askAgain("/card?token=t", "id").catch(() => null).finally(() => { ended = true; });
+  while (!ended) {
+    await new Promise(resolve => setImmediate(resolve));
+    if (ended || !timers.length) break;
+    timers.sort((a, b) => a[0] - b[0]);
+    const [at, run] = timers.shift();
+    now = at;
+    run();
+  }
+  process.stdout.write(JSON.stringify({gave_up_at: now, asks}));
+})();
+"""
+
+
+@pytest.mark.parametrize('answers, last_answer', [(['stall'], 0), (['fail'], 0),
+                                                  (['working', 'working', 'stall'], 2250)])
+def test_the_page_gives_up_a_minute_after_the_last_answer_never_later(answers, last_answer):
+    """0.67.1 gave up at about 62 s: the pause after the last ask ran past the minute (A5)."""
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('Node.js runs the page script checks')
+    script = portal.SCRIPT
+    ask = script[script.index('  async function askAgain('):script.index('  // One same-origin POST')]
+    run = subprocess.run([node, '-e', ASK_LOOP.replace('__ASK__', ask)], input=json.dumps(answers),
+                         capture_output=True, text=True, timeout=30, check=True)
+    outcome = json.loads(run.stdout)
+    assert last_answer + 59000 <= outcome['gave_up_at'] <= last_answer + 60000, outcome

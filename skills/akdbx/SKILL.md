@@ -986,14 +986,17 @@ authorization covers akdbx PRs, merges and releases:
   patch release). Do this even if your current task can continue another way.
   Wait for the release only if your task needs it.
 - **General rule first.** A refused pin names its cause in `reason` (0.67.0,
-  CDP route; a password pin also takes `--explain` on both routes, and
-  `capture-page-shape` lists every failed check for any kind without arming a
-  pin). Read it
+  CDP route; from fill extension 0.29.0 also a card, identity or code pin on
+  the extension route; a password pin also takes `--explain` on both routes,
+  and `capture-page-shape` lists every failed check for any kind without
+  arming a pin). Read it
   before you call anything missing support. `token-missing` and `token-off`
   are not gaps: check the field on the page, then pin again with
   `--field-purpose` (and `--allow-autocomplete-off`). `page-focus`,
   `field-focus`, `field-offscreen` and `field-covered` are page state that
-  you can change. `frame-not-processor` is a trust question: ask the user
+  you can change. `field-shadow` (0.69.0): the CDP route cannot check a field
+  drawn through a closed shadow root; the extension route checks it
+  (`--route extension`). `frame-not-processor` is a trust question: ask the user
   with `akdbx processors approve`. A trust question (a card processor frame, a sign-in on
   another site, an app) goes to data or an approval the user gives
   (`processors approve`, cross-site URL approval, `android approve-app`),
