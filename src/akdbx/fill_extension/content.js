@@ -40,6 +40,8 @@
   const count = () => __PASSWORD_COUNT__;
   const MAX_PINS = 16, MAX_PROBES = 4, PIN_MS = 30000, PROBE_MS = 60000;
   const CARD_TOKENS = ["cc-name", "cc-number", "cc-exp-month", "cc-exp-year", "cc-exp", "cc-csc"];
+  // The shared field rules (field_rules.py), as the agent pins use them.
+  const RULES = __FIELD_RULES__;
   const IDENTITY_TOKENS = ["name", "given-name", "additional-name", "family-name", "address-line1", "address-line2",
     "address-line3", "address-level2", "address-level1", "postal-code", "country", "country-name", "tel", "email",
     "street-address"];
@@ -537,6 +539,13 @@
     return fits ? {kind: "identity", role: field, scope: section + " " + part} : null;
   }
 
+  // The card details the user may name in the popup for a field whose own
+  // autocomplete token names none (no token, `on` or `off`): those its element
+  // type can take, by the agent pin's rule with a named purpose.
+  function cardChoices(el) {
+    return RULES.CARD.filter(field => RULES.purpose(el, "card", field, true, true) === null);
+  }
+
   // A structural selector for exactly this element of the document tree, so the
   // page's DOM gets no marker attribute.
   function pathTo(el) {
@@ -582,7 +591,9 @@
     return focused.form ? el.form === focused.form : !el.form;
   }
 
-  function probe() {
+  // purpose: a card detail the user chose in the popup for a field with no hint
+  // of its own (cardChoices); without one, such a field answers its choices.
+  function probe(purpose = null) {
     const focus = lastFocus;
     if (!focus || focus.el !== document.activeElement || !shown(focus.el)) return null;
     let first = role(focus.el);
@@ -592,6 +603,10 @@
     if (!first && focus.el instanceof HTMLInputElement && ["text", "email"].includes(focus.el.type) &&
         inputs.slice(index + 1).some(el => isLoginPassword(el))) {
       first = {kind: "login", role: "username"};  // A sign-in form without hints.
+    }
+    if (!first && index >= 0 && cardChoices(focus.el).length) {
+      if (purpose === null) return {t: focus.t, choose: cardChoices(focus.el)};
+      if (cardChoices(focus.el).includes(purpose)) first = {kind: "card", role: purpose};
     }
     if (!first || index < 0) return null;
     // Only the top document can use the popup TOTP path. Framed codes need

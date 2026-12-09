@@ -73,7 +73,11 @@ FIELD_RULES = r'''(() => {
   // kind: username, password, card, identity or code. attested: the purpose that
   // the agent or the user named (a password purpose names its token), or false.
   function purpose(el, kind, field, attested=false, allowOff=false) {
-    if (!fits(el, kind, field)) return 'field-kind';
+    return fits(el, kind, field) ? token(el, kind, field, attested, allowOff) : 'field-kind';
+  }
+  // The autocomplete part of purpose(): also for a custom dropdown, whose element
+  // type the card pin checks itself.
+  function token(el, kind, field, attested=false, allowOff=false) {
     if (kind === 'code') return null;  // A code field takes any autocomplete value.
     const list = tokens(el);
     if (list === null) return 'token-conflict';
@@ -115,7 +119,7 @@ FIELD_RULES = r'''(() => {
     }
     return null;
   }
-  return Object.freeze({CARD, IDENTITY, fits, tokens, purpose, shown, detail});
+  return Object.freeze({CARD, IDENTITY, fits, tokens, purpose, token, shown, detail});
 })()'''.replace('__CARD_FIELDS__', repr(list(CARD_FIELDS))).replace(
     '__IDENTITY_FIELDS__', repr(list(IDENTITY_FIELDS)))
 
@@ -125,3 +129,58 @@ def inject(script: str) -> str:
     if script.count('__FIELD_RULES__') != 1:
         raise RuntimeError('a pin script must name the field rules exactly once')
     return script.replace('__FIELD_RULES__', FIELD_RULES)
+
+
+# Why a card, identity or code pin refused, read only after the pin script
+# refused: the same rules on the same page state, before any entry is read. The
+# pin scripts keep their own stricter guards (styles, frame geometry); a refusal
+# that these checks cannot name stays generic.
+DIAGNOSE = inject(r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, allowOff) => {
+  const rules = __FIELD_RULES__, found = [];
+  const add = code => { if (!found.includes(code)) found.push(code); };
+  const top = window === window.top;
+  if (!isSecureContext) add('page-insecure');
+  if (location.href !== frameURL) add(top ? 'page-changed' : 'frame-changed');
+  if (!top && !crossOrigin) {
+    try {
+      if (window.top.location.href !== topURL) add('page-changed');
+    } catch {
+      add('frame-cross-site');
+    }
+  }
+  if (document.visibilityState !== 'visible' || kind !== 'card' && !document.hasFocus()) add('page-focus');
+  let all;
+  try {
+    all = document.querySelectorAll(selector);
+  } catch {
+    all = [];
+  }
+  if (all.length !== 1) {
+    add(all.length ? 'selector-many' : 'selector-none');
+    return found;
+  }
+  const el = all[0];
+  // An expiry month or year may be a custom dropdown (a button or an ARIA combobox).
+  const custom = kind === 'card' && attested && ['cc-exp-month','cc-exp-year'].includes(field) &&
+    (el instanceof HTMLButtonElement || el.getAttribute('role') === 'combobox');
+  const wrong = custom ? rules.token(el, kind, field, attested, allowOff) :
+    rules.purpose(el, kind, field, attested, allowOff);
+  if (wrong) add(wrong);
+  const hidden = rules.shown(el);
+  if (hidden) add(hidden);
+  if (kind !== 'card' && document.activeElement !== el) add('field-focus');
+  if (!hidden) {
+    const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (hit !== el && !(custom && el.contains(hit))) add('field-covered');
+  }
+  if (!top && !crossOrigin) {
+    for (let view = window, i = 0; view !== view.top && i < 16; ++i, view = view.parent) {
+      const frame = view.frameElement;
+      if (!frame || rules.shown(frame)) {
+        add('frame-owner');
+        break;
+      }
+    }
+  }
+  return found;
+}""")

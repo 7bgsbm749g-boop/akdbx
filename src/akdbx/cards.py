@@ -289,7 +289,13 @@ class CardManager:
             return dict(ok=True, entries=[dict(item, handle=self.broker._new_handle(entry)) for item, entry in matches])
         except SlotError as exc:
             return dict(ok=False, error=str(exc))
-        except (CardTargetError, ValueError, TypeError):
+        except CardTargetError as exc:
+            if request['action'] == 'pin-card-target':
+                from .browser_card import pin_failure
+                return pin_failure(exc)
+            return failure() if request['action'] == 'fill-card' else dict(
+                ok=False, error='card operation refused; check selection and destination')
+        except (ValueError, TypeError):
             return failure() if request['action'] in {'fill-card', 'pin-card-target'} else dict(ok=False, error='card operation refused; check selection and destination')
         except Exception:
             return failure() if request['action'] in {'fill-card', 'pin-card-target'} else dict(ok=False, error='card operation failed')

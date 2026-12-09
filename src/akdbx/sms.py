@@ -1503,7 +1503,12 @@ def dispatch(broker, request: dict, delivery_ready) -> dict:
                 return broker.code_targets.pin({**pin, 'code_protocol': 1})
             except SlotError as exc:
                 return dict(ok=False, error=str(exc))
-            except (CardTargetError, Exception):
+            except CardTargetError as exc:
+                if exc.reason:
+                    from .browser_card import pin_failure
+                    return pin_failure(exc, 'code')
+                return _failure()
+            except Exception:
                 return _failure()
         if action == 'fill-sms-code':
             return _fill(broker, request, delivery_ready)

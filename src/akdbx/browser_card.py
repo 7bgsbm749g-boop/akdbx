@@ -18,6 +18,8 @@ from . import card_hit_test
 from .runtime import open_private_runtime_directory
 from . import cdp_peer
 from . import browser_slots
+from . import reasons
+from .field_rules import DIAGNOSE
 
 DELIVERY = 'cdp-card-element-v1'
 CARD_PURPOSE_PROTOCOL = 1
@@ -26,13 +28,41 @@ MAX_PINS = 16
 
 
 class CardTargetError(Exception):
-    pass
+    """A refused card, identity or code pin; ``reason`` names a check before any secret, or is None."""
+
+    def __init__(self, reason=None):
+        super().__init__()
+        self.reason = reasons.code(reason)
 
 
 def failure(started=False, *, kind='card'):
     return dict(ok=False, delivery='uncertain' if started else 'not-started',
                 error=f'{kind} fill outcome uncertain; do not retry automatically' if started else
                 f'{kind} fill not started: target unavailable, changed or unsupported; pin again')
+
+
+def pin_failure(exc, kind='card'):
+    """A pin refusal: its named reason when it has one, else the generic answer."""
+    reason = getattr(exc, 'reason', None)
+    return reasons.refusal(reason, f'{kind} fill') if reason else failure(kind=kind)
+
+
+def named_refusal(cdp, session, context, request, kind, cross_origin, purpose, allow_off):
+    """Why the pin script refused, from the shared field rules on the same page, or None.
+
+    It runs only after the pin script refused and before any entry is read; a
+    refusal these checks cannot name stays generic.
+    """
+    arguments = [request['selector'], kind, request['field'], request['frame_url'], request['top_url'],
+                 cross_origin, purpose is not False, allow_off is True]
+    try:
+        result = cdp.call('Runtime.evaluate', dict(
+            expression='(' + DIAGNOSE + ')(' + ','.join(map(json.dumps, arguments)) + ')', contextId=context,
+            silent=True, returnByValue=True, timeout=1000), session)
+    except Exception:
+        return None
+    found = result.get('result', {}).get('value') if 'exceptionDetails' not in result else None
+    return next((r for r in found if reasons.code(r)), None) if isinstance(found, list) else None
 
 
 # An app field (native or Android) has no page whose handlers could see the value.
@@ -525,7 +555,8 @@ class BrowserCards:
             session = cdp.call('Target.attachToTarget', dict(targetId=request['page_id'], flatten=True))['sessionId']
             if cross_origin:
                 state = card_processor.pin(cdp, session, request, PIN_SCRIPT, secure_url, CardTargetError, self.clock,
-                                           purpose, allow_off)
+                                           purpose, allow_off, diagnose=lambda frame, world: named_refusal(
+                                               cdp, frame, world, request, self.kind, True, purpose, allow_off))
                 if self.clock() >= state['created'] + TTL:
                     raise CardTargetError()
                 token = secrets.token_hex(32)
@@ -546,7 +577,9 @@ class BrowserCards:
                               silent=True, timeout=1000), session)
             created = self.clock()
             obj = result.get('result', {})
-            if 'exceptionDetails' in result or obj.get('subtype') == 'null' or not obj.get('objectId'):
+            if 'exceptionDetails' not in result and obj.get('subtype') == 'null':
+                raise CardTargetError(named_refusal(cdp, session, context, request, self.kind, False, purpose, allow_off))
+            if 'exceptionDetails' in result or not obj.get('objectId'):
                 raise CardTargetError()
             input_node = card_hit_test.retained_node(cdp,session,obj['objectId'])
             if card_hit_test.input_point(cdp,session,obj['objectId'],input_node,request['frame_id'],context) is None:

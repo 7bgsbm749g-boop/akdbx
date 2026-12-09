@@ -51,6 +51,12 @@ def refusal(reason: str, kind: str = 'autofill') -> dict:
             'delivery': 'not-started'}
 
 
+def valid_refusal(response, kind: str) -> bool:
+    """A named pin refusal for ``kind`` exactly as the broker builds it (refusal())."""
+    reason = response.get('reason')
+    return isinstance(reason, str) and reason in REASONS and response == refusal(reason, kind)
+
+
 def explained(reasons) -> dict:
     """An --explain answer: every failed check, in order, with nothing armed."""
     found = list(dict.fromkeys(r for r in reasons if r in REASONS))

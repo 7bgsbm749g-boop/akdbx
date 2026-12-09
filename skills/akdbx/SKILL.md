@@ -981,6 +981,16 @@ authorization covers akdbx PRs, merges and releases:
   implement it, test it, and **ship** it (the user's word for PR, merge and a
   patch release). Do this even if your current task can continue another way.
   Wait for the release only if your task needs it.
+- **General rule first.** A refused pin names its cause in `reason` (0.65.0;
+  a password pin also takes `--explain` to list every failed check). Read it
+  before you call anything missing support. `token-missing` and `token-off`
+  are not gaps: check the field on the page, then pin again with
+  `--field-purpose` (and `--allow-autocomplete-off`). `page-focus`,
+  `field-focus`, `field-offscreen` and `field-covered` are page state that
+  you can change. When a rule really is too strict, ask for a change to that
+  rule ([field rules](../../docs/field-rules.md)), with the reason code and
+  the page's structure as a test, never a site, shop or vendor table: a
+  special case for one site is not a fix.
 - **A defect in akdbx or in these instructions** that blocks your task: confirm
   from non-secret evidence that akdbx is at fault. A wrong saved password,
   missing MFA, a locked account, a site outage or a user refusal is not an akdbx

@@ -410,6 +410,34 @@ def test_changed_or_wrong_field_refuses_without_writing_anywhere(chrome, mutatio
     assert chrome.broker.typer.events == []
 
 
+@pytest.mark.parametrize('mutation,changes,reason', [
+    ('', dict(selector='#missing'), 'selector-none'),
+    ('', dict(selector='input'), 'selector-many'),
+    ("number.setAttribute('autocomplete','street-address')", {}, 'token-conflict'),
+    ("number.removeAttribute('autocomplete')", {}, 'token-missing'),
+    ("number.setAttribute('autocomplete','off')", {}, 'token-off'),
+    ("number.type='email'", {}, 'field-kind'),
+    ("number.disabled=true", {}, 'field-disabled'),
+    ("number.style.display='none'", {}, 'field-hidden'),
+    ("number.insertAdjacentHTML('afterend','<div style=\"position:fixed;inset:0;background:white\"></div>')", {},
+     'field-covered'),
+    # Only the pin's own style guard sees a filter: the refusal stays generic.
+    ("number.parentElement.style.filter='opacity(0)'", {}, None)])
+def test_a_refused_card_pin_names_its_reason_before_any_entry_is_read(chrome, mutation, changes, reason):
+    from akdbx import reasons
+    if mutation:
+        evaluate(chrome, mutation)
+    response = pin(chrome, **changes)
+    assert response['ok'] is False and response['delivery'] == 'not-started'
+    if reason is None:
+        assert 'reason' not in response and response['error'].startswith('card fill not started: target unavailable')
+    else:
+        assert response['reason'] == reason
+        assert response['error'] == f'card fill not started: {reasons.REASONS[reason]}; pin again'
+    assert chrome.broker.card_targets.pins == {}
+    assert evaluate(chrome, "Array.from(document.querySelectorAll('input')).every(e=>e.value==='')")
+
+
 DRAWER = ("const d=document.createElement('div');d.id='drawer';number.before(d);d.append(number);"
           "d.style.padding='16px';d.style.boxShadow='0 0 16px #000';")
 

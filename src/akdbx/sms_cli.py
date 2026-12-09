@@ -146,6 +146,9 @@ def _failure_receipt(response):
     error = response.get('error')
     if response in (TARGET_REFUSED, TARGET_UNCERTAIN, x11_failure(False), x11_failure(True)):
         return True
+    from . import reasons
+    if reasons.valid_refusal(response, 'code fill'):
+        return True
     if not isinstance(error, str) or len(error) > 300:
         return False
     allowed = {'ok', 'error', 'unlock_url', 'unlock_blocked', 'unlock_origin'} if error == 'vault locked' else {'ok', 'error'}

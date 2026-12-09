@@ -1242,14 +1242,24 @@ async function popupForget() {
   return {ok: true};
 }
 
+// The card details a user may name for a field with no hint (popup purpose picker).
+const CARD_PURPOSES = ["cc-number", "cc-exp", "cc-exp-month", "cc-exp-year", "cc-csc", "cc-name"];
+
 async function popupProbe(message) {
+  const purpose = CARD_PURPOSES.includes(message.purpose) ? message.purpose : null;
   const tab = await akdbxBrowser.tabs.get(message.tab_id);
   if (!tab || typeof tab.url !== "string" || !tab.url.startsWith("https://")) return {ok: false, error: "open an HTTPS page first"};
   await akdbxBrowser.scripting.executeScript({target: {tabId: tab.id, allFrames: true}, files: ["content.js"]}).catch(() => {});
   const results = await akdbxBrowser.scripting.executeScript({target: {tabId: tab.id, allFrames: true},
-    func: () => globalThis.__akdbxContent ? globalThis.__akdbxContent.probe() : null});
+    func: chosen => globalThis.__akdbxContent ? globalThis.__akdbxContent.probe(chosen) : null, args: [purpose]});
   const best = results.filter(r => r.result && r.documentId).sort((a, b) => b.result.t - a.result.t)[0];
   if (!best) return {ok: false, error: "click into a login, authenticator code, card or address field first"};
+  if (Array.isArray(best.result.choose)) {
+    // The field has no hint: the user names the card detail in the popup, then the popup probes again.
+    const choose = CARD_PURPOSES.filter(field => best.result.choose.includes(field));
+    return choose.length ? {ok: false, choose, error: "this field has no hint"} :
+      {ok: false, error: "click into a login, authenticator code, card or address field first"};
+  }
   const chain = await chainFor(tab.id, best.documentId);
   if (!chain || chain[0].url !== tab.url) return {ok: false, error: "page changed; try again"};
   const match = await brokerRequest("match", {tab_id: tab.id, document_id: best.documentId, top_url: tab.url, chain,

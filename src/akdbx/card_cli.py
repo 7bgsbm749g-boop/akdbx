@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from .browser_card import CARD_PURPOSE_FIELDS, CARD_PURPOSE_PROTOCOL, DELIVERY, failure
 from .cards import CARD_EDIT_PROTOCOL, EDIT_ERRORS, FILL_FIELDS
 from .card_notifications import RESULTS
-from . import browser_slots, card_processor, page_lifetime, page_url
+from . import browser_slots, card_processor, page_lifetime, page_url, reasons
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES
 from .android_route import CHROME_DELIVERY as ANDROID_CHROME_DELIVERY, DELIVERY as ANDROID_DELIVERY, fill_reply
 from .native_fields import DELIVERY as NATIVE_DELIVERY
@@ -99,6 +99,8 @@ def valid_receipt(command, response, args):
     if response.get('ok') is not True:
         if command == 'pin-card-target' and set(response) == {'ok', 'error'} and browser_slots.valid_message(response['error']):
             return response['ok'] is False
+        if command == 'pin-card-target' and reasons.valid_refusal(response, 'card fill'):
+            return True
         return (response.get('ok') is False and response.get('error') in ERRORS
                 and set(response) <= {'ok', 'error', 'unlock_url', 'unlock_blocked', 'delivery'}
                 and response.get('delivery', 'not-started') in {'not-started', 'uncertain'})

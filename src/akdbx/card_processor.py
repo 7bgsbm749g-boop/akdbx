@@ -391,7 +391,8 @@ def prove(cdp, top_session, request, secure_url, error):
             'in_process':True}
 
 
-def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose=False, allow_off=False):
+def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose=False, allow_off=False,
+        diagnose=None):
     proof = prove(cdp, top_session, request, secure_url, error)
     if proof.get('in_process'):
         # The frame shares the tab's renderer: the tab's own session reaches it.
@@ -419,6 +420,9 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose
     # The browser's pin clock starts just before the reply. This upper bound
     # maps its age conservatively and excludes later merchant verification.
     created = clock()
+    # A refusal by the pin script itself may name its reason (``diagnose``); every other one stays generic.
+    if diagnose is not None and 'exceptionDetails' not in result and result.get('result', {}).get('subtype') == 'null':
+        raise error(diagnose(session, context))
     obj = _object(result,error)
     input_node = card_hit_test.retained_node(cdp,session,obj)
     state={'session':session,'obj':obj,'top_session':top_session,'guard':guard,
