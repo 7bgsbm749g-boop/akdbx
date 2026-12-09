@@ -24,7 +24,7 @@ from .target import (TargetPins, TargetError, WaylandWindowError, DeliveryError,
                      capabilities as target_capabilities, failure as target_failure, focus_failure)
 from .writes import (BLANK_ENTRY_PROTOCOL, WriteManager, WriteError, generated_capabilities, page_lifetime_capabilities, sso_capabilities, passwordless_capabilities, passwordless_identity,
                      additional_origins, additional_urls, additional_urls_capabilities, allowed_origins,
-                     cross_site_url_capabilities,
+                     cross_site_url_capabilities, allowed_apps, app_approval_capabilities,
                      entry_organize_capabilities, entry_edit_capabilities,
                      secret_save_capabilities)
 from .merge import MergeError, create_manager as create_merge_manager
@@ -34,7 +34,7 @@ from .totp import (MIN_VALIDITY, TotpError, capabilities as totp_capabilities,
                    configured as totp_configured, read_configuration, code_at, https_origin)
 from .browser_password import BrowserPasswords, PasswordPin, DELIVERY as PASSWORD_DELIVERY, endpoint as browser_endpoint
 from .vault_lock import VaultSession
-from . import browser_slots
+from . import browser_slots, processor_list
 from .browser_slots import BrowserSlots, SlotError
 from .password_frames import PROTOCOL as PASSWORD_FRAME_PROTOCOL, POLICY as PASSWORD_FRAME_POLICY
 from . import __version__
@@ -161,6 +161,7 @@ class Broker:
         self.android = AndroidTargets(android_devices_path, clock=clock)
         self.card_targets = RoutedTargets(BrowserCards(card_browser_profile, clock=clock, slots=self.browser_slots),
                                           self.extension, 'card', native=self.native, android=self.android)
+        self.card_targets.approved = self.approved_processors
         self.identity_targets = RoutedTargets(
             BrowserIdentities(password_browser_profile or card_browser_profile, clock=clock, slots=self.browser_slots),
             self.extension, 'identity', native=self.native, android=self.android)
@@ -299,6 +300,12 @@ class Broker:
             self.unlock_notifications.publish()
         self.extension.refresh()
         return True
+
+    def approved_processors(self):
+        """The user's approved card processor origins (the vault list); none while locked."""
+        with self._state_lock:
+            vault = self.vault
+        return processor_list.vault_origins(vault)
 
     def lock(self, *, only_if_due=False):
         """Drain admitted work before dropping the vault and its transient credentials."""
@@ -477,7 +484,7 @@ class Broker:
                 or action == 'sms-add-source' and 'target' in request) and delivery_ready is None and 'start_deadline' not in request:
             request = {**request, 'start_deadline': self.clock() + FILL_START_TIMEOUT}
         # Search and write operations observe a consistent vault/revision.
-        if action in {"pin-target", "fill", "fill-totp", "setup-totp", "search", "create-sso-entry", "create-passwordless-entry", "create-entry", "update-password", "generate-password", "generate-entry", "write-status", "cancel-write", "commit-password", "fill-generated", "add-url", "remove-url", "request-cross-site-url", "move-entry", "delete-entry", "edit-entry", "create-group", "save-secret", "capture-secret", "capture-totp", "commit-totp", "pin-passkey", "commit-passkey", "create-card", "update-card", "edit-card", "search-cards", "pin-card-target", "fill-card", "ssh-generate"} | IDENTITY_COMMANDS:
+        if action in {"pin-target", "fill", "fill-totp", "setup-totp", "search", "create-sso-entry", "create-passwordless-entry", "create-entry", "update-password", "generate-password", "generate-entry", "write-status", "cancel-write", "commit-password", "fill-generated", "add-url", "remove-url", "request-cross-site-url", "request-processor-approval", "request-processor-submission", "processor-list", "processor-key", "android-request-app-approval", "move-entry", "delete-entry", "edit-entry", "create-group", "save-secret", "capture-secret", "capture-totp", "commit-totp", "pin-passkey", "commit-passkey", "create-card", "update-card", "edit-card", "search-cards", "pin-card-target", "fill-card", "ssh-generate"} | IDENTITY_COMMANDS:
             with self._vault_lock:
                 return self._dispatch(request, delivery_ready=delivery_ready)
         return self._dispatch(request, delivery_ready=delivery_ready)
@@ -570,7 +577,7 @@ class Broker:
                     **({"relay": self.relay.status()} if self.relay is not None else {}),
                     **({"active_origin": origin} if isinstance(origin, str) else {})}
         if action == "ping":
-            return {"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})}
+            return {"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})}
         if action == 'list-password-frames':
             # Read-only browser discovery: no vault access, credential or pin.
             try:
@@ -726,6 +733,31 @@ class Broker:
                 return {'ok': False, 'error': str(exc)}
             except Exception:
                 return {'ok': False, 'error': 'cross-site URL request failed; nothing was staged'}
+        if action in {'request-processor-approval', 'request-processor-submission'}:
+            try:
+                return (self.writes.stage_processor(request) if action == 'request-processor-approval'
+                        else self.writes.stage_processor_submission(request))
+            except (WriteError, SaveError) as exc:
+                return {'ok': False, 'error': str(exc)}
+            except Exception:
+                return {'ok': False, 'error': 'card processor request failed; nothing was staged'}
+        if action in {'processor-list', 'processor-key'}:
+            try:
+                return (self.writes.processor_list(request) if action == 'processor-list'
+                        else self.writes.processor_key(request))
+            except (WriteError, SaveError) as exc:
+                return {'ok': False, 'error': str(exc)}
+            except Exception:
+                return {'ok': False, 'error': 'card processor list unavailable'}
+        if action == 'android-request-app-approval':
+            try:
+                return self.writes.stage_app(request, self.android.focused_app(request))
+            except AndroidError as exc:
+                return {'ok': False, 'error': exc.message}
+            except (WriteError, SaveError) as exc:
+                return {'ok': False, 'error': str(exc)}
+            except Exception:
+                return {'ok': False, 'error': 'app approval request failed; nothing was staged'}
         if action == 'save-secret':
             try:
                 return self.writes.save_secret(request)
@@ -912,7 +944,7 @@ class Broker:
                         # The pin verified its site; the entry must name it.
                         if 'target_url' in request:
                             raise DeliveryError(False)
-                        self.android.check_entry(target, allowed_origins(entry))
+                        self.android.check_entry(target, allowed_origins(entry), allowed_apps(entry))
                     if mode == 'totp':
                         if not isinstance(target, AndroidPin):
                             # Main URL or an exact KP2A_URL* origin; nothing broader.

@@ -253,8 +253,31 @@ top page and the card frame must have the top page's own origin: a listed
 frame below a frame of another site refuses. This is stricter than framed
 passwords: a frame of another origin of the same site between them refuses
 too, because the visibility check maps the field through each frame above it
-from the top page's own origin. An unlisted processor refuses;
-report it as missing support. Do not look for a workaround.
+from the top page's own origin. An unlisted processor refuses until the user
+approves it (0.64.0, below). Do not look for another workaround.
+
+### The user's approved processors (0.64.0)
+
+A processor origin that is not in the table can take card fields once the user
+approves it, for every card and every shop. Require
+`card_processor_approval_protocol: 1` in `status`.
+
+```bash
+akdbx processors approve --origin https://pay.example.com --shop "$CHECKOUT_URL"
+```
+
+`--origin` is the card frame's exact HTTPS origin (from the frame URL); `--shop`
+is the checkout page where you met it. The receipt has `private_url` (path
+`/processor`) and nothing is written yet. Give the user the link, register
+`subscribe-write WRITE_HANDLE` (kind `processor`), and end the turn; never
+poll. The page shows the processor's registrable domain, its exact origin
+and the shop. Approve needs the master password, so you can never approve
+your own request. After `state: "saved"` pin and fill as for a listed
+processor. The approval is one line in the vault entry "akdbx: approved
+payment processors"; `akdbx processors list` shows both lists. A trusted user
+can also send an approved origin to the built-in list (see
+[card processors](../../../docs/card-processors.md)); never send one unless
+the user asks.
 
 Inside an accepted frame the field binds as on the merchant's own page: by its
 standard autocomplete token (`cc-number`, `cc-exp`, `cc-csc`, `cc-name`, ...,

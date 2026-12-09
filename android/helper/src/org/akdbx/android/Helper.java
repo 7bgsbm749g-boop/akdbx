@@ -124,7 +124,7 @@ public final class Helper {
             return probe();
         }
         if (!"inspect".equals(op) && !"check".equals(op) && !"fill".equals(op) && !"context".equals(op)
-                && !"google_sign_in".equals(op) && !"type".equals(op)) {
+                && !"google_sign_in".equals(op) && !"type".equals(op) && !"webviews".equals(op)) {
             throw new Refusal("unknown helper operation");
         }
         connect();
@@ -144,6 +144,9 @@ public final class Helper {
             }
             if ("type".equals(op)) {
                 return type(request);
+            }
+            if ("webviews".equals(op)) {
+                return webviews();
             }
             if ("google_sign_in".equals(op)) {
                 return googleSignIn(request);
@@ -744,14 +747,26 @@ public final class Helper {
         }
         Scene scene = scene();
         String activity = scene.activity.flattenToShortString();
-        if (!isChrome(scene.app.packageName) || scene.app.lineage.isEmpty() || !GOOGLE_SIGNER.equals(scene.app.lineage.get(0))
-                || scene.app.debuggable || !(CHROME_ACTIVITIES[0].equals(activity) || CHROME_ACTIVITIES[1].equals(activity))
-                || scene.task.taskId != request.getInt("task_id")) {
-            throw new Refusal("Chrome is not the focused app in the pinned task");
-        }
-        String authority = addressBarAuthority(scene, walk(scene.root));
-        if (authority == null || !authority.equals(request.getString("address_bar"))) {
-            throw new Refusal("Chrome's address bar does not show the pinned site");
+        if (request.has("app")) {
+            // A web view inside another app: the system delivers the keys only to
+            // windows of that app's user id, and the app must be the pinned one.
+            JSONObject app = request.getJSONObject("app");
+            if (isChrome(scene.app.packageName) || !scene.app.packageName.equals(app.getString("package"))
+                    || !new JSONArray(scene.app.signers).toString().equals(app.getJSONArray("signers").toString())
+                    || scene.app.debuggable || !activity.equals(app.getString("activity"))
+                    || scene.task.taskId != request.getInt("task_id")) {
+                throw new Refusal("the pinned app is not the focused app in the pinned task");
+            }
+        } else {
+            if (!isChrome(scene.app.packageName) || scene.app.lineage.isEmpty() || !GOOGLE_SIGNER.equals(scene.app.lineage.get(0))
+                    || scene.app.debuggable || !(CHROME_ACTIVITIES[0].equals(activity) || CHROME_ACTIVITIES[1].equals(activity))
+                    || scene.task.taskId != request.getInt("task_id")) {
+                throw new Refusal("Chrome is not the focused app in the pinned task");
+            }
+            String authority = addressBarAuthority(scene, walk(scene.root));
+            if (authority == null || !authority.equals(request.getString("address_bar"))) {
+                throw new Refusal("Chrome's address bar does not show the pinned site");
+            }
         }
         int typed = 0;
         for (android.view.KeyEvent event : events) {
@@ -770,6 +785,62 @@ public final class Helper {
         answer.put("complete", true);
         answer.put("started", true);
         return answer;
+    }
+
+    // ----- web views inside apps ----------------------------------------
+
+    static final String WEBVIEW_SOCKET = "webview_devtools_remote_";
+
+    /**
+     * The focused app and the DevTools sockets of its processes. A web view
+     * opens one (@webview_devtools_remote_PID) only when its app turned on
+     * web contents debugging. Any app can bind a socket name, so the name only
+     * picks candidates: the process in the name must have the focused app's
+     * user id, and the broker still proves the connection with typed keys.
+     */
+    JSONObject webviews() throws Exception {
+        Scene scene = scene();
+        JSONObject answer = new JSONObject();
+        answer.put("ok", true);
+        answer.put("context", context(scene, walk(scene.root)));
+        JSONArray sockets = new JSONArray();
+        List<String> seen = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream("/proc/net/unix"), StandardCharsets.US_ASCII))) {
+            String line;
+            int lines = 0;
+            while ((line = reader.readLine()) != null && lines++ < 200000 && seen.size() < 8) {
+                int at = line.indexOf("@" + WEBVIEW_SOCKET);
+                if (at < 0) {
+                    continue;
+                }
+                String name = line.substring(at + 1).trim();
+                String pid = name.substring(WEBVIEW_SOCKET.length());
+                if (!pid.matches("[0-9]{1,10}") || seen.contains(name)) {
+                    continue;
+                }
+                if (processUid(Long.parseLong(pid)) == scene.app.uid) {
+                    seen.add(name);
+                    sockets.put(name);
+                }
+            }
+        }
+        answer.put("sockets", sockets);
+        return answer;
+    }
+
+    static int processUid(long pid) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream("/proc/" + pid + "/status"), StandardCharsets.US_ASCII))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.startsWith("Uid:")) {
+                    return Integer.parseInt(line.substring(4).trim().split("\\s+")[0]);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return -1;
     }
 
     // ----- Google account sign-in in one run ------------------------------

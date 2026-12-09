@@ -466,6 +466,12 @@ any retry; a duplicate addition refuses harmlessly.
 
 ## Cross-site URLs (0.62.0)
 
+From 0.64.0 the same private approval page, with the same master-password
+rule, also serves the other trust widenings: a card payment processor origin
+for every card and shop ([cards](cards.md#the-users-approved-processors-0640))
+and one Android app for one login in its web view
+([Android](android.md#sign-in-in-an-apps-web-view-0640)).
+
 Some services sign in on another site than the one the entry is saved for,
 for example a provider whose control panel has its own domain. `add-url
 --cross-site` stages one exact HTTPS origin on another site and returns a

@@ -116,7 +116,7 @@ connection before the WebSocket handshake.
 | Generated password | ✅ <0.16 · `synthetic-password-fields` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | TOTP | ✅ 0.45.0 · `synthetic-password-fields` | ✅ 0.45.0 · `windows`, `windows-extension-browser` | ✅ 0.50.1 · `macos-broker` |
 | Card | ✅ 0.14.0 · `card-safety` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
-| Card frames of another origin: the merchant's own site or a listed processor origin (one rule from 0.63.0; before it, vendor routes) | ✅ 0.63.0 rule with Adyen, Computop, Stripe (Payment Element, Card Element, habanero), Amazon and Stripe-hosted Checkout, refusals for unlisted, look-alike and HTTP origins, a wrong top page and hidden fields · `card-safety` (vendor routes: Adyen 0.14.0, Computop 0.14.2, Stripe 0.18.1, Stripe Card Element 0.24.0, Amazon 0.61.1) | ✅ 0.63.0 rule: Adyen, Computop, Stripe Payment Element and habanero, Amazon, unlisted-origin refusal · `windows` (Edge) | ✅ 0.63.0 rule: Adyen, Computop, Stripe Card Element and habanero, Amazon, unlisted-origin refusal · `macos-broker` |
+| Card frames of another origin: the merchant's own site or a listed processor origin (one rule from 0.63.0; before it, vendor routes); from 0.64.0 also a processor origin the user approved on a private page (contract test, `linux`) | ✅ 0.63.0 rule with Adyen, Computop, Stripe (Payment Element, Card Element, habanero), Amazon and Stripe-hosted Checkout, refusals for unlisted, look-alike and HTTP origins, a wrong top page and hidden fields · `card-safety` (vendor routes: Adyen 0.14.0, Computop 0.14.2, Stripe 0.18.1, Stripe Card Element 0.24.0, Amazon 0.61.1) | ✅ 0.63.0 rule: Adyen, Computop, Stripe Payment Element and habanero, Amazon, unlisted-origin refusal · `windows` (Edge) | ✅ 0.63.0 rule: Adyen, Computop, Stripe Card Element and habanero, Amazon, unlisted-origin refusal · `macos-broker` |
 | Identity | ✅ 0.18.2 · `card-safety` | ✅ 0.18.2 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | Child-frame login | ✅ 0.16.0 · `synthetic-password-fields` | ✅ 0.17.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
 | notify-page (identity) | ✅ 0.41.0 · `card-safety` | ✅ 0.41.0 · `windows` | ✅ 0.50.1 · `macos-broker` |
@@ -209,7 +209,8 @@ broker takes attached devices only (after 0.50.1).
 | Secret read, `capture-totp` text key | ✅ 0.50.1 Chrome pages · real emulator test (X) (AF) | ✅ 0.50.1 Chrome pages · no CI (T) | ✅ after 0.50.1 Chrome pages · no CI (AE) (AF) |
 | `capture-totp`, QR code | ✗ not built | ✗ not built | ✗ not built |
 | SMS code | ✅ 0.50.1 · contract test (`linux`); Chrome pages: real emulator test (X) | ✅ 0.50.1 · no CI (T) | ✅ after 0.50.1 · contract test (`macos-broker`) (AE) |
-| Fields in an app's own web view | ◼ (AB) | ◼ (AB) | ◼ (AB) |
+| Sign-in (login, username, password, TOTP) in an app's own web view (AB) | ✅ 0.64.0 · contract test (`linux`): proof over the web view's DevTools socket, and the user's one-time app approval; real emulator test with the synthetic `android/webview-fixture` app (X) | ✅ 0.64.0 · contract test (`windows`) | ✅ 0.64.0 · contract test (`macos-broker`) (AE) |
+| Card, identity, SMS code, read in an app's own web view | ◼ (AB) | ◼ (AB) | ◼ (AB) |
 | Managed on-demand emulator (`android setup --create`) | ✅ 0.37.0 (x86-64, KVM, systemd 254+) | ✗ Linux only (AA) | ✗ Linux only (AA) |
 | Popup human click, agent desktop slots | — | — | — |
 
@@ -376,8 +377,16 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
 - **AA** Not built: the managed emulator uses systemd user units and KVM.
   On macOS and Windows, setup and `android wake` refuse it, and `status`
   reports `android_managed_emulators: false`.
-- **AB** Inherent: the site of a page inside an app's web view cannot be read,
-  so the broker refuses those fields. Chrome tabs and Custom Tabs work.
+- **AB** A page inside an app's web view shows its site only through the web
+  view's debugging connection, which the app must turn on. From 0.64.0 the
+  broker uses it when it is there (and proves it with typed keys); because
+  the app controls its own web view, that page's site counts only when the
+  site's Digital Asset Links name the app or the user approved the app for
+  the login. Otherwise
+  only a login the user approved for that exact app (package and signing
+  certificate) on a private page fills, and only sign-in values. Card,
+  identity, SMS code and read pins there stay refused. Chrome tabs and Custom
+  Tabs work.
 - **AC** `akdbx setup --cdp-profile` refuses on macOS. To use CDP there, start
   the broker yourself with `--password-browser-profile` as
   [macOS Chromium CDP](macos.md#chromium-cdp) describes.

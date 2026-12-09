@@ -443,6 +443,8 @@ class BrowserCards:
 
     def __init__(self, profile=None, *, clock=time.monotonic, connector=CDP, slots=None):
         self.profile, self.clock, self.connector, self.slots = profile, clock, connector, slots
+        # The user's approved processor origins (the vault list); the broker sets it.
+        self.approved = lambda: ()
         self.pins = {}
 
     @property
@@ -511,7 +513,7 @@ class BrowserCards:
         secure_url(request['frame_url'])
         # Cards may also go to a cross-origin frame of the merchant's site or of a
         # listed processor; identities and codes only to the top page's origin.
-        relation = card_processor.frame_kind(request['top_url'], request['frame_url'])
+        relation = card_processor.frame_kind(request['top_url'], request['frame_url'], self.approved())
         cross_origin = relation in ('site', 'processor')
         if relation != 'merchant' and not (cross_origin and self.kind == 'card'):
             raise CardTargetError()
@@ -573,7 +575,10 @@ class BrowserCards:
             if field != pin['field'] or not ready() or pin['expires'] <= self.clock():
                 return self._failure()
             if pin.get('cross_origin'):
-                if not card_processor.check(pin['cdp'], pin, pin['request'], secure_url, CardTargetError):
+                # The user may have removed the processor from the vault list since the pin.
+                if (card_processor.frame_kind(pin['request']['top_url'], pin['request']['frame_url'],
+                                              self.approved()) not in ('site', 'processor')
+                        or not card_processor.check(pin['cdp'], pin, pin['request'], secure_url, CardTargetError)):
                     return self._failure()
             else:
                 self._frames(pin['cdp'], pin['session'], pin['request'])

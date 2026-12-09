@@ -215,7 +215,7 @@ that the shown value, focus and document stay the same. Capture keeps the
 value inside the broker. After `capture-totp`, use a fresh `--mode totp` pin
 and `akdbx android fill-totp --pending HANDLE --target TOKEN` for the site's
 confirmation step (requires `android_pending_totp: true`). Then run
-`commit-totp` with the site's result. In-app web views and frames remain unsupported.
+`commit-totp` with the site's result. Read pins in an app's web view and in frames remain unsupported.
 
 **Reply time and cold boots.** Before each value the helper runs its typed
 check (below), which takes under a second on a warm device and 5 to 10
@@ -251,7 +251,56 @@ For generated passwords the existing password field check applies.
 | --- | --- | --- |
 | Chrome tab or Custom Tab (`com.android.chrome`, Google signing key) | Set on the element after the typed check proves the connection is Chrome's (`android-chrome-verified-dom-v1`) | The exact origin of the one visible, focused tab; its host must match Chrome's address bar (which hides `www.` and shows Unicode hosts) |
 | Google account sign-in (`com.google.android.gms`, Google signing lineage) | Accessibility helper (`android-accessibility-set-text-v1`) | `https://accounts.google.com`: the email pin, and `android google-sign-in` |
-| Any other app | Accessibility helper | The site named with `--app-site https://...`, only if that site's `/.well-known/assetlinks.json` shares its credentials with the app's package and current signing certificate (`delegate_permission/common.get_login_creds`; App Links alone are not enough). Native fields only: a web view inside an app is refused, because its page's site cannot be read |
+| Any other app, native fields | Accessibility helper | The site named with `--app-site https://...`, only if that site's `/.well-known/assetlinks.json` shares its credentials with the app's package and current signing certificate (`delegate_permission/common.get_login_creds`; App Links alone are not enough) |
+| Any other app, a sign-in page in its web view, with web contents debugging on (0.64.0) | Set on the element after the typed check proves the connection is that app's web view (`android-webview-verified-dom-v1`) | The exact origin of the web view's one visible, focused page (`site_source: "webview"`), and the app must be proven for it: that site's Digital Asset Links name the app's package and signer (`app_proof: "asset-links"`), or the user approved the app for the login (`app_proof: "approval"`); pin with the CSS selectors that `android inspect` lists |
+| Any other app, a sign-in page in its web view, no debugging (0.64.0) | Accessibility helper | No site: only a login the user approved for this exact app (package and signing certificate) on a private page (`site_source: "app-approval"`, origin `androidapp://PACKAGE`); see [Sign-in in an app's web view](#sign-in-in-an-apps-web-view-0640) |
+
+Web views inside apps take sign-in values only (login, username, password,
+authenticator code): card, identity, SMS and read pins there refuse.
+
+### Sign-in in an app's web view (0.64.0)
+
+One rule for every app: prove first, otherwise approve once. Require
+`android_webview_protocol: 1` and `android_app_approval_protocol: 1` in
+`akdbx status`.
+
+1. Open the app's sign-in page on the device, tap its first field (a web
+   view's page has the focus only after a tap in it), and run `akdbx android
+   inspect --device NAME`.
+   - `site.source: "webview"`: the app's web view has a debugging connection;
+     the broker read the page's exact origin there. An app controls its own
+     web view, so the page's address alone proves nothing: with
+     `site.app_proof: "asset-links"` that site's Digital Asset Links name this
+     app (package and signer); pin the listed `field` values (CSS selectors)
+     as for a Chrome page and fill. Nothing to approve. With
+     `site.app_proof: "approval"` (and `site_note`), do step 2 first, then pin
+     by the same selectors: the fill needs both the approval and a page of the
+     login's own site.
+   - `site.source: "app-approval"` (origin `androidapp://PACKAGE`): the page's
+     site cannot be read. Continue with step 2 once per app and login.
+2. `akdbx search QUERY`, then `akdbx android approve-app --device NAME
+   [--valid-minutes N] -- HANDLE` while that app is focused. The receipt has
+   `private_url` (path `/app`), the app's package and signer, and the login's
+   metadata; nothing is written yet. Give the user the link, register
+   `subscribe-write WRITE_HANDLE` (kind `app`), and end the turn; never poll.
+   The page shows the app's name, package, signing key fingerprint, and the
+   login's title, username, saved website and group, and says that the app
+   can read what goes into its own web view. Decline takes one click; Approve
+   needs the master password, so you can never approve your own request.
+3. After `state: "saved"`: `akdbx android pin --device NAME --mode login
+   --username-field ID --field ID` with the node ids from `android inspect`
+   (tap the field first), then `akdbx android fill --mode login --target
+   TOKEN HANDLE`. Later sign-ins in that app need no new approval. If the
+   app's web view has a debugging connection, node ids are refused: pin by
+   the CSS selectors that `android inspect` lists, so the page's site is
+   checked too.
+
+akdbx saves the approval on that login as the KeePass2Android additional URL
+`androidapp://PACKAGE` plus the field `akdbx.android-app-signer.PACKAGE` (the
+signing certificate's SHA-256, upper-case hex). Both must be present. Another
+login, another package or another signing certificate gets
+`ORIGIN_MISMATCH`; an app re-signed with a new key needs the user to remove
+the old approval in KeePassXC and approve again.
 
 The fill refuses before any value moves when the entry's URL and additional
 URLs do not include that site, when the pinned app, activity, task, signer,

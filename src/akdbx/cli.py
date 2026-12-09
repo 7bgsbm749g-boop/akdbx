@@ -30,6 +30,7 @@ from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, 
 from . import android_cli, android_route, browser_slots, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import site_access_cli
 from . import ssh_agent, ssh_cli
+from . import processor_cli
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES as FILL_ROUTES
 from .sink_helper import SinkError
@@ -424,6 +425,7 @@ def parser() -> argparse.ArgumentParser:
     android_cli.add_parser(commands)
     site_access_cli.add_parser(commands)
     ssh_cli.add_parser(commands)
+    processor_cli.add_parser(commands)
     start = commands.add_parser("serve", help="unlock a KDBX and run the local broker")
     from .vault_lock import timeout_seconds
     start.add_argument('--lock-timeout', type=timeout_seconds,
@@ -1141,6 +1143,9 @@ def _command(args, *, blank_entry: bool) -> int:
             args.socket, payload, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin, **kwargs))
     if args.command == android_cli.COMMAND:
         return android_cli.run(args, lambda payload, **kwargs: request(
+            args.socket, payload, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin, **kwargs))
+    if args.command == processor_cli.COMMAND:
+        return processor_cli.run(args, lambda payload, **kwargs: request(
             args.socket, payload, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin, **kwargs))
     if args.command == ssh_cli.COMMAND:
         return ssh_cli.run(args, lambda payload, **kwargs: request(
