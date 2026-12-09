@@ -139,9 +139,10 @@ def _frame_session(cdp, top, request):
 
 # The document is not the one read: no shape of it, and no further check.
 CHANGED = frozenset({'page-changed', 'frame-changed'})
-# Reasons after which the field has no point for the merchant page's hit test.
-NO_POINT = frozenset({'page-focus', 'selector-none', 'selector-many', 'field-hidden', 'field-offscreen',
-                      'field-covered', 'field-style'})
+# Reasons after which the field has no point for the merchant page's hit test. A disabled field
+# is not checked further (field_rules.shown), so its point is unknown too.
+NO_POINT = frozenset({'page-focus', 'selector-none', 'selector-many', 'field-disabled', 'field-hidden',
+                      'field-offscreen', 'field-covered', 'field-style'})
 
 
 def _merchant_reason(cdp, top, session, context, request, point=True):

@@ -289,6 +289,15 @@ def same_site_frame(chrome, top_url, endpoint, selector):
     pytest.fail('same-site card frame did not load')
 
 
+def test_a_page_shape_of_a_disabled_hidden_field_names_no_frame_owner(chrome):
+    # A disabled field is not checked further, so it has no point for the merchant hit test.
+    request, run, _ = same_site_frame(chrome, CHECKOUT_URL, STRIPE_HABANERO_FRAME, HABANERO['cc-number'])
+    run('(f => { f.disabled = true; f.style.display = "none"; })(document.querySelector(' +
+        json.dumps(HABANERO['cc-number']) + '))')
+    shape = capture(chrome, HABANERO['cc-number'], **request)
+    assert shape['ok'] and shape['reasons'] == ['field-disabled'], shape
+
+
 @pytest.mark.parametrize('isolated', [
     False, pytest.param(True, marks=pytest.mark.isolate_origins('https://js.stripe.com'))])
 def test_stripe_hosted_checkout_is_the_merchant_site(chrome, isolated):

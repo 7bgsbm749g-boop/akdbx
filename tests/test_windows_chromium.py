@@ -22,7 +22,7 @@ from pykeepass import PyKeePass
 
 from akdbx import password_frames, windows_rpc as rpc
 from akdbx.broker import Broker, open_vault_with_password
-from akdbx.browser_card import DELIVERY as CARD_DELIVERY, failure as card_failure
+from akdbx.browser_card import DELIVERY as CARD_DELIVERY
 from akdbx.browser_password import DELIVERY, FILL
 from akdbx.cards import FIELDS, MARKER
 from akdbx.reasons import refusal
@@ -165,7 +165,7 @@ def test_explicit_purpose_pins_a_password_field_without_a_hint(lab):
     broker = broker_for(lab)
     focus(lab, 'plain')
     try:
-        assert broker.dispatch(pin_request(lab, url, '#plain')) == failure()
+        assert broker.dispatch(pin_request(lab, url, '#plain')) == refusal('token-missing')
         pin = broker.dispatch(pin_request(lab, url, '#plain', password_purpose='current-password'))
         assert pin['ok'], pin
         assert fill(broker, pin)['ok']
@@ -273,7 +273,7 @@ def test_same_site_child_frame_route_and_cross_site_refusal(lab):
         request = dict(action='pin-password-target', password_protocol=1, page_id=lab.page_id, frame_id=frame_id,
                        top_url=top, selector='#password', mode='password', frame_protocol=1, frame_origin=origin)
         # The frame's exact origin is part of the pin: a parent-site claim refuses.
-        assert broker.dispatch({**request, 'frame_origin': ORIGIN}) == failure()
+        assert broker.dispatch({**request, 'frame_origin': ORIGIN}) == refusal('frame-changed')
         pin = broker.dispatch(request)
         assert pin['ok'], pin
         assert fill(broker, pin) == dict(ok=True, filled='password', target_delivery=DELIVERY)
@@ -448,7 +448,7 @@ def test_card_save_through_private_page_then_dom_fill(lab, synthetic_vault, nati
         assert lab.digest('address') == EMPTY and lab.digest('password') == EMPTY
         # A non-card field, a password field and a login fill all refuse.
         for selector in ('#address', '#password'):
-            assert broker.dispatch(card_pin(selector, 'cc-number')) == card_failure()
+            assert broker.dispatch(card_pin(selector, 'cc-number')) == refusal('token-conflict', 'card fill')
         handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
         focus(lab, 'password')
         assert not broker.dispatch(dict(action='fill', handle=handle, mode='password',
@@ -555,7 +555,7 @@ def test_autocomplete_off_requires_explicit_pin(lab):
     focus(lab, 'password')
     request = pin_request(lab, url, password_purpose='current-password')
     try:
-        assert broker.dispatch(request) == failure()
+        assert broker.dispatch(request) == refusal('token-off')
         pin = broker.dispatch({**request, 'allow_autocomplete_off': True})
         assert pin['ok'] and fill(broker, pin)['ok']
         assert lab.digest('password') == sha(PASSWORD) and lab.digest('username') == EMPTY
