@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from akdbx.browser_password import BrowserPasswords, DELIVERY, FILL
-from akdbx.target import X11Typer, failure
+from akdbx.target import X11Typer, failure, refusal
 from test_browser_password import fill, prepare
 from test_target import isolated_x11
 from test_target_chromium import synthetic_chromium, wait_for
@@ -77,7 +77,9 @@ def test_invalid_autocomplete_tokens_never_authorize_a_pin(synthetic_chromium, t
     try:
         for value in values:
             attributes(cdp, session, **{field: value})
-            assert broker.dispatch(request) == failure(), value
+            # The field's own token names the reason; nothing is read or typed.
+            expected = {'': 'token-missing', 'on': 'token-missing', 'off': 'token-off'}.get(value, 'token-conflict')
+            assert broker.dispatch(request) == refusal(expected), value
             assert cdp.evaluate('password.value.length + username.value.length', session) == 0
             assert cdp.evaluate(field + '.getAttribute("autocomplete")', session) == value
     finally:

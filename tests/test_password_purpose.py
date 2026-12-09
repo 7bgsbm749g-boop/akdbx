@@ -5,7 +5,7 @@ import pytest
 
 from akdbx import cli
 from akdbx.browser_password import BrowserPasswords, DELIVERY
-from akdbx.target import X11Typer, failure
+from akdbx.target import X11Typer, failure, refusal
 from test_browser_password import prepare, fill
 from test_target_chromium import synthetic_chromium
 from test_target import isolated_x11
@@ -25,7 +25,7 @@ def test_unannotated_field_needs_explicit_purpose(synthetic_chromium, tmp_path, 
         pytest.fail('explicit password purpose attempted keyboard delivery')
     monkeypatch.setattr(broker.typer, 'deliver', no_keyboard)
     try:
-        assert broker.dispatch(request) == failure()
+        assert broker.dispatch(request) == refusal('token-missing')
         assert cdp.evaluate('password.value', session) == ''
         pin = broker.dispatch({**request, 'password_purpose': purpose})
         assert pin['ok'], pin
@@ -37,27 +37,32 @@ def test_unannotated_field_needs_explicit_purpose(synthetic_chromium, tmp_path, 
         broker.passwords.close()
 
 
-@pytest.mark.parametrize('hint', ['off', 'cc-csc', 'username', 'on on', 'current-password current-password', 'new-password', 'section-x on'])
-def test_purpose_does_not_override_conflicting_or_malformed_hints(synthetic_chromium, tmp_path, hint):
+@pytest.mark.parametrize('hint, reason', [('off', 'token-off'), ('cc-csc', 'token-conflict'), ('username', 'token-conflict'),
+                                          ('on on', 'token-conflict'), ('current-password current-password', 'token-conflict'),
+                                          ('new-password', 'token-conflict'), ('section-x on', 'token-conflict')])
+def test_purpose_does_not_override_conflicting_or_malformed_hints(synthetic_chromium, tmp_path, hint, reason):
     """Reject conflicting, disabled, and malformed autocomplete hints."""
     broker, entry, request = prepare(synthetic_chromium, tmp_path)
     _, _, cdp, session, _, _ = synthetic_chromium
     cdp.evaluate("password.setAttribute('autocomplete'," + json.dumps(hint) + ')', session)
     try:
-        assert broker.dispatch({**request, 'password_purpose': 'current-password'}) == failure()
+        assert broker.dispatch({**request, 'password_purpose': 'current-password'}) == refusal(reason)
         assert cdp.evaluate("password.value === '' && username.value === ''", session)
     finally:
         broker.passwords.close()
 
 
-@pytest.mark.parametrize('change', ["password.type='text'", "password.hidden=true", "password.disabled=true", "password.readOnly=true", "document.body.insertAdjacentHTML('beforeend','<input id=password type=password>')"])
-def test_purpose_keeps_field_type_visibility_and_uniqueness_guards(synthetic_chromium, tmp_path, change):
+@pytest.mark.parametrize('change, reason', [("password.type='text'", 'field-kind'), ("password.hidden=true", 'field-hidden'),
+                                            ("password.disabled=true", 'field-disabled'), ("password.readOnly=true", 'field-disabled'),
+                                            ("document.body.insertAdjacentHTML('beforeend','<input id=password type=password>')",
+                                             'selector-many')])
+def test_purpose_keeps_field_type_visibility_and_uniqueness_guards(synthetic_chromium, tmp_path, change, reason):
     """Keep unsafe or ambiguous fields unpinnable with a declared purpose."""
     broker, entry, request = prepare(synthetic_chromium, tmp_path)
     _, _, cdp, session, _, _ = synthetic_chromium
     cdp.evaluate("password.removeAttribute('autocomplete');" + change, session)
     try:
-        assert broker.dispatch({**request, 'password_purpose': 'current-password'}) == failure()
+        assert broker.dispatch({**request, 'password_purpose': 'current-password'}) == refusal(reason)
         assert cdp.evaluate("Array.from(document.querySelectorAll('input')).every(e=>!e.value)", session)
     finally:
         broker.passwords.close()

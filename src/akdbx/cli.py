@@ -30,7 +30,7 @@ from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, 
 from . import android_cli, android_route, browser_slots, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import site_access_cli
 from . import ssh_agent, ssh_cli
-from . import processor_cli
+from . import processor_cli, reasons
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES as FILL_ROUTES
 from .sink_helper import SinkError
@@ -508,6 +508,7 @@ def parser() -> argparse.ArgumentParser:
                               help='allow a verified off password field; requires --password-purpose and broker capability')
     password_pin.add_argument('--route', choices=FILL_ROUTES,
                               help="cdp (debugging port) or extension (paired browser extension); default: the broker's")
+    reasons.add_explain(password_pin)
     browser_slots.add_argument(password_pin)
     frames = commands.add_parser('list-password-frames', help='read-only: list frame ids, origins and visible field counts of one exact HTTPS page')
     page_url.add(frames, 'top-url', required=True, help='exact verified top-level page URL')
@@ -1184,8 +1185,13 @@ def _command(args, *, blank_entry: bool) -> int:
         if args.qr and args.mode != 'read':
             print('--qr requires --mode read', file=sys.stderr)
             return 2
+        if args.explain and args.mode == 'read':
+            print("--explain checks a fill pin; a read pin's own checks read the value it shows", file=sys.stderr)
+            return 2
         payload.update(password_protocol=1, page_id=args.page_id, frame_id=args.frame_id, top_url=args.top_url,
                        selector=args.selector, mode=args.mode)
+        if args.explain:
+            payload['explain'] = True
         if args.mode == 'read':
             payload['capture_protocol'] = 1
         if args.qr:
@@ -1442,6 +1448,9 @@ def _command(args, *, blank_entry: bool) -> int:
                                 or capabilities['totp_qr_capture_protocol'] != 1):
                     print(json.dumps({'ok': False, 'error': QR_CAPTURE_REFUSAL + '; target request not sent'}))
                     return 1
+            if args.command == 'pin-password-target' and args.explain and not reasons.supported(capabilities):
+                print(json.dumps({'ok': False, 'error': reasons.OLD_BROKER + '; target request not sent'}))
+                return 1
             if args.command == 'pin-password-target' and args.allow_autocomplete_off:
                 if type(capabilities.get('password_autocomplete_off_protocol')) is not int or capabilities['password_autocomplete_off_protocol'] != 1:
                     print(json.dumps({'ok': False, 'error': 'broker lacks explicit autocomplete off protocol 1; target request not sent'}))
@@ -1634,7 +1643,11 @@ def _command(args, *, blank_entry: bool) -> int:
     if args.command == 'list-password-frames' and response.get('ok') and not _valid_frame_list(response):
         print('frame list rejected: unexpected broker response', file=sys.stderr)
         return 2
-    if args.command == 'pin-password-target' and response.get('ok'):
+    if args.command == 'pin-password-target' and response.get('ok') and args.explain:
+        if not reasons.valid_explained(response):
+            print('explain outcome unconfirmed: unexpected broker response', file=sys.stderr)
+            return 2
+    elif args.command == 'pin-password-target' and response.get('ok'):
         pin_route = (_read_route(args, capabilities) if args.mode == 'read' else
                      args.route or ('extension' if capabilities.get('default_fill_route') == 'extension' else 'cdp'))
         token = response.get('target')

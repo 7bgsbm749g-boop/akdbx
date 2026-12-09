@@ -20,7 +20,7 @@ import pytest
 from akdbx import cli, password_frames
 from akdbx.broker import Broker
 from akdbx.browser_password import CDP, DELIVERY, FILL, endpoint
-from akdbx.target import TargetError, X11Typer, failure
+from akdbx.target import TargetError, X11Typer, failure, refusal
 from test_broker import Entry, Vault
 from test_target import isolated_x11
 
@@ -321,7 +321,9 @@ def test_phishing_and_sandboxed_routes_refuse_at_pin(lab, top, origin, saved):
         assert not next(f for f in listed['frames'] if f['frame_id'] == fid)['eligible']
         if 'no-scripts' not in top:
             focus(lab, fid)
-        assert broker.dispatch(request(lab, top, fid, origin)) == failure()
+        # A chain across sites, or a sandboxed frame owner, each named.
+        reason = 'frame-owner' if 'sandbox' in top else 'frame-cross-site'
+        assert broker.dispatch(request(lab, top, fid, origin)) == refusal(reason)
         assert values(lab, fid) == ['', '']
         assert host in top
     finally:
@@ -340,9 +342,11 @@ def test_route_mismatches_refuse_without_any_value(lab):
                         dict(frame_origin='https://AUTH.example.com'), dict(frame_origin='http://auth.example.com'),
                         dict(frame_origin='https://auth.example.com:443'), dict(frame_id=main),
                         dict(frame_id='0' * 32), dict(top_url=top + '#x'), dict(frame_protocol=2), dict(frame_protocol=True)]:
-            assert broker.dispatch({**good, **changes}) == failure(), changes
+            # A malformed request stays generic; a frame or page that is not the requested one is named.
+            assert broker.dispatch({**good, **changes}) in (failure(), refusal('frame-changed'),
+                                                            refusal('page-changed')), changes
         legacy = {k: v for k, v in good.items() if k not in ('frame_protocol', 'frame_origin')}
-        assert broker.dispatch(legacy) == failure()  # Main-frame mode never routes into a child.
+        assert broker.dispatch(legacy) == refusal('frame-changed')  # Main-frame mode never routes into a child.
         assert broker.dispatch({k: v for k, v in good.items() if k != 'frame_protocol'}) == failure()
         # The saved credential must match the frame origin, not only the site or top page.
         pin = broker.dispatch(good)
@@ -360,7 +364,7 @@ def test_detached_frame_refuses(lab):
     broker, _ = broker_for(lab, origin + '/form')
     try:
         top_eval(lab, 'f.remove()')
-        assert broker.dispatch(request(lab, top, fid, origin)) == failure()
+        assert broker.dispatch(request(lab, top, fid, origin)) == refusal('frame-changed')
     finally:
         broker.passwords.close()
 
@@ -483,7 +487,7 @@ def test_failed_pin_releases_owner_tracking(lab, monkeypatch):
     try:
         focus(lab, fid)
         # Both owner guards exist before the missing selector refuses.
-        assert broker.dispatch({**request(lab, top, fid, origin), 'selector': '#missing'}) == failure()
+        assert broker.dispatch({**request(lab, top, fid, origin), 'selector': '#missing'}) == refusal('selector-none')
         assert released == [2]
         assert broker.dispatch(request(lab, top, fid, origin))['ok']
     finally:
@@ -585,7 +589,7 @@ def test_additional_origins_keep_phishing_chain_refusals(lab, top, origin, addit
     broker = broker_with_additional(lab, 'https://login.example.com/', additional)
     try:
         focus(lab, fid)
-        assert broker.dispatch(request(lab, top, fid, origin)) == failure()
+        assert broker.dispatch(request(lab, top, fid, origin)) == refusal('frame-cross-site')
         assert values(lab, fid) == ['', ''] and not secret_anywhere(lab)
     finally:
         broker.passwords.close()

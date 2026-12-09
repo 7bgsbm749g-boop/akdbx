@@ -5,7 +5,7 @@ import pytest
 
 from akdbx import cli, browser_password
 from akdbx.browser_password import BrowserPasswords, DELIVERY
-from akdbx.target import TargetError, X11Typer, failure
+from akdbx.target import TargetError, X11Typer, failure, refusal
 from test_browser_password import prepare, fill
 from test_target_chromium import synthetic_chromium
 from test_target import isolated_x11
@@ -21,8 +21,8 @@ def test_off_field_requires_both_explicit_declarations(synthetic_chromium,tmp_pa
     cdp.evaluate('password.setAttribute("autocomplete",'+json.dumps(hint)+')',session)
     monkeypatch.setattr(broker.typer,'deliver',lambda *a,**k:pytest.fail('keyboard password delivery'))
     try:
-        assert broker.dispatch(request)==failure()
-        assert broker.dispatch({**request,'password_purpose':purpose})==failure()
+        assert broker.dispatch(request)==refusal('token-off')
+        assert broker.dispatch({**request,'password_purpose':purpose})==refusal('token-off')
         pin=broker.dispatch({**request,'password_purpose':purpose,'allow_autocomplete_off':True})
         assert pin['ok'],pin
         assert fill(broker,pin)==dict(ok=True,filled='password',target_delivery=DELIVERY)
@@ -40,7 +40,7 @@ def test_off_opt_in_does_not_accept_malformed_or_conflicting_hints(synthetic_chr
     _,_,cdp,session,_,_=synthetic_chromium
     cdp.evaluate('password.setAttribute("autocomplete",'+json.dumps(hint)+')',session)
     try:
-        assert broker.dispatch({**request,'password_purpose':'current-password','allow_autocomplete_off':True})==failure()
+        assert broker.dispatch({**request,'password_purpose':'current-password','allow_autocomplete_off':True})==refusal('token-conflict')
         assert cdp.evaluate("password.value === '' && username.value === ''",session)
     finally:broker.passwords.close()
 

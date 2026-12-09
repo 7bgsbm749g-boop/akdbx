@@ -1,0 +1,127 @@
+"""One field-purpose rule and one visibility check for every field kind (0.65.0).
+
+``FIELD_RULES`` is a JavaScript expression. The password, card, identity and
+code pin scripts (both agent routes: CDP and the fill extension, which embeds
+the same scripts) and the toolbar popup all use it, so a field shape that one
+route accepts is accepted by the others, and a hide technique that one refuses
+is refused by all. docs/field-rules.md is the table of which check applies to
+which kind and why.
+
+Each check answers ``null`` (passes) or a named reason from ``reasons.REASONS``:
+both describe only the page and the field, never a saved value.
+
+The purpose rule takes, in this order:
+
+- the element type that the detail needs (a password only into a masked
+  ``type=password`` input, an expiry month or year also into a ``<select>``,
+  and so on): otherwise ``field-kind``;
+- the standard ``autocomplete`` token, in the HTML grammar
+  ``[section-*] [shipping|billing] [home|work|mobile|fax|pager] field [webauthn]``
+  with the parts each kind allows: a token that names another detail refuses
+  (``token-conflict``);
+- else, with no token or only ``on``, the purpose that the agent named after
+  it checked the page, or that the user chose in the popup (``token-missing``
+  without one), and ``off`` only with its own flag (``token-off``).
+"""
+from __future__ import annotations
+
+PROTOCOL = 1
+
+CARD_FIELDS = ('cc-name', 'cc-number', 'cc-exp-month', 'cc-exp-year', 'cc-exp', 'cc-csc')
+IDENTITY_FIELDS = ('name', 'given-name', 'additional-name', 'family-name', 'address-line1', 'address-line2',
+                   'address-line3', 'address-level2', 'address-level1', 'postal-code', 'country', 'country-name',
+                   'tel', 'email', 'street-address')
+
+FIELD_RULES = r'''(() => {
+  const attribute = Element.prototype.getAttribute;
+  const CARD = __CARD_FIELDS__, IDENTITY = __IDENTITY_FIELDS__;
+  const CONTACT = ['home','work','mobile','fax','pager'];
+  // The element type each detail needs. A custom dropdown (an ARIA combobox for
+  // an expiry month or year) is checked by the card pin itself.
+  function fits(el, kind, field) {
+    const input = el instanceof HTMLInputElement, type = input ? el.type : '';
+    const select = el instanceof HTMLSelectElement && !el.multiple;
+    if (kind === 'username') return input && ['text','email'].includes(type);
+    if (kind === 'password') return input && type === 'password';
+    if (kind === 'card') return input ? ['text','tel','password'].includes(type) :
+      select && ['cc-exp-month','cc-exp-year'].includes(field);
+    if (kind === 'identity') return input ? type === 'text' || type === 'email' && field === 'email' ||
+      type === 'tel' && field === 'tel' : select ? ['country','country-name','address-level1'].includes(field) :
+      el instanceof HTMLTextAreaElement && field === 'street-address';
+    if (kind === 'code') return input &&
+      (field === 'one-time-code' ? ['text','tel','number','password'] : ['text','url']).includes(type);
+    return false;
+  }
+  // The autocomplete tokens as HTML splits them (ASCII case-insensitive), or null when too long.
+  function tokens(el) {
+    const raw = attribute.call(el, 'autocomplete') || '';
+    if (raw.length > 4096) return null;
+    return raw.replace(/[A-Z]/g, c => c.toLowerCase()).match(/[^\t\n\f\r ]+/g) || [];
+  }
+  // null when the field's own token names this detail; else the reason.
+  function named(list, kind, field, attested) {
+    const rest = list.slice();
+    if (rest[0]?.startsWith('section-')) rest.shift();
+    if (kind === 'card' ? rest[0] === 'billing' : ['shipping','billing'].includes(rest[0])) rest.shift();
+    if (kind === 'identity' && ['tel','email'].includes(field) && CONTACT.includes(rest[0])) rest.shift();
+    if (['username','password'].includes(kind) && rest[rest.length - 1] === 'webauthn') rest.pop();
+    if (rest.length !== 1) return 'token-conflict';
+    const wanted = kind === 'username' ? ['username'] : kind === 'password' ?
+      (attested ? [attested] : ['current-password','new-password']) : [field];
+    return wanted.includes(rest[0]) ? null : 'token-conflict';
+  }
+  // kind: username, password, card, identity or code. attested: the purpose that
+  // the agent or the user named (a password purpose names its token), or false.
+  function purpose(el, kind, field, attested=false, allowOff=false) {
+    if (!fits(el, kind, field)) return 'field-kind';
+    if (kind === 'code') return null;  // A code field takes any autocomplete value.
+    const list = tokens(el);
+    if (list === null) return 'token-conflict';
+    if (list.length === 0 || list.length === 1 && list[0] === 'on') return attested ? null : 'token-missing';
+    if (list.length === 1 && list[0] === 'off') return attested && allowOff === true ? null : 'token-off';
+    // A name on card is also marked with the generic full-name token.
+    if (attested && kind === 'card' && field === 'cc-name' && list.length === 1 && list[0] === 'name') return null;
+    return named(list, kind, field, kind === 'password' ? attested : false);
+  }
+  // The field's own state. view: true for a pin (the field must be in the
+  // viewport); false for the popup's other fields of the same form, which may be
+  // below the fold but never outside the page.
+  function shown(el, view=true) {
+    const doc = el.ownerDocument, win = doc.defaultView;
+    if (!el.isConnected) return 'selector-none';
+    if (doc.visibilityState !== 'visible') return 'page-focus';
+    if (el.disabled || el.matches(':disabled') || el.readOnly || el.closest('[inert]')) return 'field-disabled';
+    const r = el.getBoundingClientRect(), s = win.getComputedStyle(el);
+    if (el.hidden || !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) ||
+        !(r.width > 0 && r.height > 0) || s.visibility !== 'visible' || s.display === 'none' ||
+        Number(s.opacity) === 0) return 'field-hidden';
+    const root = doc.documentElement;
+    const out = view ? r.bottom <= 0 || r.right <= 0 || r.top >= win.innerHeight || r.left >= win.innerWidth :
+      r.bottom + win.scrollY <= 0 || r.right + win.scrollX <= 0 ||
+      r.top + win.scrollY >= Math.max(root.scrollHeight, win.innerHeight) ||
+      r.left + win.scrollX >= Math.max(root.scrollWidth, win.innerWidth);
+    return out ? 'field-offscreen' : null;
+  }
+  // The detail a field's own token names, for the popup: {kind, field} or null.
+  function detail(el) {
+    const list = tokens(el);
+    const last = list && list[list.length - 1] === 'webauthn' ? list[list.length - 2] : list?.[list.length - 1];
+    if (!last) return null;
+    if (CARD.includes(last)) return purpose(el, 'card', last) ? null : {kind: 'card', field: last};
+    if (IDENTITY.includes(last)) return purpose(el, 'identity', last) ? null : {kind: 'identity', field: last};
+    if (last === 'username') return purpose(el, 'username', last) ? null : {kind: 'username', field: last};
+    if (['current-password','new-password'].includes(last)) {
+      return purpose(el, 'password', last) ? null : {kind: 'password', field: last};
+    }
+    return null;
+  }
+  return Object.freeze({CARD, IDENTITY, fits, tokens, purpose, shown, detail});
+})()'''.replace('__CARD_FIELDS__', repr(list(CARD_FIELDS))).replace(
+    '__IDENTITY_FIELDS__', repr(list(IDENTITY_FIELDS)))
+
+
+def inject(script: str) -> str:
+    """The script with the shared rules in place of its ``__FIELD_RULES__`` marker."""
+    if script.count('__FIELD_RULES__') != 1:
+        raise RuntimeError('a pin script must name the field rules exactly once')
+    return script.replace('__FIELD_RULES__', FIELD_RULES)

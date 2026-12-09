@@ -8,7 +8,7 @@ import pytest
 
 from akdbx.broker import Broker
 from akdbx.browser_password import BrowserPasswords, DELIVERY, FOCUS_STATE, endpoint
-from akdbx.target import X11Typer, failure, focus_failure, FOCUS_REFUSAL
+from akdbx.target import X11Typer, failure, focus_failure, refusal, FOCUS_REFUSAL
 from test_broker import Entry, Vault
 from test_target import isolated_x11
 from test_target_chromium import synthetic_chromium, wait_for
@@ -78,7 +78,7 @@ def test_fragment_pin_refuses_missing_different_or_decoded_fragment(synthetic_ch
     _, _, cdp, session, _, _ = synthetic_chromium
     try:
         for wrong_url in [url.split('#')[0], url.replace('%2F', '/'), url + '-other']:
-            assert broker.dispatch({**request, 'top_url': wrong_url}) == failure()
+            assert broker.dispatch({**request, 'top_url': wrong_url}) == refusal('page-changed')
         assert cdp.evaluate("Array.from(document.querySelectorAll('input')).every(e=>!e.value)", session)
     finally:
         broker.passwords.close()
@@ -391,16 +391,20 @@ def test_pin_without_page_focus_names_its_reason_before_any_selector(synthetic_c
         broker.passwords.close()
 
 
-def test_pin_with_page_focus_and_a_wrong_selector_stays_generic(synthetic_chromium, tmp_path):
+def test_pin_with_page_focus_names_the_selector_and_field_reasons(synthetic_chromium, tmp_path):
+    # Fill pins name what they found on the page (reasons.REASONS). A read pin's own
+    # checks read the value it shows, so they stay generic.
     broker, entry, request = prepare(synthetic_chromium, tmp_path)
     _, _, cdp, session, _, _ = synthetic_chromium
     try:
         wait_for(cdp, session, "document.hasFocus() && document.visibilityState === 'visible'")
+        expected = {'#missing': 'selector-none', 'input': 'selector-many', 'label': 'selector-many'}
         for pin in focus_requests(request):
-            for selector in ('#missing', 'input', 'label'):
-                assert broker.dispatch(pin | dict(selector=selector)) == failure(), (pin, selector)
-        # The focused field, but a pin that does not fit it: generic too.
-        assert broker.dispatch(request | dict(mode='username', selector='#password')) == failure()
+            for selector, reason in expected.items():
+                result = broker.dispatch(pin | dict(selector=selector))
+                assert result == (failure() if pin['mode'] == 'read' else refusal(reason)), (pin, selector)
+        # The focused field, but a pin of another kind: the element cannot take that detail.
+        assert broker.dispatch(request | dict(mode='username', selector='#password')) == refusal('field-kind')
         assert broker.dispatch(request)['ok']
     finally:
         broker.passwords.close()
