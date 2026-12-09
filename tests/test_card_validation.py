@@ -151,7 +151,8 @@ def test_page_script_reads_card_values_only_for_local_checks():
     # After a lost reply, the page asks its own form's action for the kept reply: a bodiless GET
     # with only the random request ID (0.67.1).
     assert script.count('fetch(') == 4 and 'fetch(form.action, {' in script
-    ask = ('fetch(action, {headers: {"X-Akdbx-Result": id}, signal: AbortSignal.timeout?.(20000),\n'
+    ask = ('fetch(action, {headers: {"X-Akdbx-Result": id},\n'
+           '          signal: AbortSignal.timeout?.(Math.min(20000, Math.ceil(left))),\n'
            '          credentials: "same-origin", cache: "no-store", redirect: "error"});')
     assert ask in script and script.count('askAgain(') == 2 and 'return await askAgain(form.action, id);' in script
     assert ('await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, credentials: "same-origin",'
