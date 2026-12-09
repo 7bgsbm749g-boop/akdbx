@@ -14,7 +14,9 @@ from contextlib import contextmanager
 from ctypes import wintypes
 
 
-WAIT_FOR_LOCK = 1.5  # seconds; inside the suspend deadline
+# Seconds. Longer than the suspend deadline (about 2 s): Windows decides when
+# to suspend, and the helper still ends if the broker does not answer.
+WAIT_FOR_LOCK = 60
 
 
 @contextmanager

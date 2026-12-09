@@ -181,8 +181,8 @@ def test_windows_suspend_waits_until_the_broker_has_locked():
     import win32gui
     ready, stop, locked = threading.Event(), threading.Event(), threading.Event()
 
-    def slow_lock():
-        time.sleep(0.5)
+    def slow_lock():  # most of the 2 s that Windows gives
+        time.sleep(1.75)
         locked.set()
     worker = threading.Thread(target=desktop_lock._windows, args=(slow_lock, stop, ready.set))
     worker.start()
