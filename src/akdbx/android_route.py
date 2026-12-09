@@ -81,8 +81,8 @@ SIGN_IN_MODES = ('login', 'username', 'password', 'totp')
 CHROME_SOCKET = 'chrome_devtools_remote'
 WEBVIEW_SOCKET = re.compile(r'webview_devtools_remote_[0-9]{1,10}')
 WEBVIEW_PROTOCOL = 1
-WEBVIEW_UNFOCUSED = ("this app's web view has a debugging connection, but no page in it has the focus; tap a "
-                     'field of the sign-in page, then try again')
+WEBVIEW_UNFOCUSED = ("this app's web view has a debugging connection, but akdbx read no focused HTTPS page in it; "
+                     'tap a field of the sign-in page, then try again (a page that is not HTTPS cannot be filled)')
 APPROVE_APP = 'ask the user to approve this app for this login: "akdbx android approve-app" gives a private page'
 # The app controls its own web view (it can load any page under any address and
 # read its fields), so a page's address proves the app only when the site's

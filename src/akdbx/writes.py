@@ -1080,10 +1080,10 @@ class WriteManager:
             raise WriteError('processor is already on the built-in list; no approval needed')
         self._require_available()
         try:
-            entry = processor_list.list_entry(self.broker.vault)
+            approved = processor_list.vault_origins(self.broker.vault)
         except processor_list.ListError as exc:
             raise WriteError(str(exc)) from None
-        if entry is not None and origin in processor_list.parse_notes(entry.notes):
+        if origin in approved:
             raise WriteError('processor is already on your approved list')
         receipt = prepared_page(self.broker, 'processor', request,
                                 {'origin': origin, 'shop': shop, 'mode': 'approve'},
@@ -1182,8 +1182,9 @@ class WriteManager:
             raise WriteError('processor-list takes no options')
         vault = self.broker.vault
         try:
+            # Every list entry counts for card fills (two after a sync), so the list shows them all.
             entry = processor_list.list_entry(vault)
-            approved = list(processor_list.parse_notes(entry.notes)) if entry is not None else []
+            approved = list(processor_list.vault_origins(vault))
             public = processor_list.public_line(vault)
         except processor_list.ListError as exc:
             raise WriteError(str(exc)) from None

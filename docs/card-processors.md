@@ -92,9 +92,10 @@ fixes the base branch's commit, reads the one changed file of the pull
 request's head commit through the API and checks, with that base commit's
 `tools/processor_submission.py` and submitters file:
 
-- between exactly these two commits (the branch must start at that base), the
-  pull request changes only the list file, which stays a regular file, by
-  exactly one record in the canonical format;
+- from where its branch starts to its head commit, the pull request changes
+  only the list file, which stays a regular file, by exactly one record in the
+  canonical format; the default branch may have moved since, but not its list
+  file (otherwise update the branch);
 - the signature verifies with `ssh-keygen -Y verify` against a trusted key in
   the namespace `akdbx-card-processor`; one trusted signature is enough;
 - the origin is a processor origin (exact HTTPS, no IP address, Public Suffix
@@ -105,8 +106,10 @@ request's head commit through the API and checks, with that base commit's
   be sent again.
 
 Then a separate job merges exactly that head commit (`--match-head-commit`, a
-merge commit) and keeps `main` equal to the default branch. Only a submission
-that passed the checks waits for that job, one at a time, so a pull request
-without a valid signature can never replace a waiting one. An addition ships in the next normal release. A removal ships
+merge commit) and keeps `main` equal to the default branch. It first checks
+that the list, the trusted keys and the check's own tools have not changed on
+the default branch since the check; otherwise the check must run again. Only a
+submission that passed the checks waits for that job, in order and one at a
+time, so no submission replaces a waiting one. An addition ships in the next normal release. A removal ships
 at once: the workflow raises the patch version, tags it and starts the Release
 workflow. The origin stays on the sender's vault list either way.

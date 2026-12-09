@@ -26,6 +26,7 @@ jobs:
       pull-requests: read
     outputs:
       action: ${{ steps.check.outputs.action }}
+      base_sha: ${{ steps.base.outputs.sha }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -45,28 +46,34 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install 'idna>=3.7,<4'
-      - name: Between these two commits, the pull request changes only the list file
+      - name: The pull request changes only the list file, and the base list is the one it changes
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
-          # Every read below names an immutable commit: the file list, both list
-          # texts and the merge all belong to the same pair.
+          # Every read below names an immutable commit. The pull request's own change
+          # (from where its branch starts) touches only the list file; the default
+          # branch may have moved since, but not its list, so the merged list is the
+          # head's list and the checked base list is the one it changes.
           gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/compare.json"
+          start=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["merge_base_commit"]["sha"])' \
+            "$RUNNER_TEMP/compare.json")
+          gh api "repos/$REPO/compare/$start...$BASE_SHA" > "$RUNNER_TEMP/moved.json"
           for sha in "$BASE_SHA" "$HEAD_SHA"; do
             gh api "repos/$REPO/git/trees/$sha?recursive=1" \
               --jq '[.truncated, (.tree[] | select(.path == "src/akdbx/card_processors.json") | .mode)] | @tsv' \
               >> "$RUNNER_TEMP/modes.tsv"
           done
-          python - "$RUNNER_TEMP/compare.json" "$RUNNER_TEMP/modes.tsv" "$BASE_SHA" <<'PY'
+          python - "$RUNNER_TEMP/compare.json" "$RUNNER_TEMP/moved.json" "$RUNNER_TEMP/modes.tsv" <<'PY'
           import json, sys
-          compare = json.load(open(sys.argv[1]))
-          # The branch starts at the current base, so the checked base list is the one it changes.
-          if compare['merge_base_commit']['sha'] != sys.argv[3]:
-              sys.exit('update the branch: it must start at the current default branch')
+          compare, moved = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
           files = [(f['filename'], f['status'], f.get('previous_filename')) for f in compare['files']]
           if files != [('src/akdbx/card_processors.json', 'modified', None)]:
               sys.exit(f'a submission changes only src/akdbx/card_processors.json: {files}')
-          modes = open(sys.argv[2]).read().split()
+          # A compare lists at most 300 files; a longer list could hide the list file.
+          changed = [f['filename'] for f in moved['files']]
+          if len(changed) >= 300 or 'src/akdbx/card_processors.json' in changed:
+              sys.exit('the list changed on the default branch since this branch started; update the branch')
+          modes = open(sys.argv[3]).read().split()
           if modes != ['false', '100644', 'false', '100644']:
               sys.exit(f'the list must stay a regular file: {modes}')
           PY
@@ -90,6 +97,8 @@ jobs:
     concurrency:
       group: processor-submission-merge
       cancel-in-progress: false
+      # Every verified submission waits its turn; none replaces another.
+      queue: max
     permissions:
       contents: write
       pull-requests: write
@@ -101,10 +110,25 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       BASE: ${{ github.event.pull_request.base.ref }}
       ACTION: ${{ needs.check.outputs.action }}
+      BASE_SHA: ${{ needs.check.outputs.base_sha }}
     steps:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: The list and its trusted keys are still the ones the check used
+        run: |
+          now=$(gh api "repos/$REPO/git/refs/heads/$BASE" --jq .object.sha)
+          if [ "$now" != "$BASE_SHA" ]; then
+            gh api "repos/$REPO/compare/$BASE_SHA...$now" > "$RUNNER_TEMP/since.json"
+            python - "$RUNNER_TEMP/since.json" <<'PY'
+          import json, sys
+          changed = [f['filename'] for f in json.load(open(sys.argv[1]))['files']]
+          used = {'src/akdbx/card_processors.json', 'src/akdbx/card_processor_submitters', 'src/akdbx/processor_records.py',
+                  'src/akdbx/__init__.py', 'tools/processor_submission.py', '.github/workflows/processor-submission.yml'}
+          if len(changed) >= 300 or used & set(changed):
+              sys.exit('the list or its trusted keys changed after the check; run this check again')
+          PY
+          fi
       - name: Merge exactly the checked head and keep main equal to the default branch
         run: |
           gh pr merge "$PR" --repo "$REPO" --merge --match-head-commit "$HEAD_SHA"

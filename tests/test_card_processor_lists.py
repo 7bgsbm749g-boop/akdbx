@@ -178,6 +178,23 @@ def test_approval_with_the_master_password_adds_one_line_for_every_card_and_shop
         PROCESSOR, 'https://cards.second-processor.test']
 
 
+def test_a_second_list_entry_after_a_sync_shows_in_the_list_and_is_not_asked_again(deployed):
+    # Two brokers approved before their vaults synced: both entries count for card
+    # fills, so the list shows both and the second origin needs no new approval.
+    broker, _, _, socket = deployed
+    assert approve(socket, stage(broker))[0] == 200
+    second = 'https://cards.second-processor.test'
+    vault = broker.vault
+    entry = vault.add_entry(vault.root_group, processor_list.LIST_TITLE, '', '',
+                            notes=processor_list.LIST_HEADER + '\n' + second + '  (approved 2026-12-08)\n')
+    entry.set_custom_property(processor_list.LIST_MARKER, 'v1')
+    assert set(broker.approved_processors()) == {PROCESSOR, second}
+    shown = broker.dispatch({'action': 'processor-list'})['approved']
+    assert sorted(shown) == sorted([PROCESSOR, second]) and len(shown) == 2
+    refused = stage(broker, origin=second)
+    assert refused['ok'] is False and 'already on your approved list' in refused['error']
+
+
 def test_decline_writes_nothing(deployed):
     broker, _, path, socket = deployed
     before = path.read_bytes()
