@@ -9,7 +9,7 @@ name: Card processor submission
 # once in its own patch release. Anything else fails here and waits for review.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['src/akdbx/card_processors.json']
 
 permissions:
@@ -56,15 +56,12 @@ jobs:
           gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/compare.json"
           start=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["merge_base_commit"]["sha"])' \
             "$RUNNER_TEMP/compare.json")
-          gh api "repos/$REPO/compare/$start...$BASE_SHA" > "$RUNNER_TEMP/moved.json"
-          python tools/processor_submission.py branch --pull "$RUNNER_TEMP/compare.json" --moved "$RUNNER_TEMP/moved.json"
-          for sha in "$BASE_SHA" "$HEAD_SHA"; do
-            gh api "repos/$REPO/git/trees/$sha?recursive=1" \
-              --jq '[.truncated, (.tree[] | select(.path == "src/akdbx/card_processors.json") | .mode)] | @tsv' \
-              >> "$RUNNER_TEMP/modes.tsv"
-          done
-          test "$(tr -s '\t\n' '  ' < "$RUNNER_TEMP/modes.tsv")" = 'false 100644 false 100644 ' \
-            || { echo 'the list must stay a regular file' >&2; exit 1; }
+          # Git objects only: nothing from the pull request runs.
+          git fetch --no-tags --depth=1 origin "$start" "$HEAD_SHA"
+          list=src/akdbx/card_processors.json
+          python tools/processor_submission.py branch --pull "$RUNNER_TEMP/compare.json" \
+            --start "$(git ls-tree "$start" -- "$list")" --base "$(git ls-tree "$BASE_SHA" -- "$list")" \
+            --head "$(git ls-tree "$HEAD_SHA" -- "$list")"
       - name: Check the signed record
         id: check
         run: |
@@ -103,7 +100,10 @@ jobs:
         id: now
         run: |
           echo "sha=$(gh api "repos/$REPO/git/refs/heads/$BASE" --jq .object.sha)" >> "$GITHUB_OUTPUT"
-          test "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" = "$HEAD_SHA"
+          # Only an open, ready pull request with the checked base and head merges;
+          # a draft merges after ready_for_review starts this workflow again.
+          test "$(gh api "repos/$REPO/pulls/$PR" --jq '[.state, .draft, .base.ref, .head.sha] | @tsv')" \
+            = "$(printf 'open\tfalse\t%s\t%s' "$BASE" "$HEAD_SHA")"
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.now.outputs.sha }}
@@ -121,8 +121,11 @@ jobs:
           gh api "repos/$REPO/compare/$NOW...$HEAD_SHA" > "$RUNNER_TEMP/compare.json"
           start=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["merge_base_commit"]["sha"])' \
             "$RUNNER_TEMP/compare.json")
-          gh api "repos/$REPO/compare/$start...$NOW" > "$RUNNER_TEMP/moved.json"
-          python tools/processor_submission.py branch --pull "$RUNNER_TEMP/compare.json" --moved "$RUNNER_TEMP/moved.json"
+          git fetch --no-tags --depth=1 origin "$start" "$HEAD_SHA"
+          list=src/akdbx/card_processors.json
+          python tools/processor_submission.py branch --pull "$RUNNER_TEMP/compare.json" \
+            --start "$(git ls-tree "$start" -- "$list")" --base "$(git ls-tree "$NOW" -- "$list")" \
+            --head "$(git ls-tree "$HEAD_SHA" -- "$list")"
           gh api -H 'Accept: application/vnd.github.raw' \
             "repos/$REPO/contents/src/akdbx/card_processors.json?ref=$HEAD_SHA" > "$RUNNER_TEMP/head.json"
           python tools/processor_submission.py check --base src/akdbx/card_processors.json \
@@ -139,15 +142,17 @@ jobs:
           # the one it changes). The push carries NOW as the branch's expected old
           # value, so GitHub refuses it unless the branch is still exactly NOW: any
           # commit that landed after the check means the check must run again.
-          git fetch --no-tags --depth=1 origin "$HEAD_SHA"
           export GIT_INDEX_FILE="$RUNNER_TEMP/merge-index"
           git read-tree "$NOW"
           git update-index --cacheinfo "100644,$(git rev-parse "$HEAD_SHA:src/akdbx/card_processors.json"),src/akdbx/card_processors.json"
           merged=$(git -c user.name='github-actions[bot]' -c user.email='41898299+github-actions[bot]@users.noreply.github.com' \
             commit-tree "$(git write-tree)" -p "$NOW" -p "$HEAD_SHA" -m "Merge pull request #$PR from ${HEAD_LABEL/://}")
+          test "$(gh api "repos/$REPO/pulls/$PR" --jq '[.state, .draft, .base.ref, .head.sha] | @tsv')" \
+            = "$(printf 'open\tfalse\t%s\t%s' "$BASE" "$HEAD_SHA")"
           remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
           git push "$remote" "$merged:refs/heads/$BASE" --force-with-lease="refs/heads/$BASE:$NOW"
-          git push "$remote" "$merged:refs/heads/main"
+          # GitHub checks main's fast-forward against the full history (this checkout is shallow).
+          gh api -X PATCH "repos/$REPO/git/refs/heads/main" -f sha="$merged" -F force=false
           echo "MERGED=$merged" >> "$GITHUB_ENV"
       - name: A removal ships at once in its own release
         if: env.ACTION == 'remove'

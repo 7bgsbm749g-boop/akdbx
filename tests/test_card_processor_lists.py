@@ -498,17 +498,18 @@ def test_the_branch_check_takes_only_the_list_and_a_base_list_that_did_not_move(
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     only = {'files': [{'filename': module.LIST, 'status': 'modified'}]}
-    unrelated = {'files': [{'filename': 'README.md', 'status': 'modified'}]}
-    module.branch(only, {'files': []})
-    # The default branch moved, but not its list: the merged list is still the head's.
-    module.branch(only, unrelated)
+    line = lambda mode, blob, kind='blob': f'{mode} {kind} {blob}\t{module.LIST}'
+    old, new = line('100644', 'a' * 40), line('100644', 'b' * 40)
+    # The default branch moved (any number of other files), but not its list: the merged list is the head's.
+    module.branch(only, old, old, new)
     refused = [
-        ({'files': [{'filename': module.LIST, 'status': 'modified'}, {'filename': 'x.py', 'status': 'added'}]}, unrelated),
-        ({'files': [{'filename': module.LIST, 'status': 'renamed', 'previous_filename': 'old.json'}]}, unrelated),
-        (only, {'files': [{'filename': module.LIST, 'status': 'modified'}]}),
-        (only, {'files': [{'filename': 'moved.json', 'status': 'renamed', 'previous_filename': module.LIST}]}),
-        (only, {'files': [{'filename': f'f{i}', 'status': 'added'} for i in range(300)]}),
+        ({'files': [{'filename': module.LIST, 'status': 'modified'}, {'filename': 'x.py', 'status': 'added'}]}, old, old, new),
+        ({'files': [{'filename': module.LIST, 'status': 'renamed', 'previous_filename': 'old.json'}]}, old, old, new),
+        (only, old, line('100644', 'c' * 40), new),        # the list changed on the default branch
+        (only, old, line('100755', 'a' * 40), new),        # same content, other mode
+        (only, old, old, line('120000', 'b' * 40)),        # the head made it a link
+        (only, old, '', new),                              # the list is gone from the base
     ]
-    for pull, moved in refused:
+    for case in refused:
         with pytest.raises(RecordError):
-            module.branch(pull, moved)
+            module.branch(*case)

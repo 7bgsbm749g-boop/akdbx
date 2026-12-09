@@ -107,7 +107,9 @@ request's head commit through the API and checks, with that base commit's
 
 Then a separate job runs the same checks again with the default branch's
 commit at that moment (its list, tools and trusted keys), and makes a merge
-commit of exactly that commit and the checked head. The push names that
+commit of exactly that commit and the checked head. Just before the push it
+checks that the pull request is still open, not a draft, and on the same base
+and head (a draft is checked again when it is marked ready). The push names that
 commit as the branch's expected old value, so GitHub refuses it if anything
 landed in between, and the check must run again; `main` stays equal to the
 default branch.
