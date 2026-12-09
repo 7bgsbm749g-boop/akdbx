@@ -212,7 +212,7 @@ akdbx site-access submit old.jsonl                       # the corrected record 
 
 `RECORD_ID` is the `record_id` that `submit` printed. All the ids you name
 are withdrawn, or none. When the answer is lost (`outcome: unknown`), run
-the same command again: for 7 days a retry from the same install gets the
+the same command again: for 6 days a retry from the same install gets the
 records it already withdrew.
 
 ### The contribution preference: always, never or ask

@@ -6,6 +6,7 @@ import http.client
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 
 import pytest
@@ -803,6 +804,21 @@ def test_a_lost_withdrawal_answer_can_be_asked_again(tmp_path, service, capsys, 
     status, answer = real_http('POST', url + '/v1/withdraw', {})
     assert status is None and 'unreachable' in answer['error']
 
+    class BrokenError:  # A 502 whose body broke off: the status still says what happened.
+        def read(self, size):
+            raise http.client.IncompleteRead(b'<html', 40)
+
+        def close(self):
+            pass
+
+    def bad_gateway(request, timeout=None):
+        raise urllib.error.HTTPError(url, 502, 'Bad Gateway', {}, BrokenError())
+    monkeypatch.setattr(cli.urllib.request, 'urlopen', bad_gateway)
+    assert real_http('POST', url + '/v1/withdraw', {}) == (502, {'ok': False, 'error': 'HTTP 502'})
+    monkeypatch.setattr(cli, 'http', real_http)
+    assert cli.run(cli_args('withdraw', record_id, '--save', str(other), '--service', url), folder=mine) == 1
+    assert json.loads(capsys.readouterr().out)['outcome'] == 'unknown' and not other.exists()
+
 
 def test_withdrawn_copies_expire_at_startup_and_on_any_request(tmp_path):
     now = [time.time()]
@@ -815,7 +831,10 @@ def test_withdrawn_copies_expire_at_startup_and_on_any_request(tmp_path):
     def kept():
         return store.db.execute('SELECT count(*) FROM withdrawn').fetchone()[0]
     assert kept() == 1
-    now[0] += 8 * 86400
+    now[0] += 6 * 86400
+    app.site('example.com')
+    assert kept() == 1
+    now[0] += 86400  # The seventh day after the withdrawal: gone before any answer.
     # A refused withdrawal does not undo the expiry, and a lookup alone is enough.
     with pytest.raises(server.Refusal):
         app.withdraw(cli.sign_withdrawal(['0' * 16], key, now=now[0]), 'x')

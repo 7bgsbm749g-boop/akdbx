@@ -207,10 +207,10 @@ class Store:
         return [json.loads(text) for text in texts]
 
     def expire(self, today):
-        """Delete withdrawn copies older than WITHDRAWN_DAYS: at startup and on every lookup and write, each time
-        on its own, so a refused write never undoes it."""
+        """Delete withdrawn copies from WITHDRAWN_DAYS days ago or earlier: at startup and before every lookup and
+        write is answered, each time on its own, so a refused write never undoes it and no answer holds one."""
         with self.lock:
-            self.db.execute('DELETE FROM withdrawn WHERE day < date(?, ?)', (today, f'-{WITHDRAWN_DAYS} day'))
+            self.db.execute('DELETE FROM withdrawn WHERE day <= date(?, ?)', (today, f'-{WITHDRAWN_DAYS} day'))
 
     def rows(self, site, action=None):
         query = 'SELECT action, record, contributor FROM attempts WHERE site=?'

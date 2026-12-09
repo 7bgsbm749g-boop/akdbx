@@ -87,9 +87,11 @@ install keys a day per client IP.
 20 ids) removes records that the same install key sent, all or none. The
 signature covers `akdbx-site-access-withdraw-v1\n` followed by the payload,
 so a signed submission can never count as a withdrawal. The answer holds the
-removed records. The server keeps a withdrawn record for 7 days, only to
+removed records. The server keeps a copy of a withdrawn record only to
 answer a retry from the same install whose answer was lost; no lookup
-shows it. `akdbx site-access withdraw RECORD_ID [--save FILE]` signs
+shows it. It deletes the copy on the seventh day after the withdrawal, at
+its first start or request that day, before it answers: no answer holds a
+copy that is 7 days old. `akdbx site-access withdraw RECORD_ID [--save FILE]` signs
 it; send a corrected record with `submit`. Withdrawals count toward the same
 write limits.
 
@@ -97,7 +99,7 @@ write limits.
 
 The server stores the record, a keyed hash (HMAC-SHA-256 with a random server
 key) of the install's public key, the nonce for two days, and a withdrawn
-record for 7 days. It does not
+record until the seventh day after the withdrawal ([Withdraw](#withdraw)). It does not
 store client IP addresses: rate limits keep a salted hash in memory only. The
 public answers never include the key or its hash, only counts of installs.
 

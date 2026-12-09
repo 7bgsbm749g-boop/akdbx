@@ -139,7 +139,7 @@ def http(method, url, body=None):
     except urllib.error.HTTPError as error:
         try:
             return error.code, json.loads(error.read(65536) or b'{}')
-        except ValueError:
+        except (ValueError, OSError, HTTPException):  # A broken error body still has its status.
             return error.code, {'ok': False, 'error': f'HTTP {error.code}'}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, HTTPException) as error:
         # HTTPException: the answer broke off (for example IncompleteRead); what the service did is unknown.
