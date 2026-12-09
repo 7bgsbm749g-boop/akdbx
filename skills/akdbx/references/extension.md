@@ -754,8 +754,9 @@ guidance names them. Without such tools, use the user's everyday browser.
 
 - **Browser without DevTools:** restart only the slot's browser without
   `--remote-debugging-port`, and keep it so until you finish.
-- **Home IP route (the `residential_ip` layer, only when the database or a
-  refusal calls for it):** send only the slot's browser traffic out through
+- **Home IP route (the `residential_ip` layer, only when the database calls
+  for it or after a refusal with DevTools off; never instead of the browser
+  without DevTools):** send only the slot's browser traffic out through
   the user's home (residential) internet connection, for example an SSH
   SOCKS tunnel (`ssh -N -D 127.0.0.1:PORT HOME_HOST`) and Chrome
   `--proxy-server=socks5://127.0.0.1:PORT` with
@@ -775,7 +776,11 @@ guidance names them. Without such tools, use the user's everyday browser.
    Before you load or pair the extension, restart the slot's browser without
    DevTools (and with the home IP route if that layer is on). Check the exit
    IP (for example `https://api.ipify.org`) with desktop input before the
-   real page.
+   real page. A host tool that restarts the browser for one layer can bring
+   another back to the default (for example DevTools on again): check every
+   layer after the last restart. If the browser restarts later, set all the
+   layers again and pair again; never go on with only the layers that need
+   no pairing.
 3. **Desktop input only.** From now on use only `vps_computer` desktop
    actions on the browser window (`list_windows` for the new pid and window
    id, `get_window_state`, `click`, `type_text`, `press_key`, `hotkey`,
