@@ -36,6 +36,7 @@ from .totp import (MIN_VALIDITY, TotpError, capabilities as totp_capabilities,
 from .browser_password import BrowserPasswords, PasswordPin, DELIVERY as PASSWORD_DELIVERY, endpoint as browser_endpoint
 from .vault_lock import VaultSession
 from . import browser_slots, processor_list, reasons
+from .page_shape import capabilities as page_shape_capabilities
 from .browser_slots import BrowserSlots, SlotError
 from .password_frames import PROTOCOL as PASSWORD_FRAME_PROTOCOL, POLICY as PASSWORD_FRAME_POLICY
 from . import __version__
@@ -457,7 +458,8 @@ class Broker:
                 return {'ok': False, 'error': 'invalid lock request'}
             self.lock()
             return {'ok': True, 'locked': True}
-        if action in {'ping', 'relay-status', 'list-password-frames', 'android-devices', 'android-inspect', 'merge-status'}:
+        if action in {'ping', 'relay-status', 'list-password-frames', 'capture-page-shape', 'android-devices',
+                      'android-inspect', 'merge-status'}:
             return self._dispatch_operation(request, delivery_ready)
         if action in {'sms-wait', 'passkey-result'}:
             connected = delivery_ready or (lambda: True)
@@ -578,7 +580,16 @@ class Broker:
                     **({"relay": self.relay.status()} if self.relay is not None else {}),
                     **({"active_origin": origin} if isinstance(origin, str) else {})}
         if action == "ping":
-            return {"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})}
+            return {"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})}
+        if action == 'capture-page-shape':
+            # Read-only: the structure of one field for a test fixture; no vault access, value or pin.
+            from . import page_shape
+            try:
+                return page_shape.capture(self.card_targets.cdp, request)
+            except browser_slots.SlotError as exc:
+                return {'ok': False, 'error': str(exc)}
+            except Exception:
+                return {'ok': False, 'error': 'page shape not captured: target unavailable, changed or unsupported'}
         if action == 'list-password-frames':
             # Read-only browser discovery: no vault access, credential or pin.
             try:

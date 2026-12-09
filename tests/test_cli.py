@@ -742,6 +742,33 @@ def test_password_pin_cli_passes_only_explicit_dom_metadata(monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out)['target_delivery'] == 'chromium-password-dom-v1'
 
 
+@pytest.mark.parametrize('reply, code', [
+    (dict(ok=True, shape={'matches': 1}, reasons=['token-missing'], frame_url='https://example.test/pay',
+          top_url='https://example.test/pay'), 0),
+    (dict(ok=True, shape={'matches': 1}, reasons=['not-a-reason'], frame_url='https://example.test/pay',
+          top_url='https://example.test/pay'), 2),
+    (dict(ok=True, shape={'matches': 1}, reasons=[], frame_url='https://example.test/pay',
+          top_url='https://example.test/pay', value='x'), 2),
+])
+def test_page_shape_cli_sends_the_pin_arguments_and_checks_the_reply(monkeypatch, capsys, reply, code):
+    monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)
+    calls = []
+    def request(path, payload, **kwargs):
+        calls.append(payload)
+        return reply
+    monkeypatch.setattr(cli, 'request', request)
+    assert cli.main(['capture-page-shape', '--page-id', 'page', '--frame-id', 'frame',
+                     '--top-url', 'https://example.test/pay', '--frame-url', 'https://example.test/pay',
+                     '--selector', '#number', '--kind', 'card', '--field', 'cc-number',
+                     '--field-purpose', 'cc-number']) == code
+    assert calls == [dict(action='capture-page-shape', shape_protocol=1, page_id='page', frame_id='frame',
+                          top_url='https://example.test/pay', frame_url='https://example.test/pay',
+                          selector='#number', kind='card', field='cc-number', field_purpose='cc-number')]
+    captured = capsys.readouterr()
+    if code:
+        assert captured.err == 'page shape rejected: unexpected broker response\n'
+
+
 @pytest.mark.parametrize('options, error', [
     (['--mode', 'login'], '--mode login requires --username-selector'),
     (['--mode', 'login', '--username-selector', ''], '--mode login requires --username-selector'),

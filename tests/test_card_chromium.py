@@ -438,6 +438,71 @@ def test_a_refused_card_pin_names_its_reason_before_any_entry_is_read(chrome, mu
     assert evaluate(chrome, "Array.from(document.querySelectorAll('input')).every(e=>e.value==='')")
 
 
+def capture(chrome, selector='#number', kind='card', field='cc-number', **extra):
+    return chrome.broker.dispatch(dict(action='capture-page-shape', shape_protocol=1, page_id=chrome.page,
+                                       frame_id=chrome.frame, top_url=chrome.url, frame_url=chrome.url,
+                                       selector=selector, kind=kind, field=field, **extra))
+
+
+def test_a_page_shape_keeps_structure_and_reasons_and_never_a_value(chrome):
+    evaluate(chrome, """number.value = '4111 1111 1111 1111';
+      number.setAttribute('data-private', 'jane@example.com'); number.setAttribute('name', 'holder-123456789');
+      number.setAttribute('aria-label', 'Card number'); number.style.opacity = '0';""")
+    response = capture(chrome)
+    assert response['ok'] and response['reasons'] == ['field-hidden'], response
+    text = json.dumps(response)
+    for private in ('4111', 'jane@example.com', '123456789', 'data-private'):
+        assert private not in text
+    target = response['shape']['target']
+    assert target['attributes'] == {'id': 'number', 'autocomplete': 'cc-number', 'name': '[redacted]',
+                                    'aria-label': 'Card number'}
+    assert target['tag'] == 'input' and target['style']['opacity'] == '0'
+    assert capture(chrome, kind='vault')['ok'] is False
+    assert chrome.broker.card_targets.pins == {}
+
+
+@pytest.mark.parametrize('mutation,reason', [
+    ("number.removeAttribute('autocomplete')", 'token-missing'),
+    ("number.parentElement.style.opacity = '0'", 'field-hidden'),
+    ("number.setAttribute('autocomplete', 'shipping cc-number')", 'token-conflict')])
+def test_a_captured_shape_renders_and_refuses_with_the_same_reason(chrome, mutation, reason, tmp_path):
+    """Capture, render the shape on a fresh page, pin there: the same named reason (the fixture pipeline)."""
+    from page_shape_render import render
+    evaluate(chrome, mutation)
+    captured = capture(chrome)
+    assert captured['reasons'][:1] == [reason], captured
+    evaluate(chrome, 'document.body.innerHTML = ' + json.dumps(render(captured['shape'])))
+    response = pin(chrome)
+    assert response['ok'] is False and response.get('reason') == reason, response
+
+
+def test_a_page_shape_is_captured_while_the_vault_is_locked(chrome):
+    chrome.broker.lock()
+    assert chrome.broker.locked
+    response = capture(chrome)
+    assert response['ok'] and response['reasons'] == [] and response['shape']['matches'] == 1, response
+    assert chrome.broker.locked
+
+
+def test_every_page_shape_fixture_is_free_of_values_and_reproduces_its_reason(chrome):
+    from pathlib import Path
+    from page_shape_render import load, render
+    fixtures = sorted((Path(__file__).parent / 'page_shapes').glob('*.json'))
+    assert fixtures
+    for path in fixtures:
+        text = path.read_text(encoding='utf-8')
+        fixture = load(path)
+        assert '@' not in text and not __import__('re').search(r'[0-9]{6,}', text), path.name
+        assert '"value"' not in text, path.name
+        evaluate(chrome, 'document.body.innerHTML = ' + json.dumps(render(fixture['shape'])))
+        request = fixture['request']
+        # This page's pin helper is the card pin; a fixture of another kind needs that kind's test file.
+        assert request['kind'] == 'card', path.name
+        response = pin(chrome, field=request['field'], selector=request['selector'],
+                       **({'field_purpose': request['field_purpose']} if 'field_purpose' in request else {}))
+        assert response['ok'] is False and response.get('reason') == fixture['reasons'][0], (path.name, response)
+
+
 DRAWER = ("const d=document.createElement('div');d.id='drawer';number.before(d);d.append(number);"
           "d.style.padding='16px';d.style.boxShadow='0 0 16px #000';")
 

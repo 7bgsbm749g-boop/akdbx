@@ -987,10 +987,16 @@ authorization covers akdbx PRs, merges and releases:
   are not gaps: check the field on the page, then pin again with
   `--field-purpose` (and `--allow-autocomplete-off`). `page-focus`,
   `field-focus`, `field-offscreen` and `field-covered` are page state that
-  you can change. When a rule really is too strict, ask for a change to that
-  rule ([field rules](../../docs/field-rules.md)), with the reason code and
-  the page's structure as a test, never a site, shop or vendor table: a
-  special case for one site is not a fix.
+  you can change. A trust question (a card processor frame, a sign-in on
+  another site, an app) goes to data or an approval the user gives
+  (`processors approve`, cross-site URL approval, `android approve-app`),
+  never to code. When a field or visibility rule really is too strict,
+  capture the page's shape (`akdbx capture-page-shape`, the same arguments
+  as the pin; it records structure only, never values) and ask for a change
+  to that general rule ([field rules](../../docs/field-rules.md)) with the
+  shape as its test. A branch for one site, shop or vendor needs a written
+  threat reason; without one it is not a fix. Collect fixes that are not
+  urgent into one release: each release locks both vaults.
 - **A defect in akdbx or in these instructions** that blocks your task: confirm
   from non-secret evidence that akdbx is at fault. A wrong saved password,
   missing MFA, a locked account, a site outage or a user refusal is not an akdbx

@@ -42,3 +42,29 @@ the delivery, a fill-time check) stays generic.
 each failed check in order. For card, identity and code pins the broker reads
 the first reason after the pin script refused, with the same rules on the same
 page.
+
+## Page shapes
+
+When a rule refuses a field that it should take, the fix is a change to the
+general rule with the field's structure as its test, never a branch for one
+site. `akdbx capture-page-shape` takes the same page, frame, selector, kind and
+field arguments as the pin and records, through the CDP route:
+
+- the field, its ancestors and the other controls of its form: the tag, an
+  allowlist of attributes (`id`, `name`, `type`, `autocomplete`, `role`,
+  `data-testid`, `maxlength`, `pattern`, `inputmode`, `hidden`, `disabled`,
+  `readonly`, `inert`, `tabindex`, `aria-*`), the computed styles that the
+  guards read, and the geometry;
+- the hit test at the field's centre, the focus, and whether the field is in
+  the top frame;
+- the reasons that a pin of that kind gives on this page.
+
+It never reads a value, reads no vault data and works while the vault is
+locked. An attribute value that looks like an email address or a long number
+is replaced with `[redacted]`. Names, ids and labels can still carry page text,
+so a person reads every shape before it becomes a fixture: keep the raw capture
+in the evidence store, remove anything personal, and commit only the reviewed
+copy under `tests/page_shapes/` with a `request` and the expected `reasons`.
+`tests/page_shape_render.py` builds a page from a shape, and the fixture test
+checks that each fixture has no values and that the rebuilt page gives the
+same first reason.
