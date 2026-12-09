@@ -290,6 +290,28 @@ def test_a_request_that_reached_its_deadline_before_any_work_changed_nothing(dep
     assert state() == 'pending'
 
 
+@pytest.mark.parametrize('kind', ['card', 'password'])
+def test_a_save_that_reached_its_deadline_just_before_the_save_saved_nothing(deployed, short_work, monkeypatch, kind):
+    broker, _, _, socket = deployed
+    path, form, state = stage(kind, broker)
+    lookup, calls = broker.writes.by_token, []
+
+    def slow(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 2:
+            time.sleep(WORK)  # The last check before the save outlasts the work time.
+        return lookup(*args, **kwargs)
+
+    monkeypatch.setattr(broker.writes, 'by_token', slow)
+    rid = request_id()
+    assert send(socket, 'POST', path, form, {'X-Akdbx-Request': rid}) is None
+    code, headers, body = result(socket, path, rid)
+    # Not a final 'expired' page: nothing was saved, and the page still works.
+    assert (code, headers['X-Akdbx-Result'], body) == (200, 'none', '')
+    assert len(calls) == 2 and state() == 'pending'
+    assert 'data-save-form' in send(socket, 'GET', path)[2]
+
+
 def test_the_broker_says_unknown_only_when_it_cannot_tell(deployed):
     broker, _, _, socket = deployed
     path, form, _ = stage('card', broker)
@@ -355,6 +377,24 @@ def test_kept_replies_are_bounded_in_time_and_number():
     assert results.answer(ids[-1], '/card', 'token', LOGIN) == ('unknown', None)
 
 
+def test_a_long_request_that_ends_last_keeps_its_reply():
+    clock = Clock()
+    results = PageResults(clock)
+    long = request_id()
+    request = results.begin(long, '/card', 'token', LOGIN)
+    others = [request_id() for _ in range(KEEP)]
+    for rid in others:
+        other = results.begin(rid, '/card', 'token', LOGIN)
+        results.record(other, 200, 'text/html', b'saved')
+        results.finish(other, raised=False, expired=False)
+    # The same clock reading for all, as on a coarse clock: the order they end decides.
+    results.record(request, 200, 'text/html', b'long')
+    results.finish(request, raised=False, expired=False)
+    assert results.answer(long, '/card', 'token', LOGIN) == ('done', (200, 'text/html', b'long'))
+    assert results.answer(others[0], '/card', 'token', LOGIN) == ('unknown', None)
+    assert results.answer(others[1], '/card', 'token', LOGIN)[0] == 'done'
+
+
 def test_a_running_request_is_never_dropped_and_its_id_runs_once():
     clock = Clock()
     results = PageResults(clock)
@@ -396,3 +436,5 @@ def test_what_an_ended_request_answers(reply, raised, expired, cut, outcome):
     asker.join(5)
     assert waiting['answer'][0] == outcome
     assert results.answer(rid, '/url', 'token', LOGIN)[0] == outcome
+    # Whatever it answers, a request ID runs once.
+    assert results.begin(rid, '/url', 'token', LOGIN) is None

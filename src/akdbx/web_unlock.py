@@ -1292,7 +1292,11 @@ def handler_for(state: UnlockState):
                 op = state.broker.writes.by_token(self._token(), kind)
                 if op is None and not self._expired():
                     result = _gone(kind, state.broker.writes.page_state(self._token(), kind))
-                elif op is None or self._expired():
+                elif op is not None and self._expired():
+                    # The deadline ended before the save: nothing was saved and the page still
+                    # works. No reply, so the page's ask hears 'none' (page_results).
+                    return True
+                elif op is None:
                     self._send(HTTPStatus.NOT_FOUND, _result_page(kind, _gone(kind, ('expired', None))))
                     return True
                 else:

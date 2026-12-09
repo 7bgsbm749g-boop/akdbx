@@ -52,6 +52,13 @@ def start_bridge(socket):
             body = self.rfile.read(length) if length else None
             asked = {name: self.headers[name] for name in PAGE_HEADERS if name in self.headers}
             posting = self.command == 'POST'
+            stall = getattr(self.server, 'stall_ask', None)
+            if stall is not None and 'X-Akdbx-Result' in asked and not getattr(self.server, 'stalled', False):
+                # The first ask stalls on the way: no answer while the test runs.
+                self.server.stalled = True
+                stall.wait(60)
+                self.close_connection = True
+                return
             if posting and (getattr(self.server, 'lose_request', False) or getattr(self.server, 'cut_request', False)):
                 # The form never reaches the broker, or reaches it only in part;
                 # either way the browser gets no reply.
@@ -585,6 +592,28 @@ def test_a_save_page_that_lost_its_reply_shows_what_the_broker_knows(synthetic_c
                                if mode == 'lose_request' else
                                'Nothing was saved: the request stopped before the save started. Try again.')
     assert state() == 'pending'
+
+
+def test_a_save_page_whose_ask_stalls_ends_it_and_asks_again(synthetic_chromium, password_page):
+    _, _, cdp, session, _, _ = synthetic_chromium
+    broker, bridge, base = password_page
+    prepare, _, title, _, _, values = SAVES['password']
+    prepared = prepare(broker)
+    open_save_page(cdp, session, base, prepared, title)
+    enter(cdp, session, values)
+    cdp.evaluate("document.querySelector('input[name=confirmed]').click()", session)
+    bridge.drop_response, bridge.stall_ask = True, threading.Event()
+    try:
+        cdp.evaluate("document.querySelector('.portal-submit').click()", session)
+        # The first ask gets no answer; the page ends it after 20 seconds and asks again.
+        deadline = time.monotonic() + 40
+        while not cdp.evaluate("document.querySelector('[data-save-result=saved]') !== null", session):
+            assert time.monotonic() < deadline, 'the page still waits for the stalled ask'
+            time.sleep(.2)
+        assert bridge.stalled
+    finally:
+        bridge.stall_ask.set()
+    assert saved_screen(cdp, session)['lines'] == ['Password saved to vault. You may close this page.']
 
 
 @pytest.fixture

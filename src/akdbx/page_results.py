@@ -53,9 +53,10 @@ def _key(path: str, token: str, identity: str) -> bytes:
 class Request:
     """One form POST whose reply is kept."""
 
-    __slots__ = ('key', 'outcome', 'ended', 'reply', 'cut')
+    __slots__ = ('rid', 'key', 'outcome', 'ended', 'reply', 'cut')
 
-    def __init__(self, key: bytes) -> None:
+    def __init__(self, rid: str, key: bytes) -> None:
+        self.rid = rid
         self.key = key
         self.outcome: str | None = None  # None while it runs, then 'done', 'none' or 'unknown'
         self.ended = 0.0
@@ -77,7 +78,7 @@ class PageResults:
             self._prune()
             if rid in self._requests:
                 return None
-            request = self._requests[rid] = Request(_key(path, token, identity))
+            request = self._requests[rid] = Request(rid, _key(path, token, identity))
             return request
 
     def record(self, request: Request, status: int, content_type: str, body: bytes) -> None:
@@ -100,12 +101,13 @@ class PageResults:
             elif request.reply is not None:
                 request.outcome = 'done'
             else:
-                # The broker cannot say what this request did.
+                # The broker cannot say what this request did. The record stays, so its ID still runs once.
                 request.outcome = 'unknown'
-                for rid, kept in list(self._requests.items()):
-                    if kept is request:
-                        del self._requests[rid]
             request.ended = self._clock()
+            if self._requests.get(request.rid) is request:
+                # Kept in the order they end: the count limit drops the oldest to end,
+                # not a long request that has just ended.
+                self._requests[request.rid] = self._requests.pop(request.rid)
             self._changed.notify_all()
             self._prune()
 

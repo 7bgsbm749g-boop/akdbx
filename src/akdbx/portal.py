@@ -568,10 +568,11 @@ SCRIPT = r""""use strict";
   // this page's own URL and token. The broker holds each ask while the request
   // still runs. Asks that get no answer are tried again for about a minute.
   async function askAgain(action, id) {
-    for (let lost = 0; ;) {
+    for (let since = performance.now(); ;) {
       let answer = null;
       try {
-        const response = await fetch(action, {headers: {"X-Akdbx-Result": id},
+        // The broker holds an ask for at most 10 seconds; an ask that stalls on the way ends.
+        const response = await fetch(action, {headers: {"X-Akdbx-Result": id}, signal: AbortSignal.timeout?.(20000),
           credentials: "same-origin", cache: "no-store", redirect: "error"});
         answer = response.headers.get("X-Akdbx-Result");
         if (answer === "done") return await brokerPage(response);
@@ -580,8 +581,8 @@ SCRIPT = r""""use strict";
       }
       if (answer === "none") throw new NothingDone();
       if (answer === "unknown") throw new Error();
-      if (answer === "working") lost = 0;
-      else if (++lost > 30) throw new Error();
+      if (answer === "working") since = performance.now();
+      else if (performance.now() - since > 60000) throw new Error();
       await new Promise(resume => setTimeout(resume, answer === "working" ? 250 : 2000));
     }
   }
