@@ -20,14 +20,20 @@ import os, site, sys, threading
 for directory in os.environ.get('AKDBX_TEST_SITE', '').split(os.pathsep):
     if directory:
         site.addsitedir(directory)  # pywin32 in a test venv
-if sys.argv[1] in ('guard', 'thread-fails'):
+if sys.argv[1] in ('guard', 'thread-fails', 'thread-fails-stderr-fails'):
     from akdbx import memory_guard
     memory_guard.block_memory_reads()
-if sys.argv[1] == 'thread-fails':
+if sys.argv[1].startswith('thread-fails'):
     from akdbx import windows_security
     def fail():
         raise OSError('synthetic')
     windows_security.guard_current_thread = fail
+if sys.argv[1] == 'thread-fails-stderr-fails':
+    class Broken:
+        def write(self, _text):
+            raise OSError('synthetic')
+        flush = write
+    sys.stderr = Broken()
 started = threading.Event()
 ids = []
 def later():
@@ -184,8 +190,8 @@ def _extension_points_disabled(pid):
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows window hooks')
-def test_windows_broker_loads_no_window_hook_dll(child):
-    assert not _extension_points_disabled(child('plain').pid)
+def test_windows_broker_loads_no_global_window_hook_dll(child):
+    # Exploit Protection can already set this for python.exe, so only the broker is checked.
     assert _extension_points_disabled(child('guard').pid)
 
 
@@ -221,8 +227,9 @@ def test_windows_venv_launcher_gives_no_way_into_the_broker(child, venv_python):
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows thread access lists')
-def test_windows_broker_stops_when_a_new_thread_cannot_be_restricted():
-    result = subprocess.run([sys.executable, '-c', CHILD, 'thread-fails'], input='', capture_output=True,
+@pytest.mark.parametrize('mode', ['thread-fails', 'thread-fails-stderr-fails'])
+def test_windows_broker_stops_when_a_new_thread_cannot_be_restricted(mode):
+    result = subprocess.run([sys.executable, '-c', CHILD, mode], input='', capture_output=True,
                             text=True, env=_child_env(), timeout=60)
-    assert result.returncode == 70
-    assert 'could not restrict a new thread' in result.stderr and not result.stdout
+    assert result.returncode == 70 and not result.stdout
+    assert ('could not restrict a new thread' in result.stderr) == (mode == 'thread-fails')

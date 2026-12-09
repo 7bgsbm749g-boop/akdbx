@@ -359,7 +359,12 @@ limits are in [Android devices](skills/akdbx/references/android.md).
     broker also restricts each thread that Python starts later, at its first
     Python step (a broker that cannot do this stops); a thread that Windows
     itself starts later (for example for UI Automation) keeps the default
-    list. The broker loads no global window hook, AppInit or legacy IME DLL.
+    list. The broker loads no global window hook, AppInit or legacy IME DLL,
+    and it receives no window messages, so a window hook on one of its threads
+    never runs: a helper process (`windows_lock_helper.py`) receives the
+    screen lock and sleep messages and tells the broker. The helper holds no
+    secret; a program of your user can stop it or keep it silent, and the
+    broker locks the vault when the helper stops.
     With a venv, the venv's `python.exe` or `pythonw.exe` launcher starts the
     broker as its child and keeps a handle to it: the broker restricts the
     launcher too, so that your user cannot copy that handle, write the

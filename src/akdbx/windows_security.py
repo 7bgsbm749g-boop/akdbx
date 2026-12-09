@@ -175,10 +175,12 @@ def _is_image(handle, path):
     buffer = ctypes.create_unicode_buffer(size.value)
     if not _kernel32().QueryFullProcessImageNameW(int(handle), 0, buffer, ctypes.byref(size)):
         raise ctypes.WinError(ctypes.get_last_error())
+    if os.path.normcase(os.path.abspath(buffer.value)) == os.path.normcase(os.path.abspath(path)):
+        return True
     try:
-        return os.path.samefile(buffer.value, path)  # also matches a short (8.3) or other-case path
+        return os.path.samefile(buffer.value, path)  # a short (8.3) name of the same file
     except OSError:
-        return False
+        return False  # not the file at path, which this process can read
 
 
 def _guard_dacl(sid, system_rights, user_rights):
@@ -205,15 +207,20 @@ def _guard_threads(pid, dacl):
             raise ctypes.WinError(error)
         with managed_handle(pywintypes.HANDLE(raw)) as handle:
             # A thread ID can be reused once its thread exits: change only a thread of pid.
-            if kernel32.GetProcessIdOfThread(int(handle)) == pid:
+            owner = kernel32.GetProcessIdOfThread(int(handle))
+            if not owner:
+                raise ctypes.WinError(ctypes.get_last_error())
+            if owner == pid:
                 _set_dacl(handle, dacl)
 
 
 def disable_extension_points():
     """Load no global window hook, AppInit or legacy IME DLL into this process.
 
-    The broker has a window (desktop_lock), so without this a program of this
-    user could load its DLL into the broker with SetWindowsHookEx. One way.
+    Without this, a global window hook of a program of this user loads its DLL
+    into every process with a window thread. A hook on one thread of the
+    broker still loads, so the broker receives no window messages
+    (windows_lock_helper). One way.
     """
     kernel32 = _kernel32()
     policy = _EXTENSION_POINT_DISABLE_POLICY(Flags=1)
@@ -262,22 +269,25 @@ def guard_venv_launcher(launcher):
         return False  # this process is not a launcher's child
     parent = _parent_pid(os.getpid())
     try:
-        handle = win32api.OpenProcess(win32con.WRITE_DAC | PROCESS_QUERY_LIMITED_INFORMATION, False, parent)
+        query = win32api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, parent)
     except pywintypes.error as exc:
-        # It has exited, or this user cannot change it (another account, a
-        # service or a higher integrity level), so neither can a program of it.
+        # It has exited, or it is a process that this user cannot query (another
+        # account, or a protected process): not a venv launcher of this user.
         if exc.winerror in (ERROR_INVALID_PARAMETER, ERROR_ACCESS_DENIED):
             return False
         raise
-    with managed_handle(handle):
-        if not _is_image(handle, launcher):
+    with managed_handle(query):
+        if not _is_image(query, launcher):
             return False
         # A reused parent ID: the launcher started before this process did.
-        if (win32process.GetProcessTimes(handle)['CreationTime']
+        if (win32process.GetProcessTimes(query)['CreationTime']
                 > win32process.GetProcessTimes(win32api.GetCurrentProcess())['CreationTime']):
             return False
+        # The launcher of this process: it must be restricted, or the broker
+        # does not start. The open query handle keeps its process ID.
         sid = current_identity()[0]
-        _set_dacl(handle, _guard_dacl(sid, PROCESS_ALL_ACCESS, PROCESS_LAUNCHER_PEER))
+        with managed_handle(win32api.OpenProcess(win32con.WRITE_DAC, False, parent)) as handle:
+            _set_dacl(handle, _guard_dacl(sid, PROCESS_ALL_ACCESS, PROCESS_LAUNCHER_PEER))
         _guard_threads(parent, _guard_dacl(sid, THREAD_ALL_ACCESS, THREAD_BROKER_PEER))
     return True
 

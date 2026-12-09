@@ -160,6 +160,9 @@ def test_windows_receives_session_and_power_messages():
     try:
         assert ready.wait(8)
         hwnd = win32gui.FindWindow('akdbx-vault-lock-' + str(worker.ident), None)
+        # A helper process owns the window: the broker has no thread that a window hook can enter.
+        import win32process
+        assert win32process.GetWindowThreadProcessId(hwnd)[1] != os.getpid()
         for msg, param in [(0x02B1, 7), (0x0218, 4)]:
             locked.clear()
             win32gui.PostMessage(hwnd, msg, param, 0)

@@ -36,10 +36,12 @@ def _guard_new_thread(_frame, _event, _arg):
         guard_current_thread()
     except Exception as exc:  # a profile function must not raise into the thread
         # An open thread would let a program of this user change what it runs:
-        # stop the broker instead.
-        print('akdbx: could not restrict a new thread (' + type(exc).__name__ + '); the broker stopped',
-              file=sys.stderr, flush=True)
-        os._exit(70)
+        # stop the broker instead, even when stderr fails.
+        try:
+            print('akdbx: could not restrict a new thread (' + type(exc).__name__ + '); the broker stopped',
+                  file=sys.stderr, flush=True)
+        finally:
+            os._exit(70)
 
 
 def _block_windows():
