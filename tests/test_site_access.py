@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import http.client
 import json
 import threading
 import time
@@ -789,6 +790,41 @@ def test_a_lost_withdrawal_answer_can_be_asked_again(tmp_path, service, capsys, 
     out = json.loads(capsys.readouterr().out)
     assert out['withdrawn'] == [record_id]
     assert json.loads(saved.read_text())['check']['message'] == 'card_declined'
+
+    # A 200 whose body was lost, or an answer that broke off, is an unknown outcome too.
+    other = tmp_path / 'again.jsonl'
+    monkeypatch.setattr(cli, 'http', lambda method, address, body=None: (200, {}))
+    assert cli.run(cli_args('withdraw', record_id, '--save', str(other), '--service', url), folder=mine) == 1
+    assert json.loads(capsys.readouterr().out)['outcome'] == 'unknown' and not other.exists()
+
+    def broken(request, timeout=None):
+        raise http.client.IncompleteRead(b'{"ok": tr', 40)
+    monkeypatch.setattr(cli.urllib.request, 'urlopen', broken)
+    status, answer = real_http('POST', url + '/v1/withdraw', {})
+    assert status is None and 'unreachable' in answer['error']
+
+
+def test_withdrawn_copies_expire_at_startup_and_on_any_request(tmp_path):
+    now = [time.time()]
+    store = server.Store(str(tmp_path / 'db.sqlite3'))
+    app = server.App(store, clock=lambda: now[0])
+    key = cli.load_key(tmp_path)
+    record_id = app.submit(cli.sign(schema.validate_record(record()), key), 'x')['record_id']
+    assert app.withdraw(cli.sign_withdrawal([record_id], key, now=now[0]), 'x')['withdrawn'] == [record_id]
+
+    def kept():
+        return store.db.execute('SELECT count(*) FROM withdrawn').fetchone()[0]
+    assert kept() == 1
+    now[0] += 8 * 86400
+    # A refused withdrawal does not undo the expiry, and a lookup alone is enough.
+    with pytest.raises(server.Refusal):
+        app.withdraw(cli.sign_withdrawal(['0' * 16], key, now=now[0]), 'x')
+    assert kept() == 0
+    store.db.execute("INSERT INTO withdrawn VALUES ('c', 'r', '{}', '2000-01-01')")
+    app.site('example.com')
+    assert kept() == 0
+    store.db.execute("INSERT INTO withdrawn VALUES ('c', 'r', '{}', '2000-01-01')")
+    assert server.Store(str(tmp_path / 'db.sqlite3')).db.execute('SELECT count(*) FROM withdrawn').fetchone()[0] == 0
 
 
 def test_withdraw_needs_this_installs_key_and_valid_ids(tmp_path, capsys):

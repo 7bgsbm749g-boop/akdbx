@@ -134,6 +134,7 @@ class Store:
             self.db.execute("INSERT INTO meta VALUES ('contributor_key', ?)", (secrets.token_hex(32),))
             row = self.db.execute("SELECT value FROM meta WHERE key='contributor_key'").fetchone()
         self.contributor_key = bytes.fromhex(row[0])
+        self.expire(time.strftime('%Y-%m-%d', time.gmtime()))
         if os.name == 'posix':
             try:
                 os.chmod(path, 0o600)
@@ -184,7 +185,6 @@ class Store:
                     self.db.execute('INSERT INTO nonces VALUES (?, ?, ?)', (contributor, nonce, today))
                 except sqlite3.IntegrityError:
                     raise Refusal(HTTPStatus.CONFLICT, 'this signed submission was already received') from None
-                self.db.execute('DELETE FROM withdrawn WHERE day < date(?, ?)', (today, f'-{WITHDRAWN_DAYS} day'))
                 texts = []
                 for record_id in record_ids:
                     rows = self.db.execute('SELECT id, record FROM attempts WHERE contributor=? AND substr(digest, 1, 16)=?',
@@ -205,6 +205,12 @@ class Store:
                 self.db.execute('ROLLBACK')
                 raise
         return [json.loads(text) for text in texts]
+
+    def expire(self, today):
+        """Delete withdrawn copies older than WITHDRAWN_DAYS: at startup and on every lookup and write, each time
+        on its own, so a refused write never undoes it."""
+        with self.lock:
+            self.db.execute('DELETE FROM withdrawn WHERE day < date(?, ?)', (today, f'-{WITHDRAWN_DAYS} day'))
 
     def rows(self, site, action=None):
         query = 'SELECT action, record, contributor FROM attempts WHERE site=?'
@@ -400,6 +406,7 @@ class App:
                 raise Refusal(HTTPStatus.BAD_REQUEST, f'default_setup: {error}') from None
         if not isinstance(attempts, int) or isinstance(attempts, bool) or not 0 <= attempts <= MAX_ATTEMPTS:
             raise Refusal(HTTPStatus.BAD_REQUEST, f'attempts must be an integer 0..{MAX_ATTEMPTS}')
+        self.store.expire(time.strftime('%Y-%m-%d', time.gmtime(self.clock())))
         result = summarize(self.store.rows(site, action), default, attempts)
         return {'site': site, 'action': action, 'notice': DATA_NOTICE, **result}
 
@@ -437,6 +444,7 @@ class App:
         except (schema.RecordError, InvalidSignature, ValueError):
             raise Refusal(HTTPStatus.UNAUTHORIZED, 'bad signature') from None
         today = time.strftime('%Y-%m-%d', time.gmtime(self.clock()))
+        self.store.expire(today)
         import datetime
         try:
             record = schema.validate_record(payload['record'], today=datetime.date.fromisoformat(today))
@@ -484,6 +492,7 @@ class App:
         contributor = self.store.contributor(public)
         self.limiter.check('write_key', contributor)
         today = time.strftime('%Y-%m-%d', time.gmtime(self.clock()))
+        self.store.expire(today)
         records = self.store.withdraw(contributor, ids, payload['nonce'], today)
         return {'ok': True, 'withdrawn': ids, 'records': records}
 

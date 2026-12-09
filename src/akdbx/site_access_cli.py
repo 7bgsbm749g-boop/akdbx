@@ -21,6 +21,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 
 from . import __version__
@@ -140,7 +141,8 @@ def http(method, url, body=None):
             return error.code, json.loads(error.read(65536) or b'{}')
         except ValueError:
             return error.code, {'ok': False, 'error': f'HTTP {error.code}'}
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, HTTPException) as error:
+        # HTTPException: the answer broke off (for example IncompleteRead); what the service did is unknown.
         return None, {'ok': False, 'error': f'site-access service unreachable: {getattr(error, "reason", error)}'}
 
 
@@ -382,14 +384,16 @@ def _withdraw(args, config, folder):
     if key is None:
         return _fail('this install has no signing key, so it has sent no records', 1)
     status, answer = http('POST', service_url(args, config) + '/v1/withdraw', sign_withdrawal(ids, key))
-    if status is None or status >= 500:
+    records = answer.get('records')
+    if status is None or status >= 500 or (status == 200 and (
+            answer.get('withdrawn') != ids or not isinstance(records, list) or len(records) < len(ids))):
         # The service may have withdrawn them before the answer was lost; it gives them again on a retry.
-        return _fail(answer.get('error', f'HTTP {status}'), 1, outcome='unknown', install=fingerprint(key),
+        return _fail(answer.get('error', f'HTTP {status}: the answer did not hold the withdrawn records'), 1,
+                     outcome='unknown', install=fingerprint(key),
                      next='Run the same command again: a retry gets the records this install already withdrew.')
     if status != 200:
         return _fail(answer.get('error', f'HTTP {status}'), 1, withdrawn=[], install=fingerprint(key))
-    records = answer.get('records') or []
-    result = {'ok': True, 'withdrawn': answer.get('withdrawn', ids), 'install': fingerprint(key), 'records': records}
+    result = {'ok': True, 'withdrawn': ids, 'install': fingerprint(key), 'records': records}
     if args.save is not None:
         try:  # The records are already gone from the service: print them whatever happens to the file.
             _write_private(args.save, ''.join(json.dumps(r) + '\n' for r in records).encode('utf-8'))
