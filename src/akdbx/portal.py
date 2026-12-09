@@ -904,6 +904,21 @@ SCRIPT = r""""use strict";
       button.disabled = false;
     }
   });
+  // The box under the security key setup saves whether later unlocks show it.
+  document.addEventListener("change", async event => {
+    const box = event.target.closest("[data-quick-offer]");
+    if (!box) return;
+    const fields = new URLSearchParams({token: box.getAttribute("data-token"), action: box.checked ? "hide" : "show"});
+    box.disabled = true;
+    try {
+      await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, credentials: "same-origin",
+        cache: "no-store", redirect: "error"}));
+    } catch {
+      // No reply: the broker may have saved the choice and used the token, so the box stays as set.
+      setStatus(document.getElementById("quick-status"),
+        "AKDBX did not confirm this choice. The page after your next master-password unlock shows whether it was saved.", "is-error");
+    }
+  });
   async function unlock(form) {
     form.closest(".sheet").querySelector("[role=alert]")?.remove();
     setBusy(form, true);

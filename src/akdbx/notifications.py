@@ -132,7 +132,8 @@ def _absent(path) -> bool:
 
 class UnlockNotifications:
     _label = 'unlock'
-    def __init__(self, *, sender=post_event, clock=time.monotonic, state_path=None, blocked_path=None):
+    def __init__(self, *, sender=post_event, clock=time.monotonic, state_path=None, blocked_path=None,
+                 offer_path=None):
         self._sender = sender
         self._clock = clock
         self._lock = threading.Lock()
@@ -144,6 +145,9 @@ class UnlockNotifications:
         # Linux only: a separate, persistent file for the unlock-link block.
         # Without it the block sits next to the notification state.
         self._blocked_file = Path(blocked_path) if blocked_path is not None else None
+        # Windows default broker only: its choice about the security key setup, in one file for every
+        # logon session (the notification state's name changes with the session). Else beside the setups.
+        self._offer_file = Path(offer_path) if offer_path is not None else None
         self._restore()
 
     def _directory(self, path=None):
@@ -151,7 +155,7 @@ class UnlockNotifications:
         path = self._state_path if path is None else path
         if not path.is_absolute() or path.name in {'', '.', '..'}:
             raise ValueError('invalid notification state path')
-        if path == self._blocked_file or path == self._quick_path():
+        if path == self._blocked_file or path == self._quick_path() or path == self._offer_path():
             # A persistent state folder (for example ~/.local/state) may not
             # exist yet: make each missing folder private (mode 0700).
             for folder in reversed(path.parent.parents):
@@ -385,6 +389,46 @@ class UnlockNotifications:
         with self._lock:
             try:
                 self._write(path, {'records': records}, create=True)
+            except RuntimeError:
+                raise OSError('the quick unlock state folder cannot be trusted') from None
+
+    def _offer_path(self):
+        if self._offer_file is not None:
+            return self._offer_file
+        quick = self._quick_path()
+        if quick is None:
+            return None
+        # Beside the setups: quick-unlock-offer-<socket>, or <state file>.quick-unlock-offer.
+        name = quick.name
+        return quick.with_name(name.replace('quick-unlock-', 'quick-unlock-offer-', 1)
+                               if name.startswith('quick-unlock-') else name + '-offer')
+
+    def load_key_setup_hidden(self) -> bool:
+        """True when the user hid the security key setup on the "Vault unlocked" page; False without a file.
+
+        Same private file checks as the block. Raise ValueError for an untrusted or malformed file.
+        """
+        path = self._offer_path()
+        if path is None or _absent(path):
+            return False
+        try:
+            data = self._load(path)
+        except (TypeError, RuntimeError, json.JSONDecodeError, UnicodeDecodeError):
+            raise ValueError('invalid security key offer state') from None
+        if data is _MISSING:
+            return False
+        if not isinstance(data, dict) or set(data) != {'hidden'} or type(data['hidden']) is not bool:
+            raise ValueError('invalid security key offer state')
+        return data['hidden']
+
+    def save_key_setup_hidden(self, hidden: bool) -> None:
+        """Save the user's choice; raise OSError when it cannot be saved."""
+        path = self._offer_path()
+        if path is None:
+            raise OSError('the security key offer needs a private state folder')
+        with self._lock:
+            try:
+                self._write(path, {'hidden': bool(hidden)}, create=True)
             except RuntimeError:
                 raise OSError('the quick unlock state folder cannot be trusted') from None
 

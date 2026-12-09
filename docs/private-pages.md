@@ -674,7 +674,8 @@ change, so other KeePass apps still open it with its own keys.
 
 1. Unlock once as usual, with the master password and any key file or
    hardware key the vault needs.
-2. The **Vault unlocked** page shows **Set up a security key**. Select it and
+2. The **Vault unlocked** page after a master-password unlock shows **Set up
+   a security key**. Select it and
    touch the key, or confirm the passkey. The browser creates a credential
    for this page's address and gives the page the key's PRF secret for a
    random salt. The page sends the secret and the credential's public key to
@@ -712,8 +713,13 @@ the attempt does not count:
   challenge. The broker removes that setup; unlock with the password and set
   the key up again.
 
-**Set up another security key** adds a backup key or a passkey on another
-device, up to 8 for one vault at one address; then the page says so and
+Only the page after a master-password unlock shows the setup (0.68.0). The
+page after a security-key unlock never does: a key that someone holds must not
+add more keys that replace the master password. To add a backup key, unlock
+with the master password. A vault with no master password has none to type:
+there, the setup shows after you unlock with all the keys that the vault needs,
+one of them brought by the page. **Set up another security key** adds a backup key
+or a passkey on another device, up to 8 for one vault at one address; then the page says so and
 offers no setup until you remove them. **Remove the security key set up
 here** removes all of them for this address and vault. A broker keeps up to
 64 setups in all; when setups for other vaults or old addresses (for example
@@ -721,6 +727,38 @@ before a relay name change) fill them, the page offers **Remove all security
 keys of this broker**. A setup belongs to one
 vault file: a broker started with another vault does not offer it, and keeps
 it for the first vault.
+
+**Hide the setup** (0.68.0). A key that can replace the master password does
+not fit every threat model. Under the setup, the **Vault unlocked** page has
+the box **Do not show security key setup again**. Select it, and the pages
+after later unlocks show only "The AKDBX broker is ready", as before 0.61.0.
+The page that you are on keeps the setup until you close it. The broker
+saves the choice in its private state folder (`quick-unlock-offer-<socket>`,
+or `<state file>.quick-unlock-offer` with `--notification-state`), so it
+stays after a lock, a broker restart and a new release. On Windows, the
+broker on the default pipe keeps it in
+`%LOCALAPPDATA%\akdbx\quick-unlock-offer-default.json`, because the default
+pipe's name changes with the logon session. It applies to every vault and
+address of the broker. A choice that the broker cannot read counts as hidden.
+If the page loses the reply, it does not say that the choice was saved: the
+page after your next master-password unlock shows it. A key that is already set up still
+unlocks: remove it if you do not want it.
+
+To set up or remove a key after you hid the setup, select **Show security key
+setup after this unlock** under the password field of the unlock page, and
+unlock with the master password (and the key file or hardware key that the
+vault needs). The page after that unlock shows the setup, and the box under it
+stays selected. Clear the box to show the setup after every master-password unlock again. The
+security-key unlock form has no such box.
+
+The setup stays safe. Whoever has a setup token can add a key that opens the
+vault, so the token goes only to the page of a master-password unlock that the
+user made (for a vault with no master password: an unlock with all its keys,
+one of them brought by the page). The unlock link alone does not get it: without the master password,
+the box changes nothing, and a page for a vault that is already unlocked has
+no setup. No `akdbx` command or broker action shows the setup or changes the
+choice. The box under the setup uses the same one-time token as the setup
+(valid once, for 10 minutes); each answer gives the page a new token.
 
 A WebAuthn credential belongs to a host name, so the setup works only on a
 page with a host name: the relay (`<id>.akdbx.link`), a Tailscale name or

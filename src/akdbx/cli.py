@@ -696,6 +696,28 @@ def default_notification_state(socket_path: Path) -> Path:
     return socket_path.with_name(name)
 
 
+KEY_OFFER_DEFAULT = 'quick-unlock-offer-default.json'
+
+
+def default_key_offer_state(socket_path, *, windows=None, default_pipe=None, folder=None) -> Path | None:
+    """Windows: one file for the default broker's choice to hide the security key setup.
+
+    The default pipe's name holds the logon session ID, so the notification
+    state named after it changes at each sign-in; the user's choice must not
+    (as ``broker_identity.file_name``). None for another pipe or system: the
+    choice then sits beside the setups, which have a stable name there.
+    """
+    windows = os.name == 'nt' if windows is None else windows
+    if not windows:
+        return None
+    if default_pipe is None:
+        from .windows_rpc import default_pipe as current_default
+        default_pipe = current_default()
+    if str(socket_path).lower() != str(default_pipe).lower():
+        return None
+    return (Path(os.environ['LOCALAPPDATA']) / 'akdbx' if folder is None else folder) / KEY_OFFER_DEFAULT
+
+
 def default_unlock_block_state(socket_path: Path) -> Path:
     """Linux: where the broker saves a blocked unlock link by default.
 
@@ -1017,6 +1039,9 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
                             password_browser_profile=args.password_browser_profile,
                             browser_profile_root=args.browser_profile_root,
                             notification_state_path=state, secret_sinks_path=args.secret_sinks,
+                            # An explicit --notification-state keeps the choice beside it.
+                            key_offer_path=(None if args.notification_state is not None
+                                            else default_key_offer_state(args.socket)),
                             default_fill_route=args.default_fill_route,
                             sms_sources_path=default_sms_sources(args, state),
                             android_devices_path=args.android_devices)
