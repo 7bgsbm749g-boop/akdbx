@@ -9,7 +9,7 @@ import pytest
 from akdbx.broker import Broker
 from akdbx.browser_password import DELIVERY as CDP_DELIVERY, FILL
 from akdbx.extension_route import DELIVERY as EXT_DELIVERY
-from akdbx.target import failure
+from akdbx.target import failure, refusal
 from test_broker import Entry, Vault
 from test_target import isolated_x11  # noqa: F401
 from test_target_chromium import synthetic_chromium  # noqa: F401
@@ -281,7 +281,8 @@ def test_card_hints_never_authorize_a_totp_pin(browser):
                  'aria-label="Security CVC"', 'name=cc-csc', 'name=credit_card',
                  'aria-label="Card security code"', 'name=CVV2', 'name=CVC2']:
         b.field('type=text ' + hint)
-        assert b.pin() == failure(), hint
+        # The CDP pin names the refusal (0.65.0); either way no code can be typed there.
+        assert b.pin() in ((refusal('field-kind'),) if b.route == 'cdp' else (failure(), refusal('field-kind'))), hint
         assert b.evaluate('otp.value === "" && keyEvents === 0')
 
 

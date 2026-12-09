@@ -16,7 +16,7 @@ import test_password_frames as frames_lab
 from akdbx import cli
 from akdbx.broker import Broker, open_vault_with_password
 from akdbx.browser_password import DELIVERY
-from akdbx.target import X11Typer, failure
+from akdbx.target import X11Typer, failure, refusal
 from akdbx.web_unlock import start_unlock_server
 from test_password_frames import frame_eval, frame_with, lab, top_eval  # noqa: F401  (fixture)
 from test_target import isolated_x11  # noqa: F401  (fixture)
@@ -251,8 +251,9 @@ def test_attribute_and_functional_selectors_refuse_so_pins_are_no_oracle(env):
 def test_wrong_top_url_and_page_refuse(env):
     fid = open_page(env)
     point(env, fid, '#secret')
-    assert pin(env, fid, '#secret', top='https://login.example.com/secret?x') == failure()
-    assert pin(env, fid, '#secret', top='https://evil.example.net/secret') == failure()
+    # The pin names why it refused before anything was read (0.65.0).
+    assert pin(env, fid, '#secret', top='https://login.example.com/secret?x') == refusal('page-changed')
+    assert pin(env, fid, '#secret', top='https://evil.example.net/secret') == refusal('page-changed')
     request = dict(action='pin-password-target', password_protocol=1, page_id=env.page, frame_id=fid, top_url=TOP,
                    selector='#secret', mode='read')  # Missing capture protocol.
     assert env.broker.dispatch(request) == failure()
@@ -272,9 +273,9 @@ def test_same_site_child_frame_captures_and_cross_site_frame_refuses(env):
     hostile = 'https://login.example.com/secret-cross-site-frame'
     fid = open_page(env, hostile)
     point(env, fid, '#secret', 'focus')
-    assert pin(env, fid, '#secret', top=hostile, origin='https://evil.example.net') == failure()
+    assert pin(env, fid, '#secret', top=hostile, origin='https://evil.example.net') == refusal('frame-cross-site')
     # The main-frame route never reaches into a child frame.
-    assert pin(env, fid, '#secret', top=hostile) == failure()
+    assert pin(env, fid, '#secret', top=hostile) == refusal('frame-changed')
 
 
 def test_capture_on_page_origin_other_than_new_record_refuses(env):
