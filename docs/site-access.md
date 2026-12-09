@@ -19,7 +19,7 @@ or `GET /v1/schema` lists every allowed value):
 | `action` | `sign_up`, `sign_in`, `checkout` |
 | `date` | `YYYY-MM-DD`, the day only |
 | `check` | `vendors` (list of vendor codes), `challenge`, `message` (a code; never the page's own words), `stage` |
-| `outcome` | `result` (`passed`, `challenge_passed`, `challenge_failed`, `challenge_shown`, `hard_block`, `hung`), `task_completed` |
+| `outcome` | `result` (`passed`, `challenge_passed`, `challenge_failed`, `challenge_shown`, `hard_block`, `hung`: the bot check's result), `task_completed`, `task_blocker` (why the task stopped when the check was not the cause) |
 | `setup.network` | IP type, route, earlier block on that IP, speed class, time zone vs IP country, WebRTC policy |
 | `setup.browser` | family, channel, major version, current or not, profile state, akdbx extension, launch flags |
 | `setup.automation` | DevTools port, CDP-driven, input methods, `navigator.webdriver` |
@@ -39,12 +39,18 @@ Setups group by their environment (every group except `behaviour`):
 canonical JSON. A setup is `confirmed` when two or more installs report the
 same verdict for it.
 
+A refused payment counts as a refusal, whatever the bot check's result: a
+bank decline (message `card_declined`, task blocker `payment_declined`) or a
+payment processor's risk refusal before any bank step (message
+`processor_risk_refusal`, task blocker `payment_risk_refused`). A setup with
+a refused payment is never recommended.
+
 ## Read API (no account)
 
 | Request | Answer |
 | --- | --- |
 | `GET /v1/sites/SITE?action=sign_up&attempts=N` | setups (verdict `works`, `refused`, `mixed` or `untried`; confirmed, counts, vendors, messages, behaviours), at most 20, and N (at most 50) recent attempts |
-| `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default` and `not_compared` (fields the default does not give) per setup, and a `recommendation`. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`) is never recommended |
+| `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default`, `not_compared` (fields the default does not give) and `layers` (the setup layers it adds, in the schema order) per setup, and a `recommendation`: the working setup that needs the earliest layers (`no_devtools` before `residential_ip`), then the fewest changes. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`) or has a refused payment (`payment_refusals`) is never recommended |
 | `GET /v1/sites?vendor=datadome&limit=200` | sites with counts |
 | `GET /v1/schema`, `GET /v1/stats`, `GET /healthz` | schema; record, site and install counts; health |
 | `POST /mcp` | MCP over streamable HTTP (JSON responses, no session): `lookup_site`, `list_sites`, `get_schema`, `get_stats` |
@@ -72,6 +78,17 @@ install is stored once.
 (`site-access-key.pem` in the akdbx config folder, mode 0600) and signs.
 Limits: 60 writes an hour per client IP, 200 a day per install key, 5 new
 install keys a day per client IP.
+
+### Withdraw
+
+`POST /v1/withdraw` with the same envelope and a payload
+`{"v": 1, "withdraw": ["<record_id>", ...], "nonce", "submitted_at"}` (1 to
+20 ids) removes records that the same install key sent, all or none. The
+signature covers `akdbx-site-access-withdraw-v1\n` followed by the payload,
+so a signed submission can never count as a withdrawal. The answer holds the
+removed records. `akdbx site-access withdraw RECORD_ID [--save FILE]` signs
+it; send a corrected record with `submit`. Withdrawals count toward the same
+write limits.
 
 ## Privacy
 

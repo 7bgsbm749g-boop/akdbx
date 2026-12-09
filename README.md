@@ -1720,6 +1720,12 @@ share what they learn in an open database at `https://data.akdbx.link`:
 - **Reset** a stopped browser profile before a retry:
   `akdbx site-access reset --profile DIR SITE`. It removes every trace of the
   site and its check vendor and proves it with a raw scan.
+- **Correct** a record your install sent: `akdbx site-access withdraw
+  RECORD_ID --save FILE`, then `submit` the corrected copy (0.65.0).
+
+A refused payment counts as a refusal of the setup, whatever the bot check
+showed, and the lookup recommends a browser without DevTools before a home IP
+(0.65.0).
 
 A record holds only the site, the action, the day, the check (vendor and a
 message code), the result and the setup, all as fixed enum values: no free

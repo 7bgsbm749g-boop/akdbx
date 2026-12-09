@@ -35,17 +35,22 @@ The answer lists `setups`, each with:
 
 - `verdict`: `works`, `refused`, `mixed`, or `untried` (a challenge was shown
   and nobody tried it); `confirmed: true` when two or more independent akdbx
-  installs saw the same result with that setup;
-- `results` (counts by result), `vendors`, `messages`, `challenges`,
-  `behaviours` (how the attempts navigated and dragged sliders, with each
-  result) and `first_day`/`last_day`;
-- `setup` (the environment) and `changes_from_default`: the fields where that
-  setup differs from your default setup.
+  installs saw the same result with that setup. A refused payment counts as a
+  refusal, whatever the bot check's result (`payment_refusals` counts them);
+- `results` (counts by the bot check's result), `vendors`, `messages`,
+  `challenges`, `behaviours` (how the attempts navigated and dragged sliders,
+  with each result) and `first_day`/`last_day`;
+- `setup` (the environment), `changes_from_default` (the fields where that
+  setup differs from your default setup) and `layers` (the
+  [layers](#3-after-a-refusal-add-one-layer-reset-first) that setup has and
+  your default does not, in the layer order).
 
-`recommendation` (first in the answer) names the working setup with the
-fewest changes from your default setup (confirmed and recent first), the
-behaviours that went with it, and `default_refused`: setups equal to your
-default that were refused. The answer lists at most 20 setups
+`recommendation` (first in the answer) names the working setup that needs the
+earliest layers (a setup without DevTools comes before one with the home IP),
+then the fewest changes from your default setup (confirmed and recent first),
+the behaviours that went with it, and `default_refused`: setups equal to your
+default that were refused. A setup with a refused payment is never
+recommended, even when other attempts with it passed. The answer lists at most 20 setups
 (`setup_count` gives the total); add `--attempts N` (MCP: `attempts`) to see
 recent attempts too. A setup equals your default only when both
 `changes_from_default` and `not_compared` are empty.
@@ -67,9 +72,9 @@ Use the **smallest change from your default setup** that the database shows
 working:
 
 1. `recommendation.setup_id` is set: make exactly its
-   `changes_from_default` and use its passing behaviours (for example open
-   the home page first and click through, drag a slider slowly in uneven
-   steps). Nothing more. Fields in `not_compared` are missing from your
+   `changes_from_default`, its `layers` in their order, and use its passing
+   behaviours (for example open the home page first and click through, drag
+   a slider slowly in uneven steps). Nothing more. Fields in `not_compared` are missing from your
    default setup: compare them yourself, and save a fuller default setup.
    Records are open to every akdbx install, so check each change: never
    make a change that lowers the browser's own security (`lowers_security`
@@ -102,7 +107,27 @@ the database shows it is needed:
 | 5 | `other_browser` | Another browser family (Firefox) or a fresh empty profile. |
 
 `akdbx site-access schema` prints the same list (`layers`). Skip a layer that
-your default setup already has. **Reset before every retry after a
+your default setup already has.
+
+**`no_devtools` always comes before `residential_ip`.** Without DevTools,
+akdbx fills passwords and cards only through the paired akdbx extension, so
+the user must pair it (one private link and their master password). The home
+IP needs nothing from the user. That is no reason to turn on the home IP
+first, or to keep DevTools on so that the CDP fill still works: give the
+pairing link ([Automate first](../SKILL.md#automate-first-do-not-give-the-work-back-to-the-user):
+a pairing page is part of akdbx, not manual work) and wait for the pairing.
+Add `residential_ip` only after a refusal with DevTools off, or when the
+lookup recommends a setup with both.
+
+**A browser restart takes the layers away.** When the slot's browser restarts
+(a new process: the slot lease ended, a host tool restarted it), it comes
+back in the host's default setup and the pairing ends. Before you go on, set
+again every layer you had, in the table order, and pair again. Never set
+again only the layers that need nothing from the user: that is another
+setup, and it can be refused (seen on a card payment: the home IP with
+DevTools on was refused; the same with DevTools off passed).
+
+**Reset before every retry after a
 refusal**: a check that refused once has marked the profile, and the next
 attempt on it starts as a known bot. **Never reset after a pass**: a passed
 check (for example a solved DataDome slider) leaves a cookie that lets the
@@ -158,9 +183,32 @@ akdbx site-access submit attempt.json           # sign and send (several: one JS
   task still stopped for another reason (a verification email that never
   came, a wrong password, a declined card), keep the check's result and give
   the cause in `outcome.task_blocker`.
+- A refused payment has two codes. **The card's bank declined it** (a decline
+  from the bank, or a failed 3-D Secure step): message `card_declined`, task
+  blocker `payment_declined`. **The payment processor's own risk check
+  refused the card** before any bank or 3-D Secure step (for example "We are
+  unable to authenticate your payment method"): message
+  `processor_risk_refusal`, task blocker `payment_risk_refused`. The lookup
+  counts both as a refusal of the setup and never recommends it. A processor
+  risk refusal is a refusal like a bot check's: reset and add the next layer.
 - The CLI signs each record with this install's own key
   (`akdbx site-access key` shows its fingerprint) and fills `schema`,
   `client` and `date` when you leave them out.
+
+### Correct a record
+
+A record holds a wrong code (for example `card_declined` for a processor's
+risk refusal): withdraw it and send the corrected record from the same
+install. Only the install that sent a record can withdraw it.
+
+```bash
+akdbx site-access withdraw RECORD_ID --save old.jsonl   # removes it; old.jsonl keeps a copy
+# edit old.jsonl: only the wrong codes
+akdbx site-access submit old.jsonl                       # the corrected record (same preference rules)
+```
+
+`RECORD_ID` is the `record_id` that `submit` printed. All the ids you name
+are withdrawn, or none.
 
 ### The contribution preference: always, never or ask
 
