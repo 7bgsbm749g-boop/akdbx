@@ -904,6 +904,21 @@ SCRIPT = r""""use strict";
       button.disabled = false;
     }
   });
+  // The box under the security key setup saves whether later unlocks show it.
+  document.addEventListener("change", async event => {
+    const box = event.target.closest("[data-quick-offer]");
+    if (!box) return;
+    const fields = new URLSearchParams({token: box.getAttribute("data-token"), action: box.checked ? "hide" : "show"});
+    box.disabled = true;
+    try {
+      await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, credentials: "same-origin",
+        cache: "no-store", redirect: "error"}));
+    } catch {
+      box.checked = !box.checked;
+      box.disabled = false;
+      setStatus(document.getElementById("quick-status"), "AKDBX could not save this choice. Try again.", "is-error");
+    }
+  });
   async function unlock(form) {
     form.closest(".sheet").querySelector("[role=alert]")?.remove();
     setBusy(form, true);

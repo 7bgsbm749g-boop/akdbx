@@ -23,6 +23,12 @@ and a setup whose keys no longer open the vault cost no attempt.
 
 The records sit in the broker's private state folder, next to the unlock-link
 block, with the same file checks, and belong to one vault file.
+
+The user can hide the setup offer for good when a key that replaces the master
+password does not fit their threat model. The choice is saved in the same
+folder. The setup token then reaches only the page of an unlock that asked for
+it with the unlock form's "Show security key setup after this unlock" box, so
+no link or command alone ever reaches the setup.
 """
 from __future__ import annotations
 
@@ -161,6 +167,26 @@ class QuickUnlock:
             return bool(self.store.quick_unlock_available())
         except Exception:
             return False
+
+    def offer_hidden(self) -> bool:
+        """True when the user hid the setup offer on the page after an unlock.
+
+        A saved choice that cannot be read counts as hidden: the unlock page then
+        offers the setup once, and the box there saves the choice again.
+        """
+        try:
+            return bool(self.store.load_key_setup_hidden())
+        except Exception:
+            return True
+
+    def hide_offer(self, hidden: bool) -> None:
+        """Save the user's choice for the pages after later unlocks; raise OSError when it cannot be saved."""
+        try:
+            self.store.save_key_setup_hidden(hidden)
+        except OSError:
+            raise
+        except Exception:
+            raise OSError('the security key offer could not be saved') from None
 
     def _all(self, *, strict: bool):
         """Every saved record. ``strict`` (before a change) raises OSError when the file cannot be trusted."""

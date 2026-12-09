@@ -11,7 +11,7 @@ import pytest
 
 from pykeepass.exceptions import CredentialsError
 from akdbx.broker import Broker
-from akdbx.web_unlock import start_unlock_server
+from akdbx.web_unlock import SETUP_HIDDEN, SETUP_SHOWN, start_unlock_server
 from test_broker import Entry, RecordingTyper, Vault
 from test_cards import CARD, begin as begin_card, post as post_card
 from test_target import isolated_x11
@@ -929,6 +929,32 @@ def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromi
         wait_for(cdp, session, "document.querySelector('h1').textContent === 'Vault unlocked'")
         assert not broker.locked
         assert broker.vault.find_entries(title='Synthetic site', first=True) is not None
+
+        # The box under the setup hides it from later unlocks; the page keeps it until then.
+        cdp.evaluate("document.querySelector('[data-quick-offer]').click()", session)
+        wait_for(cdp, session, "!!document.querySelector('.quick-done')")
+        assert cdp.evaluate("document.querySelector('.quick-done').textContent", session) == SETUP_HIDDEN
+        assert cdp.evaluate("document.querySelector('[data-quick-offer]').checked", session) is True
+        assert broker.unlock_notifications.load_key_setup_hidden() is True
+        broker.lock()
+        page_for(broker.unlock_url)
+        type_into(cdp, session, '#password', MASTER)
+        cdp.evaluate("document.querySelector('form:not([data-quick-form]) .unlock-submit').click()", session)
+        wait_for(cdp, session, "document.querySelector('h1').textContent === 'Vault unlocked'")
+        assert cdp.evaluate("document.querySelector('.quick-setup') === null", session)
+        # The unlock form's box shows it after that one unlock; clearing the box shows it for good.
+        broker.lock()
+        page_for(broker.unlock_url)
+        cdp.evaluate("document.querySelector('[name=show_key_setup]').click()", session)
+        type_into(cdp, session, '#password', MASTER)
+        cdp.evaluate("document.querySelector('form:not([data-quick-form]) .unlock-submit').click()", session)
+        wait_for(cdp, session, "!!document.querySelector('[data-quick-offer]')")
+        assert cdp.evaluate("document.querySelector('[data-quick-offer]').checked", session) is True
+        cdp.evaluate("document.querySelector('[data-quick-offer]').click()", session)
+        wait_for(cdp, session, "!!document.querySelector('.quick-done')")
+        assert cdp.evaluate("document.querySelector('.quick-done').textContent", session) == SETUP_SHOWN
+        assert broker.unlock_notifications.load_key_setup_hidden() is False
+        assert cdp.evaluate("document.documentElement.scrollWidth <= innerWidth", session) is True
 
     finally:
         bridge.shutdown()

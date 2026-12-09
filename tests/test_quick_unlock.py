@@ -480,3 +480,171 @@ def test_a_damaged_setup_offers_only_removing_all(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def offer_box(page):
+    """The token and the state of the "Do not show security key setup again" box."""
+    match = re.search(rb'<input type="checkbox" data-quick-offer data-token="([^"]+)" data-rp="[^"]+"( checked)?>', page)
+    return match.group(1).decode(), bool(match.group(2))
+
+
+def choose(socket_path, page, action):
+    return post(socket_path, '/quick-unlock', {'action': action, 'token': offer_box(page)[0]})
+
+
+SHOW_OPTION = b'name="show_key_setup" value="on">Show security key setup after this unlock'
+
+
+def sheet(page):
+    """The page without its shared script, which names every page's controls."""
+    return page.split(b'<script')[0]
+
+
+def test_a_hidden_setup_offer_stays_hidden_after_locks_and_restarts(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    try:
+        assert SHOW_OPTION not in call(socket_path, 'GET', route(broker.unlock_url))[2]
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert status == 200 and b'Set up a security key' in page
+        assert b'does not fit your threat model, hide this with the box below.</p>' in page
+        assert b'>Do not show security key setup again</label>' in page and offer_box(page)[1] is False
+        status, _, page = choose(socket_path, page, 'hide')
+        # This page keeps the setup; only later unlocks hide it.
+        assert status == 200 and b'Security key setup is hidden from now on.' in page
+        assert offer_box(page)[1] is True and b'Set up a security key' in page
+        saved = tmp_path / 'state' / 'notifications.json.quick-unlock-offer'
+        assert saved.stat().st_mode & 0o777 == 0o600 and json.loads(saved.read_bytes()) == {'hidden': True}
+        broker.lock()
+        status, _, page = call(socket_path, 'GET', route(broker.unlock_url))
+        assert status == 200 and SHOW_OPTION in page
+        tokens = dict(broker.unlock_link.quick.pending)
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert status == 200 and b'Vault unlocked' in page and not broker.locked
+        # The page as it was before 0.61.0: nothing about a security key.
+        assert b'security key' not in sheet(page).lower() and b'data-token' not in sheet(page)
+        assert broker.unlock_link.quick.pending == tokens  # no setup token was made
+    finally:
+        server.shutdown()
+        server.server_close()
+    # A restart (a new release too) keeps the choice: it lives in the broker's state folder.
+    broker, server, socket_path = serve(tmp_path, database)
+    try:
+        assert SHOW_OPTION in call(socket_path, 'GET', route(broker.unlock_url))[2]
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert status == 200 and b'data-quick-setup' not in sheet(page) and b'data-token' not in sheet(page)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_unlock_form_shows_a_hidden_setup_after_that_unlock(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    key = Key()
+    try:
+        broker.unlock_notifications.save_key_setup_hidden(True)
+        link = route(broker.unlock_url)
+        assert SHOW_OPTION in call(socket_path, 'GET', link)[2]
+        status, _, page = post(socket_path, link, {'password': MASTER, 'show_key_setup': 'on'})
+        assert status == 200 and b'Set up a security key' in page and offer_box(page)[1] is True
+        status, _, page = set_up(socket_path, page, key)
+        assert status == 200 and b'Security key set up' in page and offer_box(page)[1] is True
+        broker.lock()
+        # Still hidden: a security-key unlock shows no setup, and its form cannot ask for one.
+        link = route(broker.unlock_url)
+        page = call(socket_path, 'GET', link)[2]
+        assert post(socket_path, link, {**quick_fields(page, key), 'show_key_setup': 'on'})[0] == 400
+        status, _, page = post(socket_path, link, quick_fields(page, key))
+        assert status == 200 and b'Vault unlocked' in page and b'data-token' not in sheet(page)
+        broker.lock()
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER, 'show_key_setup': 'on'})
+        assert status == 200 and b'Remove the security key set up here' in page
+        # Clearing the box shows the setup after every unlock again.
+        status, _, page = choose(socket_path, page, 'show')
+        assert status == 200 and b'Security key setup shows after each unlock again.' in page
+        assert offer_box(page)[1] is False and broker.unlock_notifications.load_key_setup_hidden() is False
+        broker.lock()
+        assert SHOW_OPTION not in call(socket_path, 'GET', route(broker.unlock_url))[2]
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert status == 200 and b'Set up another security key' in page
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_no_link_or_token_alone_reaches_a_hidden_setup(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    store = broker.unlock_notifications
+    try:
+        store.save_key_setup_hidden(True)
+        # An agent has the unlock link. Without the master password, the box changes nothing.
+        link = route(broker.unlock_url)
+        for fields in ({'show_key_setup': 'on'}, {'password': '', 'show_key_setup': 'on'},
+                       {'password': MASTER, 'show_key_setup': 'yes'},
+                       {'password': MASTER, 'show_key_setup': ['on', 'on']}):
+            assert call(socket_path, 'POST', link, urlencode(fields, doseq=True))[0] == 400 and broker.locked
+        status, _, page = post(socket_path, link, {'password': 'wrong synthetic', 'show_key_setup': 'on'})
+        assert status == 401 and b'data-token' not in sheet(page) and broker.unlock_link.remaining() == 2
+        # The choice needs the one-time token of the page after an unlock.
+        assert post(socket_path, '/quick-unlock', {'action': 'show', 'token': 'guess'})[0] == 409  # locked
+        assert call(socket_path, 'GET', '/quick-unlock?action=show')[0] == 404
+        # The vault opened by another route: the link's page has no setup, with or without the box.
+        broker.unlock(PyKeePass(str(database), password=MASTER))
+        tokens = dict(broker.unlock_link.quick.pending)
+        for fields in ({'password': MASTER, 'show_key_setup': 'on'}, {'password': MASTER}):
+            status, _, page = post(socket_path, link, fields)
+            assert status == 200 and b'Vault unlocked' in page and b'data-token' not in sheet(page)
+        assert broker.unlock_link.quick.pending == tokens
+        assert post(socket_path, '/quick-unlock', {'action': 'show', 'token': 'guess'})[0] == 403
+        assert store.load_key_setup_hidden() is True
+        broker.lock()
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER, 'show_key_setup': 'on'})
+        token = offer_box(page)[0]
+        # Strict: the choice takes no other field, and its token works once.
+        assert post(socket_path, '/quick-unlock', {'action': 'show', 'token': token, 'alg': '-7'})[0] == 400
+        assert post(socket_path, '/quick-unlock', {'action': 'show', 'token': token})[0] == 200
+        assert post(socket_path, '/quick-unlock', {'action': 'hide', 'token': token})[0] == 403
+        assert store.load_key_setup_hidden() is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_an_unreadable_choice_counts_as_hidden_and_the_page_saves_it_again(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    saved = tmp_path / 'state' / 'notifications.json.quick-unlock-offer'
+    try:
+        saved.write_text('{"hidden": "maybe"}')
+        saved.chmod(0o600)
+        with pytest.raises(ValueError):
+            broker.unlock_notifications.load_key_setup_hidden()
+        assert SHOW_OPTION in call(socket_path, 'GET', route(broker.unlock_url))[2]
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert status == 200 and b'data-quick-setup' not in sheet(page)
+        broker.lock()
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER, 'show_key_setup': 'on'})
+        assert offer_box(page)[1] is True
+        assert choose(socket_path, page, 'show')[0] == 200 and json.loads(saved.read_bytes()) == {'hidden': False}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_choice_that_cannot_be_saved_says_so(tmp_path, monkeypatch):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    try:
+        status, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+
+        def refuse(hidden):
+            raise OSError('synthetic disk failure')
+        monkeypatch.setattr(broker.unlock_notifications, 'save_key_setup_hidden', refuse)
+        status, _, page = choose(socket_path, page, 'hide')
+        assert status == 503 and b'AKDBX could not save this choice. Try again.' in page
+        assert offer_box(page)[1] is False
+    finally:
+        server.shutdown()
+        server.server_close()

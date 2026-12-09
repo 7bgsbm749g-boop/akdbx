@@ -722,6 +722,32 @@ keys of this broker**. A setup belongs to one
 vault file: a broker started with another vault does not offer it, and keeps
 it for the first vault.
 
+**Hide the setup** (0.68.0). A key that can replace the master password does
+not fit every threat model. Under the setup, the **Vault unlocked** page has
+the box **Do not show security key setup again**. Select it, and the pages
+after later unlocks show only "The AKDBX broker is ready", as before 0.61.0.
+The page that you are on keeps the setup until you close it. The broker
+saves the choice in its private state folder (`quick-unlock-offer-<socket>`,
+or `<state file>.quick-unlock-offer`), so it stays after a lock, a broker
+restart and a new release. It applies to every vault and address of the
+broker. A choice that the broker cannot read counts as hidden. A key that is
+already set up still unlocks: remove it if you do not want it.
+
+To set up or remove a key after you hid the setup, select **Show security key
+setup after this unlock** under the password field of the unlock page, and
+unlock with the master password (and the key file or hardware key that the
+vault needs). The page after that unlock shows the setup, and the box under it
+stays selected. Clear the box to show the setup after every unlock again. The
+security-key unlock form has no such box.
+
+The setup stays as safe as before. Whoever has a setup token can add a key
+that opens the vault, so the token goes only to the page of an unlock that the
+user made. The unlock link alone does not get it: without the master password,
+the box changes nothing, and a page for a vault that is already unlocked has
+no setup. No `akdbx` command or broker action shows the setup or changes the
+choice. The box under the setup uses the same one-time token as the setup
+(valid once, for 10 minutes); each answer gives the page a new token.
+
 A WebAuthn credential belongs to a host name, so the setup works only on a
 page with a host name: the relay (`<id>.akdbx.link`), a Tailscale name or
 `localhost`. A page on an IP address (`127.0.0.1`, a Tailscale IP) offers no

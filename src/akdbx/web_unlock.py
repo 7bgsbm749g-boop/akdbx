@@ -64,6 +64,15 @@ KEY_FIELDS = frozenset({'keyfile', 'challenge', 'response', 'hardware', 'hardwar
 # A security-key quick unlock (quick_unlock): the credential ID, the key's PRF secret
 # and its signed assertion (client data, authenticator data, signature).
 QUICK_FIELDS = frozenset({'quick_credential', 'quick_prf', 'quick_client', 'quick_auth', 'quick_signature'})
+# The unlock form's box that shows a hidden security key setup after this one unlock.
+SHOW_SETUP = 'show_key_setup'
+SHOW_SETUP_LABEL = 'Show security key setup after this unlock'
+HIDE_SETUP_LABEL = 'Do not show security key setup again'
+THREAT_MODEL = ('If a key that can replace the master password does not fit your threat model, hide this with '
+                'the box below.')
+SETUP_HIDDEN = (f'Security key setup is hidden from now on. To show it once, select “{SHOW_SETUP_LABEL}” '
+                'on the unlock page.')
+SETUP_SHOWN = 'Security key setup shows after each unlock again.'
 
 
 def quick_credentials(values: dict[str, list]):
@@ -277,14 +286,27 @@ def quick_setup_section(state, message: str = '', error: bool = False) -> str:
     setup = '' if full else (
         f'<button type="button" class="portal-submit quick-setup-submit" data-quick-setup{common}'
         f' data-salt="{b64u(salt)}" data-name="{name}"><span class="button-label">{label}</span></button>')
-    return (f'<div class="quick-setup">{note}<p class="setup-note">{intro}</p>{setup}'
-            f'{forget}<p id="quick-status" class="portal-status" role="status" aria-live="polite"></p></div>')
+    # Ticked: later unlocks show none of this, until the unlock form asks for it once.
+    hide = (f'<label><input type="checkbox" data-quick-offer{common}{" checked" if state.quick.offer_hidden() else ""}>'
+            f'{HIDE_SETUP_LABEL}</label>')
+    return (f'<div class="quick-setup">{note}<p class="setup-note">{intro} {THREAT_MODEL}</p>{setup}'
+            f'{forget}{hide}<p id="quick-status" class="portal-status" role="status" aria-live="polite"></p></div>')
 
 
-def unlocked_page(state, message: str = '', error: bool = False) -> bytes:
-    """The page after this request unlocked the vault (never the page for an old link)."""
+def setup_option(state) -> str:
+    """The unlock form's box that shows a hidden security key setup after this unlock; '' when not hidden."""
+    if not state.rp_id or not state.quick.vault or not state.quick.available() or not state.quick.offer_hidden():
+        return ''
+    return f'<label><input type="checkbox" name="{SHOW_SETUP}" value="on">{SHOW_SETUP_LABEL}</label>'
+
+
+def unlocked_page(state, message: str = '', error: bool = False, *, offer: bool = True) -> bytes:
+    """The page after this request unlocked the vault (never the page for an old link).
+
+    ``offer`` False leaves out the security key setup and makes no setup token.
+    """
     return _page("Vault unlocked", "<p>The AKDBX broker is ready. You may close this page.</p>"
-                 + quick_setup_section(state, message, error))
+                 + (quick_setup_section(state, message, error) if offer else ''))
 
 
 def _compact(value) -> str:
@@ -1411,7 +1433,7 @@ def handler_for(state: UnlockState):
             encoding = ' enctype="multipart/form-data"' if keys else ''
             body = (f'{message}<p>{self._unlock_line()}</p>{quick_unlock_form(state, action)}'
                     f'<form data-unlock-form method="post" action="{action}"{encoding} autocomplete="off">'
-                    f'{password_field}{keys}'
+                    f'{password_field}{keys}{setup_option(state)}'
                     '<button type="submit" class="portal-submit unlock-submit"'
                     ' data-idle-label="Unlock AKDBX" data-busy-label="Unlocking AKDBX\u2026">'
                     '<span class="button-label">Unlock AKDBX</span>'
@@ -1463,13 +1485,18 @@ def handler_for(state: UnlockState):
                         or any(len(item) != 1 for item in values.values())):
                     raise ValueError
                 action, token = values['action'][0], values['token'][0]
-                if action not in ('setup', 'forget', 'forget-all'):
+                if action not in ('setup', 'forget', 'forget-all', 'hide', 'show'):
+                    raise ValueError
+                if action in ('hide', 'show') and set(values) != {'action', 'token'}:
                     raise ValueError
             except Exception:
                 self._send(HTTPStatus.BAD_REQUEST, rejected)
                 return True
             rp, broker = state.rp_id, state.broker
-            locked = _page('Security key', '<p>AKDBX is locked. Unlock it first, then set up the security key '
+            choice = action in ('hide', 'show')
+            locked = _page('Security key', '<p>AKDBX is locked, so this choice was not saved. Unlock it first, then '
+                                           'change it on the page that unlocked it.</p>' if choice else
+                                           '<p>AKDBX is locked. Unlock it first, then set up the security key '
                                            'on the page that unlocked it.</p>')
             # Broker.lock takes this lock too: the vault cannot close between the check and the read.
             with state.unlock_lock:
@@ -1477,15 +1504,21 @@ def handler_for(state: UnlockState):
                 if rp is None or vault is None or broker.locked:
                     self._send(HTTPStatus.CONFLICT, locked)
                     return True
+                # The choice needs the same one-time token as a setup: only the page after an unlock has it.
                 salt = state.quick.take_setup(token, rp)
                 if salt is None:
-                    self._send(HTTPStatus.FORBIDDEN, _page('Security key', '<p>This setup link was used or has '
-                                                            'expired. Unlock AKDBX again to set up a security key.</p>'))
+                    self._send(HTTPStatus.FORBIDDEN, _page('Security key', (
+                        '<p>This page has expired, so this choice was not saved. Unlock AKDBX again to change it.</p>'
+                        if choice else '<p>This setup link was used or has expired. Unlock AKDBX again to set up '
+                                       'a security key.</p>')))
                     return True
                 # A failed setup answers with the unlocked page again, which has a new token.
                 status, error = HTTPStatus.OK, False
                 try:
-                    if action in ('forget', 'forget-all'):
+                    if choice:
+                        state.quick.hide_offer(action == 'hide')
+                        message = SETUP_HIDDEN if action == 'hide' else SETUP_SHOWN
+                    elif action in ('forget', 'forget-all'):
                         removed = state.quick.forget(rp) if action == 'forget' else state.quick.forget_all()
                         message = f'Removed {removed} security key{"" if removed == 1 else "s"}.'
                     else:
@@ -1504,7 +1537,8 @@ def handler_for(state: UnlockState):
                     message = 'The security key gave an answer that AKDBX cannot use. Try again.'
                 except OSError:
                     status, error = HTTPStatus.SERVICE_UNAVAILABLE, True
-                    message = 'AKDBX could not save the security key setup. Try again.'
+                    message = ('AKDBX could not save this choice. Try again.' if choice else
+                               'AKDBX could not save the security key setup. Try again.')
                 self._send(status, unlocked_page(state, message, error))
             return True
 
@@ -1545,7 +1579,11 @@ def handler_for(state: UnlockState):
             # Parse before reserving: a malformed or empty form is not an attempt.
             try:
                 values = parse_unlock_body(self.headers, raw)
-                if not set(values) <= {'password'} | KEY_FIELDS | QUICK_FIELDS:
+                if not set(values) <= {'password', SHOW_SETUP} | KEY_FIELDS | QUICK_FIELDS:
+                    raise ValueError
+                # Only the password form has the box; it asks nothing of the vault.
+                show_setup = values.pop(SHOW_SETUP, None)
+                if show_setup not in (None, ['on']) or show_setup and QUICK_FIELDS & set(values):
                     raise ValueError
                 quick = quick_credentials(values)
                 password, keys = (None, None) if quick else unlock_credentials(values, state.keyfile)
@@ -1633,7 +1671,9 @@ def handler_for(state: UnlockState):
                     state.record_success(attempt)  # invalidate the submitted URL
                     # Pages from before this unlock are old: their security-key challenges end here.
                     state.quick.end_challenges()
-                    self._send(HTTPStatus.OK, unlocked_page(state))
+                    # A hidden setup shows only when this unlock's own form asked for it.
+                    self._send(HTTPStatus.OK, unlocked_page(
+                        state, offer=show_setup is not None or not state.quick.offer_hidden()))
             finally:
                 state.cancel_attempt(attempt)
 
