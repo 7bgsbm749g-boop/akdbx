@@ -1103,16 +1103,23 @@ def handler_for(state: UnlockState):
             # block fills. The exact limit of this page is checked below.
             raw = None
             if self.command == 'POST':
+                read = False
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
                     largest = (48 * 1024 if kind in {'identity', 'card'} else MAX_BODY) + 48 * 1024
                     if (self.headers.get('Content-Type', '').split(';')[0] == 'application/x-www-form-urlencoded'
                             and 0 < length <= largest):
+                        read = True
                         raw = read_body(self, length)
                 except Exception:
                     raw = None
+                # A sender past the deadline, or a form that did not arrive
+                # whole, gets no work time and no wait for the vault.
                 if self._expired():
-                    return True  # A sender past the deadline gets no work time, and no wait for the vault.
+                    return True
+                if read and (raw is None or len(raw) != length):
+                    self._send(HTTPStatus.BAD_REQUEST, _page('Invalid request', '<p>Request rejected.</p>'))
+                    return True
             with state.broker._vault_lock:
                 op = state.broker.writes.by_token(self._token(), kind)
                 if op is None and (kind == 'card' or self.command != 'GET'):

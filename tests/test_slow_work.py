@@ -194,10 +194,14 @@ def served(tmp_path, template):
         server.server_close()
 
 
+@pytest.mark.parametrize('stall', ['deadline', 'idle'])
 @pytest.mark.parametrize('kind', ['approval', 'card'])
-def test_an_upload_past_the_deadline_does_not_wait_for_the_vault(served, short_deadline, kind):
+def test_an_upload_that_stops_does_not_wait_for_the_vault(served, short_deadline, monkeypatch, kind, stall):
     # A sender that is too slow gets no work time: its connection slot comes back
-    # at the deadline, not when the vault is free again.
+    # at the deadline or at the idle limit, not when the vault is free again.
+    if stall == 'idle':
+        monkeypatch.setattr(web_unlock, 'REQUEST_IO_TIMEOUT', DEADLINE / 4)
+        monkeypatch.setattr(web_unlock, 'CONNECTION_TIMEOUT', 10 * SAVE)
     broker, server, socket = served
     path = page(stage_url(broker) if kind == 'approval' else begin_card(broker))
     counts = {'started': 0, 'active': 0}
@@ -223,7 +227,8 @@ def test_an_upload_past_the_deadline_does_not_wait_for_the_vault(served, short_d
                             'Content-Length: 100\r\n\r\ndecision=').encode())
             wait_for(lambda: counts['started'] == 1)
             wait_for(lambda: counts['active'] == 0, timeout=SAVE - DEADLINE / 2)
-        assert client.recv(1) == b''
+        answer = client.recv(4096)
+        assert answer == b'' if stall == 'deadline' else answer.startswith(b'HTTP/1.0 400 ')
     finally:
         client.close()
 
