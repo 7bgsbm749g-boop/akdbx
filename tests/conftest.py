@@ -59,5 +59,15 @@ def no_android_devices(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("AKDBX_ANDROID_DEVICES", str(tmp_path_factory.mktemp("android") / "android-devices.json"))
 
 
+@pytest.fixture(autouse=True)
+def no_memory_guard(monkeypatch):
+    """Tests run serve inside pytest: never lock the test process's own memory.
+
+    tests/test_memory_guard.py sets the real block in child processes.
+    """
+    from akdbx import memory_guard
+    monkeypatch.setattr(memory_guard, "block_memory_reads", lambda: None)
+
+
 def pytest_configure(config):
     config.addinivalue_line('markers', 'isolate_origins(*origins): the synthetic card Chrome isolates these origins')

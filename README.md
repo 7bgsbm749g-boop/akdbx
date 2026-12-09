@@ -346,8 +346,25 @@ limits are in [Android devices](skills/akdbx/references/android.md).
 - The broker starts locked. The user enters the master password only on the private HTTPS unlock page, never in chat, terminal input, arguments, or environment variables. The page is HTTPS on `127.0.0.1` with the broker's own certificate, or (Linux or macOS) a Unix socket behind Tailscale Serve; it never binds the LAN or tailnet and never serves plain HTTP over TCP. Through the optional akdbx relay, TLS still ends in the broker: the relay forwards only encrypted bytes, and the broker trusts no name, certificate or header from it without checking.
 - After unlock, browser password fills go to a retained DOM password input, through the extension route or an explicitly configured Chromium CDP connection. Native field pins use retained masked native controls (on macOS from 0.52.0). Neither path sends password keys or Tab. Unsupported targets refuse delivery without terminal approval.
 - Errors are deliberately generic after the typing boundary.
+- Other programs of your OS user cannot read or change the broker's memory on
+  Linux and Windows (0.66.0). The broker sets this at start, before the vault
+  opens; a broker that cannot set it does not start.
+  - Linux: the broker is not dumpable (`PR_SET_DUMPABLE` 0). Only root can
+    attach to it or read `/proc/PID/mem`, and a crash writes no core file.
+  - Windows: the access lists of the broker process and of its threads give
+    SYSTEM full access. Your user can only identify the broker, wait for it
+    and stop it (`akdbx status`, `taskkill`, Task Manager); it cannot read or
+    write its memory, start or change a thread in it, or copy its handles. An
+    OWNER RIGHTS entry removes the owner's right to rewrite the lists. The
+    broker also restricts each thread that Python starts later; a thread that
+    Windows itself starts later (for example for UI Automation) keeps the
+    default list. A process that reads a command line from memory (for example
+    `Get-CimInstance Win32_Process`) gets none for the broker. With a venv, find
+    the `python.exe` launcher that started it; stopping the launcher stops the
+    broker.
+  - macOS: no change.
 
-This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** protect against a malicious process running as your OS user, a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
+This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** fully protect against a malicious process running as your OS user: the memory block above stops it from reading the unlocked vault out of a running broker, but it can still read the encrypted vault file, record the master password when you type it on that computer, show a fake unlock page, or change the files that start the broker and wait for the next start. It also does not protect against a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
 
 ### Visibility checks: what they stop
 

@@ -66,6 +66,105 @@ def require_same_integrity(peer):
         raise PermissionError('Windows peer must have the same integrity level')
 
 
+# The broker's process and threads keep full access for SYSTEM only. This user
+# may name the process (the CLI's pipe check), wait for it and stop it, and may
+# name and wait for its threads. OW (OWNER RIGHTS) replaces the owner's implicit
+# right to rewrite the list, so a program of this user cannot undo it.
+PROCESS_ALL_ACCESS = 0x001FFFFF
+THREAD_ALL_ACCESS = 0x001FFFFF
+# Query limited (the CLI), query (taskkill and Stop-Process open with it; it
+# reads counters and names, not memory), wait and stop.
+PROCESS_BROKER_PEER = 0x1000 | 0x0400 | win32con.SYNCHRONIZE | win32con.PROCESS_TERMINATE
+THREAD_BROKER_PEER = 0x0800 | win32con.SYNCHRONIZE  # THREAD_QUERY_LIMITED_INFORMATION, wait
+TH32CS_SNAPTHREAD = 0x4
+ERROR_INVALID_PARAMETER = 87  # OpenThread: the thread has exited
+
+
+def _guard_dacl(sid, system_rights, user_rights):
+    descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f'D:P(A;;0x{system_rights:x};;;SY)(A;;0x{user_rights:x};;;{sid})(A;;0x{user_rights:x};;;OW)', 1)
+    return descriptor.GetSecurityDescriptorDacl()
+
+
+def _set_dacl(handle, dacl):
+    win32security.SetSecurityInfo(
+        handle, win32security.SE_KERNEL_OBJECT,
+        win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+        None, None, dacl, None)
+
+
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenThread.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return kernel32
+
+
+def _thread_ids(pid):
+    import ctypes
+    from ctypes import wintypes
+
+    class THREADENTRY32(ctypes.Structure):
+        _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD),
+                    ('th32ThreadID', wintypes.DWORD), ('th32OwnerProcessID', wintypes.DWORD),
+                    ('tpBasePri', wintypes.LONG), ('tpDeltaPri', wintypes.LONG), ('dwFlags', wintypes.DWORD)]
+
+    kernel32 = _kernel32()
+    kernel32.Thread32First.argtypes = kernel32.Thread32Next.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(THREADENTRY32)]
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
+    if snapshot in (None, wintypes.HANDLE(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        entry = THREADENTRY32(dwSize=ctypes.sizeof(THREADENTRY32))
+        found = []
+        more = kernel32.Thread32First(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.th32OwnerProcessID == pid:
+                found.append(entry.th32ThreadID)
+            more = kernel32.Thread32Next(snapshot, ctypes.byref(entry))
+        return found
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+
+def guard_current_thread():
+    """Restrict the calling thread's access list (see guard_current_process)."""
+    _set_dacl(win32api.GetCurrentThread(), _guard_dacl(current_identity()[0], THREAD_ALL_ACCESS, THREAD_BROKER_PEER))
+
+
+def guard_current_process():
+    """Keep other programs of this user out of this process's memory and threads.
+
+    By default a program of the same user and integrity level can open the
+    broker with PROCESS_VM_READ and read the unlocked vault, or open a thread
+    and change what it runs. This sets the process list and the list of every
+    current thread; the caller guards each thread it starts later.
+    """
+    import ctypes
+
+    sid = current_identity()[0]
+    process_dacl = _guard_dacl(sid, PROCESS_ALL_ACCESS, PROCESS_BROKER_PEER)
+    thread_dacl = _guard_dacl(sid, THREAD_ALL_ACCESS, THREAD_BROKER_PEER)
+    _set_dacl(win32api.GetCurrentProcess(), process_dacl)
+    kernel32 = _kernel32()
+    for thread_id in _thread_ids(os.getpid()):
+        raw = kernel32.OpenThread(win32con.WRITE_DAC, False, thread_id)
+        if not raw:
+            error = ctypes.get_last_error()
+            if error == ERROR_INVALID_PARAMETER:
+                continue
+            raise ctypes.WinError(error)
+        with managed_handle(pywintypes.HANDLE(raw)) as handle:
+            _set_dacl(handle, thread_dacl)
+
+
 def private_attributes(*, directory=False):
     sid = current_identity()[0]
     # A private directory passes its DACL to the files created inside it.
