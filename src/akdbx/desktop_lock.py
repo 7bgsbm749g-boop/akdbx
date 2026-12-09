@@ -144,12 +144,18 @@ def _hyprland(lock, stop, ready):
                     lock()
 
 
+# No PYTHON* variables and no script folder on the import path, but the user
+# site stays: pip installs pywin32 there when site-packages is read-only.
+WINDOWS_HELPER_FLAGS = ('-E', '-P')
+
+
 def _windows(lock, stop, ready):
     # The window and its message loop run in a helper process: a window hook of
     # a program of this user can load its DLL into a thread that receives
     # window messages, and the broker holds the open vault.
     helper = os.path.join(os.path.dirname(__file__), 'windows_lock_helper.py')
-    with subprocess.Popen([sys.executable, '-I', helper, str(threading.get_ident())], stdin=subprocess.PIPE,
+    with subprocess.Popen([sys.executable, *WINDOWS_HELPER_FLAGS, helper, str(threading.get_ident())],
+                          stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           creationflags=subprocess.CREATE_NO_WINDOW) as proc:
         def end_on_stop():
@@ -165,6 +171,11 @@ def _windows(lock, stop, ready):
                     ready()
                 elif event == b'L':
                     lock()
+                    try:  # the helper holds a suspend until this arrives
+                        proc.stdin.write(b'A')
+                        proc.stdin.flush()
+                    except OSError:
+                        pass
         finally:
             proc.kill()
 

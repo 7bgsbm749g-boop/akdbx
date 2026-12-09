@@ -2,7 +2,10 @@
 import os
 import socket
 import struct
+import subprocess
+import sys
 import threading
+import time
 
 import pytest
 
@@ -171,3 +174,32 @@ def test_windows_receives_session_and_power_messages():
         stop.set()
         worker.join(4)
     assert not worker.is_alive()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows desktop messages')
+def test_windows_suspend_waits_until_the_broker_has_locked():
+    import win32gui
+    ready, stop, locked = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_lock():
+        time.sleep(0.5)
+        locked.set()
+    worker = threading.Thread(target=desktop_lock._windows, args=(slow_lock, stop, ready.set))
+    worker.start()
+    try:
+        assert ready.wait(8)
+        hwnd = win32gui.FindWindow('akdbx-vault-lock-' + str(worker.ident), None)
+        # Windows sends PBT_APMSUSPEND and suspends once the window answers it.
+        win32gui.SendMessageTimeout(hwnd, 0x0218, 4, 0, 0x0001, 5000)  # WM_POWERBROADCAST, SMTO_BLOCK
+        assert locked.is_set()
+    finally:
+        stop.set()
+        worker.join(4)
+    assert not worker.is_alive()
+
+
+def test_windows_lock_helper_keeps_the_user_site():
+    flags = subprocess.run([sys.executable, *desktop_lock.WINDOWS_HELPER_FLAGS, '-c',
+                            'import sys; print(sys.flags.no_user_site, sys.flags.safe_path, sys.flags.ignore_environment)'],
+                           capture_output=True, text=True, check=True, timeout=30).stdout.split()
+    assert flags == ['0', 'True', '1']
