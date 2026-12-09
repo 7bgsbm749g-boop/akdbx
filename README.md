@@ -352,7 +352,8 @@ limits are in [Android devices](skills/akdbx/references/android.md).
   - Linux: the broker is not dumpable (`PR_SET_DUMPABLE` 0). Only root can
     attach to it or read `/proc/PID/mem`, and a crash writes no core file.
   - Windows: the access lists of the broker process and of its threads give
-    SYSTEM full access. Your user can only identify the broker, wait for it
+    SYSTEM full access (an administrator with the debug privilege can also
+    open any process). Your user can only identify the broker, wait for it
     and stop it (`akdbx status`, `taskkill`, Task Manager); it cannot read or
     write its memory, start or change a thread in it, or copy its handles. An
     OWNER RIGHTS entry removes the owner's right to rewrite the lists. The

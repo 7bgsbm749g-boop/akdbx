@@ -67,6 +67,32 @@ class Child:
         self.process.wait(10)
 
 
+@pytest.fixture(autouse=True)
+def ordinary_program():
+    """Probe as an ordinary program of this user.
+
+    An elevated process with SeDebugPrivilege enabled (a GitHub Windows runner)
+    opens any process whatever its access list; that is an administrator, not
+    the same-user program the block is for.
+    """
+    if os.name != 'nt':
+        yield
+        return
+    import win32api
+    import win32security
+
+    token = win32security.OpenProcessToken(
+        win32api.GetCurrentProcess(), win32security.TOKEN_ADJUST_PRIVILEGES | win32security.TOKEN_QUERY)
+    debug = win32security.LookupPrivilegeValue(None, win32security.SE_DEBUG_NAME)
+    previous = win32security.AdjustTokenPrivileges(token, False, [(debug, 0)])
+    try:
+        yield
+    finally:
+        if previous:
+            win32security.AdjustTokenPrivileges(token, False, previous)
+        token.Close()
+
+
 @pytest.fixture
 def child():
     started = []
@@ -125,6 +151,22 @@ def test_linux_same_user_process_cannot_read_broker_memory(child):
     assert 'python' in Path(f'/proc/{guarded.pid}/cmdline').read_bytes().decode(errors='replace').lower()
 
 
+def _token_note():
+    """Elevation and enabled privileges of this test process, for a failure message."""
+    import win32api
+    import win32security
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    try:
+        enabled = [win32security.LookupPrivilegeName(None, luid)
+                   for luid, flags in win32security.GetTokenInformation(token, win32security.TokenPrivileges)
+                   if flags & win32security.SE_PRIVILEGE_ENABLED]
+        return {'elevated': bool(win32security.GetTokenInformation(token, win32security.TokenElevation)),
+                'enabled': enabled}
+    finally:
+        token.Close()
+
+
 def _windows_open(kind, access, ident):
     import ctypes
     from ctypes import wintypes
@@ -160,7 +202,7 @@ def test_windows_same_user_process_cannot_read_or_change_broker_memory(child):
 
     guarded = child('guard')
     for access in (PROCESS_VM_READ, PROCESS_VM_WRITE_OPERATION, PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE, WRITE_DAC):
-        assert _windows_open('process', access, guarded.pid) == ACCESS_DENIED, hex(access)
+        assert _windows_open('process', access, guarded.pid) == ACCESS_DENIED, (hex(access), _token_note())
     for thread in (guarded.main_thread, guarded.later_thread):
         assert _windows_open('thread', THREAD_SET_CONTEXT, thread) == ACCESS_DENIED
         assert _windows_open('thread', WRITE_DAC, thread) == ACCESS_DENIED
