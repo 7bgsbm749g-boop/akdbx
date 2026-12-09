@@ -196,9 +196,9 @@ def _set_dacl(handle, dacl):
         None, None, dacl, None)
 
 
-def _guard_threads(pid, dacl):
+def _guard_threads(pid, thread_ids, dacl):
     kernel32 = _kernel32()
-    for thread_id in _thread_ids(pid):
+    for thread_id in thread_ids:
         raw = kernel32.OpenThread(win32con.WRITE_DAC | THREAD_QUERY_LIMITED_INFORMATION, False, thread_id)
         if not raw:
             error = ctypes.get_last_error()
@@ -251,10 +251,11 @@ def guard_current_process():
     process_dacl = _guard_dacl(sid, PROCESS_ALL_ACCESS, PROCESS_BROKER_PEER)
     thread_dacl = _guard_dacl(sid, THREAD_ALL_ACCESS, THREAD_BROKER_PEER)
     pid = os.getpid()
-    if win32api.GetCurrentThreadId() not in _thread_ids(pid):
-        raise OSError('the thread list is incomplete')
     _set_dacl(win32api.GetCurrentProcess(), process_dacl)
-    _guard_threads(pid, thread_dacl)
+    threads = _thread_ids(pid)
+    if win32api.GetCurrentThreadId() not in threads:
+        raise OSError('the thread list is incomplete')
+    _guard_threads(pid, threads, thread_dacl)
 
 
 def guard_venv_launcher(launcher):
@@ -288,7 +289,10 @@ def guard_venv_launcher(launcher):
         sid = current_identity()[0]
         with managed_handle(win32api.OpenProcess(win32con.WRITE_DAC, False, parent)) as handle:
             _set_dacl(handle, _guard_dacl(sid, PROCESS_ALL_ACCESS, PROCESS_LAUNCHER_PEER))
-        _guard_threads(parent, _guard_dacl(sid, THREAD_ALL_ACCESS, THREAD_BROKER_PEER))
+        threads = _thread_ids(parent)
+        if not threads:
+            raise OSError('the launcher thread list is empty')
+        _guard_threads(parent, threads, _guard_dacl(sid, THREAD_ALL_ACCESS, THREAD_BROKER_PEER))
     return True
 
 
