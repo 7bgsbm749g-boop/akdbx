@@ -382,6 +382,10 @@ def _withdraw(args, config, folder):
     if key is None:
         return _fail('this install has no signing key, so it has sent no records', 1)
     status, answer = http('POST', service_url(args, config) + '/v1/withdraw', sign_withdrawal(ids, key))
+    if status is None or status >= 500:
+        # The service may have withdrawn them before the answer was lost; it gives them again on a retry.
+        return _fail(answer.get('error', f'HTTP {status}'), 1, outcome='unknown', install=fingerprint(key),
+                     next='Run the same command again: a retry gets the records this install already withdrew.')
     if status != 200:
         return _fail(answer.get('error', f'HTTP {status}'), 1, withdrawn=[], install=fingerprint(key))
     records = answer.get('records') or []

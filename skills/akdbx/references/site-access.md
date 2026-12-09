@@ -43,14 +43,16 @@ The answer lists `setups`, each with:
 - `setup` (the environment), `changes_from_default` (the fields where that
   setup differs from your default setup) and `layers` (the
   [layers](#3-after-a-refusal-add-one-layer-reset-first) that setup has and
-  your default does not, in the layer order).
+  your default does not, in the layer order). `out_of_order: true` marks a
+  setup that added the home IP with DevTools still on.
 
 `recommendation` (first in the answer) names the working setup that needs the
 earliest layers (a setup without DevTools comes before one with the home IP),
 then the fewest changes from your default setup (confirmed and recent first),
 the behaviours that went with it, and `default_refused`: setups equal to your
-default that were refused. A setup with a refused payment is never
-recommended, even when other attempts with it passed. The answer lists at most 20 setups
+default that were refused (a refused payment counts). A setup with a refused
+payment, or one that is `out_of_order`, is never recommended, even when
+other attempts with it passed. The answer lists at most 20 setups
 (`setup_count` gives the total); add `--attempts N` (MCP: `attempts`) to see
 recent attempts too. A setup equals your default only when both
 `changes_from_default` and `not_compared` are empty.
@@ -183,12 +185,13 @@ akdbx site-access submit attempt.json           # sign and send (several: one JS
   task still stopped for another reason (a verification email that never
   came, a wrong password, a declined card), keep the check's result and give
   the cause in `outcome.task_blocker`.
-- A refused payment has two codes. **The card's bank declined it** (a decline
-  from the bank, or a failed 3-D Secure step): message `card_declined`, task
-  blocker `payment_declined`. **The payment processor's own risk check
+- A refused payment has two codes. **The payment processor's own risk check
   refused the card** before any bank or 3-D Secure step (for example "We are
   unable to authenticate your payment method"): message
-  `processor_risk_refusal`, task blocker `payment_risk_refused`. The lookup
+  `processor_risk_refusal`, task blocker `payment_risk_refused`. **Any other
+  decline** (the card's bank, a failed 3-D Secure step, or a generic decline
+  code that does not show its source): message `card_declined`, task blocker
+  `payment_declined`. The lookup
   counts both as a refusal of the setup and never recommends it. A processor
   risk refusal is a refusal like a bot check's: reset and add the next layer.
 - The CLI signs each record with this install's own key
@@ -208,7 +211,9 @@ akdbx site-access submit old.jsonl                       # the corrected record 
 ```
 
 `RECORD_ID` is the `record_id` that `submit` printed. All the ids you name
-are withdrawn, or none.
+are withdrawn, or none. When the answer is lost (`outcome: unknown`), run
+the same command again: for 7 days a retry from the same install gets the
+records it already withdrew.
 
 ### The contribution preference: always, never or ask
 

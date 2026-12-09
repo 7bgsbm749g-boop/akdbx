@@ -40,17 +40,18 @@ canonical JSON. A setup is `confirmed` when two or more installs report the
 same verdict for it.
 
 A refused payment counts as a refusal, whatever the bot check's result: a
-bank decline (message `card_declined`, task blocker `payment_declined`) or a
 payment processor's risk refusal before any bank step (message
-`processor_risk_refusal`, task blocker `payment_risk_refused`). A setup with
-a refused payment is never recommended.
+`processor_risk_refusal`, task blocker `payment_risk_refused`) or any other
+decline, from the bank or from a source not shown (message `card_declined`,
+task blocker `payment_declined`). A setup with a refused payment is never
+recommended, and one equal to the default is listed in `default_refused`.
 
 ## Read API (no account)
 
 | Request | Answer |
 | --- | --- |
 | `GET /v1/sites/SITE?action=sign_up&attempts=N` | setups (verdict `works`, `refused`, `mixed` or `untried`; confirmed, counts, vendors, messages, behaviours), at most 20, and N (at most 50) recent attempts |
-| `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default`, `not_compared` (fields the default does not give) and `layers` (the setup layers it adds, in the schema order) per setup, and a `recommendation`: the working setup that needs the earliest layers (`no_devtools` before `residential_ip`), then the fewest changes. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`) or has a refused payment (`payment_refusals`) is never recommended |
+| `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default`, `not_compared` (fields the default does not give) and `layers` (the setup layers it adds, in the schema order) per setup, and a `recommendation`: the working setup that needs the earliest layers (`no_devtools` before `residential_ip`), then the fewest changes. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`), has a refused payment (`payment_refusals`) or adds `residential_ip` with DevTools still open (`out_of_order`) is never recommended |
 | `GET /v1/sites?vendor=datadome&limit=200` | sites with counts |
 | `GET /v1/schema`, `GET /v1/stats`, `GET /healthz` | schema; record, site and install counts; health |
 | `POST /mcp` | MCP over streamable HTTP (JSON responses, no session): `lookup_site`, `list_sites`, `get_schema`, `get_stats` |
@@ -86,14 +87,17 @@ install keys a day per client IP.
 20 ids) removes records that the same install key sent, all or none. The
 signature covers `akdbx-site-access-withdraw-v1\n` followed by the payload,
 so a signed submission can never count as a withdrawal. The answer holds the
-removed records. `akdbx site-access withdraw RECORD_ID [--save FILE]` signs
+removed records. The server keeps a withdrawn record for 7 days, only to
+answer a retry from the same install whose answer was lost; no lookup
+shows it. `akdbx site-access withdraw RECORD_ID [--save FILE]` signs
 it; send a corrected record with `submit`. Withdrawals count toward the same
 write limits.
 
 ## Privacy
 
 The server stores the record, a keyed hash (HMAC-SHA-256 with a random server
-key) of the install's public key, and the nonce for two days. It does not
+key) of the install's public key, the nonce for two days, and a withdrawn
+record for 7 days. It does not
 store client IP addresses: rate limits keep a salted hash in memory only. The
 public answers never include the key or its hash, only counts of installs.
 

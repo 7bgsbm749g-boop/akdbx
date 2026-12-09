@@ -45,6 +45,7 @@ SIGNATURE_DOMAIN = b'akdbx-site-access-v1\n'
 # A withdrawal signs another domain, so no signed submission can ever be read as one.
 WITHDRAW_DOMAIN = b'akdbx-site-access-withdraw-v1\n'
 MAX_WITHDRAW = 20
+WITHDRAWN_DAYS = 7  # How long a withdrawn record stays, only to answer the same install's retry.
 FRESHNESS = 600  # seconds a signed submission stays valid
 MCP_PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
 DATA_NOTICE = ('Data only. Every field is a fixed enum value from the akdbx schema, except the site, a plain '
@@ -76,6 +77,8 @@ CREATE INDEX IF NOT EXISTS attempts_site ON attempts (site, action);
 CREATE TABLE IF NOT EXISTS nonces (contributor TEXT NOT NULL, nonce TEXT NOT NULL, day TEXT NOT NULL,
                                    PRIMARY KEY (contributor, nonce));
 CREATE TABLE IF NOT EXISTS contributors (contributor TEXT PRIMARY KEY, first_day TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS withdrawn (contributor TEXT NOT NULL, record_id TEXT NOT NULL, record TEXT NOT NULL,
+                                      day TEXT NOT NULL, PRIMARY KEY (contributor, record_id));
 """
 
 
@@ -169,7 +172,11 @@ class Store:
         return cursor.rowcount == 1, digest[:16]
 
     def withdraw(self, contributor, record_ids, nonce, today):
-        """Delete this contributor's records with these ids, all or none. Returns the deleted records."""
+        """Delete this contributor's records with these ids, all or none. Returns the deleted records.
+
+        A copy stays in `withdrawn` for WITHDRAWN_DAYS, never in a lookup: when the answer was lost, the same
+        install asks again and gets the records it already withdrew.
+        """
         with self.lock:
             self.db.execute('BEGIN IMMEDIATE')
             try:
@@ -177,20 +184,27 @@ class Store:
                     self.db.execute('INSERT INTO nonces VALUES (?, ?, ?)', (contributor, nonce, today))
                 except sqlite3.IntegrityError:
                     raise Refusal(HTTPStatus.CONFLICT, 'this signed submission was already received') from None
-                found = []
+                self.db.execute('DELETE FROM withdrawn WHERE day < date(?, ?)', (today, f'-{WITHDRAWN_DAYS} day'))
+                texts = []
                 for record_id in record_ids:
                     rows = self.db.execute('SELECT id, record FROM attempts WHERE contributor=? AND substr(digest, 1, 16)=?',
                                            (contributor, record_id)).fetchall()
+                    for row_id, text in rows:
+                        self.db.execute('INSERT OR REPLACE INTO withdrawn VALUES (?, ?, ?, ?)',
+                                        (contributor, record_id, text, today))
+                        self.db.execute('DELETE FROM attempts WHERE id=?', (row_id,))
+                    if not rows:  # Already withdrawn: the same install asks again.
+                        rows = self.db.execute('SELECT NULL, record FROM withdrawn WHERE contributor=? AND record_id=?',
+                                               (contributor, record_id)).fetchall()
                     if not rows:
                         raise Refusal(HTTPStatus.NOT_FOUND, f'no record {record_id} from this install: nothing was '
                                                             'withdrawn')
-                    found += rows
-                self.db.executemany('DELETE FROM attempts WHERE id=?', [(row[0],) for row in found])
+                    texts += [text for _row_id, text in rows]
                 self.db.execute('COMMIT')
             except BaseException:
                 self.db.execute('ROLLBACK')
                 raise
-        return [json.loads(row[1]) for row in found]
+        return [json.loads(text) for text in texts]
 
     def rows(self, site, action=None):
         query = 'SELECT action, record, contributor FROM attempts WHERE site=?'
@@ -308,6 +322,7 @@ def summarize(rows, default=None, attempts_limit=0):
         if default is not None:
             item['changes_from_default'], item['not_compared'] = schema.compare(group['setup'], default)
             item['layers'] = schema.layers_added(group['setup'], default)
+            item['out_of_order'] = schema.skips_no_devtools(group['setup'], default)
         item['lowers_security'] = schema.lowers_security(group['setup'], default)
         setups.append(item)
 
@@ -321,9 +336,10 @@ def summarize(rows, default=None, attempts_limit=0):
     setups.sort(key=rank)
     result = {}
     if default is not None:
-        # A refused payment rules a setup out for good, even when other attempts with it passed.
+        # A refused payment rules a setup out for good, even when other attempts with it passed. A setup that
+        # took the home IP with DevTools still on skipped a layer: it stays in `setups` only.
         working = [s for s in setups if s['verdict'] in ('works', 'mixed') and not s['lowers_security']
-                   and not s['payment_refusals']]
+                   and not s['payment_refusals'] and not s['out_of_order']]
         result['recommendation'] = recommend(working, setups, default)
     result.update(setup_count=len(setups), setups=setups[:MAX_SETUPS], attempt_count=len(attempts))
     if attempts_limit:
@@ -333,7 +349,7 @@ def summarize(rows, default=None, attempts_limit=0):
 
 def recommend(working, setups, default):
     """The working setup that needs the earliest layers and the fewest changes, and what failed near it."""
-    near = [s for s in setups if s['verdict'] == 'refused' and not s['changes_from_default']]
+    near = [s for s in setups if (s['verdict'] == 'refused' or s['payment_refusals']) and not s['changes_from_default']]
     default_failed = [s['setup_id'] for s in near if not s['not_compared']][:MAX_NEAR]
     # Refused setups that differ from the default in nothing known: the fewest uncompared fields first,
     # each with what to check, so the answer stays small and needs no other list.
@@ -344,8 +360,10 @@ def recommend(working, setups, default):
     if not working:
         return {'setup_id': None, 'changes_from_default': [], 'default_refused': default_failed,
                 'default_maybe_refused': maybe, **counts,
-                'meaning': 'No setup has worked yet. Start from the default setup and add layers one at a time, '
-                           'in the schema order (no_devtools before residential_ip), after each refusal.'}
+                'meaning': 'No setup has worked yet in the layer order. Start from the default setup (or, when '
+                           'default_refused lists it, from its next layer) and add layers one at a time, in the '
+                           'schema order (no_devtools before residential_ip), after each refusal. A setup with a '
+                           'refused payment counts as refused.'}
     best = working[0]
     return {'setup_id': best['setup_id'], 'verdict': best['verdict'], 'confirmed': best['confirmed'],
             'layers': best['layers'],
@@ -357,8 +375,8 @@ def recommend(working, setups, default):
             'meaning': 'The working setup that needs the earliest layers (in the schema order: no_devtools '
                        'before residential_ip), then the smallest change from the default setup. Add its layers '
                        'in that order. Fields in not_compared are missing from the default setup: check them '
-                       'yourself. A setup that lowers browser security, or one with a refused payment, is never '
-                       'recommended.'}
+                       'yourself. A setup that lowers browser security, has a refused payment, or adds '
+                       'residential_ip with DevTools still open (out_of_order) is never recommended.'}
 
 
 class App:
