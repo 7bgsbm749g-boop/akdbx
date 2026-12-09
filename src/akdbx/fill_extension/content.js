@@ -39,7 +39,6 @@
   const GUARD = __CARD_GUARD__;
   const count = () => __PASSWORD_COUNT__;
   const MAX_PINS = 16, MAX_PROBES = 4, PIN_MS = 30000, PROBE_MS = 60000;
-  const CARD_TOKENS = ["cc-name", "cc-number", "cc-exp-month", "cc-exp-year", "cc-exp", "cc-csc"];
   // The shared field rules (field_rules.py), as the agent pins use them.
   const RULES = __FIELD_RULES__;
   const IDENTITY_TOKENS = ["name", "given-name", "additional-name", "family-name", "address-line1", "address-line2",
@@ -503,14 +502,13 @@
 
   // One rule in every frame: the standard autocomplete token. The broker decides
   // which frames may take which kind (card_route, login_origin, identity_route).
+  // A card field follows the agent card pin's own rule (RULES.detail).
   function role(el) {
     const input = el instanceof HTMLInputElement;
     const type = input ? el.type : el.tagName.toLowerCase();
     const last = tokens(el).slice(-1)[0] || "";
-    if (CARD_TOKENS.includes(last) && (input && ["text", "tel", "password"].includes(type) ||
-        type === "select" && ["cc-exp-month", "cc-exp-year"].includes(last))) {
-      return {kind: "card", role: last};
-    }
+    const card = RULES.detail(el);
+    if (card && card.kind === "card") return {kind: "card", role: card.field};
     if (input && last === "one-time-code") return {kind: "totp", role: "totp"};
     if (input && type === "password") return {kind: "login", role: "password"};
     if (input && ["text", "email"].includes(type) && last === "username") return {kind: "login", role: "username"};
