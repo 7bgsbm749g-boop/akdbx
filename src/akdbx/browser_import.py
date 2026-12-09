@@ -78,9 +78,14 @@ def load_config(path):
         os.close(directory)
 
 
+# Connect, send, and each slow step of the answer.
+IO_TIMEOUT = 10
+
+
 def capture(message, config):
     """Only the native host calls this. Do not add an agent-facing equivalent."""
     from .cli import _validate_unlock_url
+    from .web_unlock import WORK_TIMEOUT
     if not isinstance(message, dict) or set(message) != {'private_url', 'source_url', 'payloads'}:
         raise ValueError
     private_url = message['private_url']
@@ -99,14 +104,17 @@ def capture(message, config):
     path, directory = _validate_socket_path(Path(config['socket']), os.getuid())
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        client.settimeout(10)
+        client.settimeout(IO_TIMEOUT)
         client.connect(anchored_socket_path(directory, path.name))
         if _peer_credentials(client)[1] != os.getuid():
             raise ValueError
-        connection = http.client.HTTPConnection('localhost', timeout=10)
+        connection = http.client.HTTPConnection('localhost', timeout=IO_TIMEOUT)
         connection.sock = client
         connection.request('POST', '/totp/capture?' + parsed.query, body,
                            {'Content-Type': 'application/json'})
+        # The broker answers after its own work, which can wait for the vault
+        # (0.65.1): wait as long as it may work, so a staged capture is confirmed.
+        client.settimeout(WORK_TIMEOUT + IO_TIMEOUT)
         response = connection.getresponse()
         raw = response.read(1025)
         if response.status != 200 or len(raw) > 1024 or json.loads(raw) != RECEIPT:

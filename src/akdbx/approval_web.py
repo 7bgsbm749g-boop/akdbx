@@ -262,6 +262,8 @@ def handle_approval(handler, state) -> bool:
     # Read the whole form before any wait for the vault (0.65.1): the connection
     # deadline is for the sender, and the broker's own waits come after it.
     raw = _read_form(handler, writes) if handler.command == 'POST' else None
+    if handler.command == 'POST' and handler._expired():
+        return True  # A sender past the deadline gets no work time, and no wait for the vault.
     with broker._vault_lock:
         op = current()
         if op is None:

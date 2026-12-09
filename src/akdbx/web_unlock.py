@@ -1111,6 +1111,8 @@ def handler_for(state: UnlockState):
                         raw = read_body(self, length)
                 except Exception:
                     raw = None
+                if self._expired():
+                    return True  # A sender past the deadline gets no work time, and no wait for the vault.
             with state.broker._vault_lock:
                 op = state.broker.writes.by_token(self._token(), kind)
                 if op is None and (kind == 'card' or self.command != 'GET'):

@@ -26,7 +26,7 @@ from urllib.parse import urlencode, urlsplit
 
 import pytest
 
-from akdbx import persistence, web_unlock
+from akdbx import browser_import, persistence, web_unlock
 from akdbx.broker import Broker, open_vault_with_password
 from akdbx.local_https import start_local_unlock_server
 from akdbx.relay import RelayStore
@@ -40,8 +40,8 @@ from test_cross_site_urls import PAGE_ORIGIN, page, stage as stage_url, status
 from test_identities import begin as begin_identity, post as post_identity
 from test_relay import client_for, enable, fake, wait_until  # noqa: F401  (fixture)
 from relay_fakes import phone_request
-from test_totp import KEY, prepare as begin_totp
-from test_web_unlock import UnixHTTPConnection, call
+from test_totp import KEY, URI, prepare as begin_totp
+from test_web_unlock import UnixHTTPConnection, call, wait_for
 from test_windows_unlock import certificates  # noqa: F401  (fixture)
 from test_writes import MASTER, begin as begin_password, deployed, private_post, reopened, template  # noqa: F401
 
@@ -164,6 +164,68 @@ def test_a_busy_vault_still_answers_the_import_page(deployed, short_deadline):
         code, body = approve(socket, '/totp/import?' + urlsplit(prepared['private_url']).query,
                              {'payloads': json.dumps([KEY])})
     assert code == 200 and 'synthetic-account' in body and KEY not in body
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Windows sends a capture over its capture pipe')
+def test_a_busy_vault_still_answers_the_browsers_native_capture(deployed, short_deadline, monkeypatch):
+    # The browser's native host sends a captured setup to the broker's private socket.
+    monkeypatch.setattr(browser_import, 'IO_TIMEOUT', DEADLINE / 2)
+    broker, _, _, socket = deployed
+    prepared = begin_totp(broker)
+    config = {'origin': PAGE_ORIGIN, 'socket': str(socket), 'extension_id': 'a' * 32}
+    message = {'private_url': prepared['private_url'], 'source_url': 'https://example.test/setup', 'payloads': [URI]}
+    with vault_held(broker):
+        assert browser_import.capture(message, config) == browser_import.RECEIPT
+    assert broker.writes.get(prepared['write_handle']).import_candidates
+
+
+@pytest.fixture
+def served(tmp_path, template):
+    """A broker with a real vault and its private pages, and the page server itself."""
+    database = tmp_path / 'synthetic.kdbx'
+    shutil.copyfile(template, database)
+    broker = Broker(open_vault_with_password(database, MASTER), RecordingTyper())
+    socket = tmp_path / 'private' / 'write-web.sock'
+    server, _ = start_unlock_server(broker, database, None, socket, PAGE_ORIGIN)
+    try:
+        yield broker, server, socket
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize('kind', ['approval', 'card'])
+def test_an_upload_past_the_deadline_does_not_wait_for_the_vault(served, short_deadline, kind):
+    # A sender that is too slow gets no work time: its connection slot comes back
+    # at the deadline, not when the vault is free again.
+    broker, server, socket = served
+    path = page(stage_url(broker) if kind == 'approval' else begin_card(broker))
+    counts = {'started': 0, 'active': 0}
+    finish = server.finish_request
+
+    def observed(request, address):
+        counts['started'] += 1
+        counts['active'] += 1
+        try:
+            finish(request, address)
+        finally:
+            counts['active'] -= 1
+
+    server.finish_request = observed
+    client = sockets.socket(sockets.AF_UNIX, sockets.SOCK_STREAM)
+    client.settimeout(5)
+    try:
+        with vault_held(broker):
+            client.connect(str(socket))
+            client.sendall((f'POST {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: {PAGE_ORIGIN}\r\n'
+                            'Tailscale-User-Login: owner@example.test\r\n'
+                            'Content-Type: application/x-www-form-urlencoded\r\n'
+                            'Content-Length: 100\r\n\r\ndecision=').encode())
+            wait_for(lambda: counts['started'] == 1)
+            wait_for(lambda: counts['active'] == 0, timeout=SAVE - DEADLINE / 2)
+        assert client.recv(1) == b''
+    finally:
+        client.close()
 
 
 def test_a_slow_vault_open_still_answers_the_unlock_page(tmp_path, template, monkeypatch):
