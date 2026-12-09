@@ -1189,9 +1189,15 @@ def test_the_popup_asks_what_a_hintless_card_field_takes_and_fills_only_the_user
     assert moved['ok'] is False and 'choose' not in moved, moved
     assert lab.digest('pidlInput_cvvToken') == EMPTY
     assert probe()['choose']
-    # The field's own card token wins over a named detail.
+    # The choice binds before the field's own role: a page that moves the focus to a tagged card field
+    # gets nothing either. A plain probe of that field uses its own card token.
+    harness.focus('pidlInput_accountToken')
+    assert probe()['choose']
     harness.focus('conflict')
-    found = probe('cc-number')
+    moved = probe('cc-number')
+    assert moved['ok'] is False and 'choose' not in moved, moved
+    assert lab.digest('conflict') == EMPTY
+    found = probe()
     assert found['ok'] and found['kind'] == 'card' and 'choose' not in found, found
     # A card token outside the HTML grammar is not a card field (as for an agent pin), and offers no choice.
     harness.focus('sub-hint')

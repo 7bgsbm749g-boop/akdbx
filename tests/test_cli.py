@@ -749,6 +749,11 @@ def test_password_pin_cli_passes_only_explicit_dom_metadata(monkeypatch, capsys)
           top_origin='https://example.test'), 2),
     (dict(ok=True, shape={'matches': 1}, reasons=[], frame_origin='https://example.test',
           top_origin='https://example.test', value='x'), 2),
+    # A page that changed: its reason and no shape.
+    (dict(ok=True, shape=None, reasons=['page-changed'], frame_origin='https://example.test',
+          top_origin='https://example.test'), 0),
+    (dict(ok=True, shape='<form>', reasons=[], frame_origin='https://example.test',
+          top_origin='https://example.test'), 2),
 ])
 def test_page_shape_cli_sends_the_pin_arguments_and_checks_the_reply(monkeypatch, capsys, reply, code):
     monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)
@@ -768,6 +773,30 @@ def test_page_shape_cli_sends_the_pin_arguments_and_checks_the_reply(monkeypatch
     captured = capsys.readouterr()
     if code:
         assert captured.err == 'page shape rejected: unexpected broker response\n'
+
+
+@pytest.mark.parametrize('options, sent', [
+    (['--kind', 'identity', '--field', 'tel', '--phone-digit', '2', '--of-last', '4'], dict(phone_digit=2, of_last=4)),
+    (['--kind', 'identity', '--field', 'tel', '--phone-digit', '2'], None),
+    (['--kind', 'card', '--field', 'cc-number', '--phone-digit', '2', '--of-last', '4'], None),
+    (['--kind', 'identity', '--field', 'tel', '--field-purpose', 'tel', '--phone-digit', '2', '--of-last', '4'], None),
+])
+def test_page_shape_cli_takes_the_phone_digit_options_of_the_pin(monkeypatch, capsys, options, sent):
+    monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)
+    calls = []
+    def request(path, payload, **kwargs):
+        calls.append(payload)
+        return dict(ok=True, shape={'matches': 1}, reasons=[], frame_origin='https://example.test',
+                    top_origin='https://example.test')
+    monkeypatch.setattr(cli, 'request', request)
+    code = cli.main(['capture-page-shape', '--page-id', 'page', '--frame-id', 'frame',
+                     '--top-url', 'https://example.test/pay', '--frame-url', 'https://example.test/pay',
+                     '--selector', '#digit', *options])
+    if sent is None:
+        assert code == 2 and calls == []
+        assert '--phone-digit and --of-last go together' in capsys.readouterr().err
+    else:
+        assert code == 0 and calls[0]['phone_digit'] == sent['phone_digit'] and calls[0]['of_last'] == sent['of_last']
 
 
 @pytest.mark.parametrize('options, error', [

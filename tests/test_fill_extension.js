@@ -1645,16 +1645,29 @@ test("explain runs the password pin's checks in the page and arms nothing", asyn
   const request = {tab_id: 7, document_id: "DOC", top_url: chain[0].url, kind: "password",
     spec: {selector: "#password", username_selector: null, mode: "password", password_purpose: null,
       allow_autocomplete_off: false, frame_origin: null}};
-  // The focus check and every field check: only codes leave the page.
-  assert.deepEqual(await explain(request), {ok: true, reasons: ["page-focus", "token-off", "field-disabled"]});
+  // The focus check and every field check: only codes leave the page, with the browser's own frame chain
+  // (the broker applies the pin's frame policy to it).
+  assert.deepEqual(await explain(request), {ok: true, reasons: ["page-focus", "token-off", "field-disabled"], chain});
   focused = true;
-  assert.deepEqual(await explain(request), {ok: true, reasons: ["token-off", "field-disabled"]});
+  assert.deepEqual(await explain(request), {ok: true, reasons: ["token-off", "field-disabled"], chain});
   const call = scripts.find(s => String(s.func || "").includes(".explain("));
   assert.equal(call.args[0].frame_origin, "https://shop.example");
   assert.ok(scripts.every(s => !String(s.func || "").includes(".pin(")));
-  // Another kind, another page or another frame origin gets no answer.
+  // Another kind or another page gets no answer.
   assert.deepEqual(await explain({...request, kind: "card"}), {ok: false});
   assert.deepEqual(await explain({...request, top_url: "https://shop.example/other"}), {ok: false});
-  assert.deepEqual(await explain({...request, spec: {...request.spec, frame_origin: "https://other.example"}}),
-    {ok: false});
+  // A child frame: without its origin it is frame-changed, as on the CDP route, and no field check runs.
+  const child = {document_id: "AUTH", url: "https://auth.shop.example/login"};
+  chrome.webNavigation.getAllFrames = async () => [{frameId: 0, documentId: "DOC", url: chain[0].url},
+    {frameId: 3, parentFrameId: 0, documentId: "AUTH", parentDocumentId: "DOC", url: child.url}];
+  scripts.length = 0;
+  assert.deepEqual(await explain({...request, document_id: "AUTH"}),
+    {ok: true, reasons: ["frame-changed"], chain: [chain[0], child]});
+  assert.ok(scripts.every(s => !String(s.func || "").includes(".explain(")));
+  // With its origin, the pin's owner checks run and are released at once; owners that do not hold are frame-owner.
+  const framed = {...request, document_id: "AUTH", spec: {...request.spec, frame_origin: "https://auth.shop.example"}};
+  assert.deepEqual(await explain(framed), {ok: true, reasons: ["frame-owner", "token-off", "field-disabled"],
+    chain: [chain[0], child]});
+  assert.ok(scripts.some(s => String(s.func || "").includes("ownerListen")));
+  assert.ok(scripts.every(s => !String(s.func || "").includes(".pin(")));
 });

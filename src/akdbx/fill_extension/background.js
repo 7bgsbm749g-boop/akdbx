@@ -566,8 +566,11 @@ async function explainPin(message) {
   if (message.kind !== "password") return {ok: false};
   const tab = await akdbxBrowser.tabs.get(message.tab_id);
   if (!tab || tab.url !== message.top_url) return {ok: false};
+  // The browser's own frame chain: the broker applies the pin's frame policy to it (extension_route).
+  const chain = await chainFor(message.tab_id, message.document_id);
+  if (!chain || chain[0].url !== message.top_url) return {ok: false};
   // A frozen tab runs no script until it is shown: its focus is the one check that can run.
-  if (tab.frozen === true) return {ok: true, reasons: ["page-focus"]};
+  if (tab.frozen === true) return {ok: true, reasons: ["page-focus"], chain};
   const found = [];
   try {
     const [result] = await akdbxBrowser.scripting.executeScript({target: {tabId: message.tab_id, frameIds: [0]},
@@ -577,14 +580,26 @@ async function explainPin(message) {
   } catch {
     // The field checks below still run.
   }
-  const chain = await chainFor(message.tab_id, message.document_id);
-  if (!chain || chain[0].url !== message.top_url) return {ok: false};
   const frameURL = chain[chain.length - 1].url;
   if (!frameURL.startsWith("https://")) return {ok: false};
   const spec = {...message.spec};
-  const origin = new URL(frameURL).origin;
-  if (spec.frame_origin === null || spec.frame_origin === undefined) spec.frame_origin = origin;
-  else if (spec.frame_origin !== origin) return {ok: false};
+  if (spec.frame_origin === null || spec.frame_origin === undefined) {
+    // As on the CDP route, a child frame needs its explicit origin.
+    if (chain.length !== 1) return {ok: true, reasons: [...found, "frame-changed"], chain};
+    spec.frame_origin = new URL(frameURL).origin;
+  }
+  // The pin's owner checks of a child frame, held and released at once: nothing stays armed.
+  if (chain.length > 1) {
+    const owners = await holdOwners(message.tab_id, chain);
+    let held = false;
+    try {
+      held = Boolean(owners) && await ownersHold(message.tab_id, owners);
+    } catch {
+      held = false;
+    }
+    await releaseOwners(message.tab_id, owners);
+    if (!held) found.push("frame-owner");
+  }
   let list = null;
   try {
     await inject(message.tab_id, message.document_id);
@@ -594,7 +609,7 @@ async function explainPin(message) {
     list = null;
   }
   if (!Array.isArray(list)) return {ok: false};
-  return {ok: true, reasons: [...new Set([...found, ...list.filter(code => typeof code === "string")])]};
+  return {ok: true, reasons: [...new Set([...found, ...list.filter(code => typeof code === "string")])], chain};
 }
 
 async function pin(message) {

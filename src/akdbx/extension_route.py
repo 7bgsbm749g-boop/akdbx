@@ -1418,11 +1418,29 @@ class ExtensionHub:
         result = channels[0].checked_call('explain', 8, tab_id=tab_id, document_id=request['frame_id'],
                                           top_url=request['top_url'], kind='password', spec=spec)
         found = result.get('reasons')
-        if (result.get('ok') is not True or set(result) != {'ok', 'reasons'} or not isinstance(found, list)
+        if (result.get('ok') is not True or set(result) != {'ok', 'reasons', 'chain'} or not isinstance(found, list)
                 or len(found) > len(reasons.REASONS) or not all(isinstance(r, str) and r in reasons.REASONS
                                                                 for r in found)):
             raise ExtensionRefusal('reply')
-        return reasons.explained(found)
+        try:
+            _, _, _, chain = _facts(dict(tab_id=tab_id, document_id=request['frame_id'], top_url=request['top_url'],
+                                         chain=result['chain']))
+        except ExtensionError:
+            raise ExtensionRefusal('reply-chain') from None
+        # The frame policy of the pin (_frame_pin), with the CDP route's reasons.
+        frame_origin, extra = spec['frame_origin'], []
+        if frame_origin is None:
+            if len(chain) != 1:
+                extra.append('frame-changed')
+        elif len(chain) < 2:
+            raise ExtensionError()
+        else:
+            try:
+                if login_origin(chain) != frame_origin:
+                    extra.append('frame-changed')
+            except ExtensionError:
+                extra.append('frame-cross-site')
+        return reasons.explained(list(dict.fromkeys(extra + found)))
 
     def _frame_pin(self, kind, mode, request, spec, frame_origin, *, hardened, needs=None):
         channel, tab_id, pin_id, chain, created = self._pin(kind, request, spec, hardened=hardened, needs=needs)

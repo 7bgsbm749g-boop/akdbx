@@ -253,6 +253,8 @@ def test_a_listed_frame_below_a_frame_of_another_site_is_refused(chrome, host):
     assert target['parentId'] != chrome.page  # The intermediate frame of another site is its parent.
     refused = pin(chrome, 'cc-number', HABANERO['cc-number'], **request)
     assert not refused['ok'] and refused.get('reason') == 'frame-cross-site', refused
+    shape = capture(chrome, HABANERO['cc-number'], **request)
+    assert shape['ok'] and shape['shape'] is None and shape['reasons'] == ['frame-cross-site'], shape
     assert empty(chrome, session) and not chrome.broker.card_targets.pins
 
 
@@ -435,7 +437,12 @@ def test_stripe_card_element_covered_input_refuses_pin_and_fill(chrome, location
         evaluate(chrome, cover)
     result = fill(chrome, target)
     assert not result['ok'] and result['delivery'] == 'not-started'
-    assert not pin(chrome, 'cc-number', CARD_ELEMENT['cc-number'], **request)['ok']
+    # A fresh pin names the cause: the field in its own frame, or the frame's owner on the merchant page.
+    reason = 'field-covered' if location == 'processor' else 'frame-owner'
+    refused = pin(chrome, 'cc-number', CARD_ELEMENT['cc-number'], **request)
+    assert not refused['ok'] and refused.get('reason') == reason, refused
+    shape = capture(chrome, CARD_ELEMENT['cc-number'], **request)
+    assert shape['ok'] and shape['reasons'] == [reason], shape
     assert empty(chrome, session) and not chrome.broker.typer.events
 
 

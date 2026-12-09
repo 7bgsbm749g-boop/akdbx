@@ -414,9 +414,29 @@ def prove(cdp, top_session, request, secure_url, error):
             'in_process':True}
 
 
+def merchant_guard(cdp, top_session, request, proof, error, reason=None):
+    """The merchant-side guard on the card frame's <iframe> owner: ``(guard object, owner node)``.
+
+    ``reason``: the refusal when the owner is not the frame element it must be.
+    """
+    parent_context = cdp.call('Page.createIsolatedWorld',
+        {'frameId':proof['parent_id'],'worldName':'akdbx-card-parent-v1'},top_session)['executionContextId']
+    owner = cdp.call('DOM.getFrameOwner',{'frameId':request['frame_id']},top_session)['backendNodeId']
+    owner_obj = cdp.call('DOM.resolveNode',{'backendNodeId':owner,'executionContextId':parent_context},top_session)['object']['objectId']
+    result = cdp.call('Runtime.callFunctionOn', {'objectId':owner_obj,
+        'functionDeclaration':GUARD, 'arguments':[{'value':request['frame_url']},{'value':request['top_url']}],
+        'silent':True},top_session)
+    obj = result.get('result', {})
+    if 'exceptionDetails' in result or obj.get('subtype') == 'null' or not obj.get('objectId'):
+        raise error(reason)
+    return obj['objectId'], owner
+
+
 def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose=False, allow_off=False,
         diagnose=None):
     proof = prove(cdp, top_session, request, secure_url, error)
+    # With named reasons: the frame passed its own checks, its owner on the merchant page did not.
+    owner_reason = 'frame-owner' if diagnose is not None else None
     if proof.get('in_process'):
         # The frame shares the tab's renderer: the tab's own session reaches it.
         session = top_session
@@ -426,13 +446,7 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose
         if (frame['id'] != request['frame_id'] or document_url(frame) != request['frame_url']
                 or frame.get('parentId') != proof['parent_id']):
             raise error()
-    parent_context = cdp.call('Page.createIsolatedWorld',
-        {'frameId':proof['parent_id'],'worldName':'akdbx-card-parent-v1'},top_session)['executionContextId']
-    owner = cdp.call('DOM.getFrameOwner',{'frameId':request['frame_id']},top_session)['backendNodeId']
-    owner_obj = cdp.call('DOM.resolveNode',{'backendNodeId':owner,'executionContextId':parent_context},top_session)['object']['objectId']
-    guard = _object(cdp.call('Runtime.callFunctionOn', {'objectId':owner_obj,
-        'functionDeclaration':GUARD, 'arguments':[{'value':request['frame_url']},{'value':request['top_url']}],
-        'silent':True},top_session),error)
+    guard, owner = merchant_guard(cdp, top_session, request, proof, error, owner_reason)
     context = cdp.call('Page.createIsolatedWorld',
         {'frameId':request['frame_id'],'worldName':'akdbx-card-frame-v1'},session)['executionContextId']
     # The pin script's cross-origin mode: the merchant guard above checks the ancestors.
@@ -451,7 +465,7 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose
     state={'session':session,'obj':obj,'top_session':top_session,'guard':guard,
            'proof':proof,'created':created,'input_node':input_node,'owner_node':owner}
     if not check(cdp,state,request,secure_url,error):
-        raise error()
+        raise error(owner_reason)
     return state
 
 

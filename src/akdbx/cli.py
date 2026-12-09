@@ -524,6 +524,10 @@ def parser() -> argparse.ArgumentParser:
     shape.add_argument('--field-purpose', help='as the pin would name it; must equal --field')
     shape.add_argument('--allow-autocomplete-off', action='store_true',
                        help='as the pin would allow it; needs --field-purpose')
+    shape.add_argument('--phone-digit', type=int, metavar='N',
+                       help='with --kind identity --field tel and --of-last: one box of a split phone-digit challenge, '
+                            'as pin-identity-target takes it')
+    shape.add_argument('--of-last', type=int, metavar='M', help='with --phone-digit, as pin-identity-target takes it')
     browser_slots.add_argument(shape)
     frames = commands.add_parser('list-password-frames', help='read-only: list frame ids, origins and visible field counts of one exact HTTPS page')
     page_url.add(frames, 'top-url', required=True, help='exact verified top-level page URL')
@@ -1231,6 +1235,13 @@ def _command(args, *, blank_entry: bool) -> int:
                 print('--allow-autocomplete-off needs --field-purpose', file=sys.stderr)
                 return 2
             payload['allow_autocomplete_off'] = True
+        if args.phone_digit is not None or args.of_last is not None:
+            if (args.phone_digit is None or args.of_last is None or args.kind != 'identity' or args.field != 'tel'
+                    or args.field_purpose is not None):
+                print('--phone-digit and --of-last go together, with --kind identity --field tel and no '
+                      '--field-purpose', file=sys.stderr)
+                return 2
+            payload.update(phone_digit=args.phone_digit, of_last=args.of_last)
     elif args.command == 'list-password-frames':
         payload.update(password_protocol=1, frame_protocol=1, top_url=args.top_url)
         if args.page_id is not None:
@@ -1668,7 +1679,8 @@ def _command(args, *, blank_entry: bool) -> int:
             return 2
     if args.command == 'capture-page-shape' and response.get('ok') and (
             set(response) != {'ok', 'shape', 'reasons', 'frame_origin', 'top_origin'}
-            or not isinstance(response['shape'], dict) or not isinstance(response['reasons'], list)
+            or not (response['shape'] is None or isinstance(response['shape'], dict))
+            or not isinstance(response['reasons'], list)
             or not all(r in reasons.REASONS for r in response['reasons'])):
         print('page shape rejected: unexpected broker response', file=sys.stderr)
         return 2

@@ -15,7 +15,7 @@ field shape that one route takes is taken by the others.
 | Autocomplete token names the detail (`token-conflict`) | `username` | `current-password` or `new-password` (or the named purpose) | `[section-*] [billing] cc-*` | `[section-*] [shipping\|billing] [home\|work\|mobile\|fax\|pager] field` | any value |
 | No token or only `on` (`token-missing`) | refused (a username takes no purpose) | needs a named purpose | needs a named purpose | needs a named purpose | taken |
 | `autocomplete=off` (`token-off`) | refused | needs a named purpose and its own flag | same | same | taken |
-| Shown: enabled, not hidden, in view (`field-disabled`, `field-hidden`, `field-offscreen`) | yes | yes | yes | yes | yes |
+| Shown: enabled, not hidden, in view (`field-disabled`, `field-hidden`, `field-offscreen`; the popup's other fields of the form may be anywhere on the page) | yes | yes | yes | yes | yes |
 | Not covered at its centre (`field-covered`) | yes | yes | yes | yes | yes |
 | Style guard: no transform, clip, filter, mask or blend on the field or an element that draws it (`field-style`) | no | no | yes | yes | yes |
 | Has the keyboard focus (`field-focus`) | with the password pin | yes | no | yes | yes |
@@ -30,7 +30,10 @@ detail.
 The card, identity and code pins also run the style guard
 (`card_processor.styleChain`: transforms, clips, filters and masks on every
 element that draws the field) and check each same-origin frame element on its
-parent page (shown, style guard, hit test: `frame-owner`). The broker checks
+parent page (shown, style guard, and the hit test at the field's centre mapped
+through each frame: `frame-owner`). A card frame of another origin cannot see
+its parents, so the broker checks its `<iframe>` element on the merchant page
+and the browser's hit test at the field's mapped point (`frame-owner`). The broker checks
 the request against the tab first: an HTTP page (`page-insecure`), another page
 or frame (`page-changed`, `frame-changed`), and the frame rule (`frame-cross-site`
 for an identity or code field outside the top page's origin, or below a frame
@@ -49,7 +52,8 @@ the delivery, a fill-time check) stays generic.
 
 `--explain` on `pin-password-target` runs every check, arms nothing and lists
 each failed check in order, every failed check of a field included. It runs on
-both routes (the extension route needs fill extension 0.28.0). For card,
+both routes with the same frame checks (the extension route needs fill
+extension 0.28.0). For card,
 identity and code pins the broker reads the first reason after the pin script
 refused, with the same rules and style guard on the same page; `akdbx
 capture-page-shape` (below) lists every reason for any kind and arms nothing.
@@ -73,10 +77,14 @@ field arguments as the pin and records, through the CDP route:
 - the hit test at the field's centre, the focus, and whether the field is in
   the top frame;
 - the reasons that a pin of that kind gives on this page, with the same
-  `--field-purpose` and `--allow-autocomplete-off`.
+  `--field-purpose` and `--allow-autocomplete-off`, or `--phone-digit` and
+  `--of-last` for a box of a split phone-digit challenge.
 
 It reaches the frame the pin reaches, also a processor frame that the browser
-runs in its own process. It prints the page's and the frame's origins, never a
+runs in its own process, and runs that frame's merchant-side check. A page or
+frame that no longer shows the named URL gives its reason (`page-changed`,
+`frame-changed`, `frame-cross-site`) and no shape: another document is never
+recorded. It prints the page's and the frame's origins, never a
 full URL, because a path or query can hold a private token. It never reads a
 value, reads no vault data and works while the vault is locked; while locked,
 the user's approved processor list is not read, so a frame on it counts as

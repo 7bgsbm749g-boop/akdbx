@@ -595,7 +595,18 @@
   function probe(purpose = null) {
     const focus = lastFocus;
     if (!focus || focus.el !== document.activeElement || !shown(focus.el)) return null;
-    let first = role(focus.el);
+    let first = null;
+    if (purpose !== null) {
+      // The user's choice names the field they were asked about: one use, the same element
+      // unchanged on the same page. A page that moved the focus (also to a tagged field) or
+      // replaced the field meanwhile gets nothing.
+      const asked = picked;
+      picked = null;
+      if (!asked || asked.el !== focus.el || asked.identity !== identity(focus.el) || asked.url !== location.href ||
+          performance.now() - asked.created >= PROBE_MS || !cardChoices(focus.el).includes(purpose)) return null;
+      first = {kind: "card", role: purpose};
+    }
+    first = first || role(focus.el);
     const inputs = Array.from(document.querySelectorAll("input,select,textarea")).slice(0, 256)
       .filter(el => sameScope(focus.el, el) && shown(el));
     const index = inputs.indexOf(focus.el);
@@ -604,19 +615,8 @@
       first = {kind: "login", role: "username"};  // A sign-in form without hints.
     }
     if (!first && index >= 0 && cardChoices(focus.el).length) {
-      if (purpose === null) {
-        picked = {el: focus.el, identity: identity(focus.el), url: location.href, created: performance.now()};
-        return {t: focus.t, choose: cardChoices(focus.el)};
-      }
-      // The user's choice names the field they were asked about: one use, the same element
-      // unchanged on the same page. A page that moved the focus or replaced the field meanwhile
-      // gets nothing.
-      const asked = picked;
-      picked = null;
-      if (asked && asked.el === focus.el && asked.identity === identity(focus.el) && asked.url === location.href &&
-          performance.now() - asked.created < PROBE_MS && cardChoices(focus.el).includes(purpose)) {
-        first = {kind: "card", role: purpose};
-      }
+      picked = {el: focus.el, identity: identity(focus.el), url: location.href, created: performance.now()};
+      return {t: focus.t, choose: cardChoices(focus.el)};
     }
     if (!first || index < 0) return null;
     // Only the top document can use the popup TOTP path. Framed codes need

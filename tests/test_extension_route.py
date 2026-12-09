@@ -138,7 +138,10 @@ class FakeExtension:
                     and payload['tab_id'] in (None, t)]
             return dict(ok=True, tabs=tabs)
         if op == 'explain':
-            return self.explain_reply if self.explain_reply is not None else dict(ok=False)
+            reply = self.explain_reply if self.explain_reply is not None else dict(ok=False)
+            if reply.get('ok') is True and 'chain' not in reply:  # explainPin() sends the browser's frame chain.
+                reply = dict(reply, chain=self.chain(payload['tab_id'], payload['document_id']))
+            return reply
         if op == 'pin':
             if self.pin_reason is not None:
                 return dict(ok=False, reason=self.pin_reason)
@@ -315,6 +318,34 @@ def test_explain_runs_the_password_checks_in_the_browser_and_arms_nothing():
     broker.extension.approved.append(old.digest)
     refused = pin_password(broker, old, 3, 'TOP', LOGIN, explain=True)
     assert refused['ok'] is False and '0.28.0' in refused['error'] and older.calls == []
+
+
+@pytest.mark.parametrize('case, reasons_first', [
+    ('child-without-origin', ['frame-changed']),
+    ('cross-site-frame', ['frame-cross-site']),
+    ('origin-mismatch', ['frame-changed']),
+    ('same-site-frame', []),
+])
+def test_explain_applies_the_pin_frame_policy_to_the_browser_chain(case, reasons_first):
+    """The frames the pin refuses (test_password_pin_refuses_a_destination_it_cannot_prove) are named in explain."""
+    from akdbx import reasons
+    broker = make_broker()
+    channel, extension = attach(broker, {3: [Document('TOP', LOGIN), Document('AUTH', 'https://auth.example.com/login', 'TOP'),
+                                             Document('EVIL', 'https://evil.example.net/login', 'TOP')]})
+    args = {
+        'child-without-origin': dict(document='AUTH'),
+        'cross-site-frame': dict(document='EVIL', frame_protocol=1, frame_origin='https://evil.example.net'),
+        'origin-mismatch': dict(document='AUTH', frame_protocol=1, frame_origin='https://www.example.com'),
+        'same-site-frame': dict(document='AUTH', frame_protocol=1, frame_origin='https://auth.example.com'),
+    }[case]
+    document = args.pop('document')
+    extension.explain_reply = dict(ok=True, reasons=['token-off'])
+    assert pin_password(broker, channel, 3, document, LOGIN, explain=True, **args) == reasons.explained(
+        reasons_first + ['token-off'])
+    assert extension.pins == {} and broker.extension.pins == {}
+    # A chain that is not this document's is not an answer.
+    extension.explain_reply = dict(ok=True, reasons=[], chain=[dict(document_id='TOP', url='https://other.example/')])
+    assert pin_password(broker, channel, 3, document, LOGIN, explain=True, **args) == failure()
 
 
 def test_main_frame_password_fill_reaches_only_the_pinned_element():

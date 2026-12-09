@@ -293,7 +293,7 @@ CAPTURE = r'''(function(selector, usernameSelector, mode, url, passwordPurpose, 
     const wrong = mode === 'totp' ?
       (['text','tel','number','password'].includes(type.call(e)) && hasAutocomplete(e, secret) ? null : 'field-kind') :
       rules.purpose(e, secret ? 'password' : 'username', null, secret && passwordPurpose || false, allowAutocompleteOff);
-    return [wrong, rules.shown(e, true)].filter(Boolean);
+    return [wrong, rules.shown(e, true, false)].filter(Boolean);  // page-focus is checked above
   };
   // hasAutocomplete also holds the taint rules: a changed attested field or code field refuses.
   const valid = (e, secret) => reasonsOf(e, secret).length === 0 && hasAutocomplete(e, secret);

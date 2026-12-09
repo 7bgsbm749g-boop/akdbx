@@ -8,8 +8,9 @@ never reads a value, and the only page text it keeps is a label attribute
 (``aria-label``). ARIA attributes that hold a value (``aria-valuenow``,
 ``aria-valuetext``) are never kept, and attribute values that look like an
 email address or a long number are replaced. It returns origins, never a full
-URL: a page or frame address can hold a private token. It runs on the CDP
-route only, reads no vault data and works while the vault is locked.
+URL: a page or frame address can hold a private token. A page or frame that
+no longer shows the requested URL gives its reason and no shape. It runs on
+the CDP route only, reads no vault data and works while the vault is locked.
 
 A shape becomes a fixture under tests/page_shapes/ only after a person has
 read it; raw captures belong in the evidence store, not in Git.
@@ -19,7 +20,7 @@ from __future__ import annotations
 import json
 from urllib.parse import urlsplit
 
-from . import browser_slots, card_processor
+from . import browser_slots, card_hit_test, card_processor
 from .field_rules import DIAGNOSE
 
 PROTOCOL = 1
@@ -33,7 +34,9 @@ ATTRIBUTES = ('id', 'name', 'type', 'autocomplete', 'role', 'data-testid', 'maxl
 STYLES = ('display', 'visibility', 'opacity', 'position', 'transform', 'clip-path', 'filter', 'mask-image',
           'overflow', 'pointer-events', 'z-index', 'content-visibility', 'width', 'height')
 
-SCRIPT = r"""(selector) => {
+SCRIPT = r"""(selector, frameURL) => {
+  // The document the broker checked, in the same call that reads it: a page that navigated meanwhile is not read.
+  if (location.href !== frameURL) return {changed: true, top: window === window.top};
   const ATTRIBUTES = __ATTRIBUTES__, STYLES = __STYLES__;
   // A value that may be personal (an email address, a long number) is not kept.
   const clean = value => /@|[0-9]{6,}/.test(value) ? '[redacted]' : value.slice(0, 128);
@@ -68,13 +71,34 @@ class ShapeError(Exception):
     pass
 
 
+class _Unread(Exception):
+    """The requested page or frame cannot be read as named: its reason, and no shape."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+# The card pin's frame-local point of the field (browser_card PIN_SCRIPT, cross-origin
+# mode), for the merchant-side check; it never reads a value.
+PROBE = r"""(selector) => {
+  const all = document.querySelectorAll(selector);
+  if (all.length !== 1) return null;
+  const el = all[0];
+  return {node() { return el; }, geometry() {
+    const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    return {x, y, width: innerWidth, height: innerHeight, rootX: x + scrollX, rootY: y + scrollY};
+  }};
+}"""
+
+
 def _origin(url):
     """The scheme, host and port only: a path or query can hold a private token (``--top-url-file``)."""
     parts = urlsplit(url)
     return f'{parts.scheme}://{parts.netloc.rpartition("@")[2]}'
 
 
-def _frame_session(cdp, top, request, found):
+def _frame_session(cdp, top, request):
     """The session that reaches the requested frame of this tab, as the card pin finds it.
 
     A frame in the tab's own process is in its frame tree; a frame of another
@@ -83,7 +107,7 @@ def _frame_session(cdp, top, request, found):
     """
     tree = cdp.call('Page.getFrameTree', session=top)['frameTree']
     if card_processor.document_url(tree['frame']) != request['top_url']:
-        found.append('page-changed')
+        raise _Unread('page-changed')
     pending = [tree]
     for _ in range(256):
         if not pending:
@@ -91,19 +115,50 @@ def _frame_session(cdp, top, request, found):
         node = pending.pop()
         if node['frame']['id'] == request['frame_id']:
             if card_processor.document_url(node['frame']) != request['frame_url']:
-                found.append('frame-changed')
+                raise _Unread('frame-changed')
             return top
         pending.extend(node.get('childFrames') or [])
     info = cdp.call('Target.getTargetInfo', dict(targetId=request['frame_id']))['targetInfo']
-    if info.get('type') != 'iframe' or info.get('parentId') != request['page_id']:
+    if info.get('type') != 'iframe':
+        raise ShapeError()
+    if info.get('parentId') != request['page_id']:
+        # Drawn by another out-of-process frame: a frame of another site is between it and the page (as the pin).
+        parent = cdp.call('Target.getTargetInfo', dict(targetId=info['parentId']))['targetInfo'] \
+            if isinstance(info.get('parentId'), str) else {}
+        if parent.get('type') == 'iframe':
+            raise _Unread('frame-cross-site')
         raise ShapeError()
     session = cdp.call('Target.attachToTarget', dict(targetId=request['frame_id'], flatten=True))['sessionId']
     frame = cdp.call('Page.getFrameTree', session=session)['frameTree']['frame']
     if frame['id'] != request['frame_id']:
         raise ShapeError()
     if card_processor.document_url(frame) != request['frame_url']:
-        found.append('frame-changed')
+        raise _Unread('frame-changed')
     return session
+
+
+def _merchant_reason(cdp, top, session, context, request):
+    """The card pin's merchant-side check of a frame of another origin, read only: 'frame-owner' or None.
+
+    It runs after the frame passed its own checks: the <iframe> owner on the
+    merchant page and the browser's hit test at the field's mapped point.
+    """
+    from .browser_card import CardTargetError, secure_url
+    try:
+        proof = card_processor.prove(cdp, top, request, secure_url, CardTargetError)
+        result = cdp.call('Runtime.evaluate', dict(expression='(' + PROBE + ')(' + json.dumps(request['selector']) + ')',
+                                                    contextId=context, silent=True), session)
+        obj = result.get('result', {}).get('objectId')
+        if 'exceptionDetails' in result or not obj:
+            return None
+        guard, owner = card_processor.merchant_guard(cdp, top, request, proof, CardTargetError, 'frame-owner')
+        state = dict(session=session, obj=obj, top_session=top, guard=guard, proof=proof, owner_node=owner,
+                     input_node=card_hit_test.retained_node(cdp, session, obj))
+        return None if card_processor.check(cdp, state, request, secure_url, CardTargetError) else 'frame-owner'
+    except CardTargetError as exc:
+        return exc.reason
+    except ValueError:
+        return None  # The field's node is out of reach: no named reason.
 
 
 def capture(cards, request):
@@ -111,7 +166,7 @@ def capture(cards, request):
     from .browser_card import CardTargetError, relation_reason, secure_url
     request, profile, _ = browser_slots.select(request, cards.profile, cards.slots)
     allowed = {'action', 'shape_protocol', 'page_id', 'frame_id', 'top_url', 'frame_url', 'selector', 'kind', 'field'}
-    if (set(request) - {'field_purpose', 'allow_autocomplete_off'} != allowed
+    if (set(request) - {'field_purpose', 'allow_autocomplete_off', 'phone_digit', 'of_last'} != allowed
             or request.get('shape_protocol') != PROTOCOL
             or type(request['shape_protocol']) is not int or request.get('kind') not in KINDS or profile is None
             or any(not isinstance(request.get(k), str) or not 0 < len(request[k]) <= 4096
@@ -120,7 +175,16 @@ def capture(cards, request):
             or 'allow_autocomplete_off' in request and (request['allow_autocomplete_off'] is not True
                                                         or 'field_purpose' not in request)):
         raise ShapeError()
-    kind, found = request['kind'], []
+    kind, found, relation = request['kind'], [], None
+    # A box of a split phone-digit challenge (browser_identity): the pin's own options, the box rules.
+    digit = bool({'phone_digit', 'of_last'} & set(request))
+    if digit:
+        from .browser_identity import digit_spec
+        try:
+            if kind != 'identity' or digit_spec(request) is None:
+                raise ShapeError()
+        except CardTargetError:
+            raise ShapeError() from None
     try:
         secure_url(request['top_url'])
         secure_url(request['frame_url'])
@@ -136,35 +200,52 @@ def capture(cards, request):
             reason = relation_reason(kind, relation)
             if reason:
                 found.append(reason)
+    shape = None
     cdp = cards.connector(profile)
     try:
         info = cdp.call('Target.getTargetInfo', dict(targetId=request['page_id']))['targetInfo']
         if info['type'] != 'page':
             raise ShapeError()
-        if info['url'] != request['top_url']:
-            found.append('page-changed')
-        top = cdp.call('Target.attachToTarget', dict(targetId=request['page_id'], flatten=True))['sessionId']
-        session = _frame_session(cdp, top, request, found)
-        context = cdp.call('Page.createIsolatedWorld', dict(frameId=request['frame_id'], worldName='akdbx-shape-v1'),
-                           session)['executionContextId']
+        try:
+            if info['url'] != request['top_url']:
+                raise _Unread('page-changed')
+            top = cdp.call('Target.attachToTarget', dict(targetId=request['page_id'], flatten=True))['sessionId']
+            session = _frame_session(cdp, top, request)
+            context = cdp.call('Page.createIsolatedWorld', dict(frameId=request['frame_id'],
+                               worldName='akdbx-shape-v1'), session)['executionContextId']
 
-        def run(script, arguments):
-            result = cdp.call('Runtime.evaluate', dict(
-                expression='(' + script + ')(' + ','.join(map(json.dumps, arguments)) + ')', contextId=context,
-                silent=True, returnByValue=True, timeout=2000), session)
-            if 'exceptionDetails' in result:
+            def run(script, arguments):
+                result = cdp.call('Runtime.evaluate', dict(
+                    expression='(' + script + ')(' + ','.join(map(json.dumps, arguments)) + ')', contextId=context,
+                    silent=True, returnByValue=True, timeout=2000), session)
+                if 'exceptionDetails' in result:
+                    raise ShapeError()
+                return result.get('result', {}).get('value')
+            shape = run(SCRIPT, [request['selector'], request['frame_url']])
+            if not isinstance(shape, dict):
                 raise ShapeError()
-            return result.get('result', {}).get('value')
-        shape = run(SCRIPT, [request['selector']])
-        cross = _origin(request['frame_url']) != _origin(request['top_url'])
-        diagnosed = run(DIAGNOSE, [request['selector'], kind, request['field'], request['frame_url'],
-                                   request['top_url'], cross, request.get('field_purpose', False),
-                                   request.get('allow_autocomplete_off', False)])
+            if shape.get('changed') is True:
+                raise _Unread('page-changed' if shape.get('top') is True else 'frame-changed')
+            cross = _origin(request['frame_url']) != _origin(request['top_url'])
+            diagnosed = run(DIAGNOSE, [request['selector'], kind, request['field'], request['frame_url'],
+                                       request['top_url'], cross, request.get('field_purpose', False),
+                                       request.get('allow_autocomplete_off', False), digit])
+            if not isinstance(diagnosed, list):
+                raise ShapeError()
+            diagnosed = [r for r in diagnosed if isinstance(r, str)]
+            if {'page-changed', 'frame-changed'} & set(diagnosed):
+                shape = None  # The document changed between the two reads.
+            elif not diagnosed and kind == 'card' and relation in ('site', 'processor'):
+                # The card pin's check of the frame's owner on the merchant page.
+                owner = _merchant_reason(cdp, top, session, context, request)
+                if owner:
+                    diagnosed.append(owner)
+            found.extend(diagnosed)
+        except _Unread as exc:
+            found.append(exc.reason)
+            shape = None
     finally:
         cdp.close()
-    if not isinstance(shape, dict) or not isinstance(diagnosed, list):
-        raise ShapeError()
-    found.extend(r for r in diagnosed if isinstance(r, str))
     return dict(ok=True, shape=shape, reasons=list(dict.fromkeys(found))[:32],
                 frame_origin=_origin(request['frame_url']), top_origin=_origin(request['top_url']))
 

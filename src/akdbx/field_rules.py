@@ -90,22 +90,19 @@ FIELD_RULES = r'''(() => {
     return named(list, kind, field, kind === 'password' ? attested : false);
   }
   // The field's own state. view: true for a pin (the field must be in the
-  // viewport); false for the popup's other fields of the same form, which may be
-  // below the fold but never outside the page.
-  function shown(el, view=true) {
+  // viewport); false for the popup's fields, which may be anywhere on the page
+  // (a page may scroll an inner box). page: false when the caller checks the
+  // page's visibility itself and wants the field's own reasons too.
+  function shown(el, view=true, page=true) {
     const doc = el.ownerDocument, win = doc.defaultView;
     if (!el.isConnected) return 'selector-none';
-    if (doc.visibilityState !== 'visible') return 'page-focus';
+    if (page && doc.visibilityState !== 'visible') return 'page-focus';
     if (el.disabled || el.matches(':disabled') || el.readOnly || el.closest('[inert]')) return 'field-disabled';
     const r = el.getBoundingClientRect(), s = win.getComputedStyle(el);
     if (el.hidden || !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) ||
         !(r.width > 0 && r.height > 0) || s.visibility !== 'visible' || s.display === 'none' ||
         Number(s.opacity) === 0) return 'field-hidden';
-    const root = doc.documentElement;
-    const out = view ? r.bottom <= 0 || r.right <= 0 || r.top >= win.innerHeight || r.left >= win.innerWidth :
-      r.bottom + win.scrollY <= 0 || r.right + win.scrollX <= 0 ||
-      r.top + win.scrollY >= Math.max(root.scrollHeight, win.innerHeight) ||
-      r.left + win.scrollX >= Math.max(root.scrollWidth, win.innerWidth);
+    const out = view && (r.bottom <= 0 || r.right <= 0 || r.top >= win.innerHeight || r.left >= win.innerWidth);
     return out ? 'field-offscreen' : null;
   }
   // The detail a field's own token names, for the popup: {kind, field} or null.
@@ -174,7 +171,7 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
   const wrong = digit ? (box ? null : 'field-kind') : custom ? rules.token(el, kind, field, attested, allowOff) :
     rules.purpose(el, kind, field, attested, allowOff);
   if (wrong) add(wrong);
-  const hidden = rules.shown(el);
+  const hidden = rules.shown(el, true, false);  // page-focus is noted above
   if (hidden) add(hidden);
   else if (guarded && styleChain(el, document) === false) add('field-style');
   if (kind !== 'card' && document.activeElement !== el) add('field-focus');
@@ -182,12 +179,21 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
     const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     if (hit !== el && !(custom && el.contains(hit))) add('field-covered');
   }
-  if (!top && !crossOrigin) {
-    for (let view = window, i = 0; view !== view.top && i < 16; ++i, view = view.parent) {
-      const frame = view.frameElement;
-      const box = frame && frame.getBoundingClientRect();
-      if (!frame || rules.shown(frame) || guarded && styleChain(frame, frame.ownerDocument, true) === false ||
-          frame.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) !== frame) {
+  if (!top && !crossOrigin && !hidden) {
+    // The pin's own walk (browser_card valid()): the field's centre, mapped through each frame element.
+    const r = el.getBoundingClientRect();
+    let x = r.left + r.width / 2, y = r.top + r.height / 2;
+    for (let view = window, i = 0; view !== view.top; ++i, view = view.parent) {
+      const frame = view.frameElement, owner = view.parent.document;
+      let held = i < 16 && frame && !rules.shown(frame, false, false) && frame.offsetWidth && frame.offsetHeight &&
+        !(guarded && styleChain(frame, owner, true) === false);
+      if (held) {
+        const box = frame.getBoundingClientRect();
+        x = box.left + (frame.clientLeft + x) * box.width / frame.offsetWidth;
+        y = box.top + (frame.clientTop + y) * box.height / frame.offsetHeight;
+        held = owner.elementFromPoint(x, y) === frame;
+      }
+      if (!held) {
         add('frame-owner');
         break;
       }

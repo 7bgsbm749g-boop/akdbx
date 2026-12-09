@@ -509,6 +509,84 @@ def test_a_page_shape_is_captured_while_the_vault_is_locked(chrome):
     assert chrome.broker.locked
 
 
+@pytest.mark.parametrize('changes, reason', [
+    (dict(top_url='https://other.invalid/payment', frame_url='https://other.invalid/payment'), 'page-changed'),
+    ('PAGE', 'frame-changed')])
+def test_a_page_shape_of_a_changed_page_gives_its_reason_and_no_shape(chrome, changes, reason):
+    """Another document than the one named is never read: its shape would carry the requested origin."""
+    if changes == 'PAGE':
+        changes = dict(frame_url=chrome.url + '#other')
+    response = capture(chrome, **changes)
+    assert response['ok'] and response['shape'] is None and reason in response['reasons'], response
+
+
+def test_a_page_shape_of_a_phone_digit_box_uses_the_box_rules_of_its_pin(chrome):
+    evaluate(chrome, f'document.body.insertAdjacentHTML("beforeend", {json.dumps(PHONE_DIGITS)});'
+                     'document.getElementById("codeEntry-0").focus()')
+    box = dict(selector='#codeEntry-0', kind='identity', field='tel')
+    assert 'token-missing' in capture(chrome, **box)['reasons']
+    digit = capture(chrome, **box, phone_digit=1, of_last=4)
+    assert digit['ok'] and digit['reasons'] == [], digit
+    wide = capture(chrome, **dict(box, selector='#wide-0'), phone_digit=1, of_last=4)
+    assert wide['ok'] and wide['reasons'][:1] == ['field-kind'], wide
+    # The pin's own option rules: a card, a count outside the range or a purpose is not a capture.
+    for extra in (dict(kind='card', field='cc-number'), dict(of_last=99), dict(field_purpose='tel')):
+        assert capture(chrome, **(box | dict(phone_digit=1, of_last=4) | extra))['ok'] is False
+    assert chrome.broker.card_targets.pins == {}
+
+
+def test_the_shared_visibility_rule_for_the_popup_and_for_explain(chrome):
+    """view=false (the popup's form partners): anywhere on the page, also below the fold of a scrolling box (an app
+    shell); a pin still needs the field in the viewport. page=false: the field's own reasons on a hidden page too."""
+    from akdbx.field_rules import FIELD_RULES
+    evaluate(chrome, """document.documentElement.style.cssText = 'height:100%;overflow:hidden';
+      document.body.style.cssText = 'height:100%;overflow:hidden;margin:0';
+      document.body.insertAdjacentHTML('beforeend',
+        '<div id=app style="height:100vh;overflow:auto"><div style="height:3000px"></div><input id=deep></div>');""")
+    shown = evaluate(chrome, '(() => { const rules = ' + FIELD_RULES + '; const el = document.getElementById("deep");'
+                             ' return [rules.shown(el, false), rules.shown(el, true)]; })()')
+    assert shown == [None, 'field-offscreen']
+    hidden = evaluate(chrome, '(() => { const rules = ' + FIELD_RULES + '; const el = document.getElementById("number");'
+                              ' el.disabled = true;'
+                              ' Object.defineProperty(document, "visibilityState", {get: () => "hidden", configurable: true});'
+                              ' const found = [rules.shown(el), rules.shown(el, true, false)];'
+                              ' delete document.visibilityState; return found; })()')
+    assert hidden == ['page-focus', 'field-disabled']
+
+
+@pytest.mark.parametrize('where', ['field', 'frame-centre'])
+def test_a_same_origin_frame_is_checked_at_the_field_point_as_the_pin_checks_it(chrome, where):
+    """A cover over the field's point on the parent page refuses with frame-owner; one over the frame's centre does not."""
+    framed = chrome.url.replace('/payment', '/framed')
+    chrome.cdp.call('Page.navigate', dict(url=framed), chrome.session)
+    deadline, frame = time.monotonic() + 3, None
+    while time.monotonic() < deadline:
+        tree = chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']
+        if tree.get('childFrames') and tree['childFrames'][0]['frame']['url'].endswith('/frame'):
+            frame = tree['childFrames'][0]['frame']
+            if evaluate(chrome, "!!document.querySelector('iframe')?.contentDocument?.getElementById('number')"):
+                break
+        time.sleep(.01)
+    assert frame
+    evaluate(chrome, "document.querySelector('iframe').style.height='250px';")
+    evaluate(chrome, """((where) => { const f = document.querySelector('iframe'), n = f.contentDocument.getElementById('number');
+      const b = f.getBoundingClientRect(), r = n.getBoundingClientRect();
+      const x = where === 'field' ? b.left + f.clientLeft + r.left + r.width / 2 : b.left + b.width / 2;
+      const y = where === 'field' ? b.top + f.clientTop + r.top + r.height / 2 : b.top + b.height / 2;
+      const c = document.createElement('div');
+      c.style.cssText = `position:fixed;left:${x - 3}px;top:${y - 3}px;width:6px;height:6px;background:white;z-index:9`;
+      document.body.append(c); })(""" + json.dumps(where) + ')')
+    request = dict(top_url=framed, frame_url=frame['url'], frame_id=frame['id'])
+    response = pin(chrome, **request)
+    shape = capture(chrome, **request)
+    if where == 'field':
+        assert response['ok'] is False and response.get('reason') == 'frame-owner', response
+        assert shape['ok'] and shape['reasons'] == ['frame-owner'], shape
+    else:
+        assert response['ok'], response
+        assert shape['ok'] and shape['reasons'] == [], shape
+
+
 def test_every_page_shape_fixture_is_free_of_values_and_reproduces_its_reason(chrome):
     from pathlib import Path
     from page_shape_render import load, render
