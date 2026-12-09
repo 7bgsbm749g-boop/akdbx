@@ -5,7 +5,8 @@ cannot erase them. By default any program that runs as the same user can read
 that memory: with ptrace or /proc/PID/mem on Linux, with ReadProcessMemory or a
 dump on Windows. The broker sets this block once, at start, before the vault
 opens. It does not stop a program of the same user from changing the files that
-start the broker and waiting for the next start (README, "Security model").
+start the broker and waiting for the next start, or a program that was already
+running when the broker started (README, "Security model").
 """
 import os
 import sys
@@ -34,16 +35,22 @@ def _guard_new_thread(_frame, _event, _arg):
     try:
         guard_current_thread()
     except Exception as exc:  # a profile function must not raise into the thread
-        print('akdbx: could not restrict a new thread: ' + type(exc).__name__, file=sys.stderr)
+        # An open thread would let a program of this user change what it runs:
+        # stop the broker instead.
+        print('akdbx: could not restrict a new thread (' + type(exc).__name__ + '); the broker stopped',
+              file=sys.stderr, flush=True)
+        os._exit(70)
 
 
 def _block_windows():
     import pywintypes
-    from .windows_security import guard_current_process
+    from . import windows_security
 
-    threading.setprofile(_guard_new_thread)
     try:
-        guard_current_process()
+        windows_security.disable_extension_points()
+        threading.setprofile(_guard_new_thread)
+        windows_security.guard_current_process()
+        windows_security.guard_venv_launcher(sys.executable)
     except pywintypes.error as exc:
         raise OSError(exc.winerror, exc.strerror) from None
 

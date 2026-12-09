@@ -1,6 +1,8 @@
 """Windows handle and ACL checks. Imported only on Windows; never print secrets."""
 from contextlib import contextmanager, suppress
+from ctypes import wintypes
 from pathlib import Path
+import ctypes
 import os
 import secrets
 
@@ -67,17 +69,116 @@ def require_same_integrity(peer):
 
 
 # The broker's process and threads keep full access for SYSTEM only. This user
-# may name the process (the CLI's pipe check), wait for it and stop it, and may
-# name and wait for its threads. OW (OWNER RIGHTS) replaces the owner's implicit
-# right to rewrite the list, so a program of this user cannot undo it.
+# may identify the process (the CLI's pipe check), wait for it and stop it
+# (taskkill and Stop-Process also open it with PROCESS_QUERY_INFORMATION, which
+# reads counters and names, not memory), and may identify and wait for its
+# threads. OW (OWNER RIGHTS) replaces the owner's implicit right to rewrite the
+# list, so a program of this user cannot undo it.
 PROCESS_ALL_ACCESS = 0x001FFFFF
 THREAD_ALL_ACCESS = 0x001FFFFF
-# Query limited (the CLI), query (taskkill and Stop-Process open with it; it
-# reads counters and names, not memory), wait and stop.
-PROCESS_BROKER_PEER = 0x1000 | 0x0400 | win32con.SYNCHRONIZE | win32con.PROCESS_TERMINATE
-THREAD_BROKER_PEER = 0x0800 | win32con.SYNCHRONIZE  # THREAD_QUERY_LIMITED_INFORMATION, wait
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_VM_READ = 0x0010
+THREAD_QUERY_LIMITED_INFORMATION = 0x0800
+PROCESS_BROKER_PEER = PROCESS_QUERY_LIMITED_INFORMATION | 0x0400 | win32con.SYNCHRONIZE | win32con.PROCESS_TERMINATE
+# A venv's Scripts\python.exe starts the base interpreter as a child and keeps a
+# full-access handle to it while it waits. The launcher's own memory holds no
+# secret, so this user may still read it (Get-CimInstance shows its command
+# line); it may not copy the launcher's handles, write its memory or run code in it.
+PROCESS_LAUNCHER_PEER = PROCESS_BROKER_PEER | PROCESS_VM_READ
+THREAD_BROKER_PEER = THREAD_QUERY_LIMITED_INFORMATION | win32con.SYNCHRONIZE
+TH32CS_SNAPPROCESS = 0x2
 TH32CS_SNAPTHREAD = 0x4
-ERROR_INVALID_PARAMETER = 87  # OpenThread: the thread has exited
+ERROR_ACCESS_DENIED = 5
+ERROR_NO_MORE_FILES = 18  # the normal end of a Toolhelp list
+ERROR_INVALID_PARAMETER = 87  # OpenThread or OpenProcess: it has exited
+PROCESS_EXTENSION_POINT_DISABLE_POLICY = 6
+INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+
+class _THREADENTRY32(ctypes.Structure):
+    _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD),
+                ('th32ThreadID', wintypes.DWORD), ('th32OwnerProcessID', wintypes.DWORD),
+                ('tpBasePri', wintypes.LONG), ('tpDeltaPri', wintypes.LONG), ('dwFlags', wintypes.DWORD)]
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD), ('th32ProcessID', wintypes.DWORD),
+                ('th32DefaultHeapID', ctypes.c_size_t), ('th32ModuleID', wintypes.DWORD),
+                ('cntThreads', wintypes.DWORD), ('th32ParentProcessID', wintypes.DWORD),
+                ('pcPriClassBase', wintypes.LONG), ('dwFlags', wintypes.DWORD),
+                ('szExeFile', ctypes.c_wchar * 260)]
+
+
+class _EXTENSION_POINT_DISABLE_POLICY(ctypes.Structure):
+    _fields_ = [('Flags', wintypes.DWORD)]
+
+
+def _kernel32():
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Thread32First.argtypes = kernel32.Thread32Next.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(_THREADENTRY32)]
+    kernel32.Process32FirstW.argtypes = kernel32.Process32NextW.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenThread.restype = wintypes.HANDLE
+    kernel32.GetProcessIdOfThread.argtypes = [wintypes.HANDLE]
+    kernel32.GetProcessIdOfThread.restype = wintypes.DWORD
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.SetProcessMitigationPolicy.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
+    kernel32.GetProcessMitigationPolicy.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return kernel32
+
+
+def _toolhelp(kind, entry_type, first, following, pick):
+    """Pick from a complete Toolhelp list; a list that ends early is an error."""
+    kernel32 = _kernel32()
+    snapshot = kernel32.CreateToolhelp32Snapshot(kind, 0)
+    if snapshot in (None, INVALID_HANDLE_VALUE):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        entry = entry_type(dwSize=ctypes.sizeof(entry_type))
+        found = []
+        more = getattr(kernel32, first)(snapshot, ctypes.byref(entry))
+        while more:
+            picked = pick(entry)
+            if picked is not None:
+                found.append(picked)
+            more = getattr(kernel32, following)(snapshot, ctypes.byref(entry))
+        error = ctypes.get_last_error()
+        if error != ERROR_NO_MORE_FILES:
+            raise ctypes.WinError(error)
+        return found
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+
+def _thread_ids(pid):
+    return _toolhelp(TH32CS_SNAPTHREAD, _THREADENTRY32, 'Thread32First', 'Thread32Next',
+                     lambda entry: entry.th32ThreadID if entry.th32OwnerProcessID == pid else None)
+
+
+def _parent_pid(pid):
+    found = _toolhelp(TH32CS_SNAPPROCESS, _PROCESSENTRY32W, 'Process32FirstW', 'Process32NextW',
+                      lambda entry: entry.th32ParentProcessID if entry.th32ProcessID == pid else None)
+    if len(found) != 1:
+        raise OSError('this process is missing from the process list')
+    return found[0]
+
+
+def _is_image(handle, path):
+    """True when the process behind handle runs the program file at path."""
+    size = wintypes.DWORD(32768)
+    buffer = ctypes.create_unicode_buffer(size.value)
+    if not _kernel32().QueryFullProcessImageNameW(int(handle), 0, buffer, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return os.path.samefile(buffer.value, path)  # also matches a short (8.3) or other-case path
+    except OSError:
+        return False
 
 
 def _guard_dacl(sid, system_rights, user_rights):
@@ -93,45 +194,37 @@ def _set_dacl(handle, dacl):
         None, None, dacl, None)
 
 
-def _kernel32():
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenThread.restype = wintypes.HANDLE
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    return kernel32
-
-
-def _thread_ids(pid):
-    import ctypes
-    from ctypes import wintypes
-
-    class THREADENTRY32(ctypes.Structure):
-        _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD),
-                    ('th32ThreadID', wintypes.DWORD), ('th32OwnerProcessID', wintypes.DWORD),
-                    ('tpBasePri', wintypes.LONG), ('tpDeltaPri', wintypes.LONG), ('dwFlags', wintypes.DWORD)]
-
+def _guard_threads(pid, dacl):
     kernel32 = _kernel32()
-    kernel32.Thread32First.argtypes = kernel32.Thread32Next.argtypes = [
-        wintypes.HANDLE, ctypes.POINTER(THREADENTRY32)]
-    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
-    if snapshot in (None, wintypes.HANDLE(-1).value):
+    for thread_id in _thread_ids(pid):
+        raw = kernel32.OpenThread(win32con.WRITE_DAC | THREAD_QUERY_LIMITED_INFORMATION, False, thread_id)
+        if not raw:
+            error = ctypes.get_last_error()
+            if error == ERROR_INVALID_PARAMETER:
+                continue
+            raise ctypes.WinError(error)
+        with managed_handle(pywintypes.HANDLE(raw)) as handle:
+            # A thread ID can be reused once its thread exits: change only a thread of pid.
+            if kernel32.GetProcessIdOfThread(int(handle)) == pid:
+                _set_dacl(handle, dacl)
+
+
+def disable_extension_points():
+    """Load no global window hook, AppInit or legacy IME DLL into this process.
+
+    The broker has a window (desktop_lock), so without this a program of this
+    user could load its DLL into the broker with SetWindowsHookEx. One way.
+    """
+    kernel32 = _kernel32()
+    policy = _EXTENSION_POINT_DISABLE_POLICY(Flags=1)
+    if not kernel32.SetProcessMitigationPolicy(PROCESS_EXTENSION_POINT_DISABLE_POLICY,
+                                               ctypes.byref(policy), ctypes.sizeof(policy)):
         raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        entry = THREADENTRY32(dwSize=ctypes.sizeof(THREADENTRY32))
-        found = []
-        more = kernel32.Thread32First(snapshot, ctypes.byref(entry))
-        while more:
-            if entry.th32OwnerProcessID == pid:
-                found.append(entry.th32ThreadID)
-            more = kernel32.Thread32Next(snapshot, ctypes.byref(entry))
-        return found
-    finally:
-        kernel32.CloseHandle(snapshot)
+    check = _EXTENSION_POINT_DISABLE_POLICY()
+    if (not kernel32.GetProcessMitigationPolicy(INVALID_HANDLE_VALUE, PROCESS_EXTENSION_POINT_DISABLE_POLICY,
+                                                ctypes.byref(check), ctypes.sizeof(check))
+            or not check.Flags & 1):
+        raise OSError('Windows extension points are still enabled')
 
 
 def guard_current_thread():
@@ -147,22 +240,46 @@ def guard_current_process():
     and change what it runs. This sets the process list and the list of every
     current thread; the caller guards each thread it starts later.
     """
-    import ctypes
-
     sid = current_identity()[0]
     process_dacl = _guard_dacl(sid, PROCESS_ALL_ACCESS, PROCESS_BROKER_PEER)
     thread_dacl = _guard_dacl(sid, THREAD_ALL_ACCESS, THREAD_BROKER_PEER)
+    pid = os.getpid()
+    if win32api.GetCurrentThreadId() not in _thread_ids(pid):
+        raise OSError('the thread list is incomplete')
     _set_dacl(win32api.GetCurrentProcess(), process_dacl)
-    kernel32 = _kernel32()
-    for thread_id in _thread_ids(os.getpid()):
-        raw = kernel32.OpenThread(win32con.WRITE_DAC, False, thread_id)
-        if not raw:
-            error = ctypes.get_last_error()
-            if error == ERROR_INVALID_PARAMETER:
-                continue
-            raise ctypes.WinError(error)
-        with managed_handle(pywintypes.HANDLE(raw)) as handle:
-            _set_dacl(handle, thread_dacl)
+    _guard_threads(pid, thread_dacl)
+
+
+def guard_venv_launcher(launcher):
+    """Restrict the venv launcher that started this process; True when there was one.
+
+    A venv's Scripts\\python.exe (``launcher``, which is sys.executable) runs the
+    base interpreter as its child and holds a full-access handle to it until it
+    exits: through that handle a program of this user could still read the
+    broker. Any other parent (a service, a terminal) is left unchanged.
+    """
+    if _is_image(win32api.GetCurrentProcess(), launcher):
+        return False  # this process is not a launcher's child
+    parent = _parent_pid(os.getpid())
+    try:
+        handle = win32api.OpenProcess(win32con.WRITE_DAC | PROCESS_QUERY_LIMITED_INFORMATION, False, parent)
+    except pywintypes.error as exc:
+        # It has exited, or this user cannot change it (another account, a
+        # service or a higher integrity level), so neither can a program of it.
+        if exc.winerror in (ERROR_INVALID_PARAMETER, ERROR_ACCESS_DENIED):
+            return False
+        raise
+    with managed_handle(handle):
+        if not _is_image(handle, launcher):
+            return False
+        # A reused parent ID: the launcher started before this process did.
+        if (win32process.GetProcessTimes(handle)['CreationTime']
+                > win32process.GetProcessTimes(win32api.GetCurrentProcess())['CreationTime']):
+            return False
+        sid = current_identity()[0]
+        _set_dacl(handle, _guard_dacl(sid, PROCESS_ALL_ACCESS, PROCESS_LAUNCHER_PEER))
+        _guard_threads(parent, _guard_dacl(sid, THREAD_ALL_ACCESS, THREAD_BROKER_PEER))
+    return True
 
 
 def private_attributes(*, directory=False):

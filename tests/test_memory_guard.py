@@ -16,11 +16,18 @@ from akdbx import cli, memory_guard
 # real process ID (a Windows venv python.exe is a launcher for a second process)
 # and two thread IDs. It then waits until stdin closes.
 CHILD = r'''
-import os, sys, threading
-guard = sys.argv[1] == 'guard'
-if guard:
+import os, site, sys, threading
+for directory in os.environ.get('AKDBX_TEST_SITE', '').split(os.pathsep):
+    if directory:
+        site.addsitedir(directory)  # pywin32 in a test venv
+if sys.argv[1] in ('guard', 'thread-fails'):
     from akdbx import memory_guard
     memory_guard.block_memory_reads()
+if sys.argv[1] == 'thread-fails':
+    from akdbx import windows_security
+    def fail():
+        raise OSError('synthetic')
+    windows_security.guard_current_thread = fail
 started = threading.Event()
 ids = []
 def later():
@@ -34,11 +41,15 @@ sys.stdin.read()
 '''
 
 
+def _child_env():
+    return dict(os.environ, PYTHONPATH=str(Path(akdbx.__file__).resolve().parent.parent),
+                AKDBX_TEST_SITE=os.pathsep.join(p for p in sys.path if p.endswith('site-packages')))
+
+
 class Child:
-    def __init__(self, mode):
-        env = dict(os.environ, PYTHONPATH=str(Path(akdbx.__file__).resolve().parent.parent))
-        self.process = subprocess.Popen([sys.executable, '-c', CHILD, mode], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, text=True, env=env)
+    def __init__(self, mode, python=sys.executable):
+        self.process = subprocess.Popen([python, '-c', CHILD, mode], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, text=True, env=_child_env())
         line = self.process.stdout.readline()
         if not line:
             self.close()
@@ -54,8 +65,8 @@ class Child:
 def child():
     started = []
 
-    def start(mode):
-        started.append(Child(mode))
+    def start(mode, python=sys.executable):
+        started.append(Child(mode, python))
         return started[-1]
     yield start
     for process in started:
@@ -152,3 +163,66 @@ def test_windows_same_user_process_cannot_read_or_change_broker_memory(child):
     handle.Close()
     assert identity[:2] == windows_security.current_identity()
     assert _windows_open('process', PROCESS_STOP, guarded.pid) == 0
+
+
+def _extension_points_disabled(pid):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessMitigationPolicy.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
+    handle = kernel32.OpenProcess(0x0400, False, pid)  # PROCESS_QUERY_INFORMATION, which the broker grants
+    assert handle, ctypes.get_last_error()
+    try:
+        flags = wintypes.DWORD()
+        assert kernel32.GetProcessMitigationPolicy(handle, 6, ctypes.byref(flags), ctypes.sizeof(flags))
+        return bool(flags.value & 1)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows window hooks')
+def test_windows_broker_loads_no_window_hook_dll(child):
+    assert not _extension_points_disabled(child('plain').pid)
+    assert _extension_points_disabled(child('guard').pid)
+
+
+@pytest.fixture
+def venv_python(tmp_path):
+    subprocess.run([sys.executable, '-m', 'venv', '--without-pip', str(tmp_path / 'venv')], check=True,
+                   capture_output=True)
+    return str(tmp_path / 'venv' / 'Scripts' / 'python.exe')
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows venv launcher')
+def test_windows_venv_launcher_gives_no_way_into_the_broker(child, venv_python):
+    from akdbx import windows_security
+
+    plain = child('plain', venv_python)
+    launcher = plain.process.pid
+    assert plain.pid != launcher, 'a venv python.exe starts the real interpreter as its child'
+    assert _windows_open('process', PROCESS_DUP_HANDLE, launcher) == 0
+
+    guarded = child('guard', venv_python)
+    launcher = guarded.process.pid
+    # The launcher holds a full handle to the broker; a copy of it would read the broker.
+    for access in (PROCESS_DUP_HANDLE, PROCESS_VM_WRITE_OPERATION, PROCESS_CREATE_THREAD, WRITE_DAC):
+        assert _windows_open('process', access, launcher) == ACCESS_DENIED, hex(access)
+    threads = windows_security._thread_ids(launcher)
+    assert threads
+    for thread in threads:
+        assert _windows_open('thread', THREAD_SET_CONTEXT, thread) == ACCESS_DENIED
+    # Get-CimInstance still shows its command line, and deploy can still stop it.
+    assert _windows_open('process', PROCESS_VM_READ, launcher) == 0
+    assert _windows_open('process', PROCESS_STOP, launcher) == 0
+    assert _windows_open('process', PROCESS_VM_READ, guarded.pid) == ACCESS_DENIED
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows thread access lists')
+def test_windows_broker_stops_when_a_new_thread_cannot_be_restricted():
+    result = subprocess.run([sys.executable, '-c', CHILD, 'thread-fails'], input='', capture_output=True,
+                            text=True, env=_child_env(), timeout=60)
+    assert result.returncode == 70
+    assert 'could not restrict a new thread' in result.stderr and not result.stdout
