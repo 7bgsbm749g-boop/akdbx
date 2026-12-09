@@ -553,16 +553,52 @@ SCRIPT = r""""use strict";
     if (kind) status.classList.add(kind);
     status.textContent = text;
   }
+  // The broker stopped the request before any work: nothing changed (page_results).
+  class NothingDone extends Error {}
+  const NOTHING_SAVED = "Nothing was saved: the request stopped before the save started. Try again.";
+  const NOTHING_CHANGED = "Nothing was changed: the request stopped before AKDBX acted on it. Try again.";
+  // A whole page from the broker; a cut reply or a proxy's error page is not one.
+  async function brokerPage(response) {
+    if (!response.headers.get("Content-Type")?.startsWith("text/html")) throw new Error();
+    const page = new DOMParser().parseFromString(await response.text(), "text/html");
+    if (!page.querySelector("main > .sheet #portal-title")) throw new Error();
+    return page;
+  }
+  // A lost reply: ask the broker for the reply it kept for this request, with
+  // this page's own URL and token. The broker holds each ask while the request
+  // still runs. Asks that get no answer are tried again for about a minute.
+  async function askAgain(action, id) {
+    for (let lost = 0; ;) {
+      let answer = null;
+      try {
+        const response = await fetch(action, {headers: {"X-Akdbx-Result": id},
+          credentials: "same-origin", cache: "no-store", redirect: "error"});
+        answer = response.headers.get("X-Akdbx-Result");
+        if (answer === "done") return await brokerPage(response);
+      } catch {
+        answer = null;
+      }
+      if (answer === "none") throw new NothingDone();
+      if (answer === "unknown") throw new Error();
+      if (answer === "working") lost = 0;
+      else if (++lost > 30) throw new Error();
+      await new Promise(resume => setTimeout(resume, answer === "working" ? 250 : 2000));
+    }
+  }
   async function post(form) {
     // Standard form encoding is used only for the authorized same-origin POST.
     // A form with a key file field posts multipart, so the file bytes stay exact.
     const data = new FormData(form);
-    const response = await fetch(form.action, {
-      method: "POST", body: form.enctype === "multipart/form-data" ? data : new URLSearchParams(data),
-      credentials: "same-origin", cache: "no-store", redirect: "error"
-    });
-    if (!response.headers.get("Content-Type")?.startsWith("text/html")) throw new Error();
-    return new DOMParser().parseFromString(await response.text(), "text/html");
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    try {
+      return await brokerPage(await fetch(form.action, {
+        method: "POST", body: form.enctype === "multipart/form-data" ? data : new URLSearchParams(data),
+        headers: {"X-Akdbx-Request": id}, credentials: "same-origin", cache: "no-store", redirect: "error"
+      }));
+    } catch {
+      // The broker's reply was lost on the way.
+      return await askAgain(form.action, id);
+    }
   }
   function today() {
     const now = new Date();
@@ -613,7 +649,7 @@ SCRIPT = r""""use strict";
       .map(control => [control, control.value]);
     setBusy(form, true);
     setStatus(status, "Saving. Please wait.", "");
-    let result = "", message = "", title = "", sheet = null;
+    let result = "", message = "", title = "", sheet = null, nothing = false;
     try {
       const page = await post(form);
       const note = page.querySelector("[data-save-result]");
@@ -622,8 +658,9 @@ SCRIPT = r""""use strict";
       sheet = page.querySelector("main > .sheet");
       message = Array.from(note.querySelectorAll("p"), line => line.textContent).join(" ");
       title = page.querySelector("#portal-title")?.textContent || "";
-    } catch {
+    } catch (error) {
       result = "";
+      nothing = error instanceof NothingDone;
     }
     setBusy(form, false);
     concealPasswords();
@@ -645,7 +682,9 @@ SCRIPT = r""""use strict";
       return;
     }
     if (!final) {
-      setStatus(status, "Save result not confirmed. Ask for the save status before you try again.", "is-error");
+      // Not confirmed only when the broker itself cannot say what happened.
+      setStatus(status, nothing ? NOTHING_SAVED :
+        "Save result not confirmed. Ask for the save status before you try again.", "is-error");
       return;
     }
     // A final result: clear the entered values and stop further submissions.
@@ -885,8 +924,9 @@ SCRIPT = r""""use strict";
       const focus = sheet.querySelector("[role=alert]") || sheet.querySelector("#portal-title");
       focus.setAttribute("tabindex", "-1");
       focus.focus();
-    } catch {
-      setStatus(status, form.getAttribute("data-unconfirmed-text") ||
+    } catch (error) {
+      // Not confirmed only when the broker itself cannot say what happened.
+      setStatus(status, error instanceof NothingDone ? NOTHING_CHANGED : form.getAttribute("data-unconfirmed-text") ||
         "AKDBX unlock result not confirmed. Check its status before trying again.", "is-error");
     } finally {
       form.querySelectorAll("[data-hardware-response]").forEach(input => input.remove());

@@ -21,6 +21,8 @@ from .broker import UNLOCK_LINK_MAX_FAILURES, Broker, is_wrong_credentials, open
 from .identities import FIELDS as IDENTITY_FIELDS, FIELD_LIMIT as IDENTITY_FIELD_LIMIT
 from . import cards
 from .extension_route import EXTENSION_ORIGIN
+from . import page_results
+from .page_results import REQUEST_HEADER, RESULT_HEADER, PageResults, request_id
 from .portal import content_security_policy, field, render
 from .writes import ENTRY_METADATA_FIELDS, expiry_text, group_paths
 from .quick_unlock import (ALGORITHMS, MAX_CREDENTIAL_ID, MAX_RECORDS, PRF_BYTES, BadAssertion, QuickUnlock,
@@ -40,6 +42,10 @@ MAX_BODY = 16 * 1024
 # Failed master-password attempts allowed per unlock link, in total.
 MAX_FAILED_ATTEMPTS = UNLOCK_LINK_MAX_FAILURES
 MAX_HTTP_CONNECTIONS = 8
+# Every route whose form the shared page script posts. The script asks one of
+# them again for a reply that it lost (page_results).
+RESULT_ROUTES = frozenset({'/', '/write', '/totp', '/card', '/identity', '/url', '/processor', '/app',
+                           '/extension/pair'})
 # A '%' must start a two-digit hex escape. parse_qs keeps any other '%' as
 # text, so such a form would otherwise reach the password check.
 _INVALID_ESCAPE = re.compile(rb'%(?![0-9A-Fa-f]{2})')
@@ -383,9 +389,19 @@ def read_body(handler, length: int) -> bytes:
     whole body is the broker's work: a deadline that ended it would close the
     connection after a save, and the page could not show the saved result.
     """
-    raw = handler.rfile.read(length)
+    cut = getattr(handler, 'form_cut', None)
+    try:
+        raw = handler.rfile.read(length)
+    except BaseException:
+        if cut is not None:
+            cut()
+        raise
+    if len(raw) != length:
+        if cut is not None:
+            cut()  # No work runs for a form that did not arrive whole.
+        return raw
     extend = getattr(getattr(handler, 'server', None), 'extend_request', None)
-    if len(raw) == length and extend is not None:
+    if extend is not None:
         extend(handler.request, WORK_TIMEOUT)
     return raw
 
@@ -638,6 +654,8 @@ class UnlockState:
         self.unlock_lock = threading.Lock()
         # Security-key quick unlock setups, kept next to the unlock-link block.
         self.quick = QuickUnlock(broker.unlock_notifications, vault_id(database))
+        # The replies to the private pages' forms, for a page that loses one.
+        self.results = PageResults()
         # Restore a block from before a restart before the page serves.
         if self._saved_block():
             self.blocked = True
@@ -1068,7 +1086,12 @@ def handler_for(state: UnlockState):
         def _expired(self) -> bool:
             return self.server.request_expired(self.request)
 
-        def _send(self, status: HTTPStatus, body: bytes, *, content_type='text/html; charset=utf-8', import_page=False) -> None:
+        def _send(self, status: HTTPStatus, body: bytes, *, content_type='text/html; charset=utf-8', import_page=False,
+                  headers: dict | None = None) -> None:
+            kept = getattr(self, '_result_request', None)
+            if kept is not None:
+                # Kept before the write: a page whose connection already closed can still ask for it.
+                state.results.record(kept, status, content_type, body)
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -1079,8 +1102,57 @@ def handler_for(state: UnlockState):
             # Origin: null on a form POST, which the Origin checks refuse.
             # Cross-origin requests still get no referrer, so the token stays here.
             self.send_header("Referrer-Policy", "same-origin")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
+
+        def form_cut(self) -> None:
+            """``read_body`` got less than the whole form: no work runs for it."""
+            kept = getattr(self, '_result_request', None)
+            if kept is not None:
+                state.results.cut(kept)
+
+        def _begin_result(self) -> bool:
+            """Keep the reply of a page form that names its request; False after a refused repeat."""
+            self._result_request = None
+            ids = self.headers.get_all(REQUEST_HEADER, [])
+            rid = request_id(ids[0]) if len(ids) == 1 else None
+            path, identity = urlsplit(self.path).path, self._identity()
+            if rid is None or path not in RESULT_ROUTES or not identity:
+                return True
+            kept = state.results.begin(rid, path, self._token(), identity)
+            if kept is None:
+                # A request ID runs once: a repeat never runs the request again.
+                self.close_connection = True  # Never read its form.
+                self._send(HTTPStatus.CONFLICT, _page('Invalid request', '<p>Request rejected.</p>'))
+                return False
+            self._result_request = kept
+            return True
+
+        def _finish_result(self, raised: bool) -> None:
+            kept, self._result_request = getattr(self, '_result_request', None), None
+            if kept is not None:
+                state.results.finish(kept, raised=raised, expired=self._expired())
+
+        def _result_query(self) -> bool:
+            """A page that lost its form's reply asks for it again (``X-Akdbx-Result``, page_results)."""
+            asked = self.headers.get_all(RESULT_HEADER, [])
+            if not asked:
+                return False
+            path, identity = urlsplit(self.path).path, self._identity()
+            outcome, reply = 'unknown', None
+            if len(asked) == 1 and identity and path in RESULT_ROUTES:
+                # The ask waits for running work, but ends well within its own connection deadline.
+                outcome, reply = state.results.answer(asked[0], path, self._token(), identity,
+                                                      min(page_results.WAIT, CONNECTION_TIMEOUT * 2 / 3))
+            if reply is not None:
+                status, content_type, body = reply
+                self._send(status, body, content_type=content_type, headers={RESULT_HEADER: outcome})
+            else:
+                status = {'working': HTTPStatus.ACCEPTED, 'none': HTTPStatus.OK}.get(outcome, HTTPStatus.NOT_FOUND)
+                self._send(status, b'', content_type='text/plain; charset=utf-8', headers={RESULT_HEADER: outcome})
+            return True
 
         def _write_request(self) -> bool:
             from .import_web import handle_import
@@ -1296,7 +1368,7 @@ def handler_for(state: UnlockState):
         do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _other_method
 
         def do_GET(self) -> None:
-            if self._identity_route() or self._write_request():
+            if self._result_query() or self._identity_route() or self._write_request():
                 return
             token = self._token()
             if not self._identity_ok():
@@ -1433,6 +1505,16 @@ def handler_for(state: UnlockState):
             return True
 
         def do_POST(self) -> None:
+            if not self._begin_result():
+                return
+            raised = True
+            try:
+                self._post()
+                raised = False
+            finally:
+                self._finish_result(raised)
+
+        def _post(self) -> None:
             if self._identity_route() or self._quick_route() or self._write_request():
                 return
             identity = self._identity()
