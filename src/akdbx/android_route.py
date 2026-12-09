@@ -81,10 +81,16 @@ SIGN_IN_MODES = ('login', 'username', 'password', 'totp')
 CHROME_SOCKET = 'chrome_devtools_remote'
 WEBVIEW_SOCKET = re.compile(r'webview_devtools_remote_[0-9]{1,10}')
 WEBVIEW_PROTOCOL = 1
-WEBVIEW_UNFOCUSED = ("this app's web view has a debugging connection, but no page in it has the focus; tap a "
-                     'field of the sign-in page, then try again')
-APPROVE_APP = ('ask the user to approve this app for one login: "akdbx android approve-app" gives a private '
-               'page; or turn on web contents debugging in the app')
+WEBVIEW_UNFOCUSED = ("this app's web view has a debugging connection, but akdbx read no focused HTTPS page in it; "
+                     'tap a field of the sign-in page, then try again (a page that is not HTTPS cannot be filled)')
+APPROVE_APP = 'ask the user to approve this app for this login: "akdbx android approve-app" gives a private page'
+# The app controls its own web view (it can load any page under any address and
+# read its fields), so a page's address proves the app only when the site's
+# Digital Asset Links name this app and signing certificate.
+WEBVIEW_NOT_LINKED = ("the page's site does not name this app in its Digital Asset Links, and an app controls its "
+                      'own web view: it fills only a login the user approved for this app; ' + APPROVE_APP)
+WEBVIEW_DEBUGGABLE = ("this app's web view has a debugging connection, so its page's site is checked: pin the page "
+                      'fields by the selectors from android inspect')
 NONCE_ALPHABET = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 PIN_TTL = 30.0
 MAX_PINS = 64
@@ -983,6 +989,9 @@ class AndroidPin:
     # A Chrome page pin holds its DevTools fields (ChromeFields).
     purpose: str | None = None
     dom: object = None
+    # A web view page pin: 'asset-links' when the page's site names this app,
+    # else 'approval' (the login must also approve this exact app).
+    app_proof: str | None = None
     used: bool = field(default=False)
 
     def __getitem__(self, key):
@@ -1212,7 +1221,7 @@ class AndroidTargets:
             raise
         return self._page_inspect(connection, page, 'chrome')
 
-    def _page_inspect(self, connection, page, source) -> dict:
+    def _page_inspect(self, connection, page, source, app_proof=None) -> dict:
         try:
             result = connection.call('Runtime.evaluate', {'expression': PAGE_FIELDS, 'contextId': page['world'],
                                                           'returnByValue': True}, page['session'])
@@ -1229,8 +1238,12 @@ class AndroidTargets:
             clean.append({'field': selector if isinstance(selector, str) and len(selector) <= 1000 else None, 'kind': 'page',
                           **{key: _clip(item.get(key)) for key in ('type', 'id', 'name', 'autocomplete', 'placeholder', 'label')},
                           **{key: item.get(key) is True for key in ('focused', 'has_value', 'disabled')}})
-        return {'site': {'origin': serialize_origin(page['origin']), 'source': source},
-                'fields': clean}
+        site = {'origin': serialize_origin(page['origin']), 'source': source}
+        if app_proof is None:
+            return {'site': site, 'fields': clean}
+        site['app_proof'] = app_proof
+        return {'site': site, 'fields': clean,
+                **({} if app_proof == 'asset-links' else {'site_note': WEBVIEW_NOT_LINKED})}
 
     def _chrome_pin(self, request, mode, device, adb, context) -> dict:
         """Pin Chrome page fields: DevTools reads and focuses them; the helper types the values."""
@@ -1297,9 +1310,27 @@ class AndroidTargets:
             raise AndroidError('app fields are the field values from android inspect: this app has no web view '
                                "with a debugging connection, so its page's site cannot be read; " + APPROVE_APP)
         connection, page, context = found
-        return self._page_pin(request, mode, device, context, connection, page, selectors, WEBVIEW_SOURCE)
+        try:
+            proof = self._app_proof(page['origin'], context)
+        except Exception:
+            connection.close()
+            raise
+        return self._page_pin(request, mode, device, context, connection, page, selectors, WEBVIEW_SOURCE,
+                              app_proof=proof)
 
-    def _page_pin(self, request, mode, device, context, connection, page, selectors, source) -> dict:
+    def _app_proof(self, origin, context) -> str:
+        """'asset-links' when the page's site names the focused app and signer, else 'approval'."""
+        allowed = asset_link_allows(origin, context['package'], context['signers'][0], fetch=self.fetch)
+        return 'asset-links' if allowed else 'approval'
+
+    def _no_webview_debugging(self, adb, context) -> None:
+        """A web view with a debugging connection shows its page's site: then the page route decides."""
+        found = self._webview_page(adb, context)
+        if found is not None:
+            found[0].close()
+            raise AndroidError(WEBVIEW_DEBUGGABLE)
+
+    def _page_pin(self, request, mode, device, context, connection, page, selectors, source, *, app_proof=None) -> dict:
         """Pin fields of a page read over a DevTools connection (Chrome, or a web view of an app)."""
         kinds = {'login': ('username', 'password'), 'username': ('username',), 'password': ('password',),
                  'totp': ('code',)}.get(mode, (mode,))
@@ -1330,7 +1361,8 @@ class AndroidTargets:
         except Exception:
             connection.close()
             raise
-        return self._store(device, context, [], mode, page['origin'], source, dom=dom, purpose=request.get('purpose'))
+        return self._store(device, context, [], mode, page['origin'], source, dom=dom, purpose=request.get('purpose'),
+                           app_proof=app_proof)
 
     # ----- apps ----------------------------------------------------------
 
@@ -1401,7 +1433,12 @@ class AndroidTargets:
             except AndroidError as exc:
                 found, unfocused = None, exc.message
             if found is not None:
-                return {**base, **self._page_inspect(*found[:2], WEBVIEW_SOURCE)}
+                try:
+                    proof = self._app_proof(found[1]['origin'], context)
+                except Exception:
+                    found[0].close()
+                    raise
+                return {**base, **self._page_inspect(*found[:2], WEBVIEW_SOURCE, proof)}
         try:
             if context['package'] == CHROME_PACKAGE:
                 raise AndroidError('Chrome is not in a tab or Custom Tab, or is not signed by Google')
@@ -1486,6 +1523,8 @@ class AndroidTargets:
         if len({f['web'] for f in fields}) != 1:
             raise AndroidError('login fields must both be web fields or both be app fields')
         origin, source = self._app_site(context, fields, app_site, mode)
+        if source == APP_APPROVAL_SOURCE:
+            self._no_webview_debugging(adb, context)
         if source == 'google-sign-in' and mode != 'username':
             # The sign-in web view shows no page URL: a work account can move
             # it to another site. Only the one-run sign-in may fill secrets.
@@ -1558,10 +1597,11 @@ class AndroidTargets:
             receipt['stopped_at'] = stopped
         return receipt
 
-    def _store(self, device, context, fields, mode, origin, source, *, dom=None, purpose=None) -> dict:
+    def _store(self, device, context, fields, mode, origin, source, *, dom=None, purpose=None, app_proof=None) -> dict:
         token = secrets.token_hex(32)
         pin = AndroidPin(token=token, device=device, boot_id=context['boot_id'], context=context, fields=fields,
-                         mode=mode, origin=origin, source=source, expires_at=self.clock() + PIN_TTL, dom=dom, purpose=purpose)
+                         mode=mode, origin=origin, source=source, expires_at=self.clock() + PIN_TTL, dom=dom, purpose=purpose,
+                         app_proof=app_proof)
         evicted = []
         with self._lock:
             now = self.clock()
@@ -1575,7 +1615,8 @@ class AndroidTargets:
         return {'ok': True, 'target': token, 'expires_in': int(PIN_TTL),
                 'android_delivery': {'chrome': CHROME_DELIVERY, WEBVIEW_SOURCE: WEBVIEW_DELIVERY}.get(source, DELIVERY),
                 'mode': mode, 'origin': serialize_origin(origin), 'site_source': source,
-                'package': context['package']}
+                'package': context['package'], **({'app_proof': app_proof} if app_proof is not None else {}),
+                **({'site_note': WEBVIEW_NOT_LINKED} if app_proof == 'approval' else {})}
 
     def clear(self):
         with self._lock:
@@ -1596,7 +1637,11 @@ class AndroidTargets:
         return pin
 
     def check_entry(self, pin: AndroidPin, allowed_origins, allowed_apps=frozenset()) -> None:
-        """The login must allow the pin's exact origin, or (for a web view in an app) approve that exact app."""
+        """The login must allow the pin's exact origin, or (for a web view in an app) approve that exact app.
+
+        A web view page pin needs both its page's origin and, unless that site's
+        Digital Asset Links name the app, the user's approval of this app.
+        """
         if pin.source == APP_APPROVAL_SOURCE:
             scheme, package, signer = pin.origin
             if (scheme != APP_SCHEME or package != pin.context['package'] or signer != pin.context['signers'][0]
@@ -1605,6 +1650,10 @@ class AndroidTargets:
             return
         if pin.origin[0] != 'https' or pin.origin not in allowed_origins:
             raise AndroidMismatch()
+        if pin.source == WEBVIEW_SOURCE and pin.app_proof != 'asset-links':
+            # The page shows the login's site, and the user approved this exact app for it.
+            if (pin.context['package'], pin.context['signers'][0]) not in allowed_apps:
+                raise AndroidMismatch()
 
     def delivery(self, pin: AndroidPin) -> str:
         return {'chrome': CHROME_DELIVERY, WEBVIEW_SOURCE: WEBVIEW_DELIVERY}.get(pin.source, DELIVERY)

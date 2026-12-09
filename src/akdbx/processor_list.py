@@ -61,15 +61,37 @@ def capabilities():
 
 
 def _marked(vault, marker):
-    return [e for e in live_entries(vault) if (e.get_custom_property(marker) or '') == 'v1']
+    found = []
+    for entry in live_entries(vault):
+        getter = getattr(entry, 'get_custom_property', None)
+        if getter is not None and (getter(marker) or '') == 'v1':
+            found.append(entry)
+    return found
+
+
+def is_trust_entry(entry):
+    """akdbx's own trust records: the approved-processor list and the submission key.
+
+    Agent operations never move, delete, restore or edit them: only the private
+    approval page (master password) or the user in KeePassXC changes them.
+    """
+    getter = getattr(entry, 'get_custom_property', None)
+    return getter is not None and any((getter(marker) or '') == 'v1' for marker in (LIST_MARKER, KEY_MARKER))
+
+
+def list_entries(vault):
+    """Every live list entry, oldest first. Two can exist when two brokers approved before a sync."""
+    def created(entry):
+        try:
+            return entry.ctime.timestamp()
+        except Exception:
+            return 0.0
+    return sorted(_marked(vault, LIST_MARKER), key=lambda e: (created(e), str(e.uuid)))
 
 
 def list_entry(vault):
-    """The one vault list entry, None when there is none; ListError when two claim it."""
-    entries = _marked(vault, LIST_MARKER)
-    if len(entries) > 1:
-        raise ListError('the vault has two approved-processor list entries; '
-                        f'keep one "{LIST_TITLE}" entry in KeePassXC')
+    """The list entry that new approvals extend (the oldest), or None."""
+    entries = list_entries(vault)
     return entries[0] if entries else None
 
 
@@ -85,14 +107,18 @@ def parse_notes(notes):
 
 
 def vault_origins(vault):
-    """The user's approved processor origins; none while the vault is locked or the list is ambiguous."""
+    """The user's approved processor origins, from every list entry; none while the vault is locked.
+
+    Every line of every list entry was approved on the private page or written
+    by the user in KeePassXC (agents never change these entries), so two
+    entries after a sync both count.
+    """
     if vault is None:
         return ()
-    try:
-        entry = list_entry(vault)
-    except ListError:
-        return ()  # Fail closed: two lists, so neither decides.
-    return parse_notes(entry.notes) if entry is not None else ()
+    found = []
+    for entry in list_entries(vault):
+        found.extend(origin for origin in parse_notes(entry.notes) if origin not in found)
+    return tuple(found)
 
 
 def site_of(origin):
@@ -111,9 +137,9 @@ def add_line(origin, shop, when):
 def append_origin(vault, origin, shop, when):
     """Add one origin line to the vault list, creating the list entry if needed; for a commit mutate."""
     from .writes import _append_entry
-    entry = list_entry(vault)
-    if origin in parse_notes(entry.notes if entry is not None else ''):
+    if origin in vault_origins(vault):
         raise ListError('this processor is already on your approved list')
+    entry = list_entry(vault)
     if entry is None:
         entry = _append_entry(vault, vault.root_group, {'title': LIST_TITLE, 'username': '', 'url': ''}, '',
                               notes=LIST_HEADER)
@@ -264,8 +290,8 @@ def submission_state(vault, origin, remove):
         raise ListError('this vault has no trusted submission key; '
                         'a trusted user\'s key must be in akdbx\'s card_processor_submitters file')
     if remove:
-        if origin not in PROCESSOR_ORIGINS:
-            raise ListError('this processor is not on the built-in list')
+        # The repository's list decides (its CI refuses a removal of an origin it does not list): an
+        # addition merged after this release can be withdrawn before it ships.
         return 'remove'
     if origin in PROCESSOR_ORIGINS:
         raise ListError('this processor is already on the built-in list')

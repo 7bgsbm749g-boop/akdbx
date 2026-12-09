@@ -738,23 +738,45 @@ def test_app_web_view_sign_in_proves_first_otherwise_needs_the_users_approval(la
     app = FixtureApp(lab, device)
     app.install(first)
     saved = lab.stored(SITE['title'])
-    try:
-        # Prove first: debugging is on, so the page's own origin decides, as for Chrome.
-        inspected = app.start(debug=True)
-        assert inspected['site'] == {'origin': ORIGIN, 'source': 'webview'}, inspected
+    def links(*apps):
+        """The site's Digital Asset Links, naming these (package, signer) apps."""
+        statements = [{'relation': ['delegate_permission/common.get_login_creds'],
+                       'target': {'namespace': 'android_app', 'package_name': package,
+                                  'sha256_cert_fingerprints': [signer]}} for package, signer in apps]
+        return lambda url: json.dumps(statements).encode() if url == ORIGIN + '/.well-known/assetlinks.json' else b'[]'
+
+    def page_login():
+        """Pin the page's fields by selector over the web view's socket, then fill the saved login."""
         connection, session = app.page()
         try:
             connection.call('Runtime.evaluate', {'expression': 'username.focus()'}, session)
-            code, receipt, err = lab.cli('android', 'pin', '--device', NAME, '--mode', 'login',
-                                         '--username-field', '#username', '--field', '#password')
-            assert code == 0 and receipt['site_source'] == 'webview', (receipt, err)
-            code, receipt, err = lab.cli('android', 'fill', lab.entry(SITE), '--target', receipt['target'],
+            code, pinned, err = lab.cli('android', 'pin', '--device', NAME, '--mode', 'login',
+                                        '--username-field', '#username', '--field', '#password')
+            assert code == 0 and pinned['site_source'] == 'webview', (pinned, err)
+            code, receipt, err = lab.cli('android', 'fill', lab.entry(SITE), '--target', pinned['target'],
                                          '--mode', 'login')
-            assert code == 0 and receipt == dict(ok=True, filled='login',
-                                                 target_delivery='android-webview-verified-dom-v1'), err
-            assert app.hashes() == (sha(saved.username), sha(saved.password))
+            return pinned, code, receipt
         finally:
             connection.close()
+
+    try:
+        # Prove first: debugging is on, so the page's origin is read over the app's own socket. The app
+        # controls its own web view (this one loads its own page under the site's address), so the site's
+        # Digital Asset Links must also name the app before a login fills with no approval.
+        lab.broker.android.fetch = links()
+        inspected = app.start(debug=True)
+        signer = inspected['app']['signer_sha256']
+        assert inspected['site'] == {'origin': ORIGIN, 'source': 'webview', 'app_proof': 'approval'}, inspected
+        pinned, code, receipt = page_login()
+        assert pinned['app_proof'] == 'approval' and code == 1 and receipt['error'] == ORIGIN_MISMATCH, receipt
+        lab.broker.android.fetch = links((FIXTURE, signer))
+        inspected = app.start(debug=True)
+        assert inspected['site'] == {'origin': ORIGIN, 'source': 'webview', 'app_proof': 'asset-links'}, inspected
+        pinned, code, receipt = page_login()
+        assert pinned['app_proof'] == 'asset-links' and code == 0 and receipt == dict(
+            ok=True, filled='login', target_delivery='android-webview-verified-dom-v1'), receipt
+        assert app.hashes() == (sha(saved.username), sha(saved.password))
+        lab.broker.android.fetch = links()
 
         # Otherwise approve once: no debugging, so only a login the user approved for this app fills.
         inspected = app.start(debug=False)
@@ -789,6 +811,13 @@ def test_app_web_view_sign_in_proves_first_otherwise_needs_the_users_approval(la
         # Another login was not approved for this app.
         code, receipt, err = login(OTHER)
         assert code == 1 and receipt['error'] == ORIGIN_MISMATCH, (receipt, err)
+
+        # The approved app with debugging on: its page's site is read, so it must be the login's own site.
+        inspected = app.start(debug=True)
+        assert inspected['site'] == {'origin': ORIGIN, 'source': 'webview', 'app_proof': 'approval'}, inspected
+        pinned, code, receipt = page_login()
+        assert code == 0 and receipt['target_delivery'] == 'android-webview-verified-dom-v1', receipt
+        assert app.hashes() == (sha(saved.username), sha(saved.password))
 
         # The same package signed with another key is another app.
         app.install(second)

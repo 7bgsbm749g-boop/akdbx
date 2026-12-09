@@ -1,11 +1,12 @@
 """Sign-in in a web view inside an Android app (0.64.0): prove first, otherwise approve once.
 
 Proof: the app's web view has a debugging connection, so the broker reads the
-page's real origin over it and proves the connection with typed keys that only
-the pinned app's windows receive. Approval: otherwise the user approves, on a
-private page with the master password, that one app (package and signing
-certificate) may receive one login. All apps, devices, vaults and logins are
-synthetic.
+page's origin over it and proves the connection with typed keys that only the
+pinned app's windows receive; the app controls its own web view, so that
+site's Digital Asset Links must also name the app. Approval: otherwise the
+user approves, on a private page with the master password, that one app
+(package and signing certificate) may receive one login. All apps, devices,
+vaults and logins are synthetic.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from akdbx import android_cli, android_route
 from akdbx.android_route import DELIVERY, ORIGIN_MISMATCH, WEBVIEW_DELIVERY
 from akdbx.writes import ANDROID_APP_SIGNER, CROSS_SITE_DECLINED, allowed_apps
 from test_android_route import (OTHER_SIGNER, SECRET, FakeAdb, FakeCDP, context, device_file, field,  # noqa: F401
-                                fill_requests, make_broker)
+                                fill_requests, make_broker, statements)
 from test_cross_site_urls import call, page
 from test_writes import MASTER, OLD, deployed, reopened, template  # noqa: F401  (fixtures)
 
@@ -196,9 +197,14 @@ def test_requests_for_apps_that_cannot_be_approved_are_refused(app_vault, scene_
 SOCKET = 'webview_devtools_remote_4242'
 
 
-def webview_broker(device_file, cdp, sockets=(SOCKET,)):
+def linked(url):
+    """Digital Asset Links: example.com names the synthetic app; no other site does."""
+    return statements() if url == 'https://example.com/.well-known/assetlinks.json' else b'[]'
+
+
+def webview_broker(device_file, cdp, sockets=(SOCKET,), fetch=linked):
     scene = {'context': context(), 'fields': list(WEB), 'sockets': list(sockets)}
-    broker = make_broker(device_file, scene)
+    broker = make_broker(device_file, scene, fetch=fetch)
     opened = []
 
     def factory(adb, socket_name=android_route.CHROME_SOCKET):
@@ -209,16 +215,17 @@ def webview_broker(device_file, cdp, sockets=(SOCKET,)):
     return broker, scene, opened
 
 
-def test_a_debuggable_web_view_is_read_and_proven_over_its_own_socket(device_file):
+def test_a_web_view_page_of_the_sites_own_app_is_proven_over_its_own_socket(device_file):
     cdp = FakeCDP('https://example.com/login')
     broker, scene, opened = webview_broker(device_file, cdp)
     inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
-    assert inspected['site'] == {'origin': 'https://example.com', 'source': 'webview'}
+    assert inspected['site'] == {'origin': 'https://example.com', 'source': 'webview', 'app_proof': 'asset-links'}
+    assert 'site_note' not in inspected
     assert inspected['fields'][0]['kind'] == 'page' and opened == [SOCKET]
 
     pinned = pin(broker, mode='password', field='#password')
     assert pinned['ok'] and pinned['site_source'] == 'webview' and pinned['android_delivery'] == WEBVIEW_DELIVERY
-    assert android_cli.valid('pin', pinned)
+    assert pinned['app_proof'] == 'asset-links' and android_cli.valid('pin', pinned)
     # The page's exact origin decides, as in Chrome.
     assert fill(broker, pinned['target'], query='Other')['error'] == ORIGIN_MISMATCH
     response = fill(broker, pin(broker, mode='password', field='#password')['target'], query='synthetic-user')
@@ -230,6 +237,49 @@ def test_a_debuggable_web_view_is_read_and_proven_over_its_own_socket(device_fil
     assert request['app'] == {'package': PACKAGE, 'signers': [OTHER_SIGNER], 'activity': 'com.example.app/.Login'}
     assert 'address_bar' not in request and request['task_id'] == 12
     assert SECRET not in json.dumps(FakeAdb.requests)
+
+
+@pytest.mark.parametrize('fetch', [lambda url: b'[]', lambda url: statements(signer='CD' * 32),
+                                   lambda url: statements(package='com.example.other')])
+def test_an_app_that_shows_a_sites_address_gets_no_login_without_that_sites_asset_links(device_file, fetch):
+    # The app controls its own web view: it can load its own page under any
+    # address and read the fields. Only the site's Digital Asset Links (or the
+    # user's approval of this app) can let it have that site's login.
+    cdp = FakeCDP('https://example.com/login')
+    broker, _, _ = webview_broker(device_file, cdp, fetch=fetch)
+    inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
+    assert inspected['site'] == {'origin': 'https://example.com', 'source': 'webview', 'app_proof': 'approval'}
+    assert 'Digital Asset Links' in inspected['site_note'] and 'approve-app' in inspected['site_note']
+    pinned = pin(broker, mode='password', field='#password')
+    assert pinned['ok'] and pinned['app_proof'] == 'approval' and 'approve-app' in pinned['site_note']
+    assert android_cli.valid('pin', pinned)
+    response = fill(broker, pinned['target'], query='synthetic-user')
+    assert response == {'ok': False, 'error': ORIGIN_MISMATCH, 'delivery': 'not-started'}
+    assert cdp.set_values() == [] and 'typed' not in cdp.scene
+
+
+def test_an_approved_app_with_a_readable_page_fills_only_the_logins_own_site(app_vault):
+    broker, scene, _, socket = app_vault
+    assert approve(socket, request_approval(broker))[0] == 200
+    broker.android.fetch = lambda url: b'[]'
+    scene['sockets'] = [SOCKET]
+
+    def showing(url):
+        cdp = FakeCDP(url)
+        cdp.scene = scene
+        broker.android.cdp_factory = lambda adb, socket_name=android_route.CHROME_SOCKET: cdp
+        return cdp
+    own = showing('https://example.test/login')
+    # The page's site can be read, so the caller cannot choose the approval route by a field ID.
+    assert 'selectors from android inspect' in pin(broker, mode='password', field='22')['error']
+    pinned = pin(broker, mode='password', field='#password')
+    assert pinned['ok'] and pinned['app_proof'] == 'approval'
+    assert fill(broker, pinned['target']) == {'ok': True, 'filled': 'password', 'target_delivery': WEBVIEW_DELIVERY}
+    assert own.set_values() == [OLD]
+    # Another site's page in the approved app gets nothing.
+    other = showing('https://other.example/login')
+    assert fill(broker, pin(broker, mode='password', field='#password')['target'])['error'] == ORIGIN_MISMATCH
+    assert other.set_values() == [] and fill_requests() == []
 
 
 @pytest.mark.parametrize('kwargs', [dict(shows_typed=False), dict(hostile=True)])

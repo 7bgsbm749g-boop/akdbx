@@ -379,7 +379,10 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   reports `android_managed_emulators: false`.
 - **AB** A page inside an app's web view shows its site only through the web
   view's debugging connection, which the app must turn on. From 0.64.0 the
-  broker uses it when it is there (and proves it with typed keys); otherwise
+  broker uses it when it is there (and proves it with typed keys); because
+  the app controls its own web view, that page's site counts only when the
+  site's Digital Asset Links name the app or the user approved the app for
+  the login. Otherwise
   only a login the user approved for that exact app (package and signing
   certificate) on a private page fills, and only sign-in values. Card,
   identity, SMS code and read pins there stay refused. Chrome tabs and Custom

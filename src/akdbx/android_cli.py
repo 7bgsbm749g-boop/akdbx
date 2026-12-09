@@ -98,8 +98,13 @@ def valid(command, response):
     if command == 'inspect':
         return set(response) <= {'ok', 'device', 'app', 'speak_password', 'site', 'site_note', 'fields'}
     if command == 'pin':
-        return (set(response) == {'ok', 'target', 'expires_in', 'android_delivery', 'mode', 'origin', 'site_source', 'package'}
-                and isinstance(response['target'], str) and TOKEN.fullmatch(response['target']) is not None
+        base = {'ok', 'target', 'expires_in', 'android_delivery', 'mode', 'origin', 'site_source', 'package'}
+        # A web view page pin also says how the app is trusted (0.64.0).
+        proof = response.get('app_proof')
+        extra = ({'app_proof'} if proof == 'asset-links' else {'app_proof', 'site_note'} if proof == 'approval'
+                 else set())
+        return (set(response) == base | extra and (not extra or response['site_source'] == 'webview')
+                and ('site_note' not in response or _short(response['site_note'])) and isinstance(response['target'], str) and TOKEN.fullmatch(response['target']) is not None
                 and response['android_delivery'] in DELIVERIES and response['expires_in'] == 30
                 and response['mode'] in MODES and _short(response['origin']) and _short(response['package']))
     if command == 'approve-app':

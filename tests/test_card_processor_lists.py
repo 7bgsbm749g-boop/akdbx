@@ -13,7 +13,8 @@ from importlib import resources
 import pytest
 
 from akdbx import card_processor, processor_list, processor_records
-from akdbx.card_processor import PROCESSOR_ORIGINS, frame_kind
+from akdbx.card_processor import frame_kind
+from conftest import TEST_PROCESSORS as PROCESSOR_ORIGINS
 from akdbx.extension_route import ExtensionError, card_route
 from akdbx.processor_records import RecordError
 from akdbx.writes import CROSS_SITE_DECLINED
@@ -67,8 +68,8 @@ def test_the_bundled_list_is_canonical_and_loads():
     text = resources.files('akdbx').joinpath('card_processors.json').read_text(encoding='utf-8')
     origins, removed = processor_records.parse(text)
     assert processor_records.dumps(origins, removed) == text
-    assert PROCESSOR_ORIGINS == tuple(r['origin'] for r in origins)
-    assert all(card_processor.processor_origin(o) == o for o in PROCESSOR_ORIGINS)
+    assert card_processor.load_built_in(text) == tuple(r['origin'] for r in origins)
+    assert all(card_processor.processor_origin(r['origin']) == r['origin'] for r in origins)
 
 
 @pytest.mark.parametrize('value', [
@@ -91,7 +92,9 @@ def test_frame_kind_takes_the_vault_list_as_well_as_the_built_in_list():
     card_route(chain, (PROCESSOR,))
 
 
-def test_the_vault_list_fails_closed_on_two_entries_and_reads_only_origins():
+def test_the_vault_list_reads_every_list_entry_and_only_origins():
+    # Two brokers on one synced vault can each make a list entry before the sync:
+    # every line of both was approved on the private page, so both count.
     class Entry:
         def __init__(self, notes):
             self.notes = notes
@@ -113,7 +116,12 @@ def test_the_vault_list_fails_closed_on_two_entries_and_reads_only_origins():
     try:
         module.live_entries = lambda vault: vault.entries
         assert processor_list.vault_origins(Vault([Entry(notes)])) == (PROCESSOR,)
-        assert processor_list.vault_origins(Vault([Entry(notes), Entry(notes)])) == ()
+        older, other = Entry(notes), Entry('https://cards.second-processor.test  (approved 2026-12-08)\n' + PROCESSOR)
+        older.ctime, other.ctime = NOW, NOW.replace(hour=13)
+        # The oldest entry first, each origin once.
+        assert processor_list.vault_origins(Vault([other, older])) == (
+            PROCESSOR, 'https://cards.second-processor.test')
+        assert processor_list.list_entry(Vault([other, older])) is older
         assert processor_list.vault_origins(None) == ()
     finally:
         module.live_entries = original
@@ -155,11 +163,36 @@ def test_approval_with_the_master_password_adds_one_line_for_every_card_and_shop
     # Single use; and a second approval of the same origin is refused before any page.
     assert approve(socket, result)[0] == 404
     assert 'already on your approved list' in stage(broker)['error']
+    first = reopened(path).find_entries(title=processor_list.LIST_TITLE, first=True)
     second = stage(broker, origin='https://cards.second-processor.test')
     assert approve(socket, second)[0] == 200
     assert listed(path) == (PROCESSOR, 'https://cards.second-processor.test')
+    # The update is a new version: strictly newer than the copy in its history,
+    # so a vault merge keeps it and finds no same-second conflict.
+    from akdbx import merge
+    vault = reopened(path)
+    entry = vault.find_entries(title=processor_list.LIST_TITLE, first=True)
+    assert entry.mtime > first.mtime and entry.history[-1].mtime == first.mtime
+    merge._check_ambiguity(vault)
     assert broker.dispatch({'action': 'processor-list'})['approved'] == [
         PROCESSOR, 'https://cards.second-processor.test']
+
+
+def test_a_second_list_entry_after_a_sync_shows_in_the_list_and_is_not_asked_again(deployed):
+    # Two brokers approved before their vaults synced: both entries count for card
+    # fills, so the list shows both and the second origin needs no new approval.
+    broker, _, _, socket = deployed
+    assert approve(socket, stage(broker))[0] == 200
+    second = 'https://cards.second-processor.test'
+    vault = broker.vault
+    entry = vault.add_entry(vault.root_group, processor_list.LIST_TITLE, '', '',
+                            notes=processor_list.LIST_HEADER + '\n' + second + '  (approved 2026-12-08)\n')
+    entry.set_custom_property(processor_list.LIST_MARKER, 'v1')
+    assert set(broker.approved_processors()) == {PROCESSOR, second}
+    shown = broker.dispatch({'action': 'processor-list'})['approved']
+    assert sorted(shown) == sorted([PROCESSOR, second]) and len(shown) == 2
+    refused = stage(broker, origin=second)
+    assert refused['ok'] is False and 'already on your approved list' in refused['error']
 
 
 def test_decline_writes_nothing(deployed):
@@ -266,7 +299,26 @@ def test_send_command_signs_only_an_origin_from_the_vault_list(deployed, monkeyp
     removal = send(broker, origin=PROCESSOR_ORIGINS[0], remove=True)
     assert approve(socket, removal)[0] == 200
     assert set(status(broker, removal)['submission']) == {'action', 'origin', 'removed', 'signature'}
-    assert 'not on the built-in list' in send(broker, remove=True)['error']
+    # A removal is the repository's to check: an addition merged after this release can be withdrawn.
+    assert send(broker, remove=True)['submission_action'] == 'remove'
+
+
+def test_agents_cannot_move_delete_restore_or_edit_akdbx_trust_entries(deployed):
+    broker, _, path, socket = deployed
+    assert approve(socket, stage(broker))[0] == 200
+    broker.dispatch({'action': 'processor-key'})
+    before = path.read_bytes()
+    for title in (processor_list.LIST_TITLE, processor_list.KEY_TITLE):
+        for request in ({'action': 'move-entry', 'to_group': 'Web', 'entry_organize_protocol': 1},
+                        {'action': 'delete-entry', 'entry_organize_protocol': 1},
+                        {'action': 'edit-entry', 'changes': {'title': 'Renamed'}, 'entry_edit_protocol': 1},
+                        {'action': 'add-url', 'url': 'https://pay.processor.test', 'additional_urls_protocol': 1}):
+            found = broker.dispatch({'action': 'search', 'query': title})['entries']
+            [handle] = [e['handle'] for e in found if e['title'] == title]
+            response = broker.dispatch({**request, 'handle': handle})
+            assert response['ok'] is False and 'only the private approval page or KeePassXC' in response['error'], (
+                title, request, response)
+    assert path.read_bytes() == before and listed(path) == (PROCESSOR,)
 
 
 def test_a_wrong_password_signs_nothing(deployed, monkeypatch):
@@ -298,7 +350,8 @@ def stamp(when):
     return when.strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-BASE = resources.files('akdbx').joinpath('card_processors.json').read_text(encoding='utf-8')
+# A list in the bundled file's format, of the fixed test origins (the real file is data).
+BASE = processor_records.dumps([{'origin': origin} for origin in PROCESSOR_ORIGINS], [])
 
 
 @needs_ssh_keygen
@@ -370,3 +423,93 @@ def test_the_bump_tool_raises_the_patch_version_everywhere(tmp_path):
     assert module.bump(tmp_path) == '1.2.4'
     assert 'version = "1.2.4"' in (tmp_path / 'pyproject.toml').read_text()
     assert (tmp_path / 'tests' / 'test_x.py').read_text() == "A = '1.2.4'\nB = \"1.2.4\"\nC = '11.2.3'\n"
+
+
+def test_an_extension_card_pin_stops_when_the_user_withdraws_its_processor(monkeypatch):
+    # The pin was made while the processor was approved; the fill checks the list again first.
+    from types import SimpleNamespace
+
+    from akdbx.extension_route import ExtensionHub
+    hub = object.__new__(ExtensionHub)
+    hub.clock = lambda: 100.0
+    hub.broker = SimpleNamespace(vault=object())
+    sealed = []
+
+    class Channel:
+        def seal(self, payload, label):
+            sealed.append(label)
+            return 'sealed'
+
+        def call(self, *args, **kwargs):
+            return {'state': 'filled'}
+    pin = SimpleNamespace(closed=False, expires=130.0, created=99.0, kind='card', tab_id=1, document_id='D',
+                          chain=[{'url': 'https://shop.example.test/checkout'}, {'url': PROCESSOR + '/frame'}],
+                          pin_id='P', spec={}, channel=Channel(), top_url='https://shop.example.test/checkout')
+    monkeypatch.setattr(processor_list, 'vault_origins', lambda vault: (PROCESSOR,))
+    assert hub._deliver(pin, ['synthetic-value'], lambda: True, 120.0) == 'filled' and sealed == ['fill:P']
+    monkeypatch.setattr(processor_list, 'vault_origins', lambda vault: ())
+    assert hub._deliver(pin, ['synthetic-value'], lambda: True, 120.0) == 'refused' and sealed == ['fill:P']
+
+
+@needs_ssh_keygen
+def test_open_pr_retries_on_a_new_branch(monkeypatch):
+    # A failed attempt can leave its branch behind; the next attempt must not collide with it.
+    import base64
+    from types import SimpleNamespace
+
+    from akdbx import processor_cli
+    signer = Signer()
+    submission = signer.record('add', PROCESSOR, stamp(NOW))
+    branches = []
+
+    def gh(*args, data=None):
+        path = args[-1]
+        if path == 'repos/owner/repo':
+            return {'default_branch': 'main', 'permissions': {'push': True}}
+        if path == 'repos/owner/repo/git/refs/heads/main':
+            return {'object': {'sha': 'a' * 40}}
+        if path.startswith('repos/owner/repo/contents/'):
+            return {'content': base64.b64encode(BASE.encode()).decode(), 'sha': 'b' * 40}
+        if path == 'repos/owner/repo/git/refs':
+            if data['ref'] in branches:
+                raise RecordError('GitHub refused: Reference already exists')
+            branches.append(data['ref'])
+            return {}
+        if path == 'repos/owner/repo/pulls':
+            return {'html_url': 'https://github.example.test/owner/repo/pull/1'}
+        raise AssertionError(path)
+    monkeypatch.setattr(processor_cli, '_gh', gh)
+    monkeypatch.setattr(processor_cli, '_emit', lambda value: None)
+    args = SimpleNamespace(write_handle='W', repo='owner/repo')
+
+    def request(payload):
+        return {'ok': True, 'submission': submission}
+    assert processor_cli.open_pr(args, request) == 0
+    assert processor_cli.open_pr(args, request) == 0
+    prefix = 'refs/heads/processor/add-' + PROCESSOR.split('//')[1] + '-' + stamp(NOW)[:10] + '-'
+    assert len(set(branches)) == 2 and all(branch.startswith(prefix) for branch in branches)
+
+
+def test_the_branch_check_takes_only_the_list_and_a_base_list_that_did_not_move():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        'processor_submission', Path(__file__).resolve().parents[1] / 'tools' / 'processor_submission.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    only = {'files': [{'filename': module.LIST, 'status': 'modified'}]}
+    line = lambda mode, blob, kind='blob': f'{mode} {kind} {blob}\t{module.LIST}'
+    old, new = line('100644', 'a' * 40), line('100644', 'b' * 40)
+    # The default branch moved (any number of other files), but not its list: the merged list is the head's.
+    module.branch(only, old, old, new)
+    refused = [
+        ({'files': [{'filename': module.LIST, 'status': 'modified'}, {'filename': 'x.py', 'status': 'added'}]}, old, old, new),
+        ({'files': [{'filename': module.LIST, 'status': 'renamed', 'previous_filename': 'old.json'}]}, old, old, new),
+        (only, old, line('100644', 'c' * 40), new),        # the list changed on the default branch
+        (only, old, line('100755', 'a' * 40), new),        # same content, other mode
+        (only, old, old, line('120000', 'b' * 40)),        # the head made it a link
+        (only, old, '', new),                              # the list is gone from the base
+    ]
+    for case in refused:
+        with pytest.raises(RecordError):
+            module.branch(*case)
