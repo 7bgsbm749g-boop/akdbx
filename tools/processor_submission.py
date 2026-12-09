@@ -6,6 +6,11 @@ Run from the base branch's checkout only, never from the pull request's code:
       Exit 0 and print {"action", "origin", "signer"} when the head list is the
       base list plus exactly one signed record that a trusted key made, with
       every rule of docs/card-processors.md; exit 1 with the reason otherwise.
+  python tools/processor_submission.py branch --pull PULL.json --moved MOVED.json
+      Exit 0 when GitHub's compare of the pull request (base...head) shows that
+      its own change touches only the list file, and the compare from where its
+      branch starts to the base commit shows that the list file did not change
+      there (so the merged list is the head's list); exit 1 otherwise.
   python tools/processor_submission.py bump
       Raise the patch version in pyproject.toml, src/akdbx/__init__.py and the
       version the tests expect; print the new version.
@@ -48,6 +53,21 @@ def bump(root: Path = ROOT) -> str:
     return new
 
 
+LIST = 'src/akdbx/card_processors.json'
+
+
+def branch(pull: dict, moved: dict) -> None:
+    """Refuse a pull request whose own change is more than the list, or whose list changed on the base."""
+    files = [(f['filename'], f['status'], f.get('previous_filename')) for f in pull['files']]
+    if files != [(LIST, 'modified', None)]:
+        raise RecordError(f'a submission changes only {LIST}: {files}')
+    # A compare lists at most 300 files; a longer list could hide the list file.
+    changed = {f['filename'] for f in moved['files']} | {f['previous_filename'] for f in moved['files']
+                                                         if f.get('previous_filename')}
+    if len(moved['files']) >= 300 or LIST in changed:
+        raise RecordError('the list changed on the default branch since this branch started; update the branch')
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', required=True)
@@ -55,10 +75,20 @@ def main(argv=None) -> int:
     checked.add_argument('--base', type=Path, required=True)
     checked.add_argument('--head', type=Path, required=True)
     checked.add_argument('--submitters', type=Path, required=True)
+    compared = sub.add_parser('branch')
+    compared.add_argument('--pull', type=Path, required=True)
+    compared.add_argument('--moved', type=Path, required=True)
     sub.add_parser('bump')
     args = parser.parse_args(argv)
     if args.command == 'bump':
         print(bump())
+        return 0
+    if args.command == 'branch':
+        try:
+            branch(json.loads(args.pull.read_text(encoding='utf-8')), json.loads(args.moved.read_text(encoding='utf-8')))
+        except (RecordError, OSError, ValueError, KeyError, TypeError) as exc:
+            print(f'submission refused: {exc}', file=sys.stderr)
+            return 1
         return 0
     try:
         submission, signer = check(args.base.read_text(encoding='utf-8'), args.head.read_text(encoding='utf-8'),

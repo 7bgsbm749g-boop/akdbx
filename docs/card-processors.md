@@ -105,11 +105,12 @@ request's head commit through the API and checks, with that base commit's
   the last removal (or addition) of the same origin, so an old signature cannot
   be sent again.
 
-Then a separate job merges exactly that head commit (`--match-head-commit`, a
-merge commit) and keeps `main` equal to the default branch. It first checks
-that the list, the trusted keys and the check's own tools have not changed on
-the default branch since the check; otherwise the check must run again. Only a
-submission that passed the checks waits for that job, in order and one at a
-time, so no submission replaces a waiting one. An addition ships in the next normal release. A removal ships
+Then a separate job runs the same checks again with the default branch's
+commit at that moment (its list, tools and trusted keys), and makes a merge
+commit of exactly that commit and the checked head. The default branch moves
+to it only by fast-forward, so a commit that lands in between refuses the
+merge until the check runs again; `main` stays equal to the default branch.
+Only a submission that passed the checks waits for that job, in order and one
+at a time, so no submission replaces a waiting one. An addition ships in the next normal release. A removal ships
 at once: the workflow raises the patch version, tags it and starts the Release
 workflow. The origin stays on the sender's vault list either way.

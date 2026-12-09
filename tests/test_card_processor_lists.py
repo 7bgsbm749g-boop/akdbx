@@ -488,3 +488,27 @@ def test_open_pr_retries_on_a_new_branch(monkeypatch):
     assert processor_cli.open_pr(args, request) == 0
     prefix = 'refs/heads/processor/add-' + PROCESSOR.split('//')[1] + '-' + stamp(NOW)[:10] + '-'
     assert len(set(branches)) == 2 and all(branch.startswith(prefix) for branch in branches)
+
+
+def test_the_branch_check_takes_only_the_list_and_a_base_list_that_did_not_move():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        'processor_submission', Path(__file__).resolve().parents[1] / 'tools' / 'processor_submission.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    only = {'files': [{'filename': module.LIST, 'status': 'modified'}]}
+    unrelated = {'files': [{'filename': 'README.md', 'status': 'modified'}]}
+    module.branch(only, {'files': []})
+    # The default branch moved, but not its list: the merged list is still the head's.
+    module.branch(only, unrelated)
+    refused = [
+        ({'files': [{'filename': module.LIST, 'status': 'modified'}, {'filename': 'x.py', 'status': 'added'}]}, unrelated),
+        ({'files': [{'filename': module.LIST, 'status': 'renamed', 'previous_filename': 'old.json'}]}, unrelated),
+        (only, {'files': [{'filename': module.LIST, 'status': 'modified'}]}),
+        (only, {'files': [{'filename': 'moved.json', 'status': 'renamed', 'previous_filename': module.LIST}]}),
+        (only, {'files': [{'filename': f'f{i}', 'status': 'added'} for i in range(300)]}),
+    ]
+    for pull, moved in refused:
+        with pytest.raises(RecordError):
+            module.branch(pull, moved)

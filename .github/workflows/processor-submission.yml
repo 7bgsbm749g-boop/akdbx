@@ -26,7 +26,6 @@ jobs:
       pull-requests: read
     outputs:
       action: ${{ steps.check.outputs.action }}
-      base_sha: ${{ steps.base.outputs.sha }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -58,25 +57,14 @@ jobs:
           start=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["merge_base_commit"]["sha"])' \
             "$RUNNER_TEMP/compare.json")
           gh api "repos/$REPO/compare/$start...$BASE_SHA" > "$RUNNER_TEMP/moved.json"
+          python tools/processor_submission.py branch --pull "$RUNNER_TEMP/compare.json" --moved "$RUNNER_TEMP/moved.json"
           for sha in "$BASE_SHA" "$HEAD_SHA"; do
             gh api "repos/$REPO/git/trees/$sha?recursive=1" \
               --jq '[.truncated, (.tree[] | select(.path == "src/akdbx/card_processors.json") | .mode)] | @tsv' \
               >> "$RUNNER_TEMP/modes.tsv"
           done
-          python - "$RUNNER_TEMP/compare.json" "$RUNNER_TEMP/moved.json" "$RUNNER_TEMP/modes.tsv" <<'PY'
-          import json, sys
-          compare, moved = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
-          files = [(f['filename'], f['status'], f.get('previous_filename')) for f in compare['files']]
-          if files != [('src/akdbx/card_processors.json', 'modified', None)]:
-              sys.exit(f'a submission changes only src/akdbx/card_processors.json: {files}')
-          # A compare lists at most 300 files; a longer list could hide the list file.
-          changed = [f['filename'] for f in moved['files']]
-          if len(changed) >= 300 or 'src/akdbx/card_processors.json' in changed:
-              sys.exit('the list changed on the default branch since this branch started; update the branch')
-          modes = open(sys.argv[3]).read().split()
-          if modes != ['false', '100644', 'false', '100644']:
-              sys.exit(f'the list must stay a regular file: {modes}')
-          PY
+          test "$(tr -s '\t\n' '  ' < "$RUNNER_TEMP/modes.tsv")" = 'false 100644 false 100644 ' \
+            || { echo 'the list must stay a regular file' >&2; exit 1; }
       - name: Check the signed record
         id: check
         run: |
@@ -110,29 +98,56 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       BASE: ${{ github.event.pull_request.base.ref }}
       ACTION: ${{ needs.check.outputs.action }}
-      BASE_SHA: ${{ needs.check.outputs.base_sha }}
     steps:
+      - name: Fix the commit this merge builds on
+        id: now
+        run: |
+          echo "sha=$(gh api "repos/$REPO/git/refs/heads/$BASE" --jq .object.sha)" >> "$GITHUB_OUTPUT"
+          test "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" = "$HEAD_SHA"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.now.outputs.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: The list and its trusted keys are still the ones the check used
+      - run: python -m pip install 'idna>=3.7,<4'
+      - name: Check the submission again with that commit's list, tools and trusted keys
+        env:
+          NOW: ${{ steps.now.outputs.sha }}
         run: |
-          now=$(gh api "repos/$REPO/git/refs/heads/$BASE" --jq .object.sha)
-          if [ "$now" != "$BASE_SHA" ]; then
-            gh api "repos/$REPO/compare/$BASE_SHA...$now" > "$RUNNER_TEMP/since.json"
-            python - "$RUNNER_TEMP/since.json" <<'PY'
-          import json, sys
-          changed = [f['filename'] for f in json.load(open(sys.argv[1]))['files']]
-          used = {'src/akdbx/card_processors.json', 'src/akdbx/card_processor_submitters', 'src/akdbx/processor_records.py',
-                  'src/akdbx/__init__.py', 'tools/processor_submission.py', '.github/workflows/processor-submission.yml'}
-          if len(changed) >= 300 or used & set(changed):
-              sys.exit('the list or its trusted keys changed after the check; run this check again')
-          PY
-          fi
-      - name: Merge exactly the checked head and keep main equal to the default branch
+          # The default branch may have moved while this job waited (a withdrawn
+          # key, new origin rules): the record must pass that commit's own check.
+          gh api "repos/$REPO/compare/$NOW...$HEAD_SHA" > "$RUNNER_TEMP/compare.json"
+          start=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["merge_base_commit"]["sha"])' \
+            "$RUNNER_TEMP/compare.json")
+          gh api "repos/$REPO/compare/$start...$NOW" > "$RUNNER_TEMP/moved.json"
+          python tools/processor_submission.py branch --pull "$RUNNER_TEMP/compare.json" --moved "$RUNNER_TEMP/moved.json"
+          gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/$REPO/contents/src/akdbx/card_processors.json?ref=$HEAD_SHA" > "$RUNNER_TEMP/head.json"
+          python tools/processor_submission.py check --base src/akdbx/card_processors.json \
+            --head "$RUNNER_TEMP/head.json" --submitters src/akdbx/card_processor_submitters > "$RUNNER_TEMP/result.json"
+          test "$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["action"])' "$RUNNER_TEMP/result.json")" \
+            = "$ACTION"
+      - name: Merge exactly the checked head onto exactly that commit, and keep main equal to it
+        env:
+          NOW: ${{ steps.now.outputs.sha }}
+          HEAD_LABEL: ${{ github.event.pull_request.head.label }}
         run: |
-          gh pr merge "$PR" --repo "$REPO" --merge --match-head-commit "$HEAD_SHA"
-          merged=$(gh api "repos/$REPO/git/refs/heads/$BASE" --jq .object.sha)
+          # The merge commit names both checked commits; the list file is the head's,
+          # everything else is NOW's (the head changes nothing else, and NOW's list is
+          # the one it changes). The branch moves only by fast-forward from NOW, so
+          # a commit that lands after the check refuses this update; run it again.
+          base_tree=$(gh api "repos/$REPO/git/commits/$NOW" --jq .tree.sha)
+          blob=$(gh api "repos/$REPO/contents/src/akdbx/card_processors.json?ref=$HEAD_SHA" --jq .sha)
+          tree=$(jq -n --arg base "$base_tree" --arg blob "$blob" \
+            '{base_tree: $base, tree: [{path: "src/akdbx/card_processors.json", mode: "100644", type: "blob", sha: $blob}]}' \
+            | gh api "repos/$REPO/git/trees" --input - --jq .sha)
+          merged=$(jq -n --arg tree "$tree" --arg now "$NOW" --arg head "$HEAD_SHA" \
+            --arg message "Merge pull request #$PR from ${HEAD_LABEL/://}" \
+            '{message: $message, tree: $tree, parents: [$now, $head]}' \
+            | gh api "repos/$REPO/git/commits" --input - --jq .sha)
+          gh api -X PATCH "repos/$REPO/git/refs/heads/$BASE" -f sha="$merged" -F force=false
           gh api -X PATCH "repos/$REPO/git/refs/heads/main" -f sha="$merged" -F force=false
           echo "MERGED=$merged" >> "$GITHUB_ENV"
       - name: A removal ships at once in its own release
