@@ -17,7 +17,7 @@ ROUTES = {'/totp/import', '/totp/review', '/totp/capture',
 
 
 def handle_import(handler, state):
-    from .web_unlock import _page
+    from .web_unlock import _page, read_body
     parsed = urlsplit(handler.path)
     route = parsed.path
     if route not in ROUTES:
@@ -50,6 +50,17 @@ def handle_import(handler, state):
             if (origin_parts.path not in {'', '/'} or origin_parts.query or origin_parts.fragment
                     or https_origin(origin) != https_origin(state.broker.writes.public_base)):
                 raise ValueError
+        raw = None
+        if handler.command == 'POST':
+            # Read the whole form before any wait for the vault (0.65.1): the
+            # connection deadline is for the sender, and the broker's own waits come after it.
+            length = int(handler.headers.get('Content-Length', '0'))
+            content_type = handler.headers.get('Content-Type', '').split(';')[0]
+            if not 0 < length <= MAX_IMPORT_BODY or content_type != ('application/json' if native else 'application/x-www-form-urlencoded'):
+                raise ValueError
+            raw = read_body(handler, length)
+            if len(raw) != length or handler._expired():
+                raise ValueError
         with state.broker._vault_lock:
             op = state.broker.writes.by_token(token, 'totp')
             if op is None or not state.broker.writes.available():
@@ -77,12 +88,7 @@ def handle_import(handler, state):
             if handler.command == 'GET':
                 _review(send, op, token)
                 return True
-        length = int(handler.headers.get('Content-Length', '0'))
-        content_type = handler.headers.get('Content-Type', '').split(';')[0]
-        if not 0 < length <= MAX_IMPORT_BODY or content_type != ('application/json' if native else 'application/x-www-form-urlencoded'):
-            raise ValueError
-        raw = handler.rfile.read(length)
-        if len(raw) != length or handler._expired():
+        if raw is None:
             raise ValueError
         if native:
             values = json.loads(raw)

@@ -187,12 +187,37 @@ PAGES = {page.route: page for page in (UrlPage, ProcessorPage, AppPage)}
 ROUTE = UrlPage.route
 
 
-def handle_approval(handler, state) -> bool:
+def _read_form(handler, writes):
+    """``(form, read)``: the whole bounded form of a POST from the page's own origin, or None.
+
+    ``read`` says that the headers were acceptable and a read was tried.
+    """
     from .totp import https_origin
+    from .web_unlock import body_limit, is_multipart, read_body
+    try:
+        sender = handler.headers.get('Origin')
+        base = getattr(writes, 'public_base', None)
+        if not isinstance(sender, str) or not isinstance(base, str) or https_origin(sender) != https_origin(base):
+            return None, False
+        length = int(handler.headers.get('Content-Length', '0'))
+        if ((handler.headers.get('Content-Type', '').split(';')[0] != 'application/x-www-form-urlencoded'
+                and not is_multipart(handler.headers))
+                or not 0 < length <= body_limit(handler.headers, MAX_BODY)):
+            return None, False
+    except Exception:
+        return None, False
+    try:
+        raw = read_body(handler, length)
+    except Exception:
+        return None, True
+    return (raw if len(raw) == length else None), True
+
+
+def handle_approval(handler, state) -> bool:
     from .unlock_keys import ChallengeChanged, held_keys_match, vault_seed
     from .hardware_key import HardwareKeyError
-    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, NO_CHALLENGE, _page, _submit, body_limit, computer_name,
-                             hardware_problem, is_multipart, keys_section, parse_unlock_body, unlock_credentials)
+    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, NO_CHALLENGE, _page, _submit, computer_name,
+                             hardware_problem, keys_section, parse_unlock_body, unlock_credentials)
     from .writes import expiry_text
     page_kind = PAGES.get(urlsplit(handler.path).path)
     if page_kind is None:
@@ -240,6 +265,18 @@ def handle_approval(handler, state) -> bool:
     if not identity or handler.command not in {'GET', 'POST'}:
         send(HTTPStatus.NOT_FOUND, '<p>Invalid approval request.</p>', 'Not found')
         return True
+    # Read the whole form before any wait for the vault (0.65.1): the connection
+    # deadline is for the sender, and the broker's own waits come after it.
+    raw = None
+    if handler.command == 'POST':
+        raw, read = _read_form(handler, writes)
+        # A sender past the deadline, or a form that did not arrive whole, gets
+        # no work time and no wait for the vault.
+        if handler._expired():
+            return True
+        if read and raw is None:
+            send(HTTPStatus.BAD_REQUEST, '<p>Request rejected.</p>', 'Invalid request')
+            return True
     with broker._vault_lock:
         op = current()
         if op is None:
@@ -297,17 +334,7 @@ def handle_approval(handler, state) -> bool:
         send(HTTPStatus.OK, form())
         return True
     try:
-        sender = handler.headers.get('Origin')
-        base = getattr(writes, 'public_base', None)
-        if not isinstance(sender, str) or not isinstance(base, str) or https_origin(sender) != https_origin(base):
-            raise ValueError
-        length = int(handler.headers.get('Content-Length', '0'))
-        if ((handler.headers.get('Content-Type', '').split(';')[0] != 'application/x-www-form-urlencoded'
-                and not is_multipart(handler.headers))
-                or not 0 < length <= body_limit(handler.headers, MAX_BODY)):
-            raise ValueError
-        raw = handler.rfile.read(length)
-        if len(raw) != length:
+        if raw is None:
             raise ValueError
         values = parse_unlock_body(handler.headers, raw)
         raw = b''

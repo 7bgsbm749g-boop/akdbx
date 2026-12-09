@@ -371,6 +371,23 @@ def keys_section(state, *, open_section: bool = False, browsing_key: bool = Fals
 
 REQUEST_IO_TIMEOUT = 5.0
 CONNECTION_TIMEOUT = 15.0
+# Once a whole request body is in, the rest is the broker's own work (the key
+# check, a vault save), which can take longer on a busy computer.
+WORK_TIMEOUT = 120.0
+
+
+def read_body(handler, length: int) -> bytes:
+    """Read a request body; once all of it is in, give the broker's own work its time (0.65.1).
+
+    The connection deadline stops a peer that sends slowly. What follows a
+    whole body is the broker's work: a deadline that ended it would close the
+    connection after a save, and the page could not show the saved result.
+    """
+    raw = handler.rfile.read(length)
+    extend = getattr(getattr(handler, 'server', None), 'extend_request', None)
+    if len(raw) == length and extend is not None:
+        extend(handler.request, WORK_TIMEOUT)
+    return raw
 
 
 class ConnectionDeadline:
@@ -1080,6 +1097,29 @@ def handler_for(state: UnlockState):
             if not self._identity_ok():
                 self._send(HTTPStatus.NOT_FOUND, _page('Not found', '<p>Invalid password request.</p>'))
                 return True
+            # Read the whole form before any wait for the vault (0.65.1): the
+            # connection deadline is for the sender, and the broker's own waits
+            # come after it. Outside the vault lock, so a stalled sender cannot
+            # block fills. The exact limit of this page is checked below.
+            raw = None
+            if self.command == 'POST':
+                read = False
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    largest = (48 * 1024 if kind in {'identity', 'card'} else MAX_BODY) + 48 * 1024
+                    if (self.headers.get('Content-Type', '').split(';')[0] == 'application/x-www-form-urlencoded'
+                            and 0 < length <= largest):
+                        read = True
+                        raw = read_body(self, length)
+                except Exception:
+                    raw = None
+                # A sender past the deadline, or a form that did not arrive
+                # whole, gets no work time and no wait for the vault.
+                if self._expired():
+                    return True
+                if read and (raw is None or len(raw) != length):
+                    self._send(HTTPStatus.BAD_REQUEST, _page('Invalid request', '<p>Request rejected.</p>'))
+                    return True
             with state.broker._vault_lock:
                 op = state.broker.writes.by_token(self._token(), kind)
                 if op is None and (kind == 'card' or self.command != 'GET'):
@@ -1138,7 +1178,6 @@ def handler_for(state: UnlockState):
                              'password': 'New AKDBX entry' if op.needs_destination else 'Confirm AKDBX password'}[kind]
                     self._send(HTTPStatus.OK, _page(title, body))
                     return True
-            # Read outside the vault lock so a stalled user cannot block fills.
             too_long = False
             try:
                 length = int(self.headers.get('Content-Length', '0'))
@@ -1151,7 +1190,8 @@ def handler_for(state: UnlockState):
                 too_long = length > limit
                 if self.headers.get('Content-Type', '').split(';')[0] != 'application/x-www-form-urlencoded' or not 0 < length <= limit:
                     raise ValueError
-                raw = self.rfile.read(length)
+                if raw is None:
+                    raise ValueError
                 if len(raw) != length or self._expired():
                     return True
                 if op.needs_destination:
@@ -1339,7 +1379,7 @@ def handler_for(state: UnlockState):
                 length = int(self.headers.get('Content-Length', '0'))
                 if not 0 < length <= 8192 or is_multipart(self.headers):
                     raise ValueError
-                raw = self.rfile.read(length)
+                raw = read_body(self, length)
                 if len(raw) != length:
                     raise ValueError
                 values = parse_form(raw)
@@ -1409,7 +1449,7 @@ def handler_for(state: UnlockState):
             if length <= 0 or length > body_limit(self.headers, MAX_BODY):
                 self._bad_request()
                 return
-            raw = self.rfile.read(length)
+            raw = read_body(self, length)
             if len(raw) != length:
                 if not self._expired():
                     self._bad_request()

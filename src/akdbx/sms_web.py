@@ -78,6 +78,7 @@ def _value(values: dict, names) -> str | None:
 
 
 def _inbound(handler, state, token: str) -> None:
+    from .web_unlock import read_body
     inbox = state.broker.sms
     handler.close_connection = True
     if handler.command != 'POST':
@@ -96,7 +97,7 @@ def _inbound(handler, state, token: str) -> None:
         length = int(handler.headers.get('Content-Length', '0'))
         if not 0 < length <= MAX_BODY:
             raise ValueError
-        raw = handler.rfile.read(length)
+        raw = read_body(handler, length)
         if len(raw) != length or handler._expired():
             return
         kind = handler.headers.get('Content-Type', '').split(';')[0].strip().lower()
