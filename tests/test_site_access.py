@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import copy
+import http.client
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 
 import pytest
@@ -564,3 +566,290 @@ def test_default_maybe_refused_is_capped_and_self_contained(tmp_path):
     rec = app.site('npmjs.com', default=DEFAULT)['recommendation']
     assert rec['default_maybe_refused_count'] > server.MAX_NEAR == len(rec['default_maybe_refused'])
     assert all('setup' in m and m['not_compared'] for m in rec['default_maybe_refused'])
+
+
+# --- refused payments and the layer order (0.65.0) ------------------------------
+
+def _checkout(message, blocker, *, challenge='image', result='challenge_passed', completed='no', **setup):
+    return record(site='example.com', action='checkout', setup=setup,
+                  check={'vendors': ['hcaptcha'] if challenge != 'none' else [], 'challenge': challenge,
+                         'message': message, 'stage': 'after_challenge'},
+                  outcome={'result': result, 'task_completed': completed, 'task_blocker': blocker})
+
+
+def test_a_refused_payment_is_never_a_working_setup(tmp_path):
+    """A checkout where the bot check passed but the payment was refused: before 0.65.0 the lookup
+    recommended that setup as working."""
+    app = server.App(server.Store(str(tmp_path / 'db.sqlite3')),
+                     server.RateLimiter({**server.LIMITS, 'write_ip': (1000, 3600)}))
+    key = cli.load_key(tmp_path)
+    desktop = {'automation.input': ['cdp_input', 'desktop_pixel']}
+    home = {**desktop, 'network.ip_type': 'residential', 'network.route': 'ssh_socks'}
+    passed = {**home, 'browser.profile': 'aged_cleaned', 'automation.devtools_port': 'closed',
+              'automation.cdp_driven': 'no', 'automation.input': ['desktop_pixel', 'extension_dom_fill']}
+    attempts = [
+        # A bank decline after a solved check, one change from the default.
+        _checkout('card_declined', 'payment_declined', **desktop),
+        # The default setup: one page load passed (the fill failed), one payment the processor refused.
+        _checkout('none', 'akdbx_fill_unsupported', challenge='none', result='passed'),
+        _checkout('processor_risk_refusal', 'payment_risk_refused'),
+        # The home IP with DevTools on: only the blocker names the refusal.
+        _checkout('other', 'payment_risk_refused', **home),
+        # The setup that paid.
+        _checkout('none', 'two_factor_pending', challenge='none', result='passed', **passed),
+        _checkout('none', 'none', challenge='checkbox', completed='yes', **passed),
+    ]
+    for item in attempts:
+        app.submit(cli.sign(schema.validate_record(item), key), 'x')
+    answer = app.site('example.com', 'checkout', default=DEFAULT)
+    by_id = {s['setup_id']: s for s in answer['setups']}
+
+    def setup_of(item):
+        return by_id[schema.setup_key(schema.validate_record(item)['setup'])]
+
+    assert setup_of(attempts[0])['verdict'] == 'refused' and setup_of(attempts[0])['payment_refusals'] == 1
+    assert setup_of(attempts[1])['verdict'] == 'mixed' and setup_of(attempts[1])['payment_refusals'] == 1
+    assert setup_of(attempts[3])['verdict'] == 'refused'
+    assert setup_of(attempts[3])['results'] == {'challenge_passed': 1}  # The bot check's own result stays.
+    good = setup_of(attempts[4])
+    assert good['verdict'] == 'works' and good['payment_refusals'] == 0
+    assert good['layers'] == ['reset', 'no_devtools', 'residential_ip']
+    recommendation = answer['recommendation']
+    assert recommendation['setup_id'] == good['setup_id']
+    assert recommendation['layers'] == ['reset', 'no_devtools', 'residential_ip']
+    # The default setup is mixed (a pass, then a refused payment): it counts as refused near the default
+    # (maybe, because the default fixture leaves ip_blocked_before unknown).
+    assert [m['setup_id'] for m in recommendation['default_maybe_refused']] == [setup_of(attempts[1])['setup_id']]
+    listed = app.sites()['sites'][0]
+    assert (listed['passed'], listed['refused']) == (3, 3)
+
+
+def test_with_only_refused_payments_nothing_is_recommended(tmp_path):
+    """The default setup passed the bot check once and then had a payment refused: the lookup must not send
+    the agent back to it."""
+    app = server.App(server.Store(str(tmp_path / 'db.sqlite3')))
+    key = cli.load_key(tmp_path)
+    for item in (_checkout('none', 'akdbx_fill_unsupported', challenge='none', result='passed'),
+                 _checkout('card_declined', 'payment_declined')):
+        app.submit(cli.sign(schema.validate_record(item), key), 'x')
+    answer = app.site('example.com', 'checkout', default=DEFAULT)
+    recommendation = answer['recommendation']
+    assert answer['setups'][0]['verdict'] == 'mixed'
+    assert recommendation['setup_id'] is None
+    assert [m['setup_id'] for m in recommendation['default_maybe_refused']] == [answer['setups'][0]['setup_id']]
+    assert 'no_devtools before residential_ip' in recommendation['meaning']
+
+
+def test_a_processor_risk_refusal_has_its_own_codes():
+    described = schema.schema_description()
+    assert 'processor_risk_refusal' in described['check']['message']
+    assert 'payment_risk_refused' in described['outcome']['task_blocker']
+    assert described['check']['message']['processor_risk_refusal'] != described['check']['message']['card_declined']
+    clean = schema.validate_record(_checkout('processor_risk_refusal', 'payment_risk_refused'))
+    assert schema.payment_refused(clean)
+    assert not schema.payment_refused(schema.validate_record(_checkout('none', 'two_factor_pending')))
+    assert 'payment' in described['notes'] and 'no_devtools' in described['notes']['layer_order']
+
+
+def test_no_devtools_ranks_before_the_home_ip(tmp_path):
+    """Two setups worked: the home IP alone (one change) and DevTools off (three changes). The lookup
+    recommends DevTools off: agents add it before the home IP."""
+    app = server.App(server.Store(str(tmp_path / 'db.sqlite3')),
+                     server.RateLimiter({**server.LIMITS, 'write_ip': (1000, 3600)}))
+    key = cli.load_key(tmp_path)
+    home = record(site='example.com', setup={'network.ip_type': 'residential'}, **PASSED)
+    no_devtools = record(site='example.com', setup={'automation.devtools_port': 'closed', 'automation.cdp_driven': 'no',
+                                                    'automation.input': ['desktop_pixel', 'extension_dom_fill']},
+                         **PASSED)
+    both = record(site='example.com', setup=NO_DEVTOOLS_RESIDENTIAL, **PASSED)
+    for item in (home, both, no_devtools):
+        app.submit(cli.sign(schema.validate_record(item), key), 'x')
+    answer = app.site('example.com', default=DEFAULT)
+    ids = [schema.setup_key(schema.validate_record(item)['setup']) for item in (no_devtools, home, both)]
+    assert [s['setup_id'] for s in answer['setups']] == ids
+    assert answer['recommendation']['setup_id'] == ids[0]
+    assert answer['recommendation']['layers'] == ['no_devtools']
+    assert [s['layers'] for s in answer['setups']] == [['no_devtools'], ['residential_ip'],
+                                                       ['no_devtools', 'residential_ip']]
+    assert [s['out_of_order'] for s in answer['setups']] == [False, True, False]
+
+
+def test_the_home_ip_with_devtools_on_is_never_recommended(tmp_path):
+    """Only the home IP with DevTools on passed: the agent must still turn DevTools off first."""
+    app = server.App(server.Store(str(tmp_path / 'db.sqlite3')))
+    key = cli.load_key(tmp_path)
+    home = record(site='example.com', setup={'network.ip_type': 'residential'}, **PASSED)
+    app.submit(cli.sign(schema.validate_record(home), key), 'x')
+    answer = app.site('example.com', default=DEFAULT)
+    assert answer['setups'][0]['verdict'] == 'works' and answer['setups'][0]['out_of_order'] is True
+    assert answer['recommendation']['setup_id'] is None
+    # With DevTools already off in the default, the home IP is the next layer.
+    closed = copy.deepcopy(DEFAULT)
+    closed['automation']['devtools_port'] = 'closed'
+    assert not schema.skips_no_devtools(schema.validate_record(home)['setup'], closed)
+    assert not schema.skips_no_devtools(record(setup=NO_DEVTOOLS_RESIDENTIAL)['setup'], DEFAULT)
+
+
+def test_layers_added_reads_only_known_fields():
+    def layers(**fields):
+        return schema.layers_added(record(setup=fields)['setup'], DEFAULT)
+    assert layers() == []
+    assert layers(**{'network.ip_type': 'mobile', 'automation.devtools_port': 'closed'}) == [
+        'no_devtools', 'residential_ip']
+    assert layers(**{'browser.site_data': 'removed'}) == ['reset']
+    assert layers(**{'browser.profile': 'fresh_empty'}) == ['other_browser']
+    assert layers(**{'browser.family': 'firefox'}) == ['other_browser']
+    assert layers(**{'network.ip_type': 'unknown'}) == []
+    assert schema.layers_added(record(setup={'network.ip_type': 'residential'})['setup'], {}) == []
+    assert schema.layer_cost(['no_devtools']) < schema.layer_cost(['residential_ip']) \
+        < schema.layer_cost(['no_devtools', 'residential_ip'])
+    names = [layer['name'] for layer in schema.schema_description()['layers']]
+    assert names.index('no_devtools') < names.index('residential_ip')
+
+
+def test_an_install_withdraws_its_own_records_and_sends_a_corrected_one(tmp_path, service, capsys):
+    url, _ = service
+    mine, other = install(tmp_path, 'a'), install(tmp_path, 'b')
+    wrong = _checkout('card_declined', 'payment_declined')
+    kept = record()
+    code, out = submit(mine, url, [wrong, kept], capsys)
+    wrong_id, kept_id = (r['record_id'] for r in out['results'])
+    submit(other, url, [record(date='2026-11-29')], capsys)
+
+    # Another install cannot withdraw it, and an unknown id withdraws nothing.
+    assert cli.run(cli_args('withdraw', wrong_id, '--service', url), folder=other) == 1
+    assert 'from this install' in json.loads(capsys.readouterr().out)['error']
+    assert cli.run(cli_args('withdraw', wrong_id, '0' * 16, '--service', url), folder=mine) == 1
+    capsys.readouterr()
+    assert get(url + '/v1/stats')['records'] == 3
+
+    saved = tmp_path / 'withdrawn.jsonl'
+    assert cli.run(cli_args('withdraw', wrong_id, '--save', str(saved), '--service', url), folder=mine) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out['withdrawn'] == [wrong_id] and out['records'][0]['check']['message'] == 'card_declined'
+    assert get(url + '/v1/stats')['records'] == 2
+    corrected = json.loads(saved.read_text())
+    corrected['check']['message'] = 'processor_risk_refusal'
+    corrected['outcome']['task_blocker'] = 'payment_risk_refused'
+    code, out = submit(mine, url, [corrected], capsys)
+    assert code == 0 and out['results'][0]['added'] is True and out['results'][0]['record_id'] != wrong_id
+    answer = get(url + '/v1/sites/example.com?action=checkout&attempts=5')
+    assert [a['check']['message'] for a in answer['attempts']] == ['processor_risk_refusal']
+    assert cli.run(cli_args('withdraw', wrong_id, '--save', str(saved), '--service', url), folder=mine) == 2
+    assert 'exists' in json.loads(capsys.readouterr().out)['error']
+    assert kept_id  # untouched
+    assert get(url + '/v1/stats')['records'] == 3
+
+
+def test_a_withdrawal_is_signed_fresh_once_and_separate_from_a_submission(tmp_path, service):
+    url, srv = service
+    key = cli.load_key(tmp_path)
+    accepted = post(url + '/v1/attempts', cli.sign(schema.validate_record(record()), key))[1]
+    record_id = accepted['record_id']
+
+    # A signed submission is not a withdrawal, and a withdrawal signed for submissions is refused.
+    assert post(url + '/v1/withdraw', cli.sign(schema.validate_record(record()), key))[0] == 400
+    wrong_domain = cli.sign_withdrawal([record_id], key)
+    wrong_domain['signature'] = schema.b64(key.sign(cli.SIGNATURE_DOMAIN
+                                                    + schema.canonical_json(wrong_domain['payload'])))
+    assert post(url + '/v1/withdraw', wrong_domain)[0] == 401
+    assert post(url + '/v1/withdraw', cli.sign_withdrawal([record_id], key, now=time.time() - 3600))[0] == 400
+    for ids in ([], ['XYZ'], [record_id, record_id], [f'{n:016x}' for n in range(21)]):
+        assert post(url + '/v1/withdraw', cli.sign_withdrawal(ids, key))[0] == 400
+    body = cli.sign_withdrawal([record_id], key)
+    status, answer = post(url + '/v1/withdraw', body)
+    assert status == 200 and answer['withdrawn'] == [record_id] and len(answer['records']) == 1
+    assert post(url + '/v1/withdraw', body) == (409, {'ok': False, 'error': 'this signed submission was already received'})
+    # A new signed request for the same id gets the same record again and deletes nothing more.
+    status, again = post(url + '/v1/withdraw', cli.sign_withdrawal([record_id], key))
+    assert status == 200 and again['records'] == answer['records']
+    assert get(url + '/v1/stats')['records'] == 0
+    assert post(url + '/v1/withdraw', cli.sign_withdrawal([record_id], cli.load_key(tmp_path / 'other')))[0] == 404
+
+
+def test_a_lost_withdrawal_answer_can_be_asked_again(tmp_path, service, capsys, monkeypatch):
+    """The service withdrew the record but its answer was lost: the CLI says the outcome is unknown, and the
+    same command again saves the copy."""
+    url, _ = service
+    mine = install(tmp_path, 'a')
+    code, out = submit(mine, url, [_checkout('card_declined', 'payment_declined')], capsys)
+    record_id = out['results'][0]['record_id']
+    real_http = cli.http
+
+    def lost(method, address, body=None):
+        real_http(method, address, body)
+        return None, {'ok': False, 'error': 'site-access service unreachable: timed out'}
+
+    saved = tmp_path / 'old.jsonl'
+    monkeypatch.setattr(cli, 'http', lost)
+    assert cli.run(cli_args('withdraw', record_id, '--save', str(saved), '--service', url), folder=mine) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out['outcome'] == 'unknown' and 'withdrawn' not in out and not saved.exists()
+    assert get(url + '/v1/stats')['records'] == 0
+    monkeypatch.setattr(cli, 'http', real_http)
+    assert cli.run(cli_args('withdraw', record_id, '--save', str(saved), '--service', url), folder=mine) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out['withdrawn'] == [record_id]
+    assert json.loads(saved.read_text())['check']['message'] == 'card_declined'
+
+    # A 200 whose body was lost, or an answer that broke off, is an unknown outcome too.
+    other = tmp_path / 'again.jsonl'
+    monkeypatch.setattr(cli, 'http', lambda method, address, body=None: (200, {}))
+    assert cli.run(cli_args('withdraw', record_id, '--save', str(other), '--service', url), folder=mine) == 1
+    assert json.loads(capsys.readouterr().out)['outcome'] == 'unknown' and not other.exists()
+
+    def broken(request, timeout=None):
+        raise http.client.IncompleteRead(b'{"ok": tr', 40)
+    monkeypatch.setattr(cli.urllib.request, 'urlopen', broken)
+    status, answer = real_http('POST', url + '/v1/withdraw', {})
+    assert status is None and 'unreachable' in answer['error']
+
+    class BrokenError:  # A 502 whose body broke off: the status still says what happened.
+        def read(self, size):
+            raise http.client.IncompleteRead(b'<html', 40)
+
+        def close(self):
+            pass
+
+    def bad_gateway(request, timeout=None):
+        raise urllib.error.HTTPError(url, 502, 'Bad Gateway', {}, BrokenError())
+    monkeypatch.setattr(cli.urllib.request, 'urlopen', bad_gateway)
+    assert real_http('POST', url + '/v1/withdraw', {}) == (502, {'ok': False, 'error': 'HTTP 502'})
+    monkeypatch.setattr(cli, 'http', real_http)
+    assert cli.run(cli_args('withdraw', record_id, '--save', str(other), '--service', url), folder=mine) == 1
+    assert json.loads(capsys.readouterr().out)['outcome'] == 'unknown' and not other.exists()
+
+
+def test_withdrawn_copies_expire_at_startup_and_on_any_request(tmp_path):
+    now = [time.time()]
+    store = server.Store(str(tmp_path / 'db.sqlite3'))
+    app = server.App(store, clock=lambda: now[0])
+    key = cli.load_key(tmp_path)
+    record_id = app.submit(cli.sign(schema.validate_record(record()), key), 'x')['record_id']
+    assert app.withdraw(cli.sign_withdrawal([record_id], key, now=now[0]), 'x')['withdrawn'] == [record_id]
+
+    def kept():
+        return store.db.execute('SELECT count(*) FROM withdrawn').fetchone()[0]
+    assert kept() == 1
+    now[0] += 6 * 86400
+    app.site('example.com')
+    assert kept() == 1
+    now[0] += 86400  # The seventh day after the withdrawal: gone before any answer.
+    # A refused withdrawal does not undo the expiry, and a lookup alone is enough.
+    with pytest.raises(server.Refusal):
+        app.withdraw(cli.sign_withdrawal(['0' * 16], key, now=now[0]), 'x')
+    assert kept() == 0
+    store.db.execute("INSERT INTO withdrawn VALUES ('c', 'r', '{}', '2000-01-01')")
+    app.site('example.com')
+    assert kept() == 0
+    store.db.execute("INSERT INTO withdrawn VALUES ('c', 'r', '{}', '2000-01-01')")
+    assert server.Store(str(tmp_path / 'db.sqlite3')).db.execute('SELECT count(*) FROM withdrawn').fetchone()[0] == 0
+
+
+def test_withdraw_needs_this_installs_key_and_valid_ids(tmp_path, capsys):
+    folder = tmp_path / 'fresh'
+    folder.mkdir()
+    assert cli.run(cli_args('withdraw', 'a' * 16, '--service', 'http://127.0.0.1:9'), folder=folder) == 1
+    assert 'no signing key' in json.loads(capsys.readouterr().out)['error']
+    assert cli.run(cli_args('withdraw', 'NOT-AN-ID', '--service', 'http://127.0.0.1:9'), folder=folder) == 2
+    assert '16 lower-case hex' in json.loads(capsys.readouterr().out)['error']

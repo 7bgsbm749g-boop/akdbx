@@ -1,4 +1,4 @@
-"""One field-purpose rule and one visibility check for every field kind (0.65.0).
+"""One field-purpose rule and one visibility check for every field kind (0.66.0).
 
 ``FIELD_RULES`` is a JavaScript expression. The password, card, identity and
 code pin scripts (both agent routes: CDP and the fill extension, which embeds

@@ -1,4 +1,4 @@
-"""Named reasons for the checks that run before the broker reads a secret (0.65.0).
+"""Named reasons for the checks that run before the broker reads a secret (0.66.0).
 
 A pin refusal names its cause with one stable code from this table. Every code
 here describes page or frame state that the agent can already see (focus, the
@@ -66,7 +66,7 @@ def explained(reasons) -> dict:
             'messages': [REASONS[r] for r in found]}
 
 
-OLD_BROKER = 'broker lacks named pin reasons and --explain; require broker 0.65.0 or newer'
+OLD_BROKER = 'broker lacks named pin reasons and --explain; require broker 0.66.0 or newer'
 
 
 def capabilities() -> dict:

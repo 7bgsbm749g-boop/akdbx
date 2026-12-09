@@ -1,4 +1,4 @@
-"""A sanitized structural snapshot of one pin target, for test fixtures (0.65.0).
+"""A sanitized structural snapshot of one pin target, for test fixtures (0.66.0).
 
 `akdbx capture-page-shape` records what the field rules and guards read about
 one field: its tag, an allowlist of attributes, the computed styles the guards

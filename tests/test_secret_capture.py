@@ -251,7 +251,7 @@ def test_attribute_and_functional_selectors_refuse_so_pins_are_no_oracle(env):
 def test_wrong_top_url_and_page_refuse(env):
     fid = open_page(env)
     point(env, fid, '#secret')
-    # The pin names why it refused before anything was read (0.65.0).
+    # The pin names why it refused before anything was read (0.66.0).
     assert pin(env, fid, '#secret', top='https://login.example.com/secret?x') == refusal('page-changed')
     assert pin(env, fid, '#secret', top='https://evil.example.net/secret') == refusal('page-changed')
     request = dict(action='pin-password-target', password_protocol=1, page_id=env.page, frame_id=fid, top_url=TOP,

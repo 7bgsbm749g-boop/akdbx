@@ -379,7 +379,7 @@ its form partners are visible (no style guard, no hit test); its address and
 texted-code fills use the agent pin checks. Native field and Android pins have
 their own checks ([support matrix](docs/support-matrix.md)).
 
-From 0.65.0 the agent pins and the popup (fill extension 0.28.0) share one
+From 0.66.0 the agent pins and the popup (fill extension 0.28.0) share one
 field rule ([field rules](docs/field-rules.md)). When the focused field has no
 card token, the popup asks which card detail it takes and fills only after the
 user picks one, for that field only. A CDP pin that refuses before any entry is
@@ -1728,6 +1728,12 @@ share what they learn in an open database at `https://data.akdbx.link`:
 - **Reset** a stopped browser profile before a retry:
   `akdbx site-access reset --profile DIR SITE`. It removes every trace of the
   site and its check vendor and proves it with a raw scan.
+- **Correct** a record your install sent: `akdbx site-access withdraw
+  RECORD_ID --save FILE`, then `submit` the corrected copy (0.65.0).
+
+A refused payment counts as a refusal of the setup, whatever the bot check
+showed, and the lookup recommends a browser without DevTools before a home IP
+(0.65.0).
 
 A record holds only the site, the action, the day, the check (vendor and a
 message code), the result and the setup, all as fixed enum values: no free

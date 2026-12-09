@@ -5,7 +5,8 @@ Before an automated sign-in or sign-up, an agent looks the site up
 default setup. After each attempt it records the attempt (`submit`), as the
 user's contribution preference allows (`contribute`: always, never or ask).
 `reset` removes all traces of a site and its check vendor from a stopped
-browser profile before a retry.
+browser profile before a retry. `withdraw` removes records that this install
+sent, so a corrected record can replace one.
 
 Everything prints JSON. Nothing here needs the broker or the vault.
 """
@@ -20,6 +21,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 
 from . import __version__
@@ -32,6 +34,7 @@ SERVICE_ENV = 'AKDBX_SITE_ACCESS_URL'
 CONFIG_NAME = 'site-access.json'
 KEY_NAME = 'site-access-key.pem'
 SIGNATURE_DOMAIN = b'akdbx-site-access-v1\n'
+WITHDRAW_DOMAIN = b'akdbx-site-access-withdraw-v1\n'
 TIMEOUT = 20
 
 
@@ -110,6 +113,13 @@ def sign(record, key, *, now=None, nonce=None):
     return {'payload': payload, 'public_key': schema.b64(public_bytes(key)), 'signature': schema.b64(signature)}
 
 
+def sign_withdrawal(record_ids, key, *, now=None, nonce=None):
+    payload = {'v': 1, 'withdraw': list(record_ids), 'nonce': nonce or secrets.token_hex(16),
+               'submitted_at': int(now if now is not None else time.time())}
+    signature = key.sign(WITHDRAW_DOMAIN + schema.canonical_json(payload))
+    return {'payload': payload, 'public_key': schema.b64(public_bytes(key)), 'signature': schema.b64(signature)}
+
+
 def service_url(args, config):
     url = getattr(args, 'service', None) or os.environ.get(SERVICE_ENV) or config.get('service') or schema.DEFAULT_SERVICE
     url = url.rstrip('/')
@@ -129,9 +139,10 @@ def http(method, url, body=None):
     except urllib.error.HTTPError as error:
         try:
             return error.code, json.loads(error.read(65536) or b'{}')
-        except ValueError:
+        except (ValueError, OSError, HTTPException):  # A broken error body still has its status.
             return error.code, {'ok': False, 'error': f'HTTP {error.code}'}
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, HTTPException) as error:
+        # HTTPException: the answer broke off (for example IncompleteRead); what the service did is unknown.
         return None, {'ok': False, 'error': f'site-access service unreachable: {getattr(error, "reason", error)}'}
 
 
@@ -218,6 +229,17 @@ def add_parser(commands):
     submit.add_argument('--check', action='store_true', help='only check the records; send nothing')
     submit.add_argument('--service')
 
+    withdraw = actions.add_parser(
+        'withdraw', help='remove records that this install sent (by record_id), for example to send a corrected '
+                         'record instead',
+        description='Only the install that sent a record can withdraw it: the request is signed with the same key. '
+                    'All ids or none are removed. The answer holds the removed records, so a corrected copy can be '
+                    'sent with `submit`.')
+    withdraw.add_argument('record_ids', nargs='+', metavar='RECORD_ID', help='a record_id that submit printed')
+    withdraw.add_argument('--save', metavar='FILE', type=Path,
+                          help='also write the removed records to this new file, one JSON object per line')
+    withdraw.add_argument('--service')
+
     contribute = actions.add_parser('contribute', help='show or set whether attempts are shared: always, never or ask')
     contribute.add_argument('value', nargs='?', choices=PREFERENCES)
 
@@ -285,6 +307,8 @@ def run(args, *, folder=None):
             return _lookup(args, config)
         if action == 'submit':
             return _submit(args, config, folder)
+        if action == 'withdraw':
+            return _withdraw(args, config, folder)
         if action == 'reset':
             return _reset(args)
     except schema.RecordError as error:
@@ -345,6 +369,39 @@ def _submit(args, config, folder):
     _print({'ok': sent == len(records), 'sent': sent, 'of': len(records), 'install': fingerprint(key),
             'results': results})
     return 0 if sent == len(records) else 1
+
+
+def _withdraw(args, config, folder):
+    ids = list(dict.fromkeys(args.record_ids))
+    bad = [i for i in ids if not (len(i) == 16 and all(c in '0123456789abcdef' for c in i))]
+    if bad:
+        return _fail(f'a record_id is 16 lower-case hex characters: {bad}', 2)
+    if len(ids) > 20:
+        return _fail('withdraw at most 20 records at a time', 2)
+    if args.save is not None and args.save.exists():
+        return _fail(f'{args.save} exists; name a new file', 2)
+    key = load_key(folder, create=False)
+    if key is None:
+        return _fail('this install has no signing key, so it has sent no records', 1)
+    status, answer = http('POST', service_url(args, config) + '/v1/withdraw', sign_withdrawal(ids, key))
+    records = answer.get('records')
+    if status is None or status >= 500 or (status == 200 and (
+            answer.get('withdrawn') != ids or not isinstance(records, list) or len(records) < len(ids))):
+        # The service may have withdrawn them before the answer was lost; it gives them again on a retry.
+        return _fail(answer.get('error', f'HTTP {status}: the answer did not hold the withdrawn records'), 1,
+                     outcome='unknown', install=fingerprint(key),
+                     next='Run the same command again: a retry gets the records this install already withdrew.')
+    if status != 200:
+        return _fail(answer.get('error', f'HTTP {status}'), 1, withdrawn=[], install=fingerprint(key))
+    result = {'ok': True, 'withdrawn': ids, 'install': fingerprint(key), 'records': records}
+    if args.save is not None:
+        try:  # The records are already gone from the service: print them whatever happens to the file.
+            _write_private(args.save, ''.join(json.dumps(r) + '\n' for r in records).encode('utf-8'))
+            result['saved'] = str(args.save)
+        except OSError as error:
+            result.update(ok=False, save_error=f'{type(error).__name__}: {error}')
+    _print(result)
+    return 0 if result['ok'] else 1
 
 
 def _reset(args):

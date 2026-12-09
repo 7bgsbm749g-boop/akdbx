@@ -513,7 +513,7 @@ def parser() -> argparse.ArgumentParser:
     shape = commands.add_parser('capture-page-shape', help=(
         'read-only: record the structure of one field (allowlisted attributes, guard styles, geometry, hit test, '
         'never values) and every reason a pin of --kind would refuse, for a test fixture; prints origins, never '
-        'a full URL (CDP route; 0.65.0)'))
+        'a full URL (CDP route; 0.66.0)'))
     shape.add_argument('--page-id', required=True)
     shape.add_argument('--frame-id', required=True)
     page_url.add(shape, 'top-url', required=True, help='exact verified top-level page URL')
