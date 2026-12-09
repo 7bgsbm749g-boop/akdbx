@@ -298,7 +298,7 @@ def test_same_site_child_frame_route_and_cross_site_refusal(lab):
         refused = broker.dispatch(dict(action='pin-password-target', password_protocol=1, page_id=lab.page_id,
                                        frame_id=frame_id, top_url=top, selector='#password', mode='password',
                                        frame_protocol=1, frame_origin='https://evil.example.net'))
-        assert refused == failure()
+        assert refused == refusal('frame-cross-site')
         assert frame_evaluate(lab, frame_id, record, FRAME_DIGEST, await_promise=True) == EMPTY
     finally:
         broker.passwords.close()
