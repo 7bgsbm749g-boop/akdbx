@@ -694,3 +694,40 @@ def test_a_failed_unlock_keeps_the_show_setup_tick(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_vault_with_no_master_password_offers_the_setup_after_its_key_file_unlock(tmp_path):
+    """Its key file, brought by the page, is its master password; the link alone never unlocks it."""
+    from test_unlock_keys import multipart
+    folder = tmp_path / 'vault'
+    folder.mkdir(mode=0o700)
+    key_file = folder / 'vault.key'
+    key_file.write_bytes(b'synthetic key file')
+    database = folder / 'vault.kdbx'
+    vault = create_database(io.BytesIO(), password=None, keyfile=str(key_file))
+    params = vault.kdbx.header.value.dynamic_header.kdf_parameters.data.dict
+    params['I'].value, params['M'].value = 1, 1024 * 1024
+    vault.add_entry(vault.root_group, 'Synthetic site', 'synthetic-account', 'synthetic-site-secret')
+    vault.save(str(database))
+    database.chmod(0o600)
+    key_file.unlink()
+    broker, server, socket_path = serve(tmp_path, database)
+    key = Key()
+    try:
+        link = route(broker.unlock_url)
+        status, _, page = post(socket_path, link, {'password': '', 'show_key_setup': 'on'})
+        assert status == 400 and broker.locked
+        body, content_type = multipart([('password', '')], [('keyfile', 'vault.key', b'synthetic key file')])
+        status, _, page = call(socket_path, 'POST', link, body, content_type=content_type)
+        assert status == 200 and not broker.locked and b'Set up a security key' in page
+        status, _, page = set_up(socket_path, page, key)
+        assert status == 200 and b'Security key set up' in page
+        broker.lock()
+        link = route(broker.unlock_url)
+        status, _, page = call(socket_path, 'GET', link)
+        status, _, page = post(socket_path, link, quick_fields(page, key))
+        assert status == 200 and not broker.locked and b'data-token' not in sheet(page)
+        assert broker.vault.find_entries(title='Synthetic site', first=True) is not None
+    finally:
+        server.shutdown()
+        server.server_close()

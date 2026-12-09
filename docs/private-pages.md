@@ -716,7 +716,9 @@ the attempt does not count:
 Only the page after a master-password unlock shows the setup (0.68.0). The
 page after a security-key unlock never does: a key that someone holds must not
 add more keys that replace the master password. To add a backup key, unlock
-with the master password. **Set up another security key** adds a backup key
+with the master password. A vault with no master password has none to type:
+there, the key file or hardware key that the page brings counts as the master
+password, because whoever has it can already open the vault. **Set up another security key** adds a backup key
 or a passkey on another device, up to 8 for one vault at one address; then the page says so and
 offers no setup until you remove them. **Remove the security key set up
 here** removes all of them for this address and vault. A broker keeps up to
@@ -751,7 +753,8 @@ security-key unlock form has no such box.
 
 The setup stays safe. Whoever has a setup token can add a key that opens the
 vault, so the token goes only to the page of a master-password unlock that the
-user made. The unlock link alone does not get it: without the master password,
+user made (for a vault with no master password: an unlock with the key file or
+hardware key that the page brings). The unlock link alone does not get it: without the master password,
 the box changes nothing, and a page for a vault that is already unlocked has
 no setup. No `akdbx` command or broker action shows the setup or changes the
 choice. The box under the setup uses the same one-time token as the setup
