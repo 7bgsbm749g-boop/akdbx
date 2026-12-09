@@ -135,8 +135,8 @@ def inject(script: str) -> str:
 # state, before any entry is read. digit: a phone-digit box (browser_identity),
 # which takes any autocomplete value. A refusal by a check these cannot name
 # (the custom dropdown's list, a phone-digit count) stays generic.
-# The group of single-character boxes around one box of a split phone-digit challenge: the digit
-# pin (browser_identity) and DIAGNOSE use this one copy.
+# The group of single-character boxes around one box of a split phone-digit challenge, as the
+# digit pin (browser_identity._digit_pin, also in the fill extension) finds it; a test keeps the two equal.
 DIGIT_BOXES = r"""
   const digitBox = (n, doc) => n instanceof HTMLInputElement && ['text','tel','number'].includes(n.type) &&
     n.maxLength === 1 && n.getRootNode() === doc;

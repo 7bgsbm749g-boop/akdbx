@@ -41,7 +41,8 @@ of another site; `frame-not-processor` for a card frame of another site that is
 not a listed or approved processor). A box of a split phone-digit challenge
 must be the digit's box in a group of that many boxes (`field-place`). The few
 checks that these codes cannot describe stay generic: the custom dropdown's
-list, and a frame walk that cannot finish (a parent frame of another origin).
+list, a field drawn through a closed shadow root, and a frame walk that cannot
+finish (a parent frame of another origin).
 
 ## Reasons
 

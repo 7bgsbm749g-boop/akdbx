@@ -541,6 +541,17 @@ def test_a_page_shape_of_a_phone_digit_box_uses_the_box_rules_of_its_pin(chrome)
     assert chrome.broker.card_targets.pins == {}
 
 
+def test_the_diagnosis_finds_a_digit_box_group_as_the_digit_pin_does():
+    """DIAGNOSE keeps its own copy of the digit pin's group rule (the pin is also in the fill extension)."""
+    from akdbx.browser_identity import DIGIT_PIN_SCRIPT
+    from akdbx.field_rules import DIAGNOSE
+    for part in ("['text','tel','number'].includes(n.type)", 'n.maxLength === 1', 'n.getRootNode() === doc',
+                 'node && i < 8; ++i, node = node.parentElement', "node.querySelectorAll('input')",
+                 'if (boxes.length > 1) return boxes;'):
+        assert part in DIGIT_PIN_SCRIPT and part in DIAGNOSE, part
+    assert 'boxes.length === digit.count && boxes[digit.index] === el' in DIAGNOSE
+
+
 def test_a_page_shape_in_a_sandboxed_frame_names_its_reason(chrome):
     """A sandbox gives the frame an opaque origin: its parents are of another origin, the walk stops there."""
     framed = chrome.url.replace('/payment', '/framed-sandbox')
