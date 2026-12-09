@@ -22,7 +22,7 @@ from akdbx.broker import Broker
 from akdbx.browser_card import BrowserCards, CDP, CardTargetError, browser_endpoint, failure, TTL, MAX_PINS
 from akdbx.cards import FIELDS, MARKER
 from test_broker import Entry, Vault, RecordingTyper, running_broker
-from akdbx import cli
+from akdbx import cli, reasons
 from test_cards import CARD
 from test_writes import deployed, template
 from test_target import isolated_x11
@@ -1088,12 +1088,17 @@ def hintless_pin(chrome, page, selector, field, **changes):
     return pin(chrome, field, selector, top_url=page.url, frame_url=page.url, frame_id=page.frame, **changes)
 
 
+def refused(reason):
+    """A card pin refused before any entry was read, with its named reason."""
+    return reasons.refusal(reason, 'card fill')
+
+
 @pytest.mark.parametrize('field,selector,expected', [
     ('cc-number', '#pidlInput_accountToken', CARD['number']), ('cc-csc', '#pidlInput_cvvToken', CARD['csc']),
     ('cc-number', '#hint-on', CARD['number'])])
 def test_a_card_field_without_a_hint_fills_only_with_its_purpose(chrome, field, selector, expected):
     page = hintless(chrome)
-    assert hintless_pin(chrome, page, selector, field) == failure()
+    assert hintless_pin(chrome, page, selector, field) == refused('token-missing')
     target = hintless_pin(chrome, page, selector, field, field_purpose=field)
     assert target['ok'], target
     assert fill(chrome, target, field) == dict(ok=True, filled=field, card_delivery='cdp-card-element-v1')
@@ -1105,13 +1110,13 @@ def test_a_card_field_without_a_hint_fills_only_with_its_purpose(chrome, field, 
 def test_a_card_purpose_never_overrides_another_hint_or_off(chrome):
     page = hintless(chrome)
     # A hint for another detail, or with a section the card grammar refuses, still refuses.
-    assert hintless_pin(chrome, page, '#conflict', 'cc-number', field_purpose='cc-number') == failure()
-    assert hintless_pin(chrome, page, '#sub-hint', 'cc-number', field_purpose='cc-number') == failure()
+    assert hintless_pin(chrome, page, '#conflict', 'cc-number', field_purpose='cc-number') == refused('token-conflict')
+    assert hintless_pin(chrome, page, '#sub-hint', 'cc-number', field_purpose='cc-number') == refused('token-conflict')
     # A purpose for another field, or one that is not a card detail, refuses.
     assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-number', field_purpose='cc-csc') == failure()
     assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-number', field_purpose='postal-code') == failure()
     # autocomplete=off needs its own flag, which needs the purpose.
-    assert hintless_pin(chrome, page, '#hint-off', 'cc-number', field_purpose='cc-number') == failure()
+    assert hintless_pin(chrome, page, '#hint-off', 'cc-number', field_purpose='cc-number') == refused('token-off')
     assert hintless_pin(chrome, page, '#hint-off', 'cc-number', allow_autocomplete_off=True) == failure()
     target = hintless_pin(chrome, page, '#hint-off', 'cc-number', field_purpose='cc-number', allow_autocomplete_off=True)
     assert target['ok'], target
@@ -1142,8 +1147,8 @@ def dropdown_state(chrome, selector):
     ('cc-exp-month', '#one-based-names', None, 'September')])
 def test_an_aria_expiry_dropdown_chooses_the_one_matching_option(chrome, field, selector, formatting, shown):
     page = hintless(chrome)
-    # Without the purpose, a dropdown button is not a card field.
-    assert hintless_pin(chrome, page, selector, field) == failure()
+    # Without the purpose, a dropdown button is not a card field: it needs the named purpose.
+    assert hintless_pin(chrome, page, selector, field) == refused('token-missing')
     target = hintless_pin(chrome, page, selector, field, field_purpose=field)
     assert target['ok'], target
     result = fill(chrome, target, field, **({'format': formatting} if formatting else {}))
@@ -1173,7 +1178,8 @@ def test_a_button_that_is_not_an_aria_listbox_dropdown_refuses(chrome, selector)
     page = hintless(chrome)
     assert hintless_pin(chrome, page, selector, 'cc-exp-month', field_purpose='cc-exp-month') == failure()
     # A card number never goes to a dropdown, even a well-formed one.
-    assert hintless_pin(chrome, page, '#pidlInput_expiryMonth', 'cc-number', field_purpose='cc-number') == failure()
+    assert hintless_pin(chrome, page, '#pidlInput_expiryMonth', 'cc-number', field_purpose='cc-number') == refused(
+        'field-kind')
     assert evaluate(chrome, 'events') == []
 
 

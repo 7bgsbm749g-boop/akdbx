@@ -160,8 +160,9 @@ DIAGNOSE = inject(r"""(selector, kind, field, frameURL, topURL, crossOrigin, att
     return found;
   }
   const el = all[0];
-  // An expiry month or year may be a custom dropdown (a button or an ARIA combobox).
-  const custom = kind === 'card' && attested && ['cc-exp-month','cc-exp-year'].includes(field) &&
+  // An expiry month or year may be a custom dropdown (a button or an ARIA combobox). It takes only a named
+  // purpose, so without one its reason is the missing token, not the element type.
+  const custom = kind === 'card' && ['cc-exp-month','cc-exp-year'].includes(field) &&
     (el instanceof HTMLButtonElement || el.getAttribute('role') === 'combobox');
   const wrong = custom ? rules.token(el, kind, field, attested, allowOff) :
     rules.purpose(el, kind, field, attested, allowOff);
