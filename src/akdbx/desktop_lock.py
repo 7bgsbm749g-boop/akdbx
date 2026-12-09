@@ -144,65 +144,40 @@ def _hyprland(lock, stop, ready):
                     lock()
 
 
-@contextmanager
-def _windows_power_events(hwnd):
-    """Opt this window into suspend/resume delivery, including Modern Standby."""
-    import ctypes
-    from ctypes import wintypes
-    api = ctypes.WinDLL('user32', use_last_error=True)
-    register = api.RegisterSuspendResumeNotification
-    register.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    register.restype = wintypes.HANDLE
-    unregister = api.UnregisterSuspendResumeNotification
-    unregister.argtypes = [wintypes.HANDLE]
-    unregister.restype = wintypes.BOOL
-    handle = register(hwnd, 0)  # DEVICE_NOTIFY_WINDOW_HANDLE
-    if not handle:
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        yield
-    finally:
-        unregister(handle)
+# No PYTHON* variables and no script folder on the import path, but the user
+# site stays: pip installs pywin32 there when site-packages is read-only.
+WINDOWS_HELPER_FLAGS = ('-E', '-P')
 
 
 def _windows(lock, stop, ready):
-    import win32api
-    import win32con
-    import win32event
-    import win32gui
-    import win32ts
+    # The window and its message loop run in a helper process: a window hook of
+    # a program of this user can load its DLL into a thread that receives
+    # window messages, and the broker holds the open vault.
+    helper = os.path.join(os.path.dirname(__file__), 'windows_lock_helper.py')
+    with subprocess.Popen([sys.executable, *WINDOWS_HELPER_FLAGS, helper, str(threading.get_ident())],
+                          stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          creationflags=subprocess.CREATE_NO_WINDOW) as proc:
+        def end_on_stop():
+            while proc.poll() is None:
+                if stop.wait(0.5):
+                    proc.kill()
+                    return
 
-    def message(hwnd, msg, param, data):
-        if msg == 0x02B1 and param == 7:  # WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK
-            lock()
-        elif msg == win32con.WM_POWERBROADCAST and param in (4, 7, 18):  # suspend / resume
-            lock()
-            return 1
-        return win32gui.DefWindowProc(hwnd, msg, param, data)
-
-    wc = win32gui.WNDCLASS()
-    wc.hInstance = win32api.GetModuleHandle(None)
-    wc.lpszClassName = 'akdbx-vault-lock-' + str(threading.get_ident())
-    wc.lpfnWndProc = message
-    atom = win32gui.RegisterClass(wc)
-    try:
-        # A hidden top-level window receives power broadcasts; a message-only window does not.
-        hwnd = win32gui.CreateWindow(atom, '', 0, 0, 0, 0, 0, 0, 0, wc.hInstance, None)
+        threading.Thread(target=end_on_stop, daemon=True, name='akdbx-lock-helper').start()
         try:
-            win32ts.WTSRegisterSessionNotification(hwnd, 0)  # this session only
-            try:
-                with _windows_power_events(hwnd):
+            while event := proc.stdout.read(1):
+                if event == b'R':
                     ready()
-                    while not stop.is_set():
-                        win32event.MsgWaitForMultipleObjects((), False, 500, win32con.QS_ALLINPUT)
-                        if win32gui.PumpWaitingMessages():
-                            break
-            finally:
-                win32ts.WTSUnRegisterSessionNotification(hwnd)
+                elif event == b'L':
+                    lock()
+                    try:  # the helper holds a suspend until this arrives
+                        proc.stdin.write(b'A')
+                        proc.stdin.flush()
+                    except OSError:
+                        pass
         finally:
-            win32gui.DestroyWindow(hwnd)
-    finally:
-        win32gui.UnregisterClass(atom, wc.hInstance)
+            proc.kill()
 
 
 def _macos(lock, stop, ready):

@@ -281,7 +281,7 @@ def test_card_hints_never_authorize_a_totp_pin(browser):
                  'aria-label="Security CVC"', 'name=cc-csc', 'name=credit_card',
                  'aria-label="Card security code"', 'name=CVV2', 'name=CVC2']:
         b.field('type=text ' + hint)
-        # The CDP pin names the refusal (0.66.0); either way no code can be typed there.
+        # The CDP pin names the refusal (0.67.0); either way no code can be typed there.
         assert b.pin() in ((refusal('field-kind'),) if b.route == 'cdp' else (failure(), refusal('field-kind'))), hint
         assert b.evaluate('otp.value === "" && keyEvents === 0')
 

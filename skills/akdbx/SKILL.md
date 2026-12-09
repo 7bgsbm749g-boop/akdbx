@@ -985,7 +985,7 @@ authorization covers akdbx PRs, merges and releases:
   implement it, test it, and **ship** it (the user's word for PR, merge and a
   patch release). Do this even if your current task can continue another way.
   Wait for the release only if your task needs it.
-- **General rule first.** A refused pin names its cause in `reason` (0.66.0,
+- **General rule first.** A refused pin names its cause in `reason` (0.67.0,
   CDP route; a password pin also takes `--explain` on both routes, and
   `capture-page-shape` lists every failed check for any kind without arming a
   pin). Read it

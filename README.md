@@ -346,8 +346,44 @@ limits are in [Android devices](skills/akdbx/references/android.md).
 - The broker starts locked. The user enters the master password only on the private HTTPS unlock page, never in chat, terminal input, arguments, or environment variables. The page is HTTPS on `127.0.0.1` with the broker's own certificate, or (Linux or macOS) a Unix socket behind Tailscale Serve; it never binds the LAN or tailnet and never serves plain HTTP over TCP. Through the optional akdbx relay, TLS still ends in the broker: the relay forwards only encrypted bytes, and the broker trusts no name, certificate or header from it without checking.
 - After unlock, browser password fills go to a retained DOM password input, through the extension route or an explicitly configured Chromium CDP connection. Native field pins use retained masked native controls (on macOS from 0.52.0). Neither path sends password keys or Tab. Unsupported targets refuse delivery without terminal approval.
 - Errors are deliberately generic after the typing boundary.
+- Other programs of your OS user cannot read or change the broker's memory on
+  Linux and Windows (0.66.0). The broker sets this at start, before the vault
+  opens; a broker that cannot set it does not start.
+  - Linux: the broker is not dumpable (`PR_SET_DUMPABLE` 0). Only root can
+    attach to it or read `/proc/PID/mem`, and a crash writes no core file.
+  - Windows: the access lists of the broker process and of its threads give
+    SYSTEM full access (an administrator with the debug privilege can also
+    open any process). Your user can only identify the broker, wait for it
+    and stop it (`akdbx status`, `taskkill`, Task Manager); it cannot read or
+    write its memory, start or change a thread in it, or copy its handles. An
+    OWNER RIGHTS entry removes the owner's right to rewrite the lists. The
+    broker also restricts each thread that Python starts later, at its first
+    Python step (a broker that cannot do this stops); a thread that Windows
+    itself starts later (for example for UI Automation) keeps the default
+    list. The broker loads no global window hook, AppInit or legacy IME DLL,
+    and it receives no window messages, so a window hook on one of its threads
+    never runs: a helper process (`windows_lock_helper.py`) receives the
+    screen lock and sleep messages and tells the broker. The helper holds no
+    secret; a program of your user can stop it or keep it silent, and the
+    broker locks the vault when the helper stops.
+    With a venv, the venv's `python.exe` or `pythonw.exe` launcher starts the
+    broker as its child and keeps a handle to it: the broker restricts the
+    launcher too, so that your user cannot copy that handle, write the
+    launcher's memory or start a thread in it. A process that reads a command
+    line from memory (for example `Get-CimInstance Win32_Process`) gets none
+    for the broker; find the launcher, whose command line stays visible.
+    Stopping the launcher stops the broker.
+  - macOS: no change.
+  - Limits. The block starts when the broker starts: a program of your user
+    that was already running then can open the broker before the block and
+    keep what it opened, so restart the broker after you remove such a
+    program. On Windows, a new Python thread keeps the default list until its
+    first Python step. On Windows, start the broker with the logon task that
+    setup makes: a terminal, or the `akdbx.exe` script, that starts
+    `akdbx serve` keeps a handle to the broker or its launcher, and a program
+    of your user can copy that handle.
 
-This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** protect against a malicious process running as your OS user, a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
+This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** fully protect against a malicious process running as your OS user: the memory block above stops it from reading the unlocked vault out of a running broker, but it can still read the encrypted vault file, record the master password when you type it on that computer, show a fake unlock page, or change the files that start the broker and wait for the next start. It also does not protect against a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
 
 ### Visibility checks: what they stop
 
@@ -379,7 +415,7 @@ its form partners are visible (no style guard, no hit test); its address and
 texted-code fills use the agent pin checks. Native field and Android pins have
 their own checks ([support matrix](docs/support-matrix.md)).
 
-From 0.66.0 the agent pins and the popup (fill extension 0.28.0) share one
+From 0.67.0 the agent pins and the popup (fill extension 0.28.0) share one
 field rule ([field rules](docs/field-rules.md)). When the focused field has no
 card token, the popup asks which card detail it takes and fills only after the
 user picks one, for that field only. A CDP pin that refuses before any entry is

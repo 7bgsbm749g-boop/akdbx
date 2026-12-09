@@ -77,7 +77,7 @@ def focus_failure():
 
 
 def refusal(reason, kind='autofill'):
-    """A named pin refusal (0.66.0): every check before the secret names its cause."""
+    """A named pin refusal (0.67.0): every check before the secret names its cause."""
     from .reasons import refusal as named
     return named(reason, kind)
 

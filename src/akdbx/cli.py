@@ -29,6 +29,7 @@ from .writes import BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
 from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import site_access_cli
+from . import memory_guard
 from . import ssh_agent, ssh_cli
 from . import processor_cli, reasons
 from .native_fields import DELIVERY as NATIVE_DELIVERY
@@ -513,7 +514,7 @@ def parser() -> argparse.ArgumentParser:
     shape = commands.add_parser('capture-page-shape', help=(
         'read-only: record the structure of one field (allowlisted attributes, guard styles, geometry, hit test, '
         'never values) and every reason a pin of --kind would refuse, for a test fixture; prints origins, never '
-        'a full URL (CDP route; 0.66.0)'))
+        'a full URL (CDP route; 0.67.0)'))
     shape.add_argument('--page-id', required=True)
     shape.add_argument('--frame-id', required=True)
     page_url.add(shape, 'top-url', required=True, help='exact verified top-level page URL')
@@ -979,6 +980,14 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -> int:
+    # Before the vault opens: other programs of this OS user must not read the
+    # broker's memory (memory_guard). A broker that cannot set this refuses.
+    try:
+        memory_guard.block_memory_reads()
+    except OSError:
+        print('could not block other programs of this user from reading the broker memory; '
+              'the broker did not start', file=sys.stderr)
+        return 2
     if sys.platform == 'darwin':
         from .macos import prepare_runtime, macos_page_socket
         try:
