@@ -39,14 +39,14 @@
   const GUARD = __CARD_GUARD__;
   const count = () => __PASSWORD_COUNT__;
   const MAX_PINS = 16, MAX_PROBES = 4, PIN_MS = 30000, PROBE_MS = 60000;
-  const CARD_TOKENS = ["cc-name", "cc-number", "cc-exp-month", "cc-exp-year", "cc-exp", "cc-csc"];
-  const IDENTITY_TOKENS = ["name", "given-name", "additional-name", "family-name", "address-line1", "address-line2",
-    "address-line3", "address-level2", "address-level1", "postal-code", "country", "country-name", "tel", "email",
-    "street-address"];
+  // The shared field rules (field_rules.py), as the agent pins use them.
+  const RULES = __FIELD_RULES__;
   const pins = new Map(), guards = new Map(), probes = new Map();
   const owners = new Map(), listens = new Map(), ownerProbes = new Map();
   const MAX_NODES = 50000, MAX_FRAMES = 256, LISTEN_MS = 5000;
   let lastFocus = null, cancelOtpProbe = null;
+  // The field the popup asked the user about (purpose picker): a chosen purpose applies to it only.
+  let picked = null;
 
   const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
     b => b.toString(16).padStart(2, "0")).join("");
@@ -244,6 +244,19 @@
     pins.set(id, {kind, mode: kind === "password" ? spec.mode : kind === "read" ? "read" : spec.field, state,
       created: performance.now()});
     return id;
+  }
+
+  // --explain (fill extension 0.28.0): the password pin's own checks with explain on, which
+  // retain nothing and arm nothing. Only reason codes leave this world.
+  function explain(spec, frameURL) {
+    let state = null;
+    try {
+      state = CAPTURE(spec.selector, spec.username_selector, spec.mode, frameURL, spec.password_purpose,
+        spec.allow_autocomplete_off === true, spec.frame_origin, true);
+    } catch {
+      state = null;
+    }
+    return state && Array.isArray(state.explain) ? state.explain.filter(code => typeof code === "string") : null;
   }
 
   function geometry(id) {
@@ -490,51 +503,46 @@
     return list;
   }
 
+  // The shared visibility rule (field_rules) without the viewport: the focused field's
+  // partners in the same form may be below the fold, never outside the page.
   function shown(el) {
-    if (!el.isConnected || el.disabled || el.readOnly || el.closest("[inert]") || document.visibilityState !== "visible") {
-      return false;
-    }
-    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
-    return el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) && r.width > 0 && r.height > 0 &&
-      s.visibility === "visible" && s.display !== "none" && Number(s.opacity) !== 0;
+    return RULES.shown(el, false) === null;
   }
 
   // One rule in every frame: the standard autocomplete token. The broker decides
   // which frames may take which kind (card_route, login_origin, identity_route).
+  // A card field follows the agent card pin's own rule (RULES.detail).
   function role(el) {
     const input = el instanceof HTMLInputElement;
     const type = input ? el.type : el.tagName.toLowerCase();
     const last = tokens(el).slice(-1)[0] || "";
-    if (CARD_TOKENS.includes(last) && (input && ["text", "tel", "password"].includes(type) ||
-        type === "select" && ["cc-exp-month", "cc-exp-year"].includes(last))) {
-      return {kind: "card", role: last};
-    }
+    const card = RULES.detail(el);
+    if (card && card.kind === "card") return {kind: "card", role: card.field};
     if (input && last === "one-time-code") return {kind: "totp", role: "totp"};
     if (input && type === "password") return {kind: "login", role: "password"};
     if (input && ["text", "email"].includes(type) && last === "username") return {kind: "login", role: "username"};
     return identityRole(el);
   }
 
-  // The identity pin's own field rules (browser_card PIN_SCRIPT): the autocomplete
-  // grammar (an optional section-*, then shipping or billing, then home, work,
-  // mobile, fax or pager for tel and email, then the field) and the element type
-  // each field takes. The scope is the section and the address part, so the popup
-  // fills only the focused field's own address, never a billing and a shipping mix.
+  // The identity pin's own field rule (field_rules, as the agent pin applies it): the
+  // autocomplete grammar and the element type each field takes. The scope is the section
+  // and the address part, so the popup fills only the focused field's own address, never
+  // a billing and a shipping mix.
   function identityRole(el) {
-    const list = (el.getAttribute("autocomplete") || "").replace(/[A-Z]/g, c => c.toLowerCase())
-      .match(/[^\t\n\f\r ]+/g) || [];
+    const list = RULES.tokens(el) || [];
     const field = list[list.length - 1];
-    if (!IDENTITY_TOKENS.includes(field)) return null;
+    if (!RULES.IDENTITY.includes(field) || RULES.purpose(el, "identity", field) !== null) return null;
     const prefix = list.slice(0, -1);
     const section = prefix[0]?.startsWith("section-") ? prefix.shift() : "";
     const part = ["shipping", "billing"].includes(prefix[0]) ? prefix.shift() : "";
-    if (["tel", "email"].includes(field) && ["home", "work", "mobile", "fax", "pager"].includes(prefix[0])) prefix.shift();
-    if (prefix.length) return null;
-    const fits = el instanceof HTMLInputElement
-      ? el.type === "text" || el.type === "email" && field === "email" || el.type === "tel" && field === "tel"
-      : el instanceof HTMLSelectElement ? !el.multiple && ["country", "country-name", "address-level1"].includes(field)
-        : el instanceof HTMLTextAreaElement && field === "street-address";
-    return fits ? {kind: "identity", role: field, scope: section + " " + part} : null;
+    return {kind: "identity", role: field, scope: section + " " + part};
+  }
+
+  // The card details the user may name in the popup for a field whose own
+  // autocomplete token names none (no token, `on` or `off`): those its element
+  // type can take, by the agent pin's rule with a named purpose.
+  function cardChoices(el) {
+    return RULES.CARD.filter(field => RULES.purpose(el, "card", field, true, true) === null);
   }
 
   // A structural selector for exactly this element of the document tree, so the
@@ -582,16 +590,33 @@
     return focused.form ? el.form === focused.form : !el.form;
   }
 
-  function probe() {
+  // purpose: a card detail the user chose in the popup for a field with no hint
+  // of its own (cardChoices); without one, such a field answers its choices.
+  function probe(purpose = null) {
     const focus = lastFocus;
     if (!focus || focus.el !== document.activeElement || !shown(focus.el)) return null;
-    let first = role(focus.el);
+    let first = null;
+    if (purpose !== null) {
+      // The user's choice names the field they were asked about: one use, the same element
+      // unchanged on the same page. A page that moved the focus (also to a tagged field) or
+      // replaced the field meanwhile gets nothing.
+      const asked = picked;
+      picked = null;
+      if (!asked || asked.el !== focus.el || asked.identity !== identity(focus.el) || asked.url !== location.href ||
+          performance.now() - asked.created >= PROBE_MS || !cardChoices(focus.el).includes(purpose)) return null;
+      first = {kind: "card", role: purpose};
+    }
+    first = first || role(focus.el);
     const inputs = Array.from(document.querySelectorAll("input,select,textarea")).slice(0, 256)
       .filter(el => sameScope(focus.el, el) && shown(el));
     const index = inputs.indexOf(focus.el);
     if (!first && focus.el instanceof HTMLInputElement && ["text", "email"].includes(focus.el.type) &&
         inputs.slice(index + 1).some(el => isLoginPassword(el))) {
       first = {kind: "login", role: "username"};  // A sign-in form without hints.
+    }
+    if (!first && index >= 0 && cardChoices(focus.el).length) {
+      picked = {el: focus.el, identity: identity(focus.el), url: location.href, created: performance.now()};
+      return {t: focus.t, choose: cardChoices(focus.el)};
     }
     if (!first || index < 0) return null;
     // Only the top document can use the popup TOTP path. Framed codes need
@@ -889,7 +914,7 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    pin, geometry, release, fill, read, guard, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    pin, explain, geometry, release, fill, read, guard, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerCheck, ownerRelease,

@@ -24,7 +24,9 @@ import time
 import threading
 from urllib.parse import urlsplit
 
-from .target import TargetError, DeliveryError, PageFocusError
+from .target import TargetError, DeliveryError, PageFocusError, Refusal
+from .field_rules import FIELD_RULES
+from . import reasons
 from .totp import https_origin
 from . import password_frames
 from . import cdp_peer
@@ -234,11 +236,23 @@ TOTP_FIELD = r'''(function(e, digits = null) {
 
 # Both scripts run in a fresh isolated world. Retain the actual elements, native
 # setter/getters and document, never resolve a replacement by selector on fill.
-CAPTURE = r'''(function(selector, usernameSelector, mode, url, passwordPurpose, allowAutocompleteOff, frameOrigin) {
+CAPTURE = r'''(function(selector, usernameSelector, mode, url, passwordPurpose, allowAutocompleteOff, frameOrigin, explain = false) {
+  const rules = __FIELD_RULES__;
+  // Each check before the secret names its reason (reasons.REASONS). Explain mode
+  // notes every failed check, arms nothing and returns them.
+  const found = [];
+  const fail = code => { if (!explain) throw code; if (!found.includes(code)) found.push(code); };
   // A child frame must keep its exact non-opaque origin (sandboxing makes it "null").
   const sameOrigin = () => frameOrigin === null || (location.origin === frameOrigin && self.origin === frameOrigin);
-  if (!isSecureContext || location.href !== url || !sameOrigin() || !document.hasFocus() || document.visibilityState !== 'visible') throw 0;
-  const query = s => { const a = document.querySelectorAll(s); if (a.length !== 1) throw 0; return a[0]; };
+  if (!isSecureContext) fail('page-insecure');
+  if (location.href !== url || !sameOrigin()) fail(frameOrigin === null ? 'page-changed' : 'frame-changed');
+  if (!document.hasFocus() || document.visibilityState !== 'visible') fail('page-focus');
+  const one = s => { const a = document.querySelectorAll(s); return a.length === 1 ? a[0] : null; };
+  const query = s => {
+    const a = document.querySelectorAll(s);
+    if (a.length !== 1) fail(a.length ? 'selector-many' : 'selector-none');
+    return a.length === 1 ? a[0] : null;
+  };
   const password = mode === 'username' ? null : query(selector);
   const username = ['password','totp'].includes(mode) ? null : query(mode === 'username' ? selector : usernameSelector);
   const created = performance.now();
@@ -248,7 +262,7 @@ CAPTURE = r'''(function(selector, usernameSelector, mode, url, passwordPurpose, 
   const originalPasswordAutocomplete = password ? attribute.call(password, 'autocomplete') : null;
   // Explicit OTP mode admits one whole code only. Retain all field metadata;
   // changing it away and back taints the pin as well.
-  const otpAttributes = mode === 'totp' ? [...password.attributes].map(a => [a.name, a.value]) : null;
+  const otpAttributes = mode === 'totp' && password ? [...password.attributes].map(a => [a.name, a.value]) : null;
   const otpMetadata = e => otpAttributes.length === e.attributes.length &&
     otpAttributes.every(([name, value]) => attribute.call(e, name) === value);
   const totpField = __TOTP_FIELD__;
@@ -272,11 +286,23 @@ CAPTURE = r'''(function(selector, usernameSelector, mode, url, passwordPurpose, 
     return tokens.length === 1 && (secret ? ['current-password','new-password'] : ['username']).includes(tokens[0]) &&
       (!secret || !passwordPurpose || tokens[0] === passwordPurpose);
   };
-  const valid = (e, secret) => {
-    if (!(e instanceof HTMLInputElement) || !e.isConnected || e.ownerDocument !== document || e.disabled || e.readOnly || e.closest('[inert]')) return false;
-    const t = type.call(e), r = e.getBoundingClientRect(), s = getComputedStyle(e);
-    return (mode === 'totp' ? ['text','tel','number','password'].includes(t) : secret ? t === 'password' : ['text','email'].includes(t)) && hasAutocomplete(e, secret) && e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) && r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth && s.visibility === 'visible' && s.display !== 'none' && s.opacity !== '0';
+  // The shared purpose and visibility rules (field_rules); a code field keeps the whole-code rule.
+  // Every failed check of the field, in order: --explain lists them all, a pin refuses on the first.
+  const reasonsOf = (e, secret) => {
+    if (!(e instanceof HTMLInputElement) || e.ownerDocument !== document) return ['field-kind'];
+    const wrong = mode === 'totp' ?
+      (['text','tel','number','password'].includes(type.call(e)) && hasAutocomplete(e, secret) ? null : 'field-kind') :
+      rules.purpose(e, secret ? 'password' : 'username', null, secret && passwordPurpose || false, allowAutocompleteOff);
+    return [wrong, rules.shown(e, true, false)].filter(Boolean);  // page-focus is checked above
   };
+  // hasAutocomplete also holds the taint rules: a changed attested field or code field refuses.
+  const valid = (e, secret) => reasonsOf(e, secret).length === 0 && hasAutocomplete(e, secret);
+  for (const [e, secret] of [[password, true], [username, false]]) {
+    for (const r of e ? reasonsOf(e, secret) : []) fail(r);
+  }
+  if (password && username && (password === username || password.form !== username.form)) fail('field-form');
+  if ((username || password) && document.activeElement !== (username || password)) fail('field-focus');
+  if (explain) return {explain: found};
   let tainted = false;
   const dirty = () => { tainted = true; };
   if (!window.navigation) throw 0;
@@ -300,12 +326,12 @@ CAPTURE = r'''(function(selector, usernameSelector, mode, url, passwordPurpose, 
   };
   const originalFocus = document.activeElement;
   const check = () => performance.now() - created < 30000 && !tainted && isSecureContext && location.href === url && sameOrigin() && document.hasFocus() && document.visibilityState === 'visible' && document.activeElement === originalFocus &&
-    (!password || valid(password, true) && query(selector) === password) &&
-    (!username || valid(username, false) && query(mode === 'username' ? selector : usernameSelector) === username) &&
+    (!password || valid(password, true) && one(selector) === password) &&
+    (!username || valid(username, false) && one(mode === 'username' ? selector : usernameSelector) === username) &&
     (!password || !username || password !== username && password.form === username.form);
   if (!check() || originalFocus !== (username || password)) { dispose(); throw 0; }
   return {password, username, setter, getter:Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').get, check, acceptsTotp, mode, url, dispose};
-})'''.replace('__TOTP_FIELD__', TOTP_FIELD)
+})'''.replace('__TOTP_FIELD__', TOTP_FIELD).replace('__FIELD_RULES__', FIELD_RULES)
 # Read pins (`mode: "read"`) retain one element that shows a secret. The caller
 # must focus it. Text selection is not accepted: on X11, Chromium publishes any
 # selected text to the PRIMARY selection, outside the broker. Pin and read both require the exact
@@ -831,7 +857,7 @@ class BrowserPasswords:
         request, profile, slot = browser_slots.select(request, self.profile, self.slots)
         required = {'action', 'password_protocol', 'page_id', 'frame_id', 'top_url', 'selector', 'mode'}
         optional = set(request) & {'password_purpose', 'allow_autocomplete_off', 'frame_protocol', 'frame_origin', 'capture_protocol',
-                                   'read_kind'}
+                                   'read_kind', 'explain'}
         reading = request.get('mode') == 'read'
         if (set(request) != required | optional | ({'username_selector'} if request.get('mode') == 'login' else set())
                 or type(request.get('password_protocol')) is not int or request['password_protocol'] != PROTOCOL
@@ -841,6 +867,8 @@ class BrowserPasswords:
                 or reading and (type(request['capture_protocol']) is not int or request['capture_protocol'] != CAPTURE_PROTOCOL)
                 # Only an explicit QR read; a text read sends no read_kind, so an older broker refuses the field.
                 or ('read_kind' in request and (not reading or request['read_kind'] != 'qr'))
+                # Explain runs the fill pin's checks and arms nothing; a read pin's own checks read its value.
+                or ('explain' in request and (request['explain'] is not True or reading))
                 or ('password_purpose' in request and (request['mode'] != 'password' or not isinstance(request['password_purpose'], str)
                                   or request['password_purpose'] not in {'current-password', 'new-password'}))
                 or ('allow_autocomplete_off' in request and (request['allow_autocomplete_off'] is not True
@@ -872,17 +900,26 @@ class BrowserPasswords:
         """Do browser I/O outside the vault/map locks, then publish one pin."""
         connection = CDP(profile)
         pin, retained = None, []
+        explain = request.get('explain') is True
+        noted = []
         try:
             page = connection.call('Target.getTargetInfo', {'targetId': request['page_id']})['targetInfo']
-            if page['type'] != 'page' or page['url'] != request['top_url']:
+            if page['type'] != 'page':
                 raise TargetError()
+            if page['url'] != request['top_url']:
+                raise Refusal('page-changed')
             session = connection.call('Target.attachToTarget', {'targetId': request['page_id'], 'flatten': True})['sessionId']
-            self._require_focus(connection, session, request['top_url'])
+            try:
+                self._require_focus(connection, session, request['top_url'])
+            except PageFocusError:
+                if not explain:
+                    raise
+                noted.append('page-focus')  # Explain goes on: the field checks do not need the focus.
             route, guards, origin = None, (), request.get('frame_origin')
             if origin is None:
                 frame = connection.call('Page.getFrameTree', session=session)['frameTree']['frame']
                 if frame['id'] != request['frame_id'] or frame_url(frame) != request['top_url']:
-                    raise TargetError()  # Child frames need the explicit frame route below.
+                    raise Refusal('frame-changed')  # Child frames need the explicit frame route below.
                 url, field_session = request['top_url'], session
             else:
                 route = password_frames.resolve(connection, session, request['page_id'], request['top_url'],
@@ -897,9 +934,9 @@ class BrowserPasswords:
             else:
                 script = CAPTURE
                 args = [request['selector'], request.get('username_selector'), request['mode'], url, request.get('password_purpose'),
-                        request.get('allow_autocomplete_off', False), origin]
+                        request.get('allow_autocomplete_off', False), origin, explain]
             arguments = [json.dumps(v) for v in args]
-            evaluation = {'contextId': world}
+            evaluation = {'contextId': world, **({'returnByValue': True} if explain else {})}
             if read_kind == 'qr':
                 # The decoder goes to the pin's own isolated world with the call; the pin awaits its drawing.
                 arguments.insert(0, qr_decoder())
@@ -907,7 +944,18 @@ class BrowserPasswords:
             evaluation['expression'] = script + '(' + ','.join(arguments) + ')'
             result = connection.call('Runtime.evaluate', evaluation, field_session,
                                      timeout=QR_PIN_TIMEOUT if read_kind == 'qr' else 3)
-            if 'exceptionDetails' in result or result['result'].get('type') != 'object' or 'objectId' not in result['result']:
+            if 'exceptionDetails' in result:
+                # A pin script throws only a code of its own table; anything else stays generic.
+                found = reasons.code(result['exceptionDetails'].get('exception', {}).get('value'))
+                raise Refusal(found) if found else TargetError()
+            if explain:
+                found = result['result'].get('value')
+                if not isinstance(found, dict) or not isinstance(found.get('explain'), list):
+                    raise TargetError()
+                password_frames.release_guards(connection, retained)
+                connection.close()  # Explain arms nothing.
+                return reasons.explained(noted + found['explain'])
+            if result['result'].get('type') != 'object' or 'objectId' not in result['result']:
                 raise TargetError()
             pin = PasswordPin(connection, field_session, result['result']['objectId'], page['targetId'], frame['id'], url, request['mode'],
                               request['top_url'] if route else None, origin, route, guards, slot, read_kind)
@@ -926,7 +974,9 @@ class BrowserPasswords:
                 # Remove owner-tracking listeners from a failed child-frame pin.
                 password_frames.release_guards(connection, retained)
                 connection.close()
-            raise (PageFocusError() if isinstance(exc, PageFocusError) else TargetError()) from None
+            if explain and isinstance(exc, Refusal):
+                return reasons.explained(noted + [exc.reason])  # A check that the rest cannot run past.
+            raise (exc if isinstance(exc, Refusal) else TargetError()) from None
 
     @staticmethod
     def _require_focus(connection, session, top_url):

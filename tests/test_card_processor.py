@@ -9,13 +9,13 @@ import time
 
 import pytest
 
-from akdbx import cli, extension_host
+from akdbx import cli, extension_host, page_shape
 from akdbx.browser_card import BrowserCards, CardTargetError, DELIVERY
 from akdbx.browser_identity import BrowserIdentities
 from akdbx.card_processor import RULE, document_url, frame_kind, https_origin
 from conftest import TEST_PROCESSORS as PROCESSOR_ORIGINS
 from test_card_chromium import (CHECKOUT_URL, STRIPE_CARD_ELEMENT_FRAME, STRIPE_CARD_FRAME, STRIPE_HABANERO_FRAME,
-                                UNLISTED_HOSTS, chrome, evaluate, pin, fill)
+                                UNLISTED_HOSTS, capture, chrome, evaluate, pin, fill)
 from test_cards import CARD
 from test_target import isolated_x11
 
@@ -237,7 +237,11 @@ def test_the_same_form_on_an_unlisted_or_lookalike_origin_is_refused(chrome, hos
     endpoint = STRIPE_HABANERO_FRAME.replace('js.stripe.com', host, 1)
     request, session = prepare(chrome, HABANERO['cc-number'], merchant_path='/frame-of/' + host, endpoint=endpoint)
     for extra in ({}, {'field_purpose': 'cc-number'}, {'field_purpose': 'cc-number', 'allow_autocomplete_off': True}):
-        assert not pin(chrome, 'cc-number', HABANERO['cc-number'], **request, **extra)['ok']
+        refused = pin(chrome, 'cc-number', HABANERO['cc-number'], **request, **extra)
+        # The reason names the remedy: the user approves the processor origin.
+        assert not refused['ok'] and refused.get('reason') == 'frame-not-processor', refused
+    shape = capture(chrome, HABANERO['cc-number'], **request)
+    assert shape['ok'] and shape['reasons'][0] == 'frame-not-processor', shape
     assert empty(chrome, session) and not chrome.broker.card_targets.pins
 
 
@@ -247,7 +251,10 @@ def test_a_listed_frame_below_a_frame_of_another_site_is_refused(chrome, host):
                                endpoint=STRIPE_HABANERO_FRAME, nested=True)
     target = [t for t in chrome.cdp.call('Target.getTargets')['targetInfos'] if t['targetId'] == request['frame_id']][0]
     assert target['parentId'] != chrome.page  # The intermediate frame of another site is its parent.
-    assert not pin(chrome, 'cc-number', HABANERO['cc-number'], **request)['ok']
+    refused = pin(chrome, 'cc-number', HABANERO['cc-number'], **request)
+    assert not refused['ok'] and refused.get('reason') == 'frame-cross-site', refused
+    shape = capture(chrome, HABANERO['cc-number'], **request)
+    assert shape['ok'] and shape['shape'] is None and shape['reasons'] == ['frame-cross-site'], shape
     assert empty(chrome, session) and not chrome.broker.card_targets.pins
 
 
@@ -280,6 +287,15 @@ def same_site_frame(chrome, top_url, endpoint, selector):
             return dict(top_url=top_url, frame_url=endpoint, frame_id=frame_id), run, bool(oopif)
         time.sleep(.05)
     pytest.fail('same-site card frame did not load')
+
+
+def test_a_page_shape_of_a_disabled_hidden_field_names_no_frame_owner(chrome):
+    # A disabled field is not checked further, so it has no point for the merchant hit test.
+    request, run, _ = same_site_frame(chrome, CHECKOUT_URL, STRIPE_HABANERO_FRAME, HABANERO['cc-number'])
+    run('(f => { f.disabled = true; f.style.display = "none"; })(document.querySelector(' +
+        json.dumps(HABANERO['cc-number']) + '))')
+    shape = capture(chrome, HABANERO['cc-number'], **request)
+    assert shape['ok'] and shape['reasons'] == ['field-disabled'], shape
 
 
 @pytest.mark.parametrize('isolated', [
@@ -430,8 +446,26 @@ def test_stripe_card_element_covered_input_refuses_pin_and_fill(chrome, location
         evaluate(chrome, cover)
     result = fill(chrome, target)
     assert not result['ok'] and result['delivery'] == 'not-started'
-    assert not pin(chrome, 'cc-number', CARD_ELEMENT['cc-number'], **request)['ok']
+    # A fresh pin names the cause: the field in its own frame, or the frame's owner on the merchant page.
+    reason = 'field-covered' if location == 'processor' else 'frame-owner'
+    refused = pin(chrome, 'cc-number', CARD_ELEMENT['cc-number'], **request)
+    assert not refused['ok'] and refused.get('reason') == reason, refused
+    shape = capture(chrome, CARD_ELEMENT['cc-number'], **request)
+    assert shape['ok'] and shape['reasons'] == [reason], shape
+    if location == 'merchant':
+        # A reason of the field itself does not hide the cover on the merchant page.
+        child(chrome, session, "document.querySelector('input[name=\"cardnumber\"]').autocomplete = 'off'")
+        shape = capture(chrome, CARD_ELEMENT['cc-number'], **request)
+        assert shape['ok'] and shape['reasons'] == ['token-off', 'frame-owner'], shape
     assert empty(chrome, session) and not chrome.broker.typer.events
+
+
+def test_a_page_shape_that_the_merchant_check_finds_changed_keeps_no_shape(chrome, monkeypatch):
+    # The merchant page can move (history.pushState) while the card frame stays loaded.
+    request, _ = card_element(chrome)
+    monkeypatch.setattr(page_shape, '_merchant_reason', lambda *_, **__: 'page-changed')
+    shape = capture(chrome, CARD_ELEMENT['cc-number'], **request)
+    assert shape['ok'] and shape['shape'] is None and shape['reasons'] == ['page-changed'], shape
 
 
 # ----- the CLI ------------------------------------------------------------------

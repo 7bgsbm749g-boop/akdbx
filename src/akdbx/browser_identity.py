@@ -94,9 +94,8 @@ def _digit_pin(script: str) -> str:
          "    }\n"
          "    return value[digit.index];\n"
          "  }\n"),
-        ("  if (identity && !attested) {", "  if (identity && !attested && !digit) {"),
-        ("    if (input && !(type === 'text' || type === 'email' && field === 'email' ||",
-         "    if (!digit && input && !(type === 'text' || type === 'email' && field === 'email' ||"),
+        # A digit box takes any autocomplete value; box() above checks its element type.
+        ("  if (wrong) return null;\n", "  if (wrong && !digit) return null;\n"),
         ("        (aria && ariaList() !== listId) ||\n",
          "        (aria && ariaList() !== listId) ||\n        !digitPlace() ||\n"),
         ("    if (identity && (!doc.hasFocus() || doc.activeElement !== el || (select && el.multiple))) return false;",

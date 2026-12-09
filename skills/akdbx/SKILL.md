@@ -985,6 +985,25 @@ authorization covers akdbx PRs, merges and releases:
   implement it, test it, and **ship** it (the user's word for PR, merge and a
   patch release). Do this even if your current task can continue another way.
   Wait for the release only if your task needs it.
+- **General rule first.** A refused pin names its cause in `reason` (0.67.0,
+  CDP route; a password pin also takes `--explain` on both routes, and
+  `capture-page-shape` lists every failed check for any kind without arming a
+  pin). Read it
+  before you call anything missing support. `token-missing` and `token-off`
+  are not gaps: check the field on the page, then pin again with
+  `--field-purpose` (and `--allow-autocomplete-off`). `page-focus`,
+  `field-focus`, `field-offscreen` and `field-covered` are page state that
+  you can change. `frame-not-processor` is a trust question: ask the user
+  with `akdbx processors approve`. A trust question (a card processor frame, a sign-in on
+  another site, an app) goes to data or an approval the user gives
+  (`processors approve`, cross-site URL approval, `android approve-app`),
+  never to code. When a field or visibility rule really is too strict,
+  capture the page's shape (`akdbx capture-page-shape`, the same arguments
+  as the pin; it records structure only, never values) and ask for a change
+  to that general rule ([field rules](../../docs/field-rules.md)) with the
+  shape as its test. A branch for one site, shop or vendor needs a written
+  threat reason; without one it is not a fix. Collect fixes that are not
+  urgent into one release: each release locks both vaults.
 - **A defect in akdbx or in these instructions** that blocks your task: confirm
   from non-secret evidence that akdbx is at fault. A wrong saved password,
   missing MFA, a locked account, a site outage or a user refusal is not an akdbx

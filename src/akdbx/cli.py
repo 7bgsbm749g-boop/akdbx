@@ -31,7 +31,7 @@ from . import android_cli, android_route, browser_slots, page_lifetime, page_url
 from . import site_access_cli
 from . import memory_guard
 from . import ssh_agent, ssh_cli
-from . import processor_cli
+from . import processor_cli, reasons
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES as FILL_ROUTES
 from .sink_helper import SinkError
@@ -509,7 +509,27 @@ def parser() -> argparse.ArgumentParser:
                               help='allow a verified off password field; requires --password-purpose and broker capability')
     password_pin.add_argument('--route', choices=FILL_ROUTES,
                               help="cdp (debugging port) or extension (paired browser extension); default: the broker's")
+    reasons.add_explain(password_pin)
     browser_slots.add_argument(password_pin)
+    shape = commands.add_parser('capture-page-shape', help=(
+        'read-only: record the structure of one field (allowlisted attributes, guard styles, geometry, hit test, '
+        'never values) and every reason a pin of --kind would refuse, for a test fixture; prints origins, never '
+        'a full URL (CDP route; 0.67.0)'))
+    shape.add_argument('--page-id', required=True)
+    shape.add_argument('--frame-id', required=True)
+    page_url.add(shape, 'top-url', required=True, help='exact verified top-level page URL')
+    page_url.add(shape, 'frame-url', required=True, help='exact URL of the frame that holds the field')
+    shape.add_argument('--selector', required=True)
+    shape.add_argument('--kind', required=True, choices=('username', 'password', 'card', 'identity', 'code'))
+    shape.add_argument('--field', required=True, help='the detail the pin asks for, e.g. cc-number or current-password')
+    shape.add_argument('--field-purpose', help='as the pin would name it; must equal --field')
+    shape.add_argument('--allow-autocomplete-off', action='store_true',
+                       help='as the pin would allow it; needs --field-purpose')
+    shape.add_argument('--phone-digit', type=int, metavar='N',
+                       help='with --kind identity --field tel and --of-last: one box of a split phone-digit challenge, '
+                            'as pin-identity-target takes it')
+    shape.add_argument('--of-last', type=int, metavar='M', help='with --phone-digit, as pin-identity-target takes it')
+    browser_slots.add_argument(shape)
     frames = commands.add_parser('list-password-frames', help='read-only: list frame ids, origins and visible field counts of one exact HTTPS page')
     page_url.add(frames, 'top-url', required=True, help='exact verified top-level page URL')
     frames.add_argument('--page-id', help='page target id; required only when several tabs show the same exact URL')
@@ -1193,8 +1213,13 @@ def _command(args, *, blank_entry: bool) -> int:
         if args.qr and args.mode != 'read':
             print('--qr requires --mode read', file=sys.stderr)
             return 2
+        if args.explain and args.mode == 'read':
+            print("--explain checks a fill pin; a read pin's own checks read the value it shows", file=sys.stderr)
+            return 2
         payload.update(password_protocol=1, page_id=args.page_id, frame_id=args.frame_id, top_url=args.top_url,
                        selector=args.selector, mode=args.mode)
+        if args.explain:
+            payload['explain'] = True
         if args.mode == 'read':
             payload['capture_protocol'] = 1
         if args.qr:
@@ -1209,6 +1234,23 @@ def _command(args, *, blank_entry: bool) -> int:
             payload.update(frame_protocol=1, frame_origin=args.frame_origin)
         if args.route is not None:
             payload['route'] = args.route
+    elif args.command == 'capture-page-shape':
+        payload.update(shape_protocol=1, page_id=args.page_id, frame_id=args.frame_id, top_url=args.top_url,
+                       frame_url=args.frame_url, selector=args.selector, kind=args.kind, field=args.field)
+        if args.field_purpose is not None:
+            payload['field_purpose'] = args.field_purpose
+        if args.allow_autocomplete_off:
+            if args.field_purpose is None:
+                print('--allow-autocomplete-off needs --field-purpose', file=sys.stderr)
+                return 2
+            payload['allow_autocomplete_off'] = True
+        if args.phone_digit is not None or args.of_last is not None:
+            if (args.phone_digit is None or args.of_last is None or args.kind != 'identity' or args.field != 'tel'
+                    or args.field_purpose is not None):
+                print('--phone-digit and --of-last go together, with --kind identity --field tel and no '
+                      '--field-purpose', file=sys.stderr)
+                return 2
+            payload.update(phone_digit=args.phone_digit, of_last=args.of_last)
     elif args.command == 'list-password-frames':
         payload.update(password_protocol=1, frame_protocol=1, top_url=args.top_url)
         if args.page_id is not None:
@@ -1380,11 +1422,12 @@ def _command(args, *, blank_entry: bool) -> int:
                 print(json.dumps({'ok': False, 'error': 'broker lacks password frame protocol 1; require broker 0.16.0 or newer; frame request not sent'}))
                 return 1
         # A window pin takes a slot only when asked: from a slot shell it can also pin a native app on the broker's display.
-        if (args.command in {'list-password-frames', 'pin-password-target'} and browser_slots.chosen(args) is not None
+        if (args.command in {'list-password-frames', 'pin-password-target', 'capture-page-shape'}
+                and browser_slots.chosen(args) is not None
                 or args.command == 'pin-target' and args.browser_slot is not None):
             capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
                                    expected_unlock_origin=args.unlock_origin)
-            slot_route = ('cdp' if args.command == 'pin-target' else
+            slot_route = ('cdp' if args.command in {'pin-target', 'capture-page-shape'} else
                           _read_route(args, capabilities) if args.command == 'pin-password-target' and args.mode == 'read'
                           else args.route or capabilities.get('default_fill_route') or 'cdp')
             slot, refusal = browser_slots.request_field(args, capabilities, slot_route)
@@ -1451,6 +1494,9 @@ def _command(args, *, blank_entry: bool) -> int:
                                 or capabilities['totp_qr_capture_protocol'] != 1):
                     print(json.dumps({'ok': False, 'error': QR_CAPTURE_REFUSAL + '; target request not sent'}))
                     return 1
+            if args.command == 'pin-password-target' and args.explain and not reasons.supported(capabilities):
+                print(json.dumps({'ok': False, 'error': reasons.OLD_BROKER + '; target request not sent'}))
+                return 1
             if args.command == 'pin-password-target' and args.allow_autocomplete_off:
                 if type(capabilities.get('password_autocomplete_off_protocol')) is not int or capabilities['password_autocomplete_off_protocol'] != 1:
                     print(json.dumps({'ok': False, 'error': 'broker lacks explicit autocomplete off protocol 1; target request not sent'}))
@@ -1640,10 +1686,21 @@ def _command(args, *, blank_entry: bool) -> int:
             print('generated password receipt rejected: unexpected fill references; do not fill; '
                   'the staged write expires unused', file=sys.stderr)
             return 2
+    if args.command == 'capture-page-shape' and response.get('ok') and (
+            set(response) != {'ok', 'shape', 'reasons', 'frame_origin', 'top_origin'}
+            or not (response['shape'] is None or isinstance(response['shape'], dict))
+            or not isinstance(response['reasons'], list)
+            or not all(r in reasons.REASONS for r in response['reasons'])):
+        print('page shape rejected: unexpected broker response', file=sys.stderr)
+        return 2
     if args.command == 'list-password-frames' and response.get('ok') and not _valid_frame_list(response):
         print('frame list rejected: unexpected broker response', file=sys.stderr)
         return 2
-    if args.command == 'pin-password-target' and response.get('ok'):
+    if args.command == 'pin-password-target' and response.get('ok') and args.explain:
+        if not reasons.valid_explained(response):
+            print('explain outcome unconfirmed: unexpected broker response', file=sys.stderr)
+            return 2
+    elif args.command == 'pin-password-target' and response.get('ok'):
         pin_route = (_read_route(args, capabilities) if args.mode == 'read' else
                      args.route or ('extension' if capabilities.get('default_fill_route') == 'extension' else 'cdp'))
         token = response.get('target')

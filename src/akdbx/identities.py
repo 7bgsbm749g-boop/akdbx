@@ -284,7 +284,7 @@ class IdentityManager:
         self.broker = broker
 
     def dispatch(self, request, ready):
-        from .browser_card import failure
+        from .browser_card import CardTargetError, failure
         from .browser_slots import SlotError
 
         action = request['action']
@@ -346,6 +346,9 @@ class IdentityManager:
             return dict(ok=False, error=str(exc))
         except WriteError:
             return failure(kind='identity') if action == 'pin-identity-target' else dict(ok=False, error=REFUSED)
+        except CardTargetError as exc:
+            from .browser_card import pin_failure
+            return pin_failure(exc, 'identity') if action == 'pin-identity-target' else dict(ok=False, error=FAILED)
         except Exception:
             return failure(kind='identity') if action == 'pin-identity-target' else dict(ok=False, error=FAILED)
 

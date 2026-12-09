@@ -422,12 +422,12 @@ async function run(tabId, documentId, func, args = []) {
 
 // ----- broker requests (agent route) -------------------------------------
 async function handleCall(message) {
-  if (message.op === "frames" || message.op === "pin") {
+  if (message.op === "frames" || message.op === "pin" || message.op === "explain") {
     // A newer build on disk: this worker's code may not match the content script it would inject.
     const disk = await staleBuild();
     if (disk) {
       setTimeout(() => reloadFor(disk).catch(() => {}), 200);  // After the reply has gone out.
-      if (message.op === "pin") return {ok: false, error: "stale"};
+      if (message.op !== "frames") return {ok: false, error: "stale"};
       // The broker still counts this browser's tabs with the URL: a URL open in two browsers stays ambiguous.
       return {ok: false, error: "stale", tabs: (await akdbxBrowser.tabs.query({})).filter(tab => tab.url === message.top_url &&
         (message.tab_id === null || message.tab_id === undefined || tab.id === message.tab_id)).length};
@@ -435,6 +435,7 @@ async function handleCall(message) {
   }
   if (message.op === "frames") return frames(message);
   if (message.op === "pin") return pin(message);
+  if (message.op === "explain") return explainPin(message);
   if (message.op === "check-totp") {
     // Public field-format preflight only; fill still verifies sealed facts and owners.
     try {
@@ -555,6 +556,60 @@ async function releaseOwners(tabId, held) {
   for (const item of held || []) {
     await run(tabId, item.documentId, id => globalThis.__akdbxContent.ownerRelease(id), [item.guard]).catch(() => {});
   }
+}
+
+// --explain on the extension route (fill extension 0.28.0): the password pin's checks in the
+// document the broker names, and the top document's focus, as pin() reads them. It injects
+// the content script but retains no element, holds no frame owner and arms no pin; only
+// reason codes come back.
+async function explainPin(message) {
+  if (message.kind !== "password") return {ok: false};
+  const tab = await akdbxBrowser.tabs.get(message.tab_id);
+  if (!tab || tab.url !== message.top_url) return {ok: false};
+  // The browser's own frame chain: the broker applies the pin's frame policy to it (extension_route).
+  const chain = await chainFor(message.tab_id, message.document_id);
+  if (!chain || chain[0].url !== message.top_url) return {ok: false};
+  // A frozen tab runs no script until it is shown: its focus is the one check that can run.
+  if (tab.frozen === true) return {ok: true, reasons: ["page-focus"], chain};
+  const found = [];
+  try {
+    const [result] = await akdbxBrowser.scripting.executeScript({target: {tabId: message.tab_id, frameIds: [0]},
+      func: url => location.href === url ? document.hasFocus() && document.visibilityState === "visible" : null,
+      args: [message.top_url]});
+    if (result && result.result === false) found.push("page-focus");
+  } catch {
+    // The field checks below still run.
+  }
+  const frameURL = chain[chain.length - 1].url;
+  if (!frameURL.startsWith("https://")) return {ok: false};
+  const spec = {...message.spec};
+  if (spec.frame_origin === null || spec.frame_origin === undefined) {
+    // As on the CDP route, a child frame needs its explicit origin.
+    if (chain.length !== 1) return {ok: true, reasons: [...found, "frame-changed"], chain};
+    spec.frame_origin = new URL(frameURL).origin;
+  }
+  // The pin's owner checks of a child frame, held and released at once: nothing stays armed.
+  if (chain.length > 1) {
+    const owners = await holdOwners(message.tab_id, chain);
+    let held = false;
+    try {
+      held = Boolean(owners) && await ownersHold(message.tab_id, owners);
+    } catch {
+      held = false;
+    }
+    await releaseOwners(message.tab_id, owners);
+    if (!held) found.push("frame-owner");
+  }
+  let list = null;
+  try {
+    await inject(message.tab_id, message.document_id);
+    list = await run(message.tab_id, message.document_id,
+      (value, url) => globalThis.__akdbxContent.explain(value, url), [spec, frameURL]);
+  } catch {
+    list = null;
+  }
+  if (!Array.isArray(list)) return {ok: false};
+  return {ok: true, reasons: [...new Set([...found, ...list.filter(code => typeof code === "string")])], chain};
 }
 
 async function pin(message) {
@@ -1242,14 +1297,24 @@ async function popupForget() {
   return {ok: true};
 }
 
+// The card details a user may name for a field with no hint (popup purpose picker).
+const CARD_PURPOSES = ["cc-number", "cc-exp", "cc-exp-month", "cc-exp-year", "cc-csc", "cc-name"];
+
 async function popupProbe(message) {
+  const purpose = CARD_PURPOSES.includes(message.purpose) ? message.purpose : null;
   const tab = await akdbxBrowser.tabs.get(message.tab_id);
   if (!tab || typeof tab.url !== "string" || !tab.url.startsWith("https://")) return {ok: false, error: "open an HTTPS page first"};
   await akdbxBrowser.scripting.executeScript({target: {tabId: tab.id, allFrames: true}, files: ["content.js"]}).catch(() => {});
   const results = await akdbxBrowser.scripting.executeScript({target: {tabId: tab.id, allFrames: true},
-    func: () => globalThis.__akdbxContent ? globalThis.__akdbxContent.probe() : null});
+    func: chosen => globalThis.__akdbxContent ? globalThis.__akdbxContent.probe(chosen) : null, args: [purpose]});
   const best = results.filter(r => r.result && r.documentId).sort((a, b) => b.result.t - a.result.t)[0];
   if (!best) return {ok: false, error: "click into a login, authenticator code, card or address field first"};
+  if (Array.isArray(best.result.choose)) {
+    // The field has no hint: the user names the card detail in the popup, then the popup probes again.
+    const choose = CARD_PURPOSES.filter(field => best.result.choose.includes(field));
+    return choose.length ? {ok: false, choose, error: "this field has no hint"} :
+      {ok: false, error: "click into a login, authenticator code, card or address field first"};
+  }
   const chain = await chainFor(tab.id, best.documentId);
   if (!chain || chain[0].url !== tab.url) return {ok: false, error: "page changed; try again"};
   const match = await brokerRequest("match", {tab_id: tab.id, document_id: best.documentId, top_url: tab.url, chain,
@@ -1572,7 +1637,7 @@ akdbxBrowser.runtime.onMessage.addListener((message, sender, respond) => {
 
 connect();
 if (typeof module !== "undefined") {
-  module.exports = {fromPopup, chainFor, sameChain, onHost, localCode, unseal, agreeKey, pairingKeys, fill, pin, release, read,
+  module.exports = {fromPopup, chainFor, sameChain, onHost, localCode, unseal, agreeKey, pairingKeys, fill, pin, explainPin, release, read,
     sealCapture, holdOwners, channelTrusted, setCaptureKey: key => { captureKey = Promise.resolve(key); },
     setChannel: value => { channel = {sealKey, captureKey, ...value}; }, channel: () => channel,
     popupState, popupReset, popupConfirm, popupForget, popupText, armPasskey, passkeyRequest, passkeyArms, passkeyWindow, passkeyWindows, passkeyCalls, cancelPasskeyTab, passkeyWindowDecide, fromPasskeyWindow, trustIdle: () => trustQueue, setSealKey: key => { sealKey = Promise.resolve(key); }, state: () => state};

@@ -1159,6 +1159,54 @@ def test_user_click_route_fills_a_masked_security_code_as_a_card(harness):
     assert lab.digest('csc') == sha(CARD['csc']) and lab.digest('number') == sha(CARD['number'])
 
 
+def test_the_popup_asks_what_a_hintless_card_field_takes_and_fills_only_the_users_choice(harness):
+    """A card field with no hint of its own: the popup lists the card details its element can take; the user's
+    click names one, and only that field fills, by the agent pin's rule with a named purpose."""
+    lab = harness.lab
+    lab.navigate('/card-hintless')
+    tab = "(await chrome.tabs.query({url: 'https://signup.example.com/*'}))[0].id"
+
+    def probe(purpose=None):
+        extra = '' if purpose is None else f', purpose: {json.dumps(purpose)}'
+        return harness.worker_call(f'(async () => popupProbe({{tab_id: {tab}{extra}}}))()')
+    harness.focus('pidlInput_accountToken')
+    found = probe()
+    assert found['ok'] is False and found['choose'] == ['cc-number', 'cc-exp', 'cc-exp-month', 'cc-exp-year',
+                                                       'cc-csc', 'cc-name'], found
+    assert probe('password') == found          # Not a card detail: the popup asks again.
+    chosen = probe('cc-number')
+    assert chosen['ok'] and chosen['kind'] == 'card', chosen
+    result = harness.worker_call(f'popupFill({{session: {json.dumps(chosen["session"])}, index: 0}})')
+    assert result == {'ok': True}
+    assert lab.digest('pidlInput_accountToken') == sha(CARD['number'])
+    assert lab.digest('pidlInput_cvvToken') == EMPTY
+    # The choice names the field the user was asked about: a page that moves the focus to another
+    # hintless field while the popup is open gets nothing, and the next probe asks again.
+    harness.focus('pidlInput_accountToken')
+    assert probe()['choose']
+    harness.focus('pidlInput_cvvToken')
+    moved = probe('cc-number')
+    assert moved['ok'] is False and 'choose' not in moved, moved
+    assert lab.digest('pidlInput_cvvToken') == EMPTY
+    assert probe()['choose']
+    # The choice binds before the field's own role: a page that moves the focus to a tagged card field
+    # gets nothing either. A plain probe of that field uses its own card token.
+    harness.focus('pidlInput_accountToken')
+    assert probe()['choose']
+    harness.focus('conflict')
+    before = lab.digest('conflict')  # The first fill gave this tagged field of the form its CSC.
+    moved = probe('cc-number')
+    assert moved['ok'] is False and 'choose' not in moved, moved
+    assert lab.digest('conflict') == before
+    found = probe()
+    assert found['ok'] and found['kind'] == 'card' and 'choose' not in found, found
+    # A card token outside the HTML grammar is not a card field (as for an agent pin), and offers no choice.
+    harness.focus('sub-hint')
+    found = probe('cc-number')
+    assert found['ok'] is False and 'choose' not in found, found
+    assert lab.digest('sub-hint') == EMPTY
+
+
 def test_user_click_route_refuses_a_field_changed_after_the_probe(harness):
     lab = harness.lab
     lab.navigate('/login')

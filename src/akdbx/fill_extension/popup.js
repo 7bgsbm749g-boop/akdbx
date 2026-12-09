@@ -37,6 +37,10 @@ function label(kind, entry) {
 }
 
 // A two-step action (reset or forget) that only real clicks in this popup start.
+// The card details a field with no hint may take, as the user names them.
+const CARD_PURPOSE_NAMES = {"cc-number": "Card number", "cc-exp": "Expiry date (month and year)",
+  "cc-exp-month": "Expiry month", "cc-exp-year": "Expiry year", "cc-csc": "Security code", "cc-name": "Name on card"};
+
 function twoStep(name, op, done, note, send) {
   const box = document.getElementById(name);
   box.hidden = false;
@@ -134,7 +138,13 @@ async function main() {
   }
   const [tab] = await akdbxBrowser.tabs.query({active: true, currentWindow: true});
   if (!tab) return;
-  const found = await send({op: "probe", tab_id: tab.id});
+  let found = await send({op: "probe", tab_id: tab.id});
+  if (found && Array.isArray(found.choose) && found.choose.length) {
+    // A field with no hint: only the user's own click names what it takes.
+    const purpose = await choosePurpose(found.choose, status, list);
+    if (!purpose) return;
+    found = await send({op: "probe", tab_id: tab.id, purpose});
+  }
   if (!found || !found.ok) {
     status.textContent = (found && found.error) || "Click into a login, authenticator code, card or address field first.";
     return;
@@ -174,6 +184,25 @@ async function main() {
     item.append(button);
     list.append(item);
   }
+}
+
+// Ask which card detail the focused field takes; resolves to the user's choice.
+function choosePurpose(choices, status, list) {
+  status.textContent = "This field does not say what it takes. Choose it to fill a saved card:";
+  return new Promise(resolve => {
+    for (const purpose of choices.filter(choice => CARD_PURPOSE_NAMES[choice])) {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.textContent = CARD_PURPOSE_NAMES[purpose];
+      button.addEventListener("click", event => {
+        if (!userGesture(event, navigator.userActivation)) return;
+        list.replaceChildren();
+        resolve(purpose);
+      });
+      item.append(button);
+      list.append(item);
+    }
+  });
 }
 
 if (typeof document !== "undefined" && typeof akdbxBrowser !== "undefined" && akdbxBrowser.runtime) {

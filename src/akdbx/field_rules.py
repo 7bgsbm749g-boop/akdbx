@@ -1,0 +1,226 @@
+"""One field-purpose rule and one visibility check for every field kind (0.67.0).
+
+``FIELD_RULES`` is a JavaScript expression. The password, card, identity and
+code pin scripts (both agent routes: CDP and the fill extension, which embeds
+the same scripts) and the toolbar popup all use it, so a field shape that one
+route accepts is accepted by the others, and a hide technique that one refuses
+is refused by all. docs/field-rules.md is the table of which check applies to
+which kind and why.
+
+Each check answers ``null`` (passes) or a named reason from ``reasons.REASONS``:
+both describe only the page and the field, never a saved value.
+
+The purpose rule takes, in this order:
+
+- the element type that the detail needs (a password only into a masked
+  ``type=password`` input, an expiry month or year also into a ``<select>``,
+  and so on): otherwise ``field-kind``;
+- the standard ``autocomplete`` token, in the HTML grammar
+  ``[section-*] [shipping|billing] [home|work|mobile|fax|pager] field [webauthn]``
+  with the parts each kind allows: a token that names another detail refuses
+  (``token-conflict``);
+- else, with no token or only ``on``, the purpose that the agent named after
+  it checked the page, or that the user chose in the popup (``token-missing``
+  without one), and ``off`` only with its own flag (``token-off``).
+"""
+from __future__ import annotations
+
+from .card_processor import STYLE_GUARD
+
+PROTOCOL = 1
+
+CARD_FIELDS = ('cc-name', 'cc-number', 'cc-exp-month', 'cc-exp-year', 'cc-exp', 'cc-csc')
+IDENTITY_FIELDS = ('name', 'given-name', 'additional-name', 'family-name', 'address-line1', 'address-line2',
+                   'address-line3', 'address-level2', 'address-level1', 'postal-code', 'country', 'country-name',
+                   'tel', 'email', 'street-address')
+
+FIELD_RULES = r'''(() => {
+  const attribute = Element.prototype.getAttribute;
+  const CARD = __CARD_FIELDS__, IDENTITY = __IDENTITY_FIELDS__;
+  const CONTACT = ['home','work','mobile','fax','pager'];
+  // The element type each detail needs. A custom dropdown (an ARIA combobox for
+  // an expiry month or year) is checked by the card pin itself.
+  function fits(el, kind, field) {
+    const input = el instanceof HTMLInputElement, type = input ? el.type : '';
+    const select = el instanceof HTMLSelectElement && !el.multiple;
+    if (kind === 'username') return input && ['text','email'].includes(type);
+    if (kind === 'password') return input && type === 'password';
+    if (kind === 'card') return input ? ['text','tel','password'].includes(type) :
+      select && ['cc-exp-month','cc-exp-year'].includes(field);
+    if (kind === 'identity') return input ? type === 'text' || type === 'email' && field === 'email' ||
+      type === 'tel' && field === 'tel' : select ? ['country','country-name','address-level1'].includes(field) :
+      el instanceof HTMLTextAreaElement && field === 'street-address';
+    if (kind === 'code') return input &&
+      (field === 'one-time-code' ? ['text','tel','number','password'] : ['text','url']).includes(type);
+    return false;
+  }
+  // The autocomplete tokens as HTML splits them (ASCII case-insensitive), or null when too long.
+  function tokens(el) {
+    const raw = attribute.call(el, 'autocomplete') || '';
+    if (raw.length > 4096) return null;
+    return raw.replace(/[A-Z]/g, c => c.toLowerCase()).match(/[^\t\n\f\r ]+/g) || [];
+  }
+  // null when the field's own token names this detail; else the reason.
+  function named(list, kind, field, attested) {
+    const rest = list.slice();
+    if (rest[0]?.startsWith('section-')) rest.shift();
+    if (kind === 'card' ? rest[0] === 'billing' : ['shipping','billing'].includes(rest[0])) rest.shift();
+    if (kind === 'identity' && ['tel','email'].includes(field) && CONTACT.includes(rest[0])) rest.shift();
+    if (['username','password'].includes(kind) && rest[rest.length - 1] === 'webauthn') rest.pop();
+    if (rest.length !== 1) return 'token-conflict';
+    const wanted = kind === 'username' ? ['username'] : kind === 'password' ?
+      (attested ? [attested] : ['current-password','new-password']) : [field];
+    return wanted.includes(rest[0]) ? null : 'token-conflict';
+  }
+  // kind: username, password, card, identity or code. attested: the purpose that
+  // the agent or the user named (a password purpose names its token), or false.
+  function purpose(el, kind, field, attested=false, allowOff=false) {
+    return fits(el, kind, field) ? token(el, kind, field, attested, allowOff) : 'field-kind';
+  }
+  // The autocomplete part of purpose(): also for a custom dropdown, whose element
+  // type the card pin checks itself.
+  function token(el, kind, field, attested=false, allowOff=false) {
+    if (kind === 'code') return null;  // A code field takes any autocomplete value.
+    const list = tokens(el);
+    if (list === null) return 'token-conflict';
+    if (list.length === 0 || list.length === 1 && list[0] === 'on') return attested ? null : 'token-missing';
+    if (list.length === 1 && list[0] === 'off') return attested && allowOff === true ? null : 'token-off';
+    // A name on card is also marked with the generic full-name token.
+    if (attested && kind === 'card' && field === 'cc-name' && list.length === 1 && list[0] === 'name') return null;
+    return named(list, kind, field, kind === 'password' ? attested : false);
+  }
+  // The field's own state. view: true for a pin (the field must be in the
+  // viewport); false for the popup's fields, which may be anywhere on the page
+  // (a page may scroll an inner box). page: false when the caller checks the
+  // page's visibility itself and wants the field's own reasons too.
+  function shown(el, view=true, page=true) {
+    const doc = el.ownerDocument, win = doc.defaultView;
+    if (!el.isConnected) return 'selector-none';
+    if (page && doc.visibilityState !== 'visible') return 'page-focus';
+    if (el.disabled || el.matches(':disabled') || el.readOnly || el.closest('[inert]')) return 'field-disabled';
+    const r = el.getBoundingClientRect(), s = win.getComputedStyle(el);
+    if (el.hidden || !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) ||
+        !(r.width > 0 && r.height > 0) || s.visibility !== 'visible' || s.display === 'none' ||
+        Number(s.opacity) === 0) return 'field-hidden';
+    const out = view && (r.bottom <= 0 || r.right <= 0 || r.top >= win.innerHeight || r.left >= win.innerWidth);
+    return out ? 'field-offscreen' : null;
+  }
+  // The detail a field's own token names, for the popup: {kind, field} or null.
+  function detail(el) {
+    const list = tokens(el);
+    const last = list && list[list.length - 1] === 'webauthn' ? list[list.length - 2] : list?.[list.length - 1];
+    if (!last) return null;
+    if (CARD.includes(last)) return purpose(el, 'card', last) ? null : {kind: 'card', field: last};
+    if (IDENTITY.includes(last)) return purpose(el, 'identity', last) ? null : {kind: 'identity', field: last};
+    if (last === 'username') return purpose(el, 'username', last) ? null : {kind: 'username', field: last};
+    if (['current-password','new-password'].includes(last)) {
+      return purpose(el, 'password', last) ? null : {kind: 'password', field: last};
+    }
+    return null;
+  }
+  return Object.freeze({CARD, IDENTITY, fits, tokens, purpose, token, shown, detail});
+})()'''.replace('__CARD_FIELDS__', repr(list(CARD_FIELDS))).replace(
+    '__IDENTITY_FIELDS__', repr(list(IDENTITY_FIELDS)))
+
+
+def inject(script: str) -> str:
+    """The script with the shared rules in place of its ``__FIELD_RULES__`` marker."""
+    if script.count('__FIELD_RULES__') != 1:
+        raise RuntimeError('a pin script must name the field rules exactly once')
+    return script.replace('__FIELD_RULES__', FIELD_RULES)
+
+
+# Why a pin refused, read only after the pin script refused (and by
+# capture-page-shape): the same rules and the same style guard on the same page
+# state, before any entry is read. digit: a phone-digit box (browser_identity),
+# which takes any autocomplete value. A refusal by a check these cannot name
+# (the custom dropdown's list, a phone-digit count) stays generic.
+# The group of single-character boxes around one box of a split phone-digit challenge, as the
+# digit pin (browser_identity._digit_pin, also in the fill extension) finds it; a test keeps the two equal.
+DIGIT_BOXES = r"""
+  const digitBox = (n, doc) => n instanceof HTMLInputElement && ['text','tel','number'].includes(n.type) &&
+    n.maxLength === 1 && n.getRootNode() === doc;
+  function digitBoxesOf(el, doc) {
+    let node = el.parentElement;
+    for (let i = 0; node && i < 8; ++i, node = node.parentElement) {
+      const boxes = Array.from(node.querySelectorAll('input')).filter(n => digitBox(n, doc));
+      if (boxes.length > 1) return boxes;
+    }
+    return null;
+  }
+"""
+
+DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, allowOff, digit=false) => {
+  __STYLE_GUARD__
+  __DIGIT_BOXES__
+  const rules = __FIELD_RULES__, found = [];
+  // Password pins have no style guard (README "Visibility checks").
+  const guarded = ['card','identity','code'].includes(kind);
+  const add = code => { if (!found.includes(code)) found.push(code); };
+  const top = window === window.top;
+  if (!isSecureContext) add('page-insecure');
+  if (location.href !== frameURL) add(top ? 'page-changed' : 'frame-changed');
+  if (!top && !crossOrigin) {
+    try {
+      if (window.top.location.href !== topURL) add('page-changed');
+    } catch {
+      add('frame-cross-site');
+    }
+  }
+  if (document.visibilityState !== 'visible' || kind !== 'card' && !document.hasFocus()) add('page-focus');
+  let all;
+  try {
+    all = document.querySelectorAll(selector);
+  } catch {
+    all = [];
+  }
+  if (all.length !== 1) {
+    add(all.length ? 'selector-many' : 'selector-none');
+    return found;
+  }
+  const el = all[0];
+  // An expiry month or year may be a custom dropdown (a button or an ARIA combobox). It takes only a named
+  // purpose, so without one its reason is the missing token, not the element type.
+  const custom = kind === 'card' && ['cc-exp-month','cc-exp-year'].includes(field) &&
+    (el instanceof HTMLButtonElement || el.getAttribute('role') === 'combobox');
+  // A phone-digit box ({index, count}): one box at the digit's place in a group of that many boxes.
+  const boxes = digit && digitBox(el, document) ? digitBoxesOf(el, document) : null;
+  const wrong = digit ? (!digitBox(el, document) ? 'field-kind' :
+    boxes !== null && boxes.length === digit.count && boxes[digit.index] === el ? null : 'field-place') :
+    custom ? rules.token(el, kind, field, attested, allowOff) : rules.purpose(el, kind, field, attested, allowOff);
+  if (wrong) add(wrong);
+  const hidden = rules.shown(el, true, false);  // page-focus is noted above
+  if (hidden) add(hidden);
+  else if (guarded && styleChain(el, document) === false) add('field-style');
+  if (kind !== 'card' && document.activeElement !== el) add('field-focus');
+  if (!hidden) {
+    const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (hit !== el && !(custom && el.contains(hit))) add('field-covered');
+  }
+  if (!top && !crossOrigin && !hidden) {
+    // The pin's own walk (browser_card valid()): the field's centre, mapped through each frame element.
+    const r = el.getBoundingClientRect();
+    let x = r.left + r.width / 2, y = r.top + r.height / 2;
+    for (let view = window, i = 0; view !== view.top; ++i, view = view.parent) {
+      // A parent of another origin hides the frame element: the walk cannot finish (generic, as the pin).
+      const frame = view.frameElement;
+      if (!frame) break;
+      const owner = frame.ownerDocument;
+      let held = i < 16 && frame && !rules.shown(frame, false, false) && frame.offsetWidth && frame.offsetHeight &&
+        !(guarded && styleChain(frame, owner, true) === false);
+      if (held) {
+        const box = frame.getBoundingClientRect();
+        x = box.left + (frame.clientLeft + x) * box.width / frame.offsetWidth;
+        y = box.top + (frame.clientTop + y) * box.height / frame.offsetHeight;
+        held = owner.elementFromPoint(x, y) === frame;
+      }
+      if (!held) {
+        add('frame-owner');
+        break;
+      }
+    }
+  }
+  return found;
+}"""
+
+DIAGNOSE = inject(DIAGNOSE.replace('__STYLE_GUARD__', STYLE_GUARD).replace('__DIGIT_BOXES__', DIGIT_BOXES))

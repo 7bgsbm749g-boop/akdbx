@@ -155,6 +155,26 @@ function drawnBy(node, shadowRootOf=null) {
     return null;  // The document element: its container is the document, not a shadow root.
   }
 }
+// The style guard on every element that draws `node`: true when no ancestor's style hides,
+// moves or distorts it, false when one does, null when the walk cannot finish (a closed
+// shadow root with no slot for it, or a tree deeper than 64). An ancestor's clip-path inset
+// that holds the node's whole border box is accepted; from that ancestor up, nothing may
+// scale, rotate or reparent it. The card, identity and code pins and their diagnosis share it.
+function styleChain(node, owner, forbidTransform=false, shadowRootOf=null) {
+  const rect = node.getBoundingClientRect();
+  let ancestor = node, flat = false;
+  for (let i = 0; ancestor !== null; ++i, ancestor = drawnBy(ancestor, shadowRootOf)) {
+    if (ancestor === false || i >= 64) return null;
+    const style = owner.defaultView.getComputedStyle(ancestor), clipper = ancestor;
+    let inset = false;
+    const clipped = value => inset = insetContains(value, clipper, rect, style);
+    // A frame may be in a moved dialog: a 2D translation keeps its axes, as in the card guard.
+    if (!supportedStyle(style,forbidTransform,forbidTransform,clipped)) return false;
+    flat = flat || inset;
+    if (flat && !flatChain(ancestor, style, shadowRootOf)) return false;
+  }
+  return true;
+}
 function supportedStyle(style, mapping=false, allowTranslation=false, clipped=null) {
   if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0 ||
       style.getPropertyValue('content-visibility') === 'hidden') return false;
@@ -329,19 +349,22 @@ def _merchant_chain(parents, request, secure_url, error):
     """Every frame from the top page to the card frame's parent has the top page's origin."""
     if not parents or len(parents) > 16 or any(
             secure_url(document_url(f)) != secure_url(request['top_url']) for f in parents):
-        raise error()
+        raise error('frame-cross-site')
     return [(f['id'], document_url(f)) for f in parents]
 
 
 def route(cdp, top_session, request, secure_url, error):
     """Prove an out-of-process card frame belongs to this tab through merchant parents."""
     info = cdp.call('Target.getTargetInfo', {'targetId':request['frame_id']})['targetInfo']
-    if (info.get('type') != 'iframe' or info.get('url') != request['frame_url']
-            or info.get('parentId') != request['page_id'] or not info.get('parentFrameId')):
-        raise error()
+    if info.get('type') != 'iframe' or info.get('url') != request['frame_url'] or not info.get('parentFrameId'):
+        raise error('frame-changed')
+    if info.get('parentId') != request['page_id']:
+        # Drawn by another out-of-process frame: a frame of another site is between it and the page.
+        parent = cdp.call('Target.getTargetInfo', {'targetId':info.get('parentId')})['targetInfo']
+        raise error('frame-cross-site' if parent.get('type') == 'iframe' else 'frame-changed')
     tree = cdp.call('Page.getFrameTree', session=top_session)['frameTree']
     if document_url(tree['frame']) != request['top_url']:
-        raise error()
+        raise error('page-changed')
     pending = [(tree, ())]
     for _ in range(256):
         if not pending:
@@ -352,7 +375,7 @@ def route(cdp, top_session, request, secure_url, error):
         if frame['id'] == info['parentFrameId']:
             return {'parent_id':frame['id'], 'chain':_merchant_chain(chain, request, secure_url, error)}
         pending.extend((child,chain) for child in node.get('childFrames', []))
-    raise error()
+    raise error('frame-changed')
 
 
 def prove(cdp, top_session, request, secure_url, error):
@@ -365,7 +388,7 @@ def prove(cdp, top_session, request, secure_url, error):
     """
     tree = cdp.call('Page.getFrameTree', session=top_session)['frameTree']
     if document_url(tree['frame']) != request['top_url']:
-        raise error()
+        raise error('page-changed')
     pending, found = [(tree, ())], None
     for _ in range(256):
         if not pending:
@@ -386,13 +409,34 @@ def prove(cdp, top_session, request, secure_url, error):
         return route(cdp, top_session, request, secure_url, error)
     frame, parents = found
     if document_url(frame) != request['frame_url'] or frame.get('parentId') != (parents[-1]['id'] if parents else None):
-        raise error()
+        raise error('frame-changed')
     return {'parent_id':parents[-1]['id'], 'chain':_merchant_chain(parents, request, secure_url, error),
             'in_process':True}
 
 
-def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose=False, allow_off=False):
+def merchant_guard(cdp, top_session, request, proof, error, reason=None):
+    """The merchant-side guard on the card frame's <iframe> owner: ``(guard object, owner node)``.
+
+    ``reason``: the refusal when the owner is not the frame element it must be.
+    """
+    parent_context = cdp.call('Page.createIsolatedWorld',
+        {'frameId':proof['parent_id'],'worldName':'akdbx-card-parent-v1'},top_session)['executionContextId']
+    owner = cdp.call('DOM.getFrameOwner',{'frameId':request['frame_id']},top_session)['backendNodeId']
+    owner_obj = cdp.call('DOM.resolveNode',{'backendNodeId':owner,'executionContextId':parent_context},top_session)['object']['objectId']
+    result = cdp.call('Runtime.callFunctionOn', {'objectId':owner_obj,
+        'functionDeclaration':GUARD, 'arguments':[{'value':request['frame_url']},{'value':request['top_url']}],
+        'silent':True},top_session)
+    obj = result.get('result', {})
+    if 'exceptionDetails' in result or obj.get('subtype') == 'null' or not obj.get('objectId'):
+        raise error(reason)
+    return obj['objectId'], owner
+
+
+def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose=False, allow_off=False,
+        diagnose=None):
     proof = prove(cdp, top_session, request, secure_url, error)
+    # With named reasons: the frame passed its own checks, its owner on the merchant page did not.
+    owner_reason = 'frame-owner' if diagnose is not None else None
     if proof.get('in_process'):
         # The frame shares the tab's renderer: the tab's own session reaches it.
         session = top_session
@@ -402,13 +446,7 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose
         if (frame['id'] != request['frame_id'] or document_url(frame) != request['frame_url']
                 or frame.get('parentId') != proof['parent_id']):
             raise error()
-    parent_context = cdp.call('Page.createIsolatedWorld',
-        {'frameId':proof['parent_id'],'worldName':'akdbx-card-parent-v1'},top_session)['executionContextId']
-    owner = cdp.call('DOM.getFrameOwner',{'frameId':request['frame_id']},top_session)['backendNodeId']
-    owner_obj = cdp.call('DOM.resolveNode',{'backendNodeId':owner,'executionContextId':parent_context},top_session)['object']['objectId']
-    guard = _object(cdp.call('Runtime.callFunctionOn', {'objectId':owner_obj,
-        'functionDeclaration':GUARD, 'arguments':[{'value':request['frame_url']},{'value':request['top_url']}],
-        'silent':True},top_session),error)
+    guard, owner = merchant_guard(cdp, top_session, request, proof, error, owner_reason)
     context = cdp.call('Page.createIsolatedWorld',
         {'frameId':request['frame_id'],'worldName':'akdbx-card-frame-v1'},session)['executionContextId']
     # The pin script's cross-origin mode: the merchant guard above checks the ancestors.
@@ -419,16 +457,21 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose
     # The browser's pin clock starts just before the reply. This upper bound
     # maps its age conservatively and excludes later merchant verification.
     created = clock()
+    # A refusal by the pin script itself may name its reason (``diagnose``); every other one stays generic.
+    if diagnose is not None and 'exceptionDetails' not in result and result.get('result', {}).get('subtype') == 'null':
+        raise error(diagnose(session, context))
     obj = _object(result,error)
     input_node = card_hit_test.retained_node(cdp,session,obj)
     state={'session':session,'obj':obj,'top_session':top_session,'guard':guard,
            'proof':proof,'created':created,'input_node':input_node,'owner_node':owner}
-    if not check(cdp,state,request,secure_url,error):
-        raise error()
+    held = check(cdp,state,request,secure_url,error)
+    if not held:
+        raise error(owner_reason if held is False else None)
     return state
 
 
 def check(cdp, state, request, secure_url, error):
+    """True when the field still holds; False when the merchant side refuses, None for a cause in the field's frame."""
     if prove(cdp,state['top_session'],request,secure_url,error) != state['proof']:
         raise error()
     if state['proof'].get('in_process'):
@@ -439,8 +482,10 @@ def check(cdp, state, request, secure_url, error):
         raise error()
     geometry=card_hit_test.input_point(cdp,state['session'],state['obj'],
         state['input_node'],request['frame_id'])
+    if geometry is None:
+        return None
     # The card frame cannot see the merchant page: check its owner's ancestors there.
-    if geometry is None or card_hit_test.closed_shadow(cdp,state['top_session'],state['guard']):
+    if card_hit_test.closed_shadow(cdp,state['top_session'],state['guard']):
         return False
     checked=cdp.call('Runtime.callFunctionOn',{'objectId':state['guard'],
         'functionDeclaration':'function(point) { return this.check(point); }',
@@ -457,12 +502,13 @@ def _check_in_process(cdp, state, request):
     there must land on the retained input itself, inside this frame.
     """
     session, top = state['session'], state['top_session']
-    if (card_hit_test.closed_shadow(cdp,session,state['obj'])
-            or card_hit_test.closed_shadow(cdp,top,state['guard'])):
+    if card_hit_test.closed_shadow(cdp,session,state['obj']):
+        return None
+    if card_hit_test.closed_shadow(cdp,top,state['guard']):
         return False
     geometry=card_hit_test.point(cdp,session,state['obj'])
     if geometry is None:
-        return False
+        return None
     checked=cdp.call('Runtime.callFunctionOn',{'objectId':state['guard'],
         'functionDeclaration':'function(point) { return this.check(point); }',
         'arguments':[{'value':geometry}],'returnByValue':True,'silent':True},top)

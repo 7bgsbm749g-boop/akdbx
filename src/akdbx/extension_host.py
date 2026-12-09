@@ -682,13 +682,14 @@ def uninstall(browser, *, manifest_dir=None):
 
 def _content_script():
     """Fill the content script with the CDP route's own DOM checks: one source for both routes."""
-    from . import browser_card, browser_code, browser_identity, browser_password, card_processor, password_frames
+    from . import browser_card, browser_code, browser_identity, browser_password, card_processor, field_rules, password_frames
     text = files('akdbx').joinpath('fill_extension', 'content.js').read_text(encoding='utf-8')
     replacements = {
         '__PASSWORD_CAPTURE__': browser_password.CAPTURE,
         '__TOTP_FIELD__': browser_password.TOTP_FIELD,
         '__PASSWORD_FILL__': browser_password.FILL,
         '__CARD_PIN_SCRIPT__': browser_card.PIN_SCRIPT,
+        '__FIELD_RULES__': field_rules.FIELD_RULES,
         '__CODE_PIN_SCRIPT__': browser_code.CODE_PIN_SCRIPT,
         '__POPUP_IDENTITY_PIN__': browser_identity.POPUP_PIN_SCRIPT,
         '__DIGIT_PIN_SCRIPT__': browser_identity.DIGIT_PIN_SCRIPT,

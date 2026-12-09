@@ -18,6 +18,8 @@ from . import card_hit_test
 from .runtime import open_private_runtime_directory
 from . import cdp_peer
 from . import browser_slots
+from . import field_rules, reasons
+from .field_rules import DIAGNOSE
 
 DELIVERY = 'cdp-card-element-v1'
 CARD_PURPOSE_PROTOCOL = 1
@@ -26,13 +28,43 @@ MAX_PINS = 16
 
 
 class CardTargetError(Exception):
-    pass
+    """A refused card, identity or code pin; ``reason`` names a check before any secret, or is None."""
+
+    def __init__(self, reason=None):
+        super().__init__()
+        self.reason = reasons.code(reason)
 
 
 def failure(started=False, *, kind='card'):
     return dict(ok=False, delivery='uncertain' if started else 'not-started',
                 error=f'{kind} fill outcome uncertain; do not retry automatically' if started else
                 f'{kind} fill not started: target unavailable, changed or unsupported; pin again')
+
+
+def pin_failure(exc, kind='card'):
+    """A pin refusal: its named reason when it has one, else the generic answer."""
+    reason = getattr(exc, 'reason', None)
+    return reasons.refusal(reason, f'{kind} fill') if reason else failure(kind=kind)
+
+
+def named_refusal(cdp, session, context, request, kind, cross_origin, purpose, allow_off):
+    """Why the pin script refused, from the shared field rules on the same page, or None.
+
+    It runs only after the pin script refused and before any entry is read; a
+    refusal these checks cannot name stays generic.
+    """
+    # A phone-digit pin (browser_identity, request checked by digit_spec): its box at the digit's place.
+    digit = dict(index=request['phone_digit'] - 1, count=request['of_last']) if 'phone_digit' in request else False
+    arguments = [request['selector'], kind, request['field'], request['frame_url'], request['top_url'],
+                 cross_origin, purpose is not False, allow_off is True, digit]
+    try:
+        result = cdp.call('Runtime.evaluate', dict(
+            expression='(' + DIAGNOSE + ')(' + ','.join(map(json.dumps, arguments)) + ')', contextId=context,
+            silent=True, returnByValue=True, timeout=1000), session)
+    except Exception:
+        return None
+    found = result.get('result', {}).get('value') if 'exceptionDetails' not in result else None
+    return next((r for r in found if reasons.code(r)), None) if isinstance(found, list) else None
 
 
 # An app field (native or Android) has no page whose handlers could see the value.
@@ -50,9 +82,22 @@ def secure_url(value):
         port = u.port  # A port that is not a number raises here: refuse it like any other bad URL.
     except ValueError:
         raise CardTargetError() from None
+    if u.scheme != 'https' and u.scheme and u.hostname:
+        raise CardTargetError('page-insecure')
     if u.scheme != 'https' or not u.hostname or u.username is not None or u.password is not None or port == 0:
         raise CardTargetError()
     return u.hostname.lower(), port or 443
+
+
+def relation_reason(kind, relation):
+    """Why a ``kind`` field may not be pinned in a frame of this relation to the top page, or None.
+
+    Cards may also go to another origin of the merchant's site or to a listed or
+    approved processor; identities and codes only to the top page's origin.
+    """
+    if relation == 'merchant' or kind == 'card' and relation in ('site', 'processor'):
+        return None
+    return 'frame-not-processor' if kind == 'card' else 'frame-cross-site'
 
 
 def browser_endpoint(profile):
@@ -148,6 +193,7 @@ class CDP:
 # selector to resolve later. Every check and the write run in one JS task.
 PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity=false, purpose=false, allowOff=false, shadowRootOf=null) => {
   __STYLE_GUARD__
+  const RULES = __FIELD_RULES__;
   const matches = document.querySelectorAll(selector);
   if (matches.length !== 1) return null;
   const el = matches[0], doc = document, form = el.form, parent = el.parentElement;
@@ -179,62 +225,25 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
   }
   const listId = ariaList(), aria = listId !== null;
   if (!input && !select && !textarea && !aria) return null;
-  if (select && el.multiple) return null;
-  if (select && !(identity ? ['country', 'country-name', 'address-level1'] :
-                               ['cc-exp-month', 'cc-exp-year']).includes(field)) return null;
   const type = el.type, autocomplete = el.getAttribute('autocomplete');
-  const tokens = identity ?
-    (autocomplete || '').replace(/[A-Z]/g, c => c.toLowerCase()).match(/[^\t\n\f\r ]+/g) || [] :
-    (autocomplete || '').trim().toLowerCase().split(/\s+/);
-  // Identity fields follow the ordered HTML autocomplete token grammar.
-  const prefix = tokens.slice(0, -1);
-  // An explicit field purpose (the agent verified it on the page) also accepts
-  // a field with no autocomplete token or only `on`, and `off` only with its own
-  // flag. Any other hint must still name this field.
-  const attested = identity && purpose === field &&
-    (tokens.length === 0 || tokens.length === 1 && (tokens[0] === 'on' || tokens[0] === 'off' && allowOff === true));
   if (purpose !== false && purpose !== field) return null;
-  // A card field purpose likewise accepts no hint, an empty one or only `on`
-  // (and `off` only with its own flag), in any frame the broker accepted. The
-  // name on card also takes the generic full-name token `name`: it is the same
-  // detail, and card forms often mark it so.
-  const hint = (autocomplete || '').trim().toLowerCase();
-  const cardAttested = !identity && purpose === field &&
-    (hint === '' || hint === 'on' || hint === 'off' && allowOff === true || field === 'cc-name' && hint === 'name');
-  if (identity && !attested) {
-    if (prefix[0]?.startsWith('section-')) prefix.shift();
-    if (['shipping','billing'].includes(prefix[0])) prefix.shift();
-    if (['tel','email'].includes(field) && ['home','work','mobile','fax','pager'].includes(prefix[0])) prefix.shift();
-    if (prefix.length || tokens[tokens.length - 1] !== field) return null;
-  }
-  if (identity) {
-    if (input && !(type === 'text' || type === 'email' && field === 'email' ||
-                   type === 'tel' && field === 'tel')) return null;
-  } else if (!cardAttested && (
-      tokens[tokens.length - 1] !== field ||
-      tokens.slice(0,-1).some(t => t !== 'billing' && !/^section-[a-z0-9_-]+$/.test(t)))) return null;
-  if (!identity && input && !['text','tel','password'].includes(type)) return null;
+  // The shared field rule (field_rules): the element type the detail needs, then
+  // the autocomplete token in the HTML grammar, or the purpose the agent named
+  // after it checked the page (no token or `on`; `off` only with its own flag).
+  // A custom dropdown's element type is checked above (ariaList).
+  const kind = identity ? 'identity' : 'card';
+  const wrong = aria ? RULES.token(el, kind, field, purpose === field, allowOff) :
+    RULES.purpose(el, kind, field, purpose === field, allowOff);
+  if (wrong) return null;
   const proto = input ? HTMLInputElement.prototype :
     textarea ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
   const getter = Object.getOwnPropertyDescriptor(proto, 'value').get;
   const selectIndex = identity && select && Object.getOwnPropertyDescriptor(proto, 'selectedIndex');
-  // An ancestor's clip-path inset that holds the node's whole border box is
-  // accepted; from that ancestor up, nothing may scale, rotate or reparent it.
+  // The shared style guard (card_processor.styleChain) on the node and every element that draws it.
   function shown(node, owner, forbidTransform=false) {
-    const rect = node.getBoundingClientRect();
-    let ancestor = node, flat = false;
-    for (let i = 0; ancestor !== null; ++i, ancestor = drawnBy(ancestor, shadowRootOf)) {
-      if (ancestor === false || i >= 64) return false;
-      const style = owner.defaultView.getComputedStyle(ancestor), clipper = ancestor;
-      let inset = false;
-      const clipped = value => inset = insetContains(value, clipper, rect, style);
-      // A frame may be in a moved dialog: a 2D translation keeps its axes, as in the card guard.
-      if (!supportedStyle(style,forbidTransform,forbidTransform,clipped)) return false;
-      flat = flat || inset;
-      if (flat && !flatChain(ancestor, style, shadowRootOf)) return false;
-    }
-    return owner.visibilityState === 'visible' && !node.closest('[inert]');
+    return styleChain(node, owner, forbidTransform, shadowRootOf) === true &&
+      owner.visibilityState === 'visible' && !node.closest('[inert]');
   }
   function exposed(node, owner) {
     const rect = node.getBoundingClientRect();
@@ -399,6 +408,7 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
     return accepted === actual || equivalent ? 'filled' : 'uncertain';
   }};
 }'''.replace('__STYLE_GUARD__', card_processor.STYLE_GUARD)
+PIN_SCRIPT = field_rules.inject(PIN_SCRIPT)
 
 
 # Card fields that take an explicit purpose (pin-card-target --field-purpose).
@@ -481,7 +491,7 @@ class BrowserCards:
     def _frames(cdp, session, request):
         tree = cdp.call('Page.getFrameTree', session=session)['frameTree']
         if card_processor.document_url(tree['frame']) != request['top_url']:
-            raise CardTargetError()
+            raise CardTargetError('page-changed')
         pending = [tree]
         for _ in range(256):
             if not pending:
@@ -490,10 +500,10 @@ class BrowserCards:
             frame = node['frame']
             if frame['id'] == request['frame_id']:
                 if card_processor.document_url(frame) != request['frame_url']:
-                    raise CardTargetError()
+                    raise CardTargetError('frame-changed')
                 return
             pending.extend(node.get('childFrames', []))
-        raise CardTargetError()
+        raise CardTargetError('frame-changed')
 
     def pin(self, request):
         request, profile, slot = browser_slots.select(request, self.profile, self.slots)
@@ -515,17 +525,21 @@ class BrowserCards:
         # listed processor; identities and codes only to the top page's origin.
         relation = card_processor.frame_kind(request['top_url'], request['frame_url'], self.approved())
         cross_origin = relation in ('site', 'processor')
-        if relation != 'merchant' and not (cross_origin and self.kind == 'card'):
-            raise CardTargetError()
+        refused = relation_reason(self.kind, relation)
+        if refused:
+            raise CardTargetError(refused)
         cdp = self.connector(profile)
         try:
             info = cdp.call('Target.getTargetInfo', dict(targetId=request['page_id']))['targetInfo']
-            if info['type'] != 'page' or info['url'] != request['top_url']:
+            if info['type'] != 'page':
                 raise CardTargetError()
+            if info['url'] != request['top_url']:
+                raise CardTargetError('page-changed')
             session = cdp.call('Target.attachToTarget', dict(targetId=request['page_id'], flatten=True))['sessionId']
             if cross_origin:
                 state = card_processor.pin(cdp, session, request, PIN_SCRIPT, secure_url, CardTargetError, self.clock,
-                                           purpose, allow_off)
+                                           purpose, allow_off, diagnose=lambda frame, world: named_refusal(
+                                               cdp, frame, world, request, self.kind, True, purpose, allow_off))
                 if self.clock() >= state['created'] + TTL:
                     raise CardTargetError()
                 token = secrets.token_hex(32)
@@ -546,7 +560,9 @@ class BrowserCards:
                               silent=True, timeout=1000), session)
             created = self.clock()
             obj = result.get('result', {})
-            if 'exceptionDetails' in result or obj.get('subtype') == 'null' or not obj.get('objectId'):
+            if 'exceptionDetails' not in result and obj.get('subtype') == 'null':
+                raise CardTargetError(named_refusal(cdp, session, context, request, self.kind, False, purpose, allow_off))
+            if 'exceptionDetails' in result or not obj.get('objectId'):
                 raise CardTargetError()
             input_node = card_hit_test.retained_node(cdp,session,obj['objectId'])
             if card_hit_test.input_point(cdp,session,obj['objectId'],input_node,request['frame_id'],context) is None:

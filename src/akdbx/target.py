@@ -43,14 +43,27 @@ class WaylandWindowError(TargetError):
     """No verified XWayland window for this pin."""
 
 
-class PageFocusError(TargetError):
+class Refusal(TargetError):
+    """A pin check that ran before any secret refused, with its named reason (reasons.REASONS)."""
+
+    def __init__(self, reason):
+        from .reasons import REASONS
+        if reason not in REASONS:
+            raise ValueError('unknown refusal reason')
+        super().__init__(reason)
+        self.reason = reason
+
+
+class PageFocusError(Refusal):
     """The pin's page has no focus or is hidden: checked before any frame or selector query.
 
     It reads only the tab's top document (``document.hasFocus()``, true while the
     focus is anywhere in the page, and ``visibilityState``): window focus and tab
-    visibility, never the target element, the selection or the page's content, so
-    its own refusal text tells an agent nothing about the page.
+    visibility, never the target element, the selection or the page's content.
     """
+
+    def __init__(self):
+        super().__init__('page-focus')
 
 
 # A password pin (every mode, also read and QR read pins) names this one precondition (0.61.9+).
@@ -60,7 +73,13 @@ FOCUS_REFUSAL = ('autofill not started: the page does not have focus (bring the 
 
 
 def focus_failure():
-    return {'ok': False, 'error': FOCUS_REFUSAL, 'delivery': 'not-started'}
+    return refusal('page-focus')
+
+
+def refusal(reason, kind='autofill'):
+    """A named pin refusal (0.67.0): every check before the secret names its cause."""
+    from .reasons import refusal as named
+    return named(reason, kind)
 
 
 class DeliveryError(TargetError):

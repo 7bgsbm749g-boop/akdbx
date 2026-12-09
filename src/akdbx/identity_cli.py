@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from .browser_card import NOTIFY_PAGE_REFUSED, TTL, failure
 from .browser_identity import DELIVERY
-from . import browser_slots, page_lifetime, page_url
+from . import browser_slots, page_lifetime, page_url, reasons
 from .identities import (COMMANDS, FAILED, FIELD_PURPOSE_PROTOCOL, FIELDS, FIELDS_PROTOCOL, FILL_FIELDS,
                          PHONE_DIGIT_BOXES, PHONE_DIGIT_PROTOCOL, REFUSED, TEL_FORMATS, UPDATE_PROTOCOL, label_matches)
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES
@@ -131,6 +131,8 @@ def valid_receipt(args, response):
         if response.get('ok') is not False:
             return False
         if args.command in {'pin-identity-target', 'fill-identity'} and response == TARGET_REFUSED:
+            return True
+        if args.command == 'pin-identity-target' and reasons.valid_refusal(response, 'identity fill'):
             return True
         if (args.command == 'pin-identity-target' and set(response) == {'ok', 'error'}
                 and browser_slots.valid_message(response['error'])):

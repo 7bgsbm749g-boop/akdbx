@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from .target import TargetError
+from .target import Refusal, TargetError
 from .totp import https_origin
 
 PROTOCOL = 1
@@ -139,7 +139,7 @@ def chain(frames, frame_id):
     """Top-to-frame list of frame records, or refuse an unknown/detached frame."""
     found = frames.get(frame_id)
     if found is None:
-        raise TargetError()
+        raise Refusal('frame-changed')
     path = [found]
     while path[-1]['frame'].get('parentId'):
         if len(path) > MAX_DEPTH:
@@ -153,19 +153,21 @@ def chain(frames, frame_id):
 
 def check_chain(path, top_url, frame_origin):
     """Apply the same-site child-frame policy; return the comparable proof."""
-    if len(path) < 2 or len(path) > MAX_DEPTH + 1 or document_url(path[0]['frame']) != top_url:
+    if len(path) < 2 or len(path) > MAX_DEPTH + 1:
         raise TargetError()
+    if document_url(path[0]['frame']) != top_url:
+        raise Refusal('page-changed')
     origins, sites = [], set()
     for hop in path:
         _, origin = _origin_of(hop['frame'])
         origins.append(origin)
         sites.add(_site(hop['frame']))
     if len(sites) != 1:
-        raise TargetError()  # Hostile top embedding a legitimate frame, or the reverse.
+        raise Refusal('frame-cross-site')  # Hostile top embedding a legitimate frame, or the reverse.
     if sites == {''} and len(set(origins)) != 1:
-        raise TargetError()  # No registrable domain: require one exact origin.
+        raise Refusal('frame-cross-site')  # No registrable domain: require one exact origin.
     if origins[-1] != frame_origin:
-        raise TargetError()
+        raise Refusal('frame-changed')
     return tuple((hop['frame']['id'], document_url(hop['frame']), hop['frame'].get('parentId'), hop['target'])
                  for hop in path)
 
@@ -238,7 +240,7 @@ def owner_guards(cdp, path, track=True, guards=None):
                           'arguments': [{'value': track}], 'silent': True}, session)
         obj = result.get('result', {})
         if 'exceptionDetails' in result or obj.get('type') != 'object' or obj.get('subtype') == 'null' or not obj.get('objectId'):
-            raise TargetError()
+            raise Refusal('frame-owner')
         guards.append((session, obj['objectId']))
     return guards
 

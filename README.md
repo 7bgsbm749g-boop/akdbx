@@ -415,6 +415,14 @@ its form partners are visible (no style guard, no hit test); its address and
 texted-code fills use the agent pin checks. Native field and Android pins have
 their own checks ([support matrix](docs/support-matrix.md)).
 
+From 0.67.0 the agent pins and the popup (fill extension 0.28.0) share one
+field rule ([field rules](docs/field-rules.md)). When the focused field has no
+card token, the popup asks which card detail it takes and fills only after the
+user picks one, for that field only. A CDP pin that refuses before any entry is
+read names its cause in `reason`; `pin-password-target --explain` (both routes)
+and `capture-page-shape` (any kind, read-only, values never read, origins only)
+list every failed check without arming a pin.
+
 ## Browser extension route (0.21.0)
 
 The broker can also fill through the akdbx browser extension in the user's

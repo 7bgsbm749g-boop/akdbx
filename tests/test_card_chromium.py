@@ -22,7 +22,7 @@ from akdbx.broker import Broker
 from akdbx.browser_card import BrowserCards, CDP, CardTargetError, browser_endpoint, failure, TTL, MAX_PINS
 from akdbx.cards import FIELDS, MARKER
 from test_broker import Entry, Vault, RecordingTyper, running_broker
-from akdbx import cli
+from akdbx import cli, reasons
 from test_cards import CARD
 from test_writes import deployed, template
 from test_target import isolated_x11
@@ -168,6 +168,8 @@ def chrome(tmp_path, request):
                 body = HINTLESS.encode()
             elif self.path == '/framed':
                 body = b'<!doctype html><iframe src="/frame" style="width:600px;height:600px"></iframe>'
+            elif self.path == '/framed-sandbox':
+                body = b'<!doctype html><iframe sandbox=allow-scripts src="/frame" style="width:600px;height:250px"></iframe>'
             elif self.path == '/computop':
                 body = b'<!doctype html><iframe id=merchant src=/computop-merchant style="width:650px;height:500px"></iframe>'
             elif self.path == '/computop-merchant':
@@ -408,6 +410,234 @@ def test_changed_or_wrong_field_refuses_without_writing_anywhere(chrome, mutatio
     assert evaluate(chrome, "Array.from(document.querySelectorAll('input')).every(e=>e.value==='')")
     assert not fill(chrome, target)['ok']
     assert chrome.broker.typer.events == []
+
+
+@pytest.mark.parametrize('mutation,changes,reason', [
+    ('', dict(selector='#missing'), 'selector-none'),
+    ('', dict(selector='input'), 'selector-many'),
+    ("number.setAttribute('autocomplete','street-address')", {}, 'token-conflict'),
+    ("number.removeAttribute('autocomplete')", {}, 'token-missing'),
+    ("number.setAttribute('autocomplete','off')", {}, 'token-off'),
+    ("number.type='email'", {}, 'field-kind'),
+    ("number.disabled=true", {}, 'field-disabled'),
+    ("number.style.display='none'", {}, 'field-hidden'),
+    ("number.insertAdjacentHTML('afterend','<div style=\"position:fixed;inset:0;background:white\"></div>')", {},
+     'field-covered'),
+    # The pin's style guard and its diagnosis share styleChain.
+    ("number.parentElement.style.filter='opacity(0)'", {}, 'field-style'),
+    # The broker's own checks of the request against the tab, before any page script.
+    ('', dict(top_url='https://other.invalid/payment', frame_url='https://other.invalid/payment'), 'page-changed'),
+    ('PAGE', dict(frame_url='PAGE#other'), 'frame-changed'),
+    ('', dict(top_url='http://example.test/payment', frame_url='http://example.test/payment'), 'page-insecure')])
+def test_a_refused_card_pin_names_its_reason_before_any_entry_is_read(chrome, mutation, changes, reason):
+    from akdbx import reasons
+    if mutation == 'PAGE':
+        changes = {k: v.replace('PAGE', chrome.url) for k, v in changes.items()}
+    elif mutation:
+        evaluate(chrome, mutation)
+    response = pin(chrome, **changes)
+    assert response['ok'] is False and response['delivery'] == 'not-started'
+    if reason is None:
+        assert 'reason' not in response and response['error'].startswith('card fill not started: target unavailable')
+    else:
+        assert response['reason'] == reason
+        assert response['error'] == f'card fill not started: {reasons.REASONS[reason]}; pin again'
+    assert chrome.broker.card_targets.pins == {}
+    assert evaluate(chrome, "Array.from(document.querySelectorAll('input')).every(e=>e.value==='')")
+
+
+def capture(chrome, selector='#number', kind='card', field='cc-number', **extra):
+    request = dict(action='capture-page-shape', shape_protocol=1, page_id=chrome.page, frame_id=chrome.frame,
+                   top_url=chrome.url, frame_url=chrome.url, selector=selector, kind=kind, field=field)
+    return chrome.broker.dispatch(request | extra)
+
+
+def test_a_page_shape_keeps_structure_and_reasons_and_never_a_value(chrome):
+    evaluate(chrome, """number.value = '4111 1111 1111 1111';
+      number.setAttribute('data-private', 'jane@example.com'); number.setAttribute('name', 'holder-123456789');
+      number.setAttribute('aria-label', 'Card number'); number.style.opacity = '0';
+      // A date-like widget keeps its shown value in ARIA value attributes.
+      number.setAttribute('aria-valuenow', '9'); number.setAttribute('aria-valuetext', 'September');""")
+    response = capture(chrome)
+    assert response['ok'] and response['reasons'] == ['field-hidden'], response
+    text = json.dumps(response)
+    for private in ('4111', 'jane@example.com', '123456789', 'data-private', 'aria-value', 'September'):
+        assert private not in text
+    target = response['shape']['target']
+    assert target['attributes'] == {'id': 'number', 'autocomplete': 'cc-number', 'name': '[redacted]',
+                                    'aria-label': 'Card number'}
+    assert target['tag'] == 'input' and target['style']['opacity'] == '0'
+    assert capture(chrome, kind='vault')['ok'] is False
+    assert chrome.broker.card_targets.pins == {}
+
+
+@pytest.mark.parametrize('mutation,reason', [
+    ("number.removeAttribute('autocomplete')", 'token-missing'),
+    ("number.parentElement.style.opacity = '0'", 'field-hidden'),
+    ("number.setAttribute('autocomplete', 'shipping cc-number')", 'token-conflict')])
+def test_a_captured_shape_renders_and_refuses_with_the_same_reason(chrome, mutation, reason, tmp_path):
+    """Capture, render the shape on a fresh page, pin there: the same named reason (the fixture pipeline)."""
+    from page_shape_render import render
+    evaluate(chrome, mutation)
+    captured = capture(chrome)
+    assert captured['reasons'][:1] == [reason], captured
+    evaluate(chrome, 'document.body.innerHTML = ' + json.dumps(render(captured['shape'])))
+    response = pin(chrome)
+    assert response['ok'] is False and response.get('reason') == reason, response
+
+
+def test_a_page_shape_prints_origins_never_a_path_that_may_hold_a_token(chrome):
+    """A page address passed with --top-url-file stays private: the reply names origins only."""
+    url = chrome.url.replace('/payment', '/confirm-email/synthetic-key-0f3a9c/') + '?code=synthetic-code#done'
+    chrome.cdp.call('Page.navigate', {'url': url}, chrome.session)
+    deadline = time.monotonic() + 10
+    while not evaluate(chrome, "location.pathname.startsWith('/confirm-email') && !!document.getElementById('number')"):
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+    frame = chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']['frame']['id']
+    response = capture(chrome, top_url=url, frame_url=url, frame_id=frame)
+    for private in ('synthetic-key', 'synthetic-code', 'confirm-email', '#done'):
+        assert private not in json.dumps(response)
+    assert response['ok'] and response['reasons'] == [], response
+    origin = url.split('/confirm-email')[0]
+    assert response['top_origin'] == response['frame_origin'] == origin
+
+
+def test_a_page_shape_is_captured_while_the_vault_is_locked(chrome):
+    chrome.broker.lock()
+    assert chrome.broker.locked
+    response = capture(chrome)
+    assert response['ok'] and response['reasons'] == [] and response['shape']['matches'] == 1, response
+    assert chrome.broker.locked
+
+
+@pytest.mark.parametrize('changes, reason', [
+    (dict(top_url='https://other.invalid/payment', frame_url='https://other.invalid/payment'), 'page-changed'),
+    ('PAGE', 'frame-changed')])
+def test_a_page_shape_of_a_changed_page_gives_its_reason_and_no_shape(chrome, changes, reason):
+    """Another document than the one named is never read: its shape would carry the requested origin."""
+    if changes == 'PAGE':
+        changes = dict(frame_url=chrome.url + '#other')
+    response = capture(chrome, **changes)
+    assert response['ok'] and response['shape'] is None and reason in response['reasons'], response
+
+
+def test_a_page_shape_of_a_phone_digit_box_uses_the_box_rules_of_its_pin(chrome):
+    evaluate(chrome, f'document.body.insertAdjacentHTML("beforeend", {json.dumps(PHONE_DIGITS)});'
+                     'document.getElementById("codeEntry-0").focus()')
+    box = dict(selector='#codeEntry-0', kind='identity', field='tel')
+    assert 'token-missing' in capture(chrome, **box)['reasons']
+    digit = capture(chrome, **box, phone_digit=1, of_last=4)
+    assert digit['ok'] and digit['reasons'] == [], digit
+    # The pin's place and count checks: another digit's box, or another number of boxes.
+    for place in (dict(phone_digit=2, of_last=4), dict(phone_digit=1, of_last=6)):
+        other = capture(chrome, **box, **place)
+        assert other['ok'] and other['reasons'] == ['field-place'], (place, other)
+    wide = capture(chrome, **dict(box, selector='#wide-0'), phone_digit=1, of_last=4)
+    assert wide['ok'] and wide['reasons'][:1] == ['field-kind'], wide
+    # The pin's own option rules: a card, a count outside the range or a purpose is not a capture.
+    for extra in (dict(kind='card', field='cc-number'), dict(of_last=99), dict(field_purpose='tel')):
+        assert capture(chrome, **(box | dict(phone_digit=1, of_last=4) | extra))['ok'] is False
+    assert chrome.broker.card_targets.pins == {}
+
+
+def test_the_diagnosis_finds_a_digit_box_group_as_the_digit_pin_does():
+    """DIAGNOSE keeps its own copy of the digit pin's group rule (the pin is also in the fill extension)."""
+    from akdbx.browser_identity import DIGIT_PIN_SCRIPT
+    from akdbx.field_rules import DIAGNOSE
+    for part in ("['text','tel','number'].includes(n.type)", 'n.maxLength === 1', 'n.getRootNode() === doc',
+                 'node && i < 8; ++i, node = node.parentElement', "node.querySelectorAll('input')",
+                 'if (boxes.length > 1) return boxes;'):
+        assert part in DIGIT_PIN_SCRIPT and part in DIAGNOSE, part
+    assert 'boxes.length === digit.count && boxes[digit.index] === el' in DIAGNOSE
+
+
+def test_a_page_shape_in_a_sandboxed_frame_names_its_reason(chrome):
+    """A sandbox gives the frame an opaque origin: its parents are of another origin, the walk stops there."""
+    framed = chrome.url.replace('/payment', '/framed-sandbox')
+    chrome.cdp.call('Page.navigate', dict(url=framed), chrome.session)
+    deadline, shape = time.monotonic() + 5, None
+    while time.monotonic() < deadline:
+        # The browser runs a sandboxed frame in its own process: it is a target of its own.
+        frames = [t for t in chrome.cdp.call('Target.getTargets')['targetInfos']
+                  if t['type'] == 'iframe' and t.get('parentId') == chrome.page and t['url'].endswith('/frame')]
+        if frames:
+            shape = capture(chrome, top_url=framed, frame_url=frames[0]['url'], frame_id=frames[0]['targetId'])
+            if shape['ok'] and 'selector-none' not in shape['reasons']:
+                break
+        time.sleep(.05)
+    assert shape and shape['ok'] and shape['shape'] and 'frame-cross-site' in shape['reasons'], shape
+
+
+def test_the_shared_visibility_rule_for_the_popup_and_for_explain(chrome):
+    """view=false (the popup's form partners): anywhere on the page, also below the fold of a scrolling box (an app
+    shell); a pin still needs the field in the viewport. page=false: the field's own reasons on a hidden page too."""
+    from akdbx.field_rules import FIELD_RULES
+    evaluate(chrome, """document.documentElement.style.cssText = 'height:100%;overflow:hidden';
+      document.body.style.cssText = 'height:100%;overflow:hidden;margin:0';
+      document.body.insertAdjacentHTML('beforeend',
+        '<div id=app style="height:100vh;overflow:auto"><div style="height:3000px"></div><input id=deep></div>');""")
+    shown = evaluate(chrome, '(() => { const rules = ' + FIELD_RULES + '; const el = document.getElementById("deep");'
+                             ' return [rules.shown(el, false), rules.shown(el, true)]; })()')
+    assert shown == [None, 'field-offscreen']
+    hidden = evaluate(chrome, '(() => { const rules = ' + FIELD_RULES + '; const el = document.getElementById("number");'
+                              ' el.disabled = true;'
+                              ' Object.defineProperty(document, "visibilityState", {get: () => "hidden", configurable: true});'
+                              ' const found = [rules.shown(el), rules.shown(el, true, false)];'
+                              ' delete document.visibilityState; return found; })()')
+    assert hidden == ['page-focus', 'field-disabled']
+
+
+@pytest.mark.parametrize('where', ['field', 'frame-centre'])
+def test_a_same_origin_frame_is_checked_at_the_field_point_as_the_pin_checks_it(chrome, where):
+    """A cover over the field's point on the parent page refuses with frame-owner; one over the frame's centre does not."""
+    framed = chrome.url.replace('/payment', '/framed')
+    chrome.cdp.call('Page.navigate', dict(url=framed), chrome.session)
+    deadline, frame = time.monotonic() + 3, None
+    while time.monotonic() < deadline:
+        tree = chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']
+        if tree.get('childFrames') and tree['childFrames'][0]['frame']['url'].endswith('/frame'):
+            frame = tree['childFrames'][0]['frame']
+            if evaluate(chrome, "!!document.querySelector('iframe')?.contentDocument?.getElementById('number')"):
+                break
+        time.sleep(.01)
+    assert frame
+    evaluate(chrome, "document.querySelector('iframe').style.height='250px';")
+    evaluate(chrome, """((where) => { const f = document.querySelector('iframe'), n = f.contentDocument.getElementById('number');
+      const b = f.getBoundingClientRect(), r = n.getBoundingClientRect();
+      const x = where === 'field' ? b.left + f.clientLeft + r.left + r.width / 2 : b.left + b.width / 2;
+      const y = where === 'field' ? b.top + f.clientTop + r.top + r.height / 2 : b.top + b.height / 2;
+      const c = document.createElement('div');
+      c.style.cssText = `position:fixed;left:${x - 3}px;top:${y - 3}px;width:6px;height:6px;background:white;z-index:9`;
+      document.body.append(c); })(""" + json.dumps(where) + ')')
+    request = dict(top_url=framed, frame_url=frame['url'], frame_id=frame['id'])
+    response = pin(chrome, **request)
+    shape = capture(chrome, **request)
+    if where == 'field':
+        assert response['ok'] is False and response.get('reason') == 'frame-owner', response
+        assert shape['ok'] and shape['reasons'] == ['frame-owner'], shape
+    else:
+        assert response['ok'], response
+        assert shape['ok'] and shape['reasons'] == [], shape
+
+
+def test_every_page_shape_fixture_is_free_of_values_and_reproduces_its_reason(chrome):
+    from pathlib import Path
+    from page_shape_render import load, render
+    fixtures = sorted((Path(__file__).parent / 'page_shapes').glob('*.json'))
+    assert fixtures
+    for path in fixtures:
+        text = path.read_text(encoding='utf-8')
+        fixture = load(path)
+        assert '@' not in text and not __import__('re').search(r'[0-9]{6,}', text), path.name
+        assert '"value"' not in text, path.name
+        evaluate(chrome, 'document.body.innerHTML = ' + json.dumps(render(fixture['shape'])))
+        request = fixture['request']
+        # This page's pin helper is the card pin; a fixture of another kind needs that kind's test file.
+        assert request['kind'] == 'card', path.name
+        response = pin(chrome, field=request['field'], selector=request['selector'],
+                       **({'field_purpose': request['field_purpose']} if 'field_purpose' in request else {}))
+        assert response['ok'] is False and response.get('reason') == fixture['reasons'][0], (path.name, response)
 
 
 DRAWER = ("const d=document.createElement('div');d.id='drawer';number.before(d);d.append(number);"
@@ -995,12 +1225,17 @@ def hintless_pin(chrome, page, selector, field, **changes):
     return pin(chrome, field, selector, top_url=page.url, frame_url=page.url, frame_id=page.frame, **changes)
 
 
+def refused(reason):
+    """A card pin refused before any entry was read, with its named reason."""
+    return reasons.refusal(reason, 'card fill')
+
+
 @pytest.mark.parametrize('field,selector,expected', [
     ('cc-number', '#pidlInput_accountToken', CARD['number']), ('cc-csc', '#pidlInput_cvvToken', CARD['csc']),
     ('cc-number', '#hint-on', CARD['number'])])
 def test_a_card_field_without_a_hint_fills_only_with_its_purpose(chrome, field, selector, expected):
     page = hintless(chrome)
-    assert hintless_pin(chrome, page, selector, field) == failure()
+    assert hintless_pin(chrome, page, selector, field) == refused('token-missing')
     target = hintless_pin(chrome, page, selector, field, field_purpose=field)
     assert target['ok'], target
     assert fill(chrome, target, field) == dict(ok=True, filled=field, card_delivery='cdp-card-element-v1')
@@ -1012,13 +1247,13 @@ def test_a_card_field_without_a_hint_fills_only_with_its_purpose(chrome, field, 
 def test_a_card_purpose_never_overrides_another_hint_or_off(chrome):
     page = hintless(chrome)
     # A hint for another detail, or with a section the card grammar refuses, still refuses.
-    assert hintless_pin(chrome, page, '#conflict', 'cc-number', field_purpose='cc-number') == failure()
-    assert hintless_pin(chrome, page, '#sub-hint', 'cc-number', field_purpose='cc-number') == failure()
+    assert hintless_pin(chrome, page, '#conflict', 'cc-number', field_purpose='cc-number') == refused('token-conflict')
+    assert hintless_pin(chrome, page, '#sub-hint', 'cc-number', field_purpose='cc-number') == refused('token-conflict')
     # A purpose for another field, or one that is not a card detail, refuses.
     assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-number', field_purpose='cc-csc') == failure()
     assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-number', field_purpose='postal-code') == failure()
     # autocomplete=off needs its own flag, which needs the purpose.
-    assert hintless_pin(chrome, page, '#hint-off', 'cc-number', field_purpose='cc-number') == failure()
+    assert hintless_pin(chrome, page, '#hint-off', 'cc-number', field_purpose='cc-number') == refused('token-off')
     assert hintless_pin(chrome, page, '#hint-off', 'cc-number', allow_autocomplete_off=True) == failure()
     target = hintless_pin(chrome, page, '#hint-off', 'cc-number', field_purpose='cc-number', allow_autocomplete_off=True)
     assert target['ok'], target
@@ -1049,8 +1284,8 @@ def dropdown_state(chrome, selector):
     ('cc-exp-month', '#one-based-names', None, 'September')])
 def test_an_aria_expiry_dropdown_chooses_the_one_matching_option(chrome, field, selector, formatting, shown):
     page = hintless(chrome)
-    # Without the purpose, a dropdown button is not a card field.
-    assert hintless_pin(chrome, page, selector, field) == failure()
+    # Without the purpose, a dropdown button is not a card field: it needs the named purpose.
+    assert hintless_pin(chrome, page, selector, field) == refused('token-missing')
     target = hintless_pin(chrome, page, selector, field, field_purpose=field)
     assert target['ok'], target
     result = fill(chrome, target, field, **({'format': formatting} if formatting else {}))
@@ -1080,7 +1315,8 @@ def test_a_button_that_is_not_an_aria_listbox_dropdown_refuses(chrome, selector)
     page = hintless(chrome)
     assert hintless_pin(chrome, page, selector, 'cc-exp-month', field_purpose='cc-exp-month') == failure()
     # A card number never goes to a dropdown, even a well-formed one.
-    assert hintless_pin(chrome, page, '#pidlInput_expiryMonth', 'cc-number', field_purpose='cc-number') == failure()
+    assert hintless_pin(chrome, page, '#pidlInput_expiryMonth', 'cc-number', field_purpose='cc-number') == refused(
+        'field-kind')
     assert evaluate(chrome, 'events') == []
 
 
@@ -1161,9 +1397,9 @@ def test_phone_digit_pins_fill_only_their_own_digit_of_the_saved_number(chrome, 
             () => document.getElementById("codeEntry-" + (n + 1)).focus());''')
         state = f'[0, 1, 2, 3].map(n => document.getElementById("codeEntry-" + n).value).join()'
         evaluate(chrome, f'{box(0)}.focus()')
-        # A box at another place, a wrong box count, or the whole number refuses.
-        assert pin('#codeEntry-0', '2', code=1)['delivery'] == 'not-started'
-        assert pin('#codeEntry-0', '1', of_last='6', code=1)['delivery'] == 'not-started'
+        # A box at another place or a wrong box count refuses with field-place, before any entry is read.
+        for refused in (pin('#codeEntry-0', '2', code=1), pin('#codeEntry-0', '1', of_last='6', code=1)):
+            assert refused['delivery'] == 'not-started' and refused.get('reason') == 'field-place', refused
         # Digit 1, with the page's own events: the focus then moves on to digit 2's box.
         target = pin('#codeEntry-0', '1')
         assert target == dict(ok=True, field='tel', target=target['target'], expires_in=TTL,
@@ -1204,14 +1440,14 @@ def test_phone_digit_pins_fill_only_their_own_digit_of_the_saved_number(chrome, 
         evaluate(chrome, f'{box(0)}.maxLength = 1; {box(0)}.focus()')
         assert evaluate(chrome, f'{state} === ",,2,8"')
         # A disabled box, even one that holds the focus no longer, never pins; nor does a read-only one.
-        assert pin('#codeEntry-2', '3', code=1)['delivery'] == 'not-started'
+        assert pin('#codeEntry-2', '3', code=1)['reason'] == 'field-disabled'
         evaluate(chrome, f'{box(1)}.readOnly = true; {box(1)}.focus()')
-        assert pin('#codeEntry-1', '2', code=1)['delivery'] == 'not-started'
+        assert pin('#codeEntry-1', '2', code=1)['reason'] == 'field-disabled'
         # A box that takes more than one character refuses.
         evaluate(chrome, 'document.getElementById("wide-0").focus()')
-        assert pin('#wide-0', '1', of_last='2', code=1)['delivery'] == 'not-started'
-        # An unfocused box refuses.
+        assert pin('#wide-0', '1', of_last='2', code=1)['reason'] == 'field-kind'
+        # An unfocused box refuses: a box needs no autocomplete token, so the reason is the focus.
         evaluate(chrome, f'{box(1)}.readOnly = false; {box(0)}.blur()')
-        assert pin('#codeEntry-0', '1', code=1)['delivery'] == 'not-started'
+        assert pin('#codeEntry-0', '1', code=1)['reason'] == 'field-focus'
         assert evaluate(chrome, f'{state} === ",,2,8" && document.getElementById("wide-0").value === "" && digitKeys === 0')
     assert broker.typer.events == []
