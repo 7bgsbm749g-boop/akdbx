@@ -1097,6 +1097,20 @@ def handler_for(state: UnlockState):
             if not self._identity_ok():
                 self._send(HTTPStatus.NOT_FOUND, _page('Not found', '<p>Invalid password request.</p>'))
                 return True
+            # Read the whole form before any wait for the vault (0.65.1): the
+            # connection deadline is for the sender, and the broker's own waits
+            # come after it. Outside the vault lock, so a stalled sender cannot
+            # block fills. The exact limit of this page is checked below.
+            raw = None
+            if self.command == 'POST':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    largest = (48 * 1024 if kind in {'identity', 'card'} else MAX_BODY) + 48 * 1024
+                    if (self.headers.get('Content-Type', '').split(';')[0] == 'application/x-www-form-urlencoded'
+                            and 0 < length <= largest):
+                        raw = read_body(self, length)
+                except Exception:
+                    raw = None
             with state.broker._vault_lock:
                 op = state.broker.writes.by_token(self._token(), kind)
                 if op is None and (kind == 'card' or self.command != 'GET'):
@@ -1155,7 +1169,6 @@ def handler_for(state: UnlockState):
                              'password': 'New AKDBX entry' if op.needs_destination else 'Confirm AKDBX password'}[kind]
                     self._send(HTTPStatus.OK, _page(title, body))
                     return True
-            # Read outside the vault lock so a stalled user cannot block fills.
             too_long = False
             try:
                 length = int(self.headers.get('Content-Length', '0'))
@@ -1168,7 +1181,8 @@ def handler_for(state: UnlockState):
                 too_long = length > limit
                 if self.headers.get('Content-Type', '').split(';')[0] != 'application/x-www-form-urlencoded' or not 0 < length <= limit:
                     raise ValueError
-                raw = read_body(self, length)
+                if raw is None:
+                    raise ValueError
                 if len(raw) != length or self._expired():
                     return True
                 if op.needs_destination:

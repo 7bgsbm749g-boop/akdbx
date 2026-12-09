@@ -25,8 +25,8 @@ After one unlock, a security key or a passkey can unlock with a touch: see
 [Unlock with a security key or passkey](#unlock-with-a-security-key-or-passkey).
 
 On every route, a page's form must reach the broker whole within 15 seconds.
-After that the broker has up to two minutes for its own work, such as the key
-check and the encrypted save (0.65.1). On a busy computer the page then still
+After that the broker has up to two minutes for its own work, such as the wait
+for the vault, the key check and the encrypted save (0.65.1). On a busy computer the page then still
 shows the saved result, not "not confirmed".
 
 `akdbx setup` (0.27.0+) sets up the loopback page and one access route in

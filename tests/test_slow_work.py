@@ -1,9 +1,10 @@
-"""A slow save still answers its page (0.65.1).
+"""A slow save or a busy vault still answers its page (0.65.1).
 
 The connection deadline stops a peer that sends a request slowly. Once the
-whole request is in, the broker's own work (the key check, the encrypted vault
-save) can take longer than that deadline on a busy computer. The page must
-then still get the broker's answer, so it can show the saved result.
+whole request is in, the broker's own work (the wait for the vault, the key
+check, the encrypted vault save) can take longer than that deadline on a busy
+computer. The page must then still get the broker's answer, so it can show the
+saved result.
 
 All vaults, credentials and origins are synthetic.
 """
@@ -11,12 +12,16 @@ from __future__ import annotations
 
 import os
 import re
+import json
 import shutil
 import socket as sockets
 import ssl
+import threading
 import time
+from contextlib import contextmanager
 from http.client import HTTPSConnection
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
 
 import pytest
@@ -24,6 +29,7 @@ import pytest
 from akdbx import persistence, web_unlock
 from akdbx.broker import Broker, open_vault_with_password
 from akdbx.local_https import start_local_unlock_server
+from akdbx.relay import RelayStore
 from akdbx.web_unlock import start_unlock_server
 from test_android_app_approval import app_vault, request_approval  # noqa: F401  (fixture)
 from test_android_route import device_file  # noqa: F401  (fixture)
@@ -32,18 +38,25 @@ from test_card_processor_lists import stage as stage_processor
 from test_cards import begin as begin_card, post as post_card
 from test_cross_site_urls import PAGE_ORIGIN, page, stage as stage_url, status
 from test_identities import begin as begin_identity, post as post_identity
+from test_relay import client_for, enable, fake, wait_until  # noqa: F401  (fixture)
+from relay_fakes import phone_request
+from test_totp import KEY, prepare as begin_totp
 from test_web_unlock import UnixHTTPConnection, call
 from test_windows_unlock import certificates  # noqa: F401  (fixture)
 from test_writes import MASTER, begin as begin_password, deployed, private_post, reopened, template  # noqa: F401
 
-DEADLINE = 0.4
-SAVE = 1.0  # longer than the deadline: a busy computer
+DEADLINE = 1.0
+SAVE = 2.0  # longer than the deadline: a busy computer
 
 
 @pytest.fixture
-def slow_saves(monkeypatch):
-    """Make the connection deadline short and every encrypted vault save longer than it."""
+def short_deadline(monkeypatch):
     monkeypatch.setattr(web_unlock, 'CONNECTION_TIMEOUT', DEADLINE)
+
+
+@pytest.fixture
+def slow_saves(short_deadline, monkeypatch):
+    """Make the connection deadline short and every encrypted vault save longer than it."""
     commit = persistence.VaultStore.commit
 
     def slow(self, *args, **kwargs):
@@ -53,11 +66,31 @@ def slow_saves(monkeypatch):
     monkeypatch.setattr(persistence.VaultStore, 'commit', slow)
 
 
-def approve(socket, path):
-    """POST an approval as the page script does, with a client that waits for the answer."""
-    connection = UnixHTTPConnection(socket, timeout=30)
+@contextmanager
+def vault_held(broker):
+    """Another broker task holds the vault longer than the connection deadline."""
+    taken = threading.Event()
+
+    def hold():
+        with broker._vault_lock:
+            taken.set()
+            time.sleep(SAVE)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert taken.wait(5)
     try:
-        connection.request('POST', path, body=urlencode({'decision': 'approve', 'password': MASTER}), headers={
+        yield
+    finally:
+        holder.join(10)
+
+
+def approve(socket, path, fields=None):
+    """POST a page form as the page script does, with a client that waits for the answer."""
+    connection = UnixHTTPConnection(socket, timeout=30)
+    fields = {'decision': 'approve', 'password': MASTER} if fields is None else fields
+    try:
+        connection.request('POST', path, body=urlencode(fields), headers={
             'Content-Type': 'application/x-www-form-urlencoded', 'Origin': PAGE_ORIGIN,
             'Tailscale-User-Login': 'owner@example.test'})
         response = connection.getresponse()
@@ -104,6 +137,35 @@ def test_a_slow_save_still_answers_the_save_pages(deployed, slow_saves, kind):
     assert broker.dispatch({'action': 'write-status', 'write_handle': prepared['write_handle']})['state'] == 'saved'
 
 
+def test_a_busy_vault_still_answers_the_approval_page(deployed, short_deadline):
+    broker, _, _, socket = deployed
+    result = stage_url(broker)
+    with vault_held(broker):
+        code, body = approve(socket, page(result))
+    assert code == 200 and 'data-save-result="saved"' in body
+    assert status(broker, result) == {'ok': True, 'state': 'saved'}
+
+
+@pytest.mark.parametrize('kind', ['card', 'identity', 'password'])
+def test_a_busy_vault_still_answers_the_save_pages(deployed, short_deadline, kind):
+    broker, _, _, socket = deployed
+    begin, post = {'card': (begin_card, post_card), 'identity': (begin_identity, post_identity),
+                   'password': (begin_password, private_post)}[kind]
+    prepared = begin(broker)
+    with vault_held(broker):
+        code, _, body = post(socket, prepared)
+    assert code == 200 and b'data-save-result="saved"' in body
+
+
+def test_a_busy_vault_still_answers_the_import_page(deployed, short_deadline):
+    broker, _, _, socket = deployed
+    prepared = begin_totp(broker)
+    with vault_held(broker):
+        code, body = approve(socket, '/totp/import?' + urlsplit(prepared['private_url']).query,
+                             {'payloads': json.dumps([KEY])})
+    assert code == 200 and 'synthetic-account' in body and KEY not in body
+
+
 def test_a_slow_vault_open_still_answers_the_unlock_page(tmp_path, template, monkeypatch):
     monkeypatch.setattr(web_unlock, 'CONNECTION_TIMEOUT', DEADLINE)
     database = tmp_path / 'synthetic.kdbx'
@@ -127,9 +189,7 @@ def test_a_slow_vault_open_still_answers_the_unlock_page(tmp_path, template, mon
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Linux file-mode checks')
-def test_a_slow_save_still_answers_through_the_https_listener_of_the_relay(tmp_path, template, certificates,
-                                                                           slow_saves):
-    # The relay passes the page's TLS stream to this listener unchanged.
+def test_a_slow_save_still_answers_through_the_loopback_https_listener(tmp_path, template, certificates, slow_saves):
     cert, key = certificates
     key.chmod(0o600)
     database = tmp_path / 'synthetic.kdbx'
@@ -158,6 +218,38 @@ def test_a_slow_save_still_answers_through_the_https_listener_of_the_relay(tmp_p
         assert code == 200 and 'data-save-result="saved"' in body
         assert status(broker, result) == {'ok': True, 'state': 'saved'}
     finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Linux file-mode checks')
+def test_a_slow_save_still_answers_through_the_akdbx_relay(fake, capsys, tmp_path, template, slow_saves):
+    # The real relay client carries the phone's TLS stream to the loopback listener.
+    enable(fake, capsys)
+    store = RelayStore()
+    config = store.load()
+    database = tmp_path / 'synthetic.kdbx'
+    shutil.copyfile(template, database)
+    broker = Broker(open_vault_with_password(database, MASTER), RecordingTyper())
+    with sockets.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    server, _ = start_local_unlock_server(broker, database, None, config.origin, store.tls_path, store.tls_path,
+                                          local_port=port)
+    client, _ = client_for(fake, SimpleNamespace(store=store, config=config, server=server, port=port))
+    client.start()
+    try:
+        wait_until(client.connected.is_set)
+        result = stage_url(broker)
+        form = urlencode({'decision': 'approve', 'password': MASTER}).encode()
+        code, body, _ = phone_request(fake.public_port, config.name, fake.acme_ca.client_context(), method='POST',
+                                      path=page(result), body=form, host=urlsplit(config.origin).netloc,
+                                      headers=(('Origin', config.origin),
+                                               ('Content-Type', 'application/x-www-form-urlencoded')))
+        assert code == 200 and b'data-save-result="saved"' in body
+        assert status(broker, result) == {'ok': True, 'state': 'saved'}
+    finally:
+        client.stop()
         server.shutdown()
         server.server_close()
 
