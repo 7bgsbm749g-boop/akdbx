@@ -53,9 +53,10 @@ def named_refusal(cdp, session, context, request, kind, cross_origin, purpose, a
     It runs only after the pin script refused and before any entry is read; a
     refusal these checks cannot name stays generic.
     """
-    # A phone-digit pin (browser_identity) takes any autocomplete value in a one-character box.
+    # A phone-digit pin (browser_identity, request checked by digit_spec): its box at the digit's place.
+    digit = dict(index=request['phone_digit'] - 1, count=request['of_last']) if 'phone_digit' in request else False
     arguments = [request['selector'], kind, request['field'], request['frame_url'], request['top_url'],
-                 cross_origin, purpose is not False, allow_off is True, 'phone_digit' in request]
+                 cross_origin, purpose is not False, allow_off is True, digit]
     try:
         result = cdp.call('Runtime.evaluate', dict(
             expression='(' + DIAGNOSE + ')(' + ','.join(map(json.dumps, arguments)) + ')', contextId=context,

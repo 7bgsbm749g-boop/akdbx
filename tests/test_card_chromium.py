@@ -168,6 +168,8 @@ def chrome(tmp_path, request):
                 body = HINTLESS.encode()
             elif self.path == '/framed':
                 body = b'<!doctype html><iframe src="/frame" style="width:600px;height:600px"></iframe>'
+            elif self.path == '/framed-sandbox':
+                body = b'<!doctype html><iframe sandbox=allow-scripts src="/frame" style="width:600px;height:250px"></iframe>'
             elif self.path == '/computop':
                 body = b'<!doctype html><iframe id=merchant src=/computop-merchant style="width:650px;height:500px"></iframe>'
             elif self.path == '/computop-merchant':
@@ -527,12 +529,33 @@ def test_a_page_shape_of_a_phone_digit_box_uses_the_box_rules_of_its_pin(chrome)
     assert 'token-missing' in capture(chrome, **box)['reasons']
     digit = capture(chrome, **box, phone_digit=1, of_last=4)
     assert digit['ok'] and digit['reasons'] == [], digit
+    # The pin's place and count checks: another digit's box, or another number of boxes.
+    for place in (dict(phone_digit=2, of_last=4), dict(phone_digit=1, of_last=6)):
+        other = capture(chrome, **box, **place)
+        assert other['ok'] and other['reasons'] == ['field-place'], (place, other)
     wide = capture(chrome, **dict(box, selector='#wide-0'), phone_digit=1, of_last=4)
     assert wide['ok'] and wide['reasons'][:1] == ['field-kind'], wide
     # The pin's own option rules: a card, a count outside the range or a purpose is not a capture.
     for extra in (dict(kind='card', field='cc-number'), dict(of_last=99), dict(field_purpose='tel')):
         assert capture(chrome, **(box | dict(phone_digit=1, of_last=4) | extra))['ok'] is False
     assert chrome.broker.card_targets.pins == {}
+
+
+def test_a_page_shape_in_a_sandboxed_frame_names_its_reason(chrome):
+    """A sandbox gives the frame an opaque origin: its parents are of another origin, the walk stops there."""
+    framed = chrome.url.replace('/payment', '/framed-sandbox')
+    chrome.cdp.call('Page.navigate', dict(url=framed), chrome.session)
+    deadline, shape = time.monotonic() + 5, None
+    while time.monotonic() < deadline:
+        # The browser runs a sandboxed frame in its own process: it is a target of its own.
+        frames = [t for t in chrome.cdp.call('Target.getTargets')['targetInfos']
+                  if t['type'] == 'iframe' and t.get('parentId') == chrome.page and t['url'].endswith('/frame')]
+        if frames:
+            shape = capture(chrome, top_url=framed, frame_url=frames[0]['url'], frame_id=frames[0]['targetId'])
+            if shape['ok'] and 'selector-none' not in shape['reasons']:
+                break
+        time.sleep(.05)
+    assert shape and shape['ok'] and shape['shape'] and 'frame-cross-site' in shape['reasons'], shape
 
 
 def test_the_shared_visibility_rule_for_the_popup_and_for_explain(chrome):
@@ -1363,10 +1386,9 @@ def test_phone_digit_pins_fill_only_their_own_digit_of_the_saved_number(chrome, 
             () => document.getElementById("codeEntry-" + (n + 1)).focus());''')
         state = f'[0, 1, 2, 3].map(n => document.getElementById("codeEntry-" + n).value).join()'
         evaluate(chrome, f'{box(0)}.focus()')
-        # A box at another place, a wrong box count, or the whole number refuses. The shared rules
-        # cannot see the box count, so these stay generic: never a reason that sends the agent astray.
+        # A box at another place or a wrong box count refuses with field-place, before any entry is read.
         for refused in (pin('#codeEntry-0', '2', code=1), pin('#codeEntry-0', '1', of_last='6', code=1)):
-            assert refused['delivery'] == 'not-started' and 'reason' not in refused
+            assert refused['delivery'] == 'not-started' and refused.get('reason') == 'field-place', refused
         # Digit 1, with the page's own events: the focus then moves on to digit 2's box.
         target = pin('#codeEntry-0', '1')
         assert target == dict(ok=True, field='tel', target=target['target'], expires_in=TTL,

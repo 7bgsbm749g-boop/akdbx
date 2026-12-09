@@ -1,5 +1,6 @@
 """Identity delivery through the card transport's same-origin DOM guards."""
 from .browser_card import BrowserCards, CardTargetError, PIN_SCRIPT
+from .field_rules import DIGIT_BOXES
 from .identities import FILL_FIELDS, PHONE_DIGIT_BOXES
 
 DELIVERY = 'cdp-identity-element-v1'
@@ -60,15 +61,10 @@ def _digit_pin(script: str) -> str:
         ("  if (!input && !select && !textarea && !aria) return null;\n",
          "  if (!input && !select && !textarea && !aria) return null;\n"
          "  // One single-character box among the boxes for the last digits of a phone number.\n"
-         "  const box = n => n instanceof HTMLInputElement && ['text','tel','number'].includes(n.type) &&\n"
-         "    n.maxLength === 1 && n.getRootNode() === doc;\n"
+         + DIGIT_BOXES +
+         "  const box = n => digitBox(n, doc);\n"
          "  function digitBoxes() {\n"
-         "    let node = el.parentElement;\n"
-         "    for (let i = 0; node && i < 8; ++i, node = node.parentElement) {\n"
-         "      const boxes = Array.from(node.querySelectorAll('input')).filter(box);\n"
-         "      if (boxes.length > 1) return boxes;\n"
-         "    }\n"
-         "    return null;\n"
+         "    return digitBoxesOf(el, doc);\n"
          "  }\n"
          "  function digitPlace() {\n"
          "    const boxes = box(el) ? digitBoxes() : null;\n"

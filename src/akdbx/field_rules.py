@@ -135,8 +135,24 @@ def inject(script: str) -> str:
 # state, before any entry is read. digit: a phone-digit box (browser_identity),
 # which takes any autocomplete value. A refusal by a check these cannot name
 # (the custom dropdown's list, a phone-digit count) stays generic.
+# The group of single-character boxes around one box of a split phone-digit challenge: the digit
+# pin (browser_identity) and DIAGNOSE use this one copy.
+DIGIT_BOXES = r"""
+  const digitBox = (n, doc) => n instanceof HTMLInputElement && ['text','tel','number'].includes(n.type) &&
+    n.maxLength === 1 && n.getRootNode() === doc;
+  function digitBoxesOf(el, doc) {
+    let node = el.parentElement;
+    for (let i = 0; node && i < 8; ++i, node = node.parentElement) {
+      const boxes = Array.from(node.querySelectorAll('input')).filter(n => digitBox(n, doc));
+      if (boxes.length > 1) return boxes;
+    }
+    return null;
+  }
+"""
+
 DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, allowOff, digit=false) => {
   __STYLE_GUARD__
+  __DIGIT_BOXES__
   const rules = __FIELD_RULES__, found = [];
   // Password pins have no style guard (README "Visibility checks").
   const guarded = ['card','identity','code'].includes(kind);
@@ -167,9 +183,11 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
   // purpose, so without one its reason is the missing token, not the element type.
   const custom = kind === 'card' && ['cc-exp-month','cc-exp-year'].includes(field) &&
     (el instanceof HTMLButtonElement || el.getAttribute('role') === 'combobox');
-  const box = el instanceof HTMLInputElement && ['text','tel','number'].includes(el.type) && el.maxLength === 1;
-  const wrong = digit ? (box ? null : 'field-kind') : custom ? rules.token(el, kind, field, attested, allowOff) :
-    rules.purpose(el, kind, field, attested, allowOff);
+  // A phone-digit box ({index, count}): one box at the digit's place in a group of that many boxes.
+  const boxes = digit && digitBox(el, document) ? digitBoxesOf(el, document) : null;
+  const wrong = digit ? (!digitBox(el, document) ? 'field-kind' :
+    boxes !== null && boxes.length === digit.count && boxes[digit.index] === el ? null : 'field-place') :
+    custom ? rules.token(el, kind, field, attested, allowOff) : rules.purpose(el, kind, field, attested, allowOff);
   if (wrong) add(wrong);
   const hidden = rules.shown(el, true, false);  // page-focus is noted above
   if (hidden) add(hidden);
@@ -184,7 +202,10 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
     const r = el.getBoundingClientRect();
     let x = r.left + r.width / 2, y = r.top + r.height / 2;
     for (let view = window, i = 0; view !== view.top; ++i, view = view.parent) {
-      const frame = view.frameElement, owner = view.parent.document;
+      // A parent of another origin hides the frame element: the walk cannot finish (generic, as the pin).
+      const frame = view.frameElement;
+      if (!frame) break;
+      const owner = frame.ownerDocument;
       let held = i < 16 && frame && !rules.shown(frame, false, false) && frame.offsetWidth && frame.offsetHeight &&
         !(guarded && styleChain(frame, owner, true) === false);
       if (held) {
@@ -202,4 +223,4 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
   return found;
 }"""
 
-DIAGNOSE = inject(DIAGNOSE.replace('__STYLE_GUARD__', STYLE_GUARD))
+DIAGNOSE = inject(DIAGNOSE.replace('__STYLE_GUARD__', STYLE_GUARD).replace('__DIGIT_BOXES__', DIGIT_BOXES))

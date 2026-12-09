@@ -38,9 +38,10 @@ the request against the tab first: an HTTP page (`page-insecure`), another page
 or frame (`page-changed`, `frame-changed`), and the frame rule (`frame-cross-site`
 for an identity or code field outside the top page's origin, or below a frame
 of another site; `frame-not-processor` for a card frame of another site that is
-not a listed or approved processor). The few checks that these codes cannot
-describe stay generic: the custom dropdown's list, the box count of a
-phone-digit pin, and an unfinished frame walk.
+not a listed or approved processor). A box of a split phone-digit challenge
+must be the digit's box in a group of that many boxes (`field-place`). The few
+checks that these codes cannot describe stay generic: the custom dropdown's
+list, and a frame walk that cannot finish (a parent frame of another origin).
 
 ## Reasons
 
@@ -81,7 +82,8 @@ field arguments as the pin and records, through the CDP route:
   `--of-last` for a box of a split phone-digit challenge.
 
 It reaches the frame the pin reaches, also a processor frame that the browser
-runs in its own process, and runs that frame's merchant-side check. A page or
+runs in its own process, and runs that frame's merchant-side check, also when
+the field itself has a reason (the hit test needs the field's point). A page or
 frame that no longer shows the named URL gives its reason (`page-changed`,
 `frame-changed`, `frame-cross-site`) and no shape: another document is never
 recorded. It prints the page's and the frame's origins, never a

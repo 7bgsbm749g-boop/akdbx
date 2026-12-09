@@ -34,6 +34,8 @@ REASONS = {
                     'how it is drawn'),
     'field-focus': 'the field does not have the keyboard focus (click the field first)',
     'field-form': 'the username and password fields are not in one form',
+    'field-place': ('the box is not the one for this digit, or the page shows another number of boxes '
+                    '(check --phone-digit and --of-last)'),
     'token-conflict': "the field's autocomplete token names another detail",
     'token-missing': ("the field has no autocomplete token for this detail; check the field on the page, "
                       "then name its purpose (a username field takes no purpose)"),

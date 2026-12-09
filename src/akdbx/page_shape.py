@@ -137,24 +137,36 @@ def _frame_session(cdp, top, request):
     return session
 
 
-def _merchant_reason(cdp, top, session, context, request):
-    """The card pin's merchant-side check of a frame of another origin, read only: 'frame-owner' or None.
+# The document is not the one read: no shape of it, and no further check.
+CHANGED = frozenset({'page-changed', 'frame-changed'})
+# Reasons after which the field has no point for the merchant page's hit test.
+NO_POINT = frozenset({'page-focus', 'selector-none', 'selector-many', 'field-hidden', 'field-offscreen',
+                      'field-covered', 'field-style'})
 
-    It runs after the frame passed its own checks: the <iframe> owner on the
-    merchant page and the browser's hit test at the field's mapped point.
+
+def _merchant_reason(cdp, top, session, context, request, point=True):
+    """The card pin's merchant-side checks of a card frame, read only: a reason or None.
+
+    The proof of the frame and its <iframe> owner on the merchant page run as in
+    the pin; the browser's hit test at the field's mapped point only when the
+    field has a point (``point``).
     """
     from .browser_card import CardTargetError, secure_url
     try:
         proof = card_processor.prove(cdp, top, request, secure_url, CardTargetError)
+        guard, owner = card_processor.merchant_guard(cdp, top, request, proof, CardTargetError, 'frame-owner')
+        if not point:
+            return None
         result = cdp.call('Runtime.evaluate', dict(expression='(' + PROBE + ')(' + json.dumps(request['selector']) + ')',
                                                     contextId=context, silent=True), session)
         obj = result.get('result', {}).get('objectId')
         if 'exceptionDetails' in result or not obj:
             return None
-        guard, owner = card_processor.merchant_guard(cdp, top, request, proof, CardTargetError, 'frame-owner')
         state = dict(session=session, obj=obj, top_session=top, guard=guard, proof=proof, owner_node=owner,
                      input_node=card_hit_test.retained_node(cdp, session, obj))
-        return None if card_processor.check(cdp, state, request, secure_url, CardTargetError) else 'frame-owner'
+        # False: the merchant side refused; None: a cause in the field's own frame stays generic.
+        return 'frame-owner' if card_processor.check(cdp, state, request, secure_url, CardTargetError) is False \
+            else None
     except CardTargetError as exc:
         return exc.reason
     except ValueError:
@@ -177,14 +189,16 @@ def capture(cards, request):
         raise ShapeError()
     kind, found, relation = request['kind'], [], None
     # A box of a split phone-digit challenge (browser_identity): the pin's own options, the box rules.
-    digit = bool({'phone_digit', 'of_last'} & set(request))
-    if digit:
+    digit = False
+    if {'phone_digit', 'of_last'} & set(request):
         from .browser_identity import digit_spec
         try:
-            if kind != 'identity' or digit_spec(request) is None:
-                raise ShapeError()
+            spec = digit_spec(request) if kind == 'identity' else None
         except CardTargetError:
-            raise ShapeError() from None
+            spec = None
+        if spec is None:
+            raise ShapeError()
+        digit = dict(index=spec[0], count=spec[1])
     try:
         secure_url(request['top_url'])
         secure_url(request['frame_url'])
@@ -233,13 +247,15 @@ def capture(cards, request):
             if not isinstance(diagnosed, list):
                 raise ShapeError()
             diagnosed = [r for r in diagnosed if isinstance(r, str)]
-            if {'page-changed', 'frame-changed'} & set(diagnosed):
-                shape = None  # The document changed between the two reads.
-            elif not diagnosed and kind == 'card' and relation in ('site', 'processor'):
-                # The card pin's check of the frame's owner on the merchant page.
-                owner = _merchant_reason(cdp, top, session, context, request)
+            if kind == 'card' and relation in ('site', 'processor') and not CHANGED & set(diagnosed):
+                # The card pin's checks of the frame's owner on the merchant page, also after a reason
+                # of the field itself: a capture lists every reason.
+                owner = _merchant_reason(cdp, top, session, context, request,
+                                         point=not NO_POINT & set(diagnosed))
                 if owner:
                     diagnosed.append(owner)
+            if CHANGED & set(diagnosed):
+                shape = None  # The document changed after it was read.
             found.extend(diagnosed)
         except _Unread as exc:
             found.append(exc.reason)

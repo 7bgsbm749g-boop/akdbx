@@ -464,12 +464,14 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose
     input_node = card_hit_test.retained_node(cdp,session,obj)
     state={'session':session,'obj':obj,'top_session':top_session,'guard':guard,
            'proof':proof,'created':created,'input_node':input_node,'owner_node':owner}
-    if not check(cdp,state,request,secure_url,error):
-        raise error(owner_reason)
+    held = check(cdp,state,request,secure_url,error)
+    if not held:
+        raise error(owner_reason if held is False else None)
     return state
 
 
 def check(cdp, state, request, secure_url, error):
+    """True when the field still holds; False when the merchant side refuses, None for a cause in the field's frame."""
     if prove(cdp,state['top_session'],request,secure_url,error) != state['proof']:
         raise error()
     if state['proof'].get('in_process'):
@@ -480,8 +482,10 @@ def check(cdp, state, request, secure_url, error):
         raise error()
     geometry=card_hit_test.input_point(cdp,state['session'],state['obj'],
         state['input_node'],request['frame_id'])
+    if geometry is None:
+        return None
     # The card frame cannot see the merchant page: check its owner's ancestors there.
-    if geometry is None or card_hit_test.closed_shadow(cdp,state['top_session'],state['guard']):
+    if card_hit_test.closed_shadow(cdp,state['top_session'],state['guard']):
         return False
     checked=cdp.call('Runtime.callFunctionOn',{'objectId':state['guard'],
         'functionDeclaration':'function(point) { return this.check(point); }',
@@ -498,12 +502,13 @@ def _check_in_process(cdp, state, request):
     there must land on the retained input itself, inside this frame.
     """
     session, top = state['session'], state['top_session']
-    if (card_hit_test.closed_shadow(cdp,session,state['obj'])
-            or card_hit_test.closed_shadow(cdp,top,state['guard'])):
+    if card_hit_test.closed_shadow(cdp,session,state['obj']):
+        return None
+    if card_hit_test.closed_shadow(cdp,top,state['guard']):
         return False
     geometry=card_hit_test.point(cdp,session,state['obj'])
     if geometry is None:
-        return False
+        return None
     checked=cdp.call('Runtime.callFunctionOn',{'objectId':state['guard'],
         'functionDeclaration':'function(point) { return this.check(point); }',
         'arguments':[{'value':geometry}],'returnByValue':True,'silent':True},top)

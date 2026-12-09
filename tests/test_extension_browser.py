@@ -1194,9 +1194,10 @@ def test_the_popup_asks_what_a_hintless_card_field_takes_and_fills_only_the_user
     harness.focus('pidlInput_accountToken')
     assert probe()['choose']
     harness.focus('conflict')
+    before = lab.digest('conflict')  # The first fill gave this tagged field of the form its CSC.
     moved = probe('cc-number')
     assert moved['ok'] is False and 'choose' not in moved, moved
-    assert lab.digest('conflict') == EMPTY
+    assert lab.digest('conflict') == before
     found = probe()
     assert found['ok'] and found['kind'] == 'card' and 'choose' not in found, found
     # A card token outside the HTML grammar is not a card field (as for an agent pin), and offers no choice.

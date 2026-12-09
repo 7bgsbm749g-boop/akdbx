@@ -25,6 +25,7 @@ from akdbx.broker import Broker, open_vault_with_password
 from akdbx.browser_card import DELIVERY as CARD_DELIVERY, failure as card_failure
 from akdbx.browser_password import DELIVERY, FILL
 from akdbx.cards import FIELDS, MARKER
+from akdbx.reasons import refusal
 from akdbx.target import failure
 from akdbx.windows_unlock import start_windows_unlock_server
 from test_broker import Entry, Vault
@@ -148,8 +149,12 @@ def test_pin_refuses_a_destination_it_cannot_prove(lab, case):
         'wrong-token': dict(selector='#new-password', password_purpose='current-password'),
         'unfocused': {}, 'extra-field': dict(value='synthetic'), 'old-protocol': dict(password_protocol=0),
     }[case])
+    # A check that runs before any entry is read names its reason; a request the broker cannot read stays generic.
+    reason = {'other-path': 'page-changed', 'fragment': 'page-changed', 'frame-id': 'frame-changed',
+              'ambiguous-selector': 'selector-many', 'missing-selector': 'selector-none', 'text-field': 'field-kind',
+              'unannotated': 'token-missing', 'wrong-token': 'token-conflict', 'unfocused': 'field-focus'}.get(case)
     try:
-        assert broker.dispatch(request) == failure()
+        assert broker.dispatch(request) == (refusal(reason) if reason else failure())
         assert not broker.passwords.pins and lab.untouched()
     finally:
         broker.passwords.close()
