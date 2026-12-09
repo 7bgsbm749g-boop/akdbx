@@ -191,7 +191,7 @@ def handle_approval(handler, state) -> bool:
     from .totp import https_origin
     from .unlock_keys import ChallengeChanged, held_keys_match, vault_seed
     from .hardware_key import HardwareKeyError
-    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, NO_CHALLENGE, _page, _submit, body_limit, computer_name,
+    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, NO_CHALLENGE, _page, _submit, body_limit, computer_name, read_body,
                              hardware_problem, is_multipart, keys_section, parse_unlock_body, unlock_credentials)
     from .writes import expiry_text
     page_kind = PAGES.get(urlsplit(handler.path).path)
@@ -306,7 +306,7 @@ def handle_approval(handler, state) -> bool:
                 and not is_multipart(handler.headers))
                 or not 0 < length <= body_limit(handler.headers, MAX_BODY)):
             raise ValueError
-        raw = handler.rfile.read(length)
+        raw = read_body(handler, length)
         if len(raw) != length:
             raise ValueError
         values = parse_unlock_body(handler.headers, raw)

@@ -31,7 +31,7 @@ def handle_pairing(handler, state):
     from .totp import https_origin
     from .unlock_keys import ChallengeChanged
     from .hardware_key import TOUCH_TIMEOUT, HardwareKeyError
-    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, OPEN_FAILED, _page, _submit, body_limit, browsing_first,
+    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, OPEN_FAILED, _page, _submit, body_limit, browsing_first, read_body,
                              call_opener, computer_name, hardware_problem, is_multipart, keys_section,
                              parse_unlock_body, unlock_credentials)
     if urlsplit(handler.path).path != ROUTE:
@@ -101,7 +101,7 @@ def handle_pairing(handler, state):
                 and not is_multipart(handler.headers))
                 or not 0 < length <= body_limit(handler.headers, MAX_BODY)):
             raise ValueError
-        raw = handler.rfile.read(length)
+        raw = read_body(handler, length)
         if len(raw) != length:
             raise ValueError
         values = parse_unlock_body(handler.headers, raw)

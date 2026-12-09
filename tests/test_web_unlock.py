@@ -431,6 +431,9 @@ def test_absolute_expiry_during_body_never_reaches_opener(tmp_path, monkeypatch)
 def test_request_expired_while_waiting_releases_unlock_reservation(tmp_path, monkeypatch):
     monkeypatch.setattr(web_unlock, "REQUEST_IO_TIMEOUT", 1)
     monkeypatch.setattr(web_unlock, "CONNECTION_TIMEOUT", 0.2)
+    # A whole body gets the broker's work time (0.65.1); keep it short here so
+    # the waiting request still expires behind the blocker.
+    monkeypatch.setattr(web_unlock, "WORK_TIMEOUT", 0.2)
     entered = threading.Event()
     release = threading.Event()
     victim_reserved = threading.Event()

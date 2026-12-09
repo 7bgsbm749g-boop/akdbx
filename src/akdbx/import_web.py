@@ -17,7 +17,7 @@ ROUTES = {'/totp/import', '/totp/review', '/totp/capture',
 
 
 def handle_import(handler, state):
-    from .web_unlock import _page
+    from .web_unlock import _page, read_body
     parsed = urlsplit(handler.path)
     route = parsed.path
     if route not in ROUTES:
@@ -81,7 +81,7 @@ def handle_import(handler, state):
         content_type = handler.headers.get('Content-Type', '').split(';')[0]
         if not 0 < length <= MAX_IMPORT_BODY or content_type != ('application/json' if native else 'application/x-www-form-urlencoded'):
             raise ValueError
-        raw = handler.rfile.read(length)
+        raw = read_body(handler, length)
         if len(raw) != length or handler._expired():
             raise ValueError
         if native:
