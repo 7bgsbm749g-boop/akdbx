@@ -119,6 +119,7 @@ class FakeExtension:
         self.secret = None         # What a read pin's element shows.
         self.read_reply = None     # Optional override of the read reply, for forgery tests.
         self.pin_reason = None     # A refusal reason the pin answers with, as background.js sends it.
+        self.explain_reply = None  # What explainPin() answers for --explain.
 
     def chain(self, tab, document):
         documents = {d.id: d for d in self.tabs.get(tab, [])}
@@ -136,6 +137,8 @@ class FakeExtension:
                     for t, docs in self.tabs.items() if docs[0].url == payload['top_url']
                     and payload['tab_id'] in (None, t)]
             return dict(ok=True, tabs=tabs)
+        if op == 'explain':
+            return self.explain_reply if self.explain_reply is not None else dict(ok=False)
         if op == 'pin':
             if self.pin_reason is not None:
                 return dict(ok=False, reason=self.pin_reason)
@@ -289,6 +292,29 @@ def test_frame_listing_has_the_cdp_shape_without_urls():
     assert frames['EVIL']['eligible'] is False and frames['EVIL']['visible_fields'] is None
     from akdbx.cli import _valid_frame_list
     assert _valid_frame_list(listing)
+
+
+def test_explain_runs_the_password_checks_in_the_browser_and_arms_nothing():
+    from akdbx import reasons
+    broker = make_broker()
+    channel, extension = attach(broker, {3: [Document('TOP', LOGIN)]})
+    extension.explain_reply = dict(ok=True, reasons=['page-focus', 'token-off', 'field-disabled'])
+    assert pin_password(broker, channel, 3, 'TOP', LOGIN, explain=True) == reasons.explained(
+        ['page-focus', 'token-off', 'field-disabled'])
+    assert extension.calls == ['explain'] and extension.pins == {} and broker.extension.pins == {}
+    # Only codes from the table: anything else is not an answer.
+    for reply in (dict(ok=True, reasons=['made-up']), dict(ok=True, reasons='token-off'),
+                  dict(ok=True, reasons=[], pin_id='0' * 32), dict(ok=False)):
+        extension.explain_reply = reply
+        assert pin_password(broker, channel, 3, 'TOP', LOGIN, explain=True) == failure()
+    assert broker.extension.pins == {}
+    # An extension before 0.28.0 cannot explain: the answer says what to do.
+    older = FakeExtension({3: [Document('TOP', LOGIN)]})
+    old = FakeChannel(broker.extension, older, version='0.27.0')
+    broker.extension.channels = {old.id: old}
+    broker.extension.approved.append(old.digest)
+    refused = pin_password(broker, old, 3, 'TOP', LOGIN, explain=True)
+    assert refused['ok'] is False and '0.28.0' in refused['error'] and older.calls == []
 
 
 def test_main_frame_password_fill_reaches_only_the_pinned_element():

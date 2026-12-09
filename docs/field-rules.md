@@ -13,10 +13,11 @@ field shape that one route takes is taken by the others.
 | --- | --- | --- | --- | --- | --- |
 | Element type (`field-kind`) | `text` or `email` input | `password` input | `text`, `tel` or `password` input; a `<select>` or a custom dropdown for an expiry month or year | `text` input (`email`, `tel` for those details), `<select>` for a country or region, `<textarea>` for a street address | `text`, `tel`, `number`, `password` input (code); `text`, `url` (webhook URL) |
 | Autocomplete token names the detail (`token-conflict`) | `username` | `current-password` or `new-password` (or the named purpose) | `[section-*] [billing] cc-*` | `[section-*] [shipping\|billing] [home\|work\|mobile\|fax\|pager] field` | any value |
-| No token or only `on` (`token-missing`) | needs a named purpose | needs a named purpose | needs a named purpose | needs a named purpose | taken |
-| `autocomplete=off` (`token-off`) | needs a named purpose and its own flag | same | same | same | taken |
+| No token or only `on` (`token-missing`) | refused (a username takes no purpose) | needs a named purpose | needs a named purpose | needs a named purpose | taken |
+| `autocomplete=off` (`token-off`) | refused | needs a named purpose and its own flag | same | same | taken |
 | Shown: enabled, not hidden, in view (`field-disabled`, `field-hidden`, `field-offscreen`) | yes | yes | yes | yes | yes |
 | Not covered at its centre (`field-covered`) | yes | yes | yes | yes | yes |
+| Style guard: no transform, clip, filter, mask or blend on the field or an element that draws it (`field-style`) | no | no | yes | yes | yes |
 | Has the keyboard focus (`field-focus`) | with the password pin | yes | no | yes | yes |
 
 The token grammar is the HTML `autocomplete` grammar: an optional section, an
@@ -26,9 +27,17 @@ page, that the field takes this detail (`--field-purpose`); in the popup it is
 the user's choice. A purpose never overrides a token that names another
 detail.
 
-Each route keeps its own stricter checks after these: the style guard
-(transforms, clips, filters on every ancestor), the frame chain and the hit
-test of every frame element. A refusal by one of those stays generic.
+The card, identity and code pins also run the style guard
+(`card_processor.styleChain`: transforms, clips, filters and masks on every
+element that draws the field) and check each same-origin frame element on its
+parent page (shown, style guard, hit test: `frame-owner`). The broker checks
+the request against the tab first: an HTTP page (`page-insecure`), another page
+or frame (`page-changed`, `frame-changed`), and the frame rule (`frame-cross-site`
+for an identity or code field outside the top page's origin, or below a frame
+of another site; `frame-not-processor` for a card frame of another site that is
+not a listed or approved processor). The few checks that these codes cannot
+describe stay generic: the custom dropdown's list, the box count of a
+phone-digit pin, and an unfinished frame walk.
 
 ## Reasons
 
@@ -39,12 +48,13 @@ value. A refusal after the broker has read an entry (a value that does not fit,
 the delivery, a fill-time check) stays generic.
 
 `--explain` on `pin-password-target` runs every check, arms nothing and lists
-each failed check in order. For card, identity and code pins the broker reads
-the first reason after the pin script refused, with the same rules on the same
-page; `akdbx capture-page-shape` (below) lists every reason for any kind and
-arms nothing. Named reasons come from the CDP route. A pin through the fill
-extension still refuses with a generic message: capture the shape through CDP
-to see the reason.
+each failed check in order, every failed check of a field included. It runs on
+both routes (the extension route needs fill extension 0.28.0). For card,
+identity and code pins the broker reads the first reason after the pin script
+refused, with the same rules and style guard on the same page; `akdbx
+capture-page-shape` (below) lists every reason for any kind and arms nothing.
+A card, identity or code pin through the fill extension still refuses with a
+generic message: capture the shape through CDP to see the reason.
 
 ## Page shapes
 
@@ -56,14 +66,21 @@ field arguments as the pin and records, through the CDP route:
 - the field, its ancestors and the other controls of its form: the tag, an
   allowlist of attributes (`id`, `name`, `type`, `autocomplete`, `role`,
   `data-testid`, `maxlength`, `pattern`, `inputmode`, `hidden`, `disabled`,
-  `readonly`, `inert`, `tabindex`, `aria-*`), the computed styles that the
-  guards read, and the geometry;
+  `readonly`, `inert`, `tabindex` and the structural ARIA attributes such as
+  `aria-label`, `aria-haspopup` and `aria-controls`, never `aria-valuenow` or
+  `aria-valuetext`, which hold what a field shows), the computed styles that
+  the guards read, and the geometry;
 - the hit test at the field's centre, the focus, and whether the field is in
   the top frame;
-- the reasons that a pin of that kind gives on this page.
+- the reasons that a pin of that kind gives on this page, with the same
+  `--field-purpose` and `--allow-autocomplete-off`.
 
-It never reads a value, reads no vault data and works while the vault is
-locked. An attribute value that looks like an email address or a long number
+It reaches the frame the pin reaches, also a processor frame that the browser
+runs in its own process. It prints the page's and the frame's origins, never a
+full URL, because a path or query can hold a private token. It never reads a
+value, reads no vault data and works while the vault is locked; while locked,
+the user's approved processor list is not read, so a frame on it counts as
+unlisted. An attribute value that looks like an email address or a long number
 is replaced with `[redacted]`. Names, ids and labels can still carry page text,
 so a person reads every shape before it becomes a fixture: keep the raw capture
 in the evidence store, remove anything personal, and commit only the reviewed

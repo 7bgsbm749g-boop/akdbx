@@ -30,11 +30,13 @@ REASONS = {
     'field-hidden': 'the field is hidden (display, visibility, opacity, size or clip)',
     'field-offscreen': 'the field is outside the visible part of the page (scroll it into view)',
     'field-covered': 'another element covers the field',
+    'field-style': ('a transform, clip, filter, mask or blend on the field or an element around it changes '
+                    'how it is drawn'),
     'field-focus': 'the field does not have the keyboard focus (click the field first)',
     'field-form': 'the username and password fields are not in one form',
     'token-conflict': "the field's autocomplete token names another detail",
     'token-missing': ("the field has no autocomplete token for this detail; check the field on the page, "
-                      "then name its purpose"),
+                      "then name its purpose (a username field takes no purpose)"),
     'token-off': ("the field says autocomplete=off; check the field on the page, then name its purpose "
                   "and allow autocomplete=off"),
 }

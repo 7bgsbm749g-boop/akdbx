@@ -79,6 +79,7 @@ import unicodedata
 from importlib.resources import files
 from urllib.parse import urlsplit
 
+from . import reasons
 from .browser_slots import SlotError
 from .protocol import ProtocolError, receive_message, send_message
 from .public_suffix import registrable_domain
@@ -95,6 +96,8 @@ CAPTURE_DELIVERY = 'extension-dom-read-v1'
 # The first fill extension version that reads secrets and holds child-frame owners.
 CAPTURE_VERSION = (0, 4, 0)
 TOTP_VERSION = (0, 10, 0)
+# The first build that runs a password pin's checks for --explain without arming it.
+EXPLAIN_VERSION = (0, 28, 0)
 # Verification-code pins (pin-code-target --route extension) for SMS codes and webhook URLs.
 CODE_VERSION = (0, 13, 0)
 # QR read pins (capture-totp --qr): the extension decodes the pinned image itself.
@@ -1367,7 +1370,8 @@ class ExtensionHub:
         from . import password_frames
         mode = request.get('mode')
         required = {'action', 'password_protocol', 'page_id', 'frame_id', 'top_url', 'selector', 'mode', 'route'}
-        optional = set(request) & {'password_purpose', 'allow_autocomplete_off', 'frame_protocol', 'frame_origin'}
+        optional = set(request) & {'password_purpose', 'allow_autocomplete_off', 'frame_protocol', 'frame_origin',
+                                   'explain'}
         if (set(request) != required | optional | ({'username_selector'} if mode == 'login' else set())
                 or request.get('route') != 'extension'
                 or type(request.get('password_protocol')) is not int or request['password_protocol'] != 1
@@ -1376,6 +1380,7 @@ class ExtensionHub:
                                                       or request['password_purpose'] not in {'current-password', 'new-password'}))
                 or ('allow_autocomplete_off' in request and (request['allow_autocomplete_off'] is not True
                                                              or mode != 'password' or 'password_purpose' not in request))
+                or ('explain' in request and request['explain'] is not True)
                 or ('frame_protocol' in request) != ('frame_origin' in request)
                 or ('frame_protocol' in request and (type(request['frame_protocol']) is not int
                                                      or request['frame_protocol'] != password_frames.PROTOCOL))):
@@ -1393,9 +1398,31 @@ class ExtensionHub:
         spec = dict(selector=request['selector'], username_selector=request.get('username_selector'), mode=mode,
                     password_purpose=request.get('password_purpose'),
                     allow_autocomplete_off=request.get('allow_autocomplete_off', False), frame_origin=frame_origin)
+        if request.get('explain') is True:
+            return self._explain(request, spec)
         # A child-frame pin needs the extension that holds the frame owners.
         return self._frame_pin('password', mode, request, spec, frame_origin, hardened=frame_origin is not None,
                                needs=TOTP_VERSION if mode == 'totp' else None)
+
+    def _explain(self, request, spec):
+        """--explain: the password pin's checks in the browser, every failed one by its code; nothing armed."""
+        self.prune()
+        channels, tab_id = self._channels_for(request)
+        if tab_id is None or len(channels) != 1:
+            raise ExtensionRefusal('no-browser')
+        if not isinstance(request.get('frame_id'), str) or not DOCUMENT_ID.fullmatch(request['frame_id']):
+            raise ExtensionRefusal('frame-id')
+        if not channels[0].supports(EXPLAIN_VERSION):
+            return {'ok': False, 'error': '--explain on the extension route needs fill extension 0.28.0 or newer; '
+                                          'update the extension, or use --route cdp'}
+        result = channels[0].checked_call('explain', 8, tab_id=tab_id, document_id=request['frame_id'],
+                                          top_url=request['top_url'], kind='password', spec=spec)
+        found = result.get('reasons')
+        if (result.get('ok') is not True or set(result) != {'ok', 'reasons'} or not isinstance(found, list)
+                or len(found) > len(reasons.REASONS) or not all(isinstance(r, str) and r in reasons.REASONS
+                                                                for r in found)):
+            raise ExtensionRefusal('reply')
+        return reasons.explained(found)
 
     def _frame_pin(self, kind, mode, request, spec, frame_origin, *, hardened, needs=None):
         channel, tab_id, pin_id, chain, created = self._pin(kind, request, spec, hardened=hardened, needs=needs)

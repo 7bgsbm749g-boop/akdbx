@@ -1624,3 +1624,37 @@ test("a password or read pin names only the top document's missing focus; other 
   pinAnswer = "p".repeat(32);
   assert.equal((await pin("password", password)).ok, true);
 });
+
+test("explain runs the password pin's checks in the page and arms nothing", async () => {
+  const {exports, chrome} = loadBackground();
+  // Replies are objects of the background's own realm: compare their JSON.
+  const explain = async message => JSON.parse(JSON.stringify(await exports.explainPin(message)));
+  const chain = [{document_id: "DOC", url: "https://shop.example/login"}];
+  chrome.tabs.get = async () => ({id: 7, url: chain[0].url, active: true, windowId: 1});
+  chrome.webNavigation.getAllFrames = async () => [{frameId: 0, documentId: "DOC", url: chain[0].url}];
+  const scripts = [];
+  let focused = false;
+  chrome.scripting.executeScript = async details => {
+    scripts.push(details);
+    if (details.files) return [{result: undefined}];
+    const source = String(details.func);
+    if (source.includes("hasFocus")) return [{result: focused}];
+    if (source.includes(".explain(")) return [{result: ["token-off", 7, "field-disabled"]}];
+    return [{result: null}];
+  };
+  const request = {tab_id: 7, document_id: "DOC", top_url: chain[0].url, kind: "password",
+    spec: {selector: "#password", username_selector: null, mode: "password", password_purpose: null,
+      allow_autocomplete_off: false, frame_origin: null}};
+  // The focus check and every field check: only codes leave the page.
+  assert.deepEqual(await explain(request), {ok: true, reasons: ["page-focus", "token-off", "field-disabled"]});
+  focused = true;
+  assert.deepEqual(await explain(request), {ok: true, reasons: ["token-off", "field-disabled"]});
+  const call = scripts.find(s => String(s.func || "").includes(".explain("));
+  assert.equal(call.args[0].frame_origin, "https://shop.example");
+  assert.ok(scripts.every(s => !String(s.func || "").includes(".pin(")));
+  // Another kind, another page or another frame origin gets no answer.
+  assert.deepEqual(await explain({...request, kind: "card"}), {ok: false});
+  assert.deepEqual(await explain({...request, top_url: "https://shop.example/other"}), {ok: false});
+  assert.deepEqual(await explain({...request, spec: {...request.spec, frame_origin: "https://other.example"}}),
+    {ok: false});
+});

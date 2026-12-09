@@ -12,7 +12,7 @@ import pytest
 from akdbx import cli
 from akdbx.browser_card import BrowserCards, CardTargetError, DELIVERY
 from akdbx.card_processor import RULE, frame_kind
-from test_card_chromium import chrome, evaluate, pin, fill
+from test_card_chromium import capture, chrome, evaluate, pin, fill
 from test_card_processor import child
 from test_cards import CARD
 from test_target import isolated_x11
@@ -213,3 +213,18 @@ def test_computop_cli_requires_the_rule(monkeypatch, capsys):
         '--field', 'cc-number', '--field-purpose', 'cc-number', '--allow-autocomplete-off']) == 1
     assert calls == [{'action': 'ping'}]
     assert RULE in capsys.readouterr().out
+
+
+def test_a_page_shape_reads_the_out_of_process_processor_frame_while_locked(chrome):
+    """capture-page-shape reaches the frame the pin reaches, gives the pin's reasons and prints origins."""
+    request, session = prepare(chrome)
+    chrome.broker.lock()
+    shape = capture(chrome, '#_KKnr', **request)
+    assert shape['ok'] and shape['reasons'] == ['token-off'], shape
+    assert shape['shape']['target']['attributes']['id'] == '_KKnr'
+    assert shape['frame_origin'] == 'https://www.computop-paygate.com'
+    assert '/computop' not in json.dumps(shape) and 'payssl' not in json.dumps(shape)
+    assert capture(chrome, '#_KKnr', **request, field_purpose='cc-number')['reasons'] == ['token-off']
+    # With the pin's own opt-in, the shape has no reason, as the attested pin succeeds.
+    assert capture(chrome, '#_KKnr', **request, field_purpose='cc-number', allow_autocomplete_off=True)['reasons'] == []
+    assert chrome.broker.locked and untouched(chrome, session)

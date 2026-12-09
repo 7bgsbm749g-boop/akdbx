@@ -15,7 +15,7 @@ from akdbx.browser_identity import BrowserIdentities
 from akdbx.card_processor import RULE, document_url, frame_kind, https_origin
 from conftest import TEST_PROCESSORS as PROCESSOR_ORIGINS
 from test_card_chromium import (CHECKOUT_URL, STRIPE_CARD_ELEMENT_FRAME, STRIPE_CARD_FRAME, STRIPE_HABANERO_FRAME,
-                                UNLISTED_HOSTS, chrome, evaluate, pin, fill)
+                                UNLISTED_HOSTS, capture, chrome, evaluate, pin, fill)
 from test_cards import CARD
 from test_target import isolated_x11
 
@@ -237,7 +237,11 @@ def test_the_same_form_on_an_unlisted_or_lookalike_origin_is_refused(chrome, hos
     endpoint = STRIPE_HABANERO_FRAME.replace('js.stripe.com', host, 1)
     request, session = prepare(chrome, HABANERO['cc-number'], merchant_path='/frame-of/' + host, endpoint=endpoint)
     for extra in ({}, {'field_purpose': 'cc-number'}, {'field_purpose': 'cc-number', 'allow_autocomplete_off': True}):
-        assert not pin(chrome, 'cc-number', HABANERO['cc-number'], **request, **extra)['ok']
+        refused = pin(chrome, 'cc-number', HABANERO['cc-number'], **request, **extra)
+        # The reason names the remedy: the user approves the processor origin.
+        assert not refused['ok'] and refused.get('reason') == 'frame-not-processor', refused
+    shape = capture(chrome, HABANERO['cc-number'], **request)
+    assert shape['ok'] and shape['reasons'][0] == 'frame-not-processor', shape
     assert empty(chrome, session) and not chrome.broker.card_targets.pins
 
 
@@ -247,7 +251,8 @@ def test_a_listed_frame_below_a_frame_of_another_site_is_refused(chrome, host):
                                endpoint=STRIPE_HABANERO_FRAME, nested=True)
     target = [t for t in chrome.cdp.call('Target.getTargets')['targetInfos'] if t['targetId'] == request['frame_id']][0]
     assert target['parentId'] != chrome.page  # The intermediate frame of another site is its parent.
-    assert not pin(chrome, 'cc-number', HABANERO['cc-number'], **request)['ok']
+    refused = pin(chrome, 'cc-number', HABANERO['cc-number'], **request)
+    assert not refused['ok'] and refused.get('reason') == 'frame-cross-site', refused
     assert empty(chrome, session) and not chrome.broker.card_targets.pins
 
 

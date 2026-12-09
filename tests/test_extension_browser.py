@@ -1180,6 +1180,15 @@ def test_the_popup_asks_what_a_hintless_card_field_takes_and_fills_only_the_user
     assert result == {'ok': True}
     assert lab.digest('pidlInput_accountToken') == sha(CARD['number'])
     assert lab.digest('pidlInput_cvvToken') == EMPTY
+    # The choice names the field the user was asked about: a page that moves the focus to another
+    # hintless field while the popup is open gets nothing, and the next probe asks again.
+    harness.focus('pidlInput_accountToken')
+    assert probe()['choose']
+    harness.focus('pidlInput_cvvToken')
+    moved = probe('cc-number')
+    assert moved['ok'] is False and 'choose' not in moved, moved
+    assert lab.digest('pidlInput_cvvToken') == EMPTY
+    assert probe()['choose']
     # The field's own card token wins over a named detail.
     harness.focus('conflict')
     found = probe('cc-number')

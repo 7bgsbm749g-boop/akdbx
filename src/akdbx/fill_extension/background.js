@@ -422,12 +422,12 @@ async function run(tabId, documentId, func, args = []) {
 
 // ----- broker requests (agent route) -------------------------------------
 async function handleCall(message) {
-  if (message.op === "frames" || message.op === "pin") {
+  if (message.op === "frames" || message.op === "pin" || message.op === "explain") {
     // A newer build on disk: this worker's code may not match the content script it would inject.
     const disk = await staleBuild();
     if (disk) {
       setTimeout(() => reloadFor(disk).catch(() => {}), 200);  // After the reply has gone out.
-      if (message.op === "pin") return {ok: false, error: "stale"};
+      if (message.op !== "frames") return {ok: false, error: "stale"};
       // The broker still counts this browser's tabs with the URL: a URL open in two browsers stays ambiguous.
       return {ok: false, error: "stale", tabs: (await akdbxBrowser.tabs.query({})).filter(tab => tab.url === message.top_url &&
         (message.tab_id === null || message.tab_id === undefined || tab.id === message.tab_id)).length};
@@ -435,6 +435,7 @@ async function handleCall(message) {
   }
   if (message.op === "frames") return frames(message);
   if (message.op === "pin") return pin(message);
+  if (message.op === "explain") return explainPin(message);
   if (message.op === "check-totp") {
     // Public field-format preflight only; fill still verifies sealed facts and owners.
     try {
@@ -555,6 +556,45 @@ async function releaseOwners(tabId, held) {
   for (const item of held || []) {
     await run(tabId, item.documentId, id => globalThis.__akdbxContent.ownerRelease(id), [item.guard]).catch(() => {});
   }
+}
+
+// --explain on the extension route (fill extension 0.28.0): the password pin's checks in the
+// document the broker names, and the top document's focus, as pin() reads them. It injects
+// the content script but retains no element, holds no frame owner and arms no pin; only
+// reason codes come back.
+async function explainPin(message) {
+  if (message.kind !== "password") return {ok: false};
+  const tab = await akdbxBrowser.tabs.get(message.tab_id);
+  if (!tab || tab.url !== message.top_url) return {ok: false};
+  // A frozen tab runs no script until it is shown: its focus is the one check that can run.
+  if (tab.frozen === true) return {ok: true, reasons: ["page-focus"]};
+  const found = [];
+  try {
+    const [result] = await akdbxBrowser.scripting.executeScript({target: {tabId: message.tab_id, frameIds: [0]},
+      func: url => location.href === url ? document.hasFocus() && document.visibilityState === "visible" : null,
+      args: [message.top_url]});
+    if (result && result.result === false) found.push("page-focus");
+  } catch {
+    // The field checks below still run.
+  }
+  const chain = await chainFor(message.tab_id, message.document_id);
+  if (!chain || chain[0].url !== message.top_url) return {ok: false};
+  const frameURL = chain[chain.length - 1].url;
+  if (!frameURL.startsWith("https://")) return {ok: false};
+  const spec = {...message.spec};
+  const origin = new URL(frameURL).origin;
+  if (spec.frame_origin === null || spec.frame_origin === undefined) spec.frame_origin = origin;
+  else if (spec.frame_origin !== origin) return {ok: false};
+  let list = null;
+  try {
+    await inject(message.tab_id, message.document_id);
+    list = await run(message.tab_id, message.document_id,
+      (value, url) => globalThis.__akdbxContent.explain(value, url), [spec, frameURL]);
+  } catch {
+    list = null;
+  }
+  if (!Array.isArray(list)) return {ok: false};
+  return {ok: true, reasons: [...new Set([...found, ...list.filter(code => typeof code === "string")])]};
 }
 
 async function pin(message) {
@@ -1582,7 +1622,7 @@ akdbxBrowser.runtime.onMessage.addListener((message, sender, respond) => {
 
 connect();
 if (typeof module !== "undefined") {
-  module.exports = {fromPopup, chainFor, sameChain, onHost, localCode, unseal, agreeKey, pairingKeys, fill, pin, release, read,
+  module.exports = {fromPopup, chainFor, sameChain, onHost, localCode, unseal, agreeKey, pairingKeys, fill, pin, explainPin, release, read,
     sealCapture, holdOwners, channelTrusted, setCaptureKey: key => { captureKey = Promise.resolve(key); },
     setChannel: value => { channel = {sealKey, captureKey, ...value}; }, channel: () => channel,
     popupState, popupReset, popupConfirm, popupForget, popupText, armPasskey, passkeyRequest, passkeyArms, passkeyWindow, passkeyWindows, passkeyCalls, cancelPasskeyTab, passkeyWindowDecide, fromPasskeyWindow, trustIdle: () => trustQueue, setSealKey: key => { sealKey = Promise.resolve(key); }, state: () => state};

@@ -25,6 +25,8 @@ The purpose rule takes, in this order:
 """
 from __future__ import annotations
 
+from .card_processor import STYLE_GUARD
+
 PROTOCOL = 1
 
 CARD_FIELDS = ('cc-name', 'cc-number', 'cc-exp-month', 'cc-exp-year', 'cc-exp', 'cc-csc')
@@ -131,12 +133,16 @@ def inject(script: str) -> str:
     return script.replace('__FIELD_RULES__', FIELD_RULES)
 
 
-# Why a card, identity or code pin refused, read only after the pin script
-# refused: the same rules on the same page state, before any entry is read. The
-# pin scripts keep their own stricter guards (styles, frame geometry); a refusal
-# that these checks cannot name stays generic.
-DIAGNOSE = inject(r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, allowOff) => {
+# Why a pin refused, read only after the pin script refused (and by
+# capture-page-shape): the same rules and the same style guard on the same page
+# state, before any entry is read. digit: a phone-digit box (browser_identity),
+# which takes any autocomplete value. A refusal by a check these cannot name
+# (the custom dropdown's list, a phone-digit count) stays generic.
+DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, allowOff, digit=false) => {
+  __STYLE_GUARD__
   const rules = __FIELD_RULES__, found = [];
+  // Password pins have no style guard (README "Visibility checks").
+  const guarded = ['card','identity','code'].includes(kind);
   const add = code => { if (!found.includes(code)) found.push(code); };
   const top = window === window.top;
   if (!isSecureContext) add('page-insecure');
@@ -164,11 +170,13 @@ DIAGNOSE = inject(r"""(selector, kind, field, frameURL, topURL, crossOrigin, att
   // purpose, so without one its reason is the missing token, not the element type.
   const custom = kind === 'card' && ['cc-exp-month','cc-exp-year'].includes(field) &&
     (el instanceof HTMLButtonElement || el.getAttribute('role') === 'combobox');
-  const wrong = custom ? rules.token(el, kind, field, attested, allowOff) :
+  const box = el instanceof HTMLInputElement && ['text','tel','number'].includes(el.type) && el.maxLength === 1;
+  const wrong = digit ? (box ? null : 'field-kind') : custom ? rules.token(el, kind, field, attested, allowOff) :
     rules.purpose(el, kind, field, attested, allowOff);
   if (wrong) add(wrong);
   const hidden = rules.shown(el);
   if (hidden) add(hidden);
+  else if (guarded && styleChain(el, document) === false) add('field-style');
   if (kind !== 'card' && document.activeElement !== el) add('field-focus');
   if (!hidden) {
     const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -177,11 +185,15 @@ DIAGNOSE = inject(r"""(selector, kind, field, frameURL, topURL, crossOrigin, att
   if (!top && !crossOrigin) {
     for (let view = window, i = 0; view !== view.top && i < 16; ++i, view = view.parent) {
       const frame = view.frameElement;
-      if (!frame || rules.shown(frame)) {
+      const box = frame && frame.getBoundingClientRect();
+      if (!frame || rules.shown(frame) || guarded && styleChain(frame, frame.ownerDocument, true) === false ||
+          frame.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) !== frame) {
         add('frame-owner');
         break;
       }
     }
   }
   return found;
-}""")
+}"""
+
+DIAGNOSE = inject(DIAGNOSE.replace('__STYLE_GUARD__', STYLE_GUARD))

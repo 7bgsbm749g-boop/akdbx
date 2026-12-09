@@ -421,11 +421,17 @@ def test_changed_or_wrong_field_refuses_without_writing_anywhere(chrome, mutatio
     ("number.style.display='none'", {}, 'field-hidden'),
     ("number.insertAdjacentHTML('afterend','<div style=\"position:fixed;inset:0;background:white\"></div>')", {},
      'field-covered'),
-    # Only the pin's own style guard sees a filter: the refusal stays generic.
-    ("number.parentElement.style.filter='opacity(0)'", {}, None)])
+    # The pin's style guard and its diagnosis share styleChain.
+    ("number.parentElement.style.filter='opacity(0)'", {}, 'field-style'),
+    # The broker's own checks of the request against the tab, before any page script.
+    ('', dict(top_url='https://other.invalid/payment', frame_url='https://other.invalid/payment'), 'page-changed'),
+    ('PAGE', dict(frame_url='PAGE#other'), 'frame-changed'),
+    ('', dict(top_url='http://example.test/payment', frame_url='http://example.test/payment'), 'page-insecure')])
 def test_a_refused_card_pin_names_its_reason_before_any_entry_is_read(chrome, mutation, changes, reason):
     from akdbx import reasons
-    if mutation:
+    if mutation == 'PAGE':
+        changes = {k: v.replace('PAGE', chrome.url) for k, v in changes.items()}
+    elif mutation:
         evaluate(chrome, mutation)
     response = pin(chrome, **changes)
     assert response['ok'] is False and response['delivery'] == 'not-started'
@@ -439,19 +445,21 @@ def test_a_refused_card_pin_names_its_reason_before_any_entry_is_read(chrome, mu
 
 
 def capture(chrome, selector='#number', kind='card', field='cc-number', **extra):
-    return chrome.broker.dispatch(dict(action='capture-page-shape', shape_protocol=1, page_id=chrome.page,
-                                       frame_id=chrome.frame, top_url=chrome.url, frame_url=chrome.url,
-                                       selector=selector, kind=kind, field=field, **extra))
+    request = dict(action='capture-page-shape', shape_protocol=1, page_id=chrome.page, frame_id=chrome.frame,
+                   top_url=chrome.url, frame_url=chrome.url, selector=selector, kind=kind, field=field)
+    return chrome.broker.dispatch(request | extra)
 
 
 def test_a_page_shape_keeps_structure_and_reasons_and_never_a_value(chrome):
     evaluate(chrome, """number.value = '4111 1111 1111 1111';
       number.setAttribute('data-private', 'jane@example.com'); number.setAttribute('name', 'holder-123456789');
-      number.setAttribute('aria-label', 'Card number'); number.style.opacity = '0';""")
+      number.setAttribute('aria-label', 'Card number'); number.style.opacity = '0';
+      // A date-like widget keeps its shown value in ARIA value attributes.
+      number.setAttribute('aria-valuenow', '9'); number.setAttribute('aria-valuetext', 'September');""")
     response = capture(chrome)
     assert response['ok'] and response['reasons'] == ['field-hidden'], response
     text = json.dumps(response)
-    for private in ('4111', 'jane@example.com', '123456789', 'data-private'):
+    for private in ('4111', 'jane@example.com', '123456789', 'data-private', 'aria-value', 'September'):
         assert private not in text
     target = response['shape']['target']
     assert target['attributes'] == {'id': 'number', 'autocomplete': 'cc-number', 'name': '[redacted]',
@@ -474,6 +482,23 @@ def test_a_captured_shape_renders_and_refuses_with_the_same_reason(chrome, mutat
     evaluate(chrome, 'document.body.innerHTML = ' + json.dumps(render(captured['shape'])))
     response = pin(chrome)
     assert response['ok'] is False and response.get('reason') == reason, response
+
+
+def test_a_page_shape_prints_origins_never_a_path_that_may_hold_a_token(chrome):
+    """A page address passed with --top-url-file stays private: the reply names origins only."""
+    url = chrome.url.replace('/payment', '/confirm-email/synthetic-key-0f3a9c/') + '?code=synthetic-code#done'
+    chrome.cdp.call('Page.navigate', {'url': url}, chrome.session)
+    deadline = time.monotonic() + 10
+    while not evaluate(chrome, "location.pathname.startsWith('/confirm-email') && !!document.getElementById('number')"):
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+    frame = chrome.cdp.call('Page.getFrameTree', session=chrome.session)['frameTree']['frame']['id']
+    response = capture(chrome, top_url=url, frame_url=url, frame_id=frame)
+    for private in ('synthetic-key', 'synthetic-code', 'confirm-email', '#done'):
+        assert private not in json.dumps(response)
+    assert response['ok'] and response['reasons'] == [], response
+    origin = url.split('/confirm-email')[0]
+    assert response['top_origin'] == response['frame_origin'] == origin
 
 
 def test_a_page_shape_is_captured_while_the_vault_is_locked(chrome):
@@ -1260,9 +1285,10 @@ def test_phone_digit_pins_fill_only_their_own_digit_of_the_saved_number(chrome, 
             () => document.getElementById("codeEntry-" + (n + 1)).focus());''')
         state = f'[0, 1, 2, 3].map(n => document.getElementById("codeEntry-" + n).value).join()'
         evaluate(chrome, f'{box(0)}.focus()')
-        # A box at another place, a wrong box count, or the whole number refuses.
-        assert pin('#codeEntry-0', '2', code=1)['delivery'] == 'not-started'
-        assert pin('#codeEntry-0', '1', of_last='6', code=1)['delivery'] == 'not-started'
+        # A box at another place, a wrong box count, or the whole number refuses. The shared rules
+        # cannot see the box count, so these stay generic: never a reason that sends the agent astray.
+        for refused in (pin('#codeEntry-0', '2', code=1), pin('#codeEntry-0', '1', of_last='6', code=1)):
+            assert refused['delivery'] == 'not-started' and 'reason' not in refused
         # Digit 1, with the page's own events: the focus then moves on to digit 2's box.
         target = pin('#codeEntry-0', '1')
         assert target == dict(ok=True, field='tel', target=target['target'], expires_in=TTL,
@@ -1303,14 +1329,14 @@ def test_phone_digit_pins_fill_only_their_own_digit_of_the_saved_number(chrome, 
         evaluate(chrome, f'{box(0)}.maxLength = 1; {box(0)}.focus()')
         assert evaluate(chrome, f'{state} === ",,2,8"')
         # A disabled box, even one that holds the focus no longer, never pins; nor does a read-only one.
-        assert pin('#codeEntry-2', '3', code=1)['delivery'] == 'not-started'
+        assert pin('#codeEntry-2', '3', code=1)['reason'] == 'field-disabled'
         evaluate(chrome, f'{box(1)}.readOnly = true; {box(1)}.focus()')
-        assert pin('#codeEntry-1', '2', code=1)['delivery'] == 'not-started'
+        assert pin('#codeEntry-1', '2', code=1)['reason'] == 'field-disabled'
         # A box that takes more than one character refuses.
         evaluate(chrome, 'document.getElementById("wide-0").focus()')
-        assert pin('#wide-0', '1', of_last='2', code=1)['delivery'] == 'not-started'
-        # An unfocused box refuses.
+        assert pin('#wide-0', '1', of_last='2', code=1)['reason'] == 'field-kind'
+        # An unfocused box refuses: a box needs no autocomplete token, so the reason is the focus.
         evaluate(chrome, f'{box(1)}.readOnly = false; {box(0)}.blur()')
-        assert pin('#codeEntry-0', '1', code=1)['delivery'] == 'not-started'
+        assert pin('#codeEntry-0', '1', code=1)['reason'] == 'field-focus'
         assert evaluate(chrome, f'{state} === ",,2,8" && document.getElementById("wide-0").value === "" && digitKeys === 0')
     assert broker.typer.events == []

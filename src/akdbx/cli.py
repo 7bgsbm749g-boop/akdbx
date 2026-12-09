@@ -512,7 +512,8 @@ def parser() -> argparse.ArgumentParser:
     browser_slots.add_argument(password_pin)
     shape = commands.add_parser('capture-page-shape', help=(
         'read-only: record the structure of one field (allowlisted attributes, guard styles, geometry, hit test, '
-        'never values) and the reasons a pin of --kind would refuse, for a test fixture (CDP route; 0.65.0)'))
+        'never values) and every reason a pin of --kind would refuse, for a test fixture; prints origins, never '
+        'a full URL (CDP route; 0.65.0)'))
     shape.add_argument('--page-id', required=True)
     shape.add_argument('--frame-id', required=True)
     page_url.add(shape, 'top-url', required=True, help='exact verified top-level page URL')
@@ -521,6 +522,8 @@ def parser() -> argparse.ArgumentParser:
     shape.add_argument('--kind', required=True, choices=('username', 'password', 'card', 'identity', 'code'))
     shape.add_argument('--field', required=True, help='the detail the pin asks for, e.g. cc-number or current-password')
     shape.add_argument('--field-purpose', help='as the pin would name it; must equal --field')
+    shape.add_argument('--allow-autocomplete-off', action='store_true',
+                       help='as the pin would allow it; needs --field-purpose')
     browser_slots.add_argument(shape)
     frames = commands.add_parser('list-password-frames', help='read-only: list frame ids, origins and visible field counts of one exact HTTPS page')
     page_url.add(frames, 'top-url', required=True, help='exact verified top-level page URL')
@@ -1223,6 +1226,11 @@ def _command(args, *, blank_entry: bool) -> int:
                        frame_url=args.frame_url, selector=args.selector, kind=args.kind, field=args.field)
         if args.field_purpose is not None:
             payload['field_purpose'] = args.field_purpose
+        if args.allow_autocomplete_off:
+            if args.field_purpose is None:
+                print('--allow-autocomplete-off needs --field-purpose', file=sys.stderr)
+                return 2
+            payload['allow_autocomplete_off'] = True
     elif args.command == 'list-password-frames':
         payload.update(password_protocol=1, frame_protocol=1, top_url=args.top_url)
         if args.page_id is not None:
@@ -1659,7 +1667,7 @@ def _command(args, *, blank_entry: bool) -> int:
                   'the staged write expires unused', file=sys.stderr)
             return 2
     if args.command == 'capture-page-shape' and response.get('ok') and (
-            set(response) != {'ok', 'shape', 'reasons', 'frame_url', 'top_url'}
+            set(response) != {'ok', 'shape', 'reasons', 'frame_origin', 'top_origin'}
             or not isinstance(response['shape'], dict) or not isinstance(response['reasons'], list)
             or not all(r in reasons.REASONS for r in response['reasons'])):
         print('page shape rejected: unexpected broker response', file=sys.stderr)

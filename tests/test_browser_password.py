@@ -408,3 +408,19 @@ def test_pin_with_page_focus_names_the_selector_and_field_reasons(synthetic_chro
         assert broker.dispatch(request)['ok']
     finally:
         broker.passwords.close()
+
+
+def test_explain_lists_every_failed_check_of_a_field_and_arms_nothing(synthetic_chromium, tmp_path):
+    from akdbx import reasons
+    broker, entry, request = prepare(synthetic_chromium, tmp_path)
+    _, _, cdp, session, _, _ = synthetic_chromium
+    try:
+        wait_for(cdp, session, "document.hasFocus() && document.visibilityState === 'visible'")
+        cdp.evaluate("password.setAttribute('autocomplete', 'off'); password.disabled = true", session)
+        result = broker.dispatch(request | dict(explain=True))
+        # Both checks of the one field, and the focus it lost when it was disabled.
+        assert result == reasons.explained(['token-off', 'field-disabled', 'field-focus']), result
+        assert broker.passwords.pins == {}
+        assert cdp.evaluate('password.value', session) == ''
+    finally:
+        broker.passwords.close()

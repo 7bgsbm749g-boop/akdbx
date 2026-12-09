@@ -155,6 +155,26 @@ function drawnBy(node, shadowRootOf=null) {
     return null;  // The document element: its container is the document, not a shadow root.
   }
 }
+// The style guard on every element that draws `node`: true when no ancestor's style hides,
+// moves or distorts it, false when one does, null when the walk cannot finish (a closed
+// shadow root with no slot for it, or a tree deeper than 64). An ancestor's clip-path inset
+// that holds the node's whole border box is accepted; from that ancestor up, nothing may
+// scale, rotate or reparent it. The card, identity and code pins and their diagnosis share it.
+function styleChain(node, owner, forbidTransform=false, shadowRootOf=null) {
+  const rect = node.getBoundingClientRect();
+  let ancestor = node, flat = false;
+  for (let i = 0; ancestor !== null; ++i, ancestor = drawnBy(ancestor, shadowRootOf)) {
+    if (ancestor === false || i >= 64) return null;
+    const style = owner.defaultView.getComputedStyle(ancestor), clipper = ancestor;
+    let inset = false;
+    const clipped = value => inset = insetContains(value, clipper, rect, style);
+    // A frame may be in a moved dialog: a 2D translation keeps its axes, as in the card guard.
+    if (!supportedStyle(style,forbidTransform,forbidTransform,clipped)) return false;
+    flat = flat || inset;
+    if (flat && !flatChain(ancestor, style, shadowRootOf)) return false;
+  }
+  return true;
+}
 function supportedStyle(style, mapping=false, allowTranslation=false, clipped=null) {
   if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0 ||
       style.getPropertyValue('content-visibility') === 'hidden') return false;
@@ -329,19 +349,22 @@ def _merchant_chain(parents, request, secure_url, error):
     """Every frame from the top page to the card frame's parent has the top page's origin."""
     if not parents or len(parents) > 16 or any(
             secure_url(document_url(f)) != secure_url(request['top_url']) for f in parents):
-        raise error()
+        raise error('frame-cross-site')
     return [(f['id'], document_url(f)) for f in parents]
 
 
 def route(cdp, top_session, request, secure_url, error):
     """Prove an out-of-process card frame belongs to this tab through merchant parents."""
     info = cdp.call('Target.getTargetInfo', {'targetId':request['frame_id']})['targetInfo']
-    if (info.get('type') != 'iframe' or info.get('url') != request['frame_url']
-            or info.get('parentId') != request['page_id'] or not info.get('parentFrameId')):
-        raise error()
+    if info.get('type') != 'iframe' or info.get('url') != request['frame_url'] or not info.get('parentFrameId'):
+        raise error('frame-changed')
+    if info.get('parentId') != request['page_id']:
+        # Drawn by another out-of-process frame: a frame of another site is between it and the page.
+        parent = cdp.call('Target.getTargetInfo', {'targetId':info.get('parentId')})['targetInfo']
+        raise error('frame-cross-site' if parent.get('type') == 'iframe' else 'frame-changed')
     tree = cdp.call('Page.getFrameTree', session=top_session)['frameTree']
     if document_url(tree['frame']) != request['top_url']:
-        raise error()
+        raise error('page-changed')
     pending = [(tree, ())]
     for _ in range(256):
         if not pending:
@@ -352,7 +375,7 @@ def route(cdp, top_session, request, secure_url, error):
         if frame['id'] == info['parentFrameId']:
             return {'parent_id':frame['id'], 'chain':_merchant_chain(chain, request, secure_url, error)}
         pending.extend((child,chain) for child in node.get('childFrames', []))
-    raise error()
+    raise error('frame-changed')
 
 
 def prove(cdp, top_session, request, secure_url, error):
@@ -365,7 +388,7 @@ def prove(cdp, top_session, request, secure_url, error):
     """
     tree = cdp.call('Page.getFrameTree', session=top_session)['frameTree']
     if document_url(tree['frame']) != request['top_url']:
-        raise error()
+        raise error('page-changed')
     pending, found = [(tree, ())], None
     for _ in range(256):
         if not pending:
@@ -386,7 +409,7 @@ def prove(cdp, top_session, request, secure_url, error):
         return route(cdp, top_session, request, secure_url, error)
     frame, parents = found
     if document_url(frame) != request['frame_url'] or frame.get('parentId') != (parents[-1]['id'] if parents else None):
-        raise error()
+        raise error('frame-changed')
     return {'parent_id':parents[-1]['id'], 'chain':_merchant_chain(parents, request, secure_url, error),
             'in_process':True}
 

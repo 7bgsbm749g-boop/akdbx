@@ -287,18 +287,18 @@ CAPTURE = r'''(function(selector, usernameSelector, mode, url, passwordPurpose, 
       (!secret || !passwordPurpose || tokens[0] === passwordPurpose);
   };
   // The shared purpose and visibility rules (field_rules); a code field keeps the whole-code rule.
-  const reason = (e, secret) => {
-    if (!(e instanceof HTMLInputElement) || e.ownerDocument !== document) return 'field-kind';
+  // Every failed check of the field, in order: --explain lists them all, a pin refuses on the first.
+  const reasonsOf = (e, secret) => {
+    if (!(e instanceof HTMLInputElement) || e.ownerDocument !== document) return ['field-kind'];
     const wrong = mode === 'totp' ?
       (['text','tel','number','password'].includes(type.call(e)) && hasAutocomplete(e, secret) ? null : 'field-kind') :
       rules.purpose(e, secret ? 'password' : 'username', null, secret && passwordPurpose || false, allowAutocompleteOff);
-    return wrong || rules.shown(e, true);
+    return [wrong, rules.shown(e, true)].filter(Boolean);
   };
   // hasAutocomplete also holds the taint rules: a changed attested field or code field refuses.
-  const valid = (e, secret) => reason(e, secret) === null && hasAutocomplete(e, secret);
+  const valid = (e, secret) => reasonsOf(e, secret).length === 0 && hasAutocomplete(e, secret);
   for (const [e, secret] of [[password, true], [username, false]]) {
-    const r = e && reason(e, secret);
-    if (r) fail(r);
+    for (const r of e ? reasonsOf(e, secret) : []) fail(r);
   }
   if (password && username && (password === username || password.form !== username.form)) fail('field-form');
   if ((username || password) && document.activeElement !== (username || password)) fail('field-focus');
