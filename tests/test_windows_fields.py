@@ -174,12 +174,13 @@ def test_managed_control_login_read_and_focus_change(managed_exe, toolkit):
     def view():
         # A busy runner's WPF app can answer UI Automation slower than the broker waits, and the broker then
         # refuses (a CI flake). Listing is read-only: list again, as an agent does after that refusal.
-        for attempt in range(3):
+        attempts = 3 if toolkit == 'wpf' else 1  # WinForms stays strict (crossfire A3).
+        for attempt in range(attempts):
             try:
                 return manager.discover(dict(action='list-native-fields', native_protocol=1,
                                              pid=app.pid))['windows'][0]
             except TargetError:
-                if attempt == 2:
+                if attempt == attempts - 1:
                     raise
 
     def pin(window, mode, control, **extra):
