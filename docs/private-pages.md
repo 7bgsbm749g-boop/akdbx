@@ -779,7 +779,8 @@ broker on the default pipe keeps them in
 `%LOCALAPPDATA%\akdbx\quick-unlock-default.json` (0.69.0), because the default
 pipe's name changes with the logon session; it still reads the setups of the
 old files of every logon session, and its next save moves them into the one
-file. A broker with no private state folder offers no setup.
+file. When they are too large for one file (a setup holds the vault's key
+file), each old file keeps its own setups. A broker with no private state folder offers no setup.
 
 ## Failed attempts block the link
 

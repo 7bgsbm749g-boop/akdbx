@@ -22,6 +22,7 @@ _MISSING = object()
 DELIVERY_TIMEOUT = 4
 MAX_ATTEMPTS = 3
 MAX_DELIVERY_INPUT = 16 * 1024
+MAX_STATE_FILE = 512 * 1024  # the largest state file a load accepts
 
 
 def _quick_key(record):
@@ -196,7 +197,7 @@ class UnlockNotifications:
         if os.name == 'nt':
             try:
                 state = self._windows_state(create=False)
-                raw = None if state is None else state.read_private_optional(path, limit=512 * 1024)
+                raw = None if state is None else state.read_private_optional(path, limit=MAX_STATE_FILE)
             except ValueError:
                 raise
             except Exception:
@@ -212,9 +213,9 @@ class UnlockNotifications:
             try:
                 info = os.fstat(fd)
                 if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 512 * 1024):
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > MAX_STATE_FILE):
                     raise ValueError('invalid notification state')
-                return json.loads(os.read(fd, 512 * 1024 + 1))
+                return json.loads(os.read(fd, MAX_STATE_FILE + 1))
             finally:
                 os.close(fd)
         finally:
@@ -422,18 +423,42 @@ class UnlockNotifications:
         if path is None:
             raise OSError('quick unlock needs a private state folder')
         with self._lock:
+            # Every save follows a load that merged the old files (load_quick_unlock), so their setups
+            # are in ``records`` now, less any that the user removed: they move to the new file.
             try:
-                self._write(path, {'records': records}, create=True)
-            except RuntimeError:
-                raise OSError('the quick unlock state folder cannot be trusted') from None
-            # Every save follows a load that merged the old files (quick_unlock), so their
-            # setups are in the new file now, less any that the user removed.
-            for legacy in self._legacy_quick():
-                if not _absent(legacy):
+                old = [(legacy, self._quick_records(legacy)) for legacy in self._legacy_quick()]
+                parts = [records] + [[] for _ in old]
+                if old and len(json.dumps({'records': records}).encode()) > MAX_STATE_FILE:
+                    # Too large for one file (a setup holds the key file): each old file keeps its own
+                    # setups, so every file stays readable (crossfire A6).
+                    mine = self._quick_records(path)
+                    parts[0] = []
+                    for record in records:
+                        owner = 0 if record in mine else next(
+                            (n for n, (_, kept) in enumerate(old, 1) if record in kept), 0)
+                        parts[owner].append(record)
+            except ValueError:
+                raise OSError('the saved security key setups could not be read') from None
+            if len(json.dumps({'records': parts[0]}).encode()) > MAX_STATE_FILE:
+                raise OSError('the security key setups do not fit in one file')
+            try:
+                self._write(path, {'records': parts[0]}, create=True)
+                for (legacy, before), after in zip(old, parts[1:]):
+                    if after:
+                        if after != before:
+                            self._write(legacy, {'records': after}, create=False)
+                        continue
                     try:
                         legacy.unlink()
+                    except FileNotFoundError:
+                        pass
                     except OSError:
-                        pass  # A later save tries again; the load skips setups it already has.
+                        # A setup the user removed must not come back from the old file (crossfire A7);
+                        # when it cannot be emptied either, the save fails and says so.
+                        if any(record not in records for record in before):
+                            self._write(legacy, {'records': []}, create=False)
+            except RuntimeError:
+                raise OSError('the quick unlock state folder cannot be trusted') from None
 
     def _legacy_quick(self) -> list:
         """The setups files of the Windows default broker before 0.69.0: one per logon session."""
@@ -445,7 +470,8 @@ class UnlockNotifications:
         prefix = re.fullmatch(r'(.+)-[0-9]+', stem)
         if prefix is None:
             return [mine]
-        name = re.compile(re.escape(prefix.group(1)) + '-[0-9]+' + re.escape(dot + rest))
+        # Windows names ignore case, and the CLI takes the default pipe name in any case (crossfire A8).
+        name = re.compile(re.escape(prefix.group(1)) + '-[0-9]+' + re.escape(dot + rest), re.IGNORECASE)
         try:
             return sorted(path for path in mine.parent.iterdir() if name.fullmatch(path.name))
         except OSError:

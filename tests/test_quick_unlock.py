@@ -748,6 +748,66 @@ def test_the_default_windows_broker_keeps_its_setups_across_logon_sessions(tmp_p
     assert later.quick_unlock_available() and not list(state.glob('*.quick-unlock'))
 
 
+def test_old_windows_setups_files_stay_readable_and_a_removed_setup_stays_removed(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from akdbx.cli import QUICK_UNLOCK_DEFAULT
+    from akdbx.notifications import MAX_STATE_FILE
+    sid = 'S-1-5-21-1111111111-2222222222-3333333333-1001'
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    record = enrolled()[0].store.records[0]
+
+    def setup(name, size=0):
+        return {**record, 'credential': name, 'ciphertext': record['ciphertext'] + 'A' * size}
+
+    def old(session, records):  # a broker of 0.68.0, beside the block under its logon session's name
+        Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-{session}.json'
+               ).unlock_notifications.save_quick_unlock(records)
+        return state / f'akdbx-{sid}-{session}.json.quick-unlock'
+
+    def broker(spelling=sid):
+        return Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{spelling}-2.json',
+                      quick_unlock_path=state / QUICK_UNLOCK_DEFAULT).unlock_notifications
+
+    def names(store):
+        return [r['credential'] for r in store.load_quick_unlock()]
+    # A setup holds the vault's key file, so two old files can be too large for one (crossfire A6): a
+    # removal keeps each old file's own setups there, and every file stays readable.
+    first, third = old(1, [setup('big-1', 300_000), setup('small')]), old(3, [setup('big-3', 300_000)])
+    store = broker()
+    assert names(store) == ['big-1', 'small', 'big-3']
+    store.save_quick_unlock([r for r in store.load_quick_unlock() if r['credential'] != 'small'])
+    assert names(broker()) == ['big-1', 'big-3']
+    assert all(path.stat().st_size <= MAX_STATE_FILE for path in state.iterdir())
+    store.save_quick_unlock([r for r in store.load_quick_unlock() if r['credential'] != 'big-3'])
+    assert names(broker()) == ['big-1'] and not first.exists() and not third.exists()
+    # The CLI takes the default pipe name in any case, as Windows does (crossfire A8).
+    old(1, [setup('lower')])
+    assert names(broker(sid.lower())) == ['big-1', 'lower']
+    # An old file that cannot be deleted is emptied, so a removed setup stays removed (crossfire A7).
+    real_unlink = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path.name.endswith('.quick-unlock'):
+            raise PermissionError('in use')
+        return real_unlink(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'unlink', unlink)
+    old(1, [setup('kept'), setup('removed')])
+    store = broker()
+    store.save_quick_unlock([r for r in store.load_quick_unlock() if r['credential'] != 'removed'])
+    assert names(broker()) == ['big-1', 'kept']
+    # When it cannot be emptied either, the save fails and says so: the setup still works.
+    old(1, [setup('again')])
+    store = broker()
+    write = store._write
+    monkeypatch.setattr(store, '_write', lambda path, data, **kw: (_ for _ in ()).throw(PermissionError('in use'))
+                        if path.name.endswith('.quick-unlock') else write(path, data, **kw))
+    with pytest.raises(OSError):
+        store.save_quick_unlock([r for r in store.load_quick_unlock() if r['credential'] != 'again'])
+    assert names(broker()) == ['big-1', 'kept', 'again']
+
+
 def test_a_failed_unlock_keeps_the_show_setup_tick(tmp_path):
     database = vault_file(tmp_path)
     broker, server, socket_path = serve(tmp_path, database)
