@@ -620,21 +620,40 @@ def popup_page(harness):
     return session
 
 
+def on_popup(harness, session, action):
+    """``action(session)`` on the popup, and the popup's session. Edge on Windows CI sometimes closes the popup on a
+    focus change, as it can for a user, who then opens it again: so does this (a CI flake)."""
+    for attempt in range(3):
+        try:
+            return action(session), session
+        except AssertionError as error:
+            if attempt == 2 or 'Session with given id not found' not in str(error):
+                raise
+        session = popup_page(harness)
+
+
 def click_selector(harness, session, selector):
-    """A trusted mouse click, as the user's, on one visible popup element."""
+    """A trusted mouse click, as the user's, on one visible popup element; returns the popup's session."""
     observer = harness.lab.observer
-    point = observer.evaluate(f'(element => {{ if (!element || element.closest("[hidden]")) return null;'
-                              ' const r = element.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })'
-                              f'(document.querySelector({json.dumps(selector)}))', session)
-    assert point, observer.evaluate('document.body.innerText', session)
-    for kind in ('mousePressed', 'mouseReleased'):
-        observer.call('Input.dispatchMouseEvent', dict(type=kind, x=point[0], y=point[1], button='left', clickCount=1),
-                      session=session)
+
+    def click(session):
+        point = observer.evaluate(f'(element => {{ if (!element || element.closest("[hidden]")) return null;'
+                                  ' const r = element.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })'
+                                  f'(document.querySelector({json.dumps(selector)}))', session)
+        assert point, observer.evaluate('document.body.innerText', session)
+        for kind in ('mousePressed', 'mouseReleased'):
+            observer.call('Input.dispatchMouseEvent', dict(type=kind, x=point[0], y=point[1], button='left',
+                                                           clickCount=1), session=session)
+    return on_popup(harness, session, click)[1]
 
 
 def popup_shows(harness, session, expression, timeout=10):
+    """Wait until the popup shows ``expression``; returns the popup's session."""
     deadline = time.monotonic() + timeout
-    while not harness.lab.observer.evaluate(expression, session):
+    while True:
+        shown, session = on_popup(harness, session, lambda session: harness.lab.observer.evaluate(expression, session))
+        if shown:
+            return session
         assert time.monotonic() < deadline, harness.lab.observer.evaluate('document.body.innerText', session)
         time.sleep(.05)
 
@@ -659,9 +678,10 @@ def test_a_generic_build_opens_nothing_before_the_user_confirms_and_pairs_after_
     lab.observer.evaluate('document.getElementById("confirm-yes").click()', session)
     time.sleep(.5)
     assert harness.worker_call(TRUST) is None
-    click_selector(harness, session, '#confirm-yes')
-    popup_shows(harness, session, f'document.getElementById("origin").textContent === '
-                                  f'{json.dumps("Pairing page: " + harness.unlock_origin)} && !document.getElementById("pairing").hidden')
+    session = click_selector(harness, session, '#confirm-yes')
+    session = popup_shows(harness, session, f'document.getElementById("origin").textContent === '
+                                            f'{json.dumps("Pairing page: " + harness.unlock_origin)} && '
+                                            '!document.getElementById("pairing").hidden')
     assert harness.worker_call(TRUST) == bound_record(harness)
     assert lab.observer.evaluate('document.getElementById("code").textContent', session) == route.pairing_code(
         next(iter(harness.hub.channels.values())).digest)
