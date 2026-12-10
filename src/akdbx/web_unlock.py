@@ -753,7 +753,7 @@ class UnlockState:
             return self.quick.issued(token)
         if path == '/extension/pair':
             extension = getattr(self.broker, 'extension', None)
-            return extension is not None and extension.pairing_code(token) is not None
+            return extension is not None and extension.pairing_issued(token)
         kind = WRITE_ROUTES.get(path)
         return kind is not None and self.broker.writes.issued(token, kind)
 

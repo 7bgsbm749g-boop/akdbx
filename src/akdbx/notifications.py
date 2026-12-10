@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import re
 import stat
 from pathlib import Path
 import subprocess
@@ -21,6 +22,14 @@ _MISSING = object()
 DELIVERY_TIMEOUT = 4
 MAX_ATTEMPTS = 3
 MAX_DELIVERY_INPUT = 16 * 1024
+
+
+def _quick_key(record):
+    """One security key setup's identity, or None for a damaged record (never merged away)."""
+    if not isinstance(record, dict):
+        return None
+    key = tuple(record.get(name) for name in ('rp_id', 'vault', 'credential'))
+    return key if all(isinstance(part, str) for part in key) else None
 
 
 def capabilities() -> dict:
@@ -380,17 +389,25 @@ class UnlockNotifications:
         path = self._quick_path()
         if path is None:
             return []
+        records = self._quick_records(path)
+        # Before 0.69.0 the Windows default broker kept its setups beside the block, in one file per
+        # logon session: every one of them still counts, so a setup of any session keeps working.
+        mine = {_quick_key(record) for record in records}
+        for legacy in self._legacy_quick():
+            for record in self._quick_records(legacy):
+                key = _quick_key(record)
+                if key is None or key not in mine:
+                    mine.add(key)
+                    records.append(record)
+        return records
+
+    def _quick_records(self, path) -> list:
         data = self._load_quick(path)
-        if data is _MISSING:
-            # Before 0.69.0 the Windows default broker kept its setups beside the block, under a
-            # name of this logon session; a restart in that session still finds them there.
-            legacy = self._legacy_quick()
-            data = _MISSING if legacy is None else self._load_quick(legacy)
         if data is _MISSING:
             return []
         if not isinstance(data, dict) or not isinstance(data.get('records'), list):
             raise ValueError('invalid quick unlock state')
-        return data['records']
+        return list(data['records'])
 
     def _load_quick(self, path):
         if _absent(path):
@@ -409,19 +426,30 @@ class UnlockNotifications:
                 self._write(path, {'records': records}, create=True)
             except RuntimeError:
                 raise OSError('the quick unlock state folder cannot be trusted') from None
-            legacy = self._legacy_quick()
-            if legacy is not None and not _absent(legacy):
-                try:
-                    legacy.unlink()  # Its setups are in the new file now.
-                except OSError:
-                    pass  # A later save tries again; the new file wins over it.
+            # Every save follows a load that merged the old files (quick_unlock), so their
+            # setups are in the new file now, less any that the user removed.
+            for legacy in self._legacy_quick():
+                if not _absent(legacy):
+                    try:
+                        legacy.unlink()
+                    except OSError:
+                        pass  # A later save tries again; the load skips setups it already has.
 
-    def _legacy_quick(self):
-        """The setups file of the same broker before 0.69.0, when it had another name; else None."""
-        if self._quick_file is None:
-            return None
-        legacy = self._beside_block()
-        return legacy if legacy is not None and legacy != self._quick_file else None
+    def _legacy_quick(self) -> list:
+        """The setups files of the Windows default broker before 0.69.0: one per logon session."""
+        mine = self._beside_block() if self._quick_file is not None else None
+        if mine is None or mine == self._quick_file:
+            return []
+        # The default pipe is akdbx-<user SID>-<session ID>: the same name with any session ID.
+        stem, dot, rest = mine.name.partition('.')
+        prefix = re.fullmatch(r'(.+)-[0-9]+', stem)
+        if prefix is None:
+            return [mine]
+        name = re.compile(re.escape(prefix.group(1)) + '-[0-9]+' + re.escape(dot + rest))
+        try:
+            return sorted(path for path in mine.parent.iterdir() if name.fullmatch(path.name))
+        except OSError:
+            return [mine]
 
     def _offer_path(self):
         if self._offer_file is not None:

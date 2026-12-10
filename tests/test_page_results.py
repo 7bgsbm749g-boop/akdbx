@@ -361,13 +361,26 @@ def test_only_a_token_that_the_broker_issued_keeps_a_reply(deployed):
     assert not state.issued('/card', token[:-1]) and not state.issued('/card', 'é' * 8)
     assert state.issued('/', state.token) and not state.issued('/', token)
     assert not state.issued('/elsewhere', token) and not state.issued('/card', '')
-    # A saved page's token stays issued: its page may still ask for that save's reply.
-    assert send(socket, 'POST', path, form)[0] == 200 and state.issued('/card', token)
-    # The issued check never waits for the vault lock, which a slow save holds.
+    # A save that is done or cancelled does no more work: its token keeps no new reply (crossfire S3).
+    rid = request_id()
+    assert send(socket, 'POST', path, form, {'X-Akdbx-Request': rid})[0] == 200 and not state.issued('/card', token)
+    assert ask(socket, path, rid)[1]['X-Akdbx-Result'] == 'done'  # Its page still gets the reply it kept.
+    path, form, _ = stage('card', broker)
+    token = urlsplit(path).query.split('token=')[1]
+    handle = next(h for h, op in broker.writes.operations.items() if op.token == token)
+    assert state.issued('/card', token)
+    assert broker.dispatch({'action': 'cancel-write', 'write_handle': handle})['state'] == 'cancelled'
+    assert not state.issued('/card', token)
+    path, form, _ = stage('card', broker)
+    token = urlsplit(path).query.split('token=')[1]
+    setup, _ = state.quick.new_setup('localhost')
+    pair = urlsplit(pairing(broker)[1]).query.split('token=')[1]
+    # No issued check waits for a lock that other work holds: the vault lock (a slow save), the setup
+    # table's lock, or the extension hub's lock while it releases pins (crossfire A2).
     taken, done = threading.Event(), threading.Event()
 
     def hold():
-        with broker._vault_lock:
+        with broker._vault_lock, state.quick.lock, broker.extension._lock:
             taken.set()
             done.wait(5)
 
@@ -376,7 +389,9 @@ def test_only_a_token_that_the_broker_issued_keeps_a_reply(deployed):
     try:
         assert taken.wait(5)
         started = time.monotonic()
-        assert state.issued('/card', token) and time.monotonic() - started < 1
+        assert state.issued('/card', token) and state.issued('/quick-unlock', setup)
+        assert state.issued('/extension/pair', pair) and not state.issued('/extension/pair', setup)
+        assert time.monotonic() - started < 1
     finally:
         done.set()
         holder.join(5)

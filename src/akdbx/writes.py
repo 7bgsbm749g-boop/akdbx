@@ -758,15 +758,17 @@ class WriteManager:
         return self.operations.get(handle) if isinstance(handle, str) else None
 
     def issued(self, token, kind):
-        """Whether a private page of this kind has this token, in any state (page_results, 0.69.0).
+        """Whether a private page of this kind has this token and its save can still run (page_results, 0.69.0).
 
-        It reads a snapshot without the vault lock, which a save holds while it
-        works: a form must not wait here. CPython builds the tuple in one step.
+        A saved, failed or cancelled save does no more work, so its token keeps no
+        new reply (its page still gets the reply it kept). It reads a snapshot
+        without the vault lock, which a save holds while it works: a form must not
+        wait here. CPython builds the tuple in one step.
         """
         if not isinstance(token, str):
             return False
         given = token.encode('utf-8', 'surrogatepass')
-        return any(op.kind == kind and secrets.compare_digest(op.token.encode(), given)
+        return any(op.kind == kind and op.state == 'pending' and secrets.compare_digest(op.token.encode(), given)
                    for op in tuple(self.operations.values()))
 
     def by_token(self, token, kind='password'):

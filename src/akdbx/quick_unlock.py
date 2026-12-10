@@ -252,9 +252,11 @@ class QuickUnlock:
             self.pending.clear()
 
     def issued(self, token: object) -> bool:
-        """Whether this setup token is live now (page_results keeps replies only for issued tokens)."""
-        with self.lock:
-            item = self.pending.get(token) if isinstance(token, str) else None
+        """Whether this setup token is live now (page_results keeps replies only for issued tokens).
+
+        One read of the table, without the lock: a form never waits here (new_setup replaces the table whole).
+        """
+        item = self.pending.get(token) if isinstance(token, str) else None
         return item is not None and item[2] > self.clock()
 
     def take_setup(self, token: str, rp_id: str) -> bytes | None:

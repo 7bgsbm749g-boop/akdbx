@@ -725,14 +725,26 @@ def test_the_default_windows_broker_keeps_its_setups_across_logon_sessions(tmp_p
     def broker(session):
         return Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-{session}.json',
                       quick_unlock_path=state / QUICK_UNLOCK_DEFAULT)
-    # A restart in that session still finds them, and the next save moves them to the one file.
-    restarted = broker(1).unlock_notifications
-    assert restarted.load_quick_unlock() == [record]
-    restarted.save_quick_unlock([record, {**record, 'credential': 'another'}])
-    assert not legacy.exists() and (state / QUICK_UNLOCK_DEFAULT).stat().st_mode & 0o777 == 0o600
-    # The next sign-in has a new pipe name, and the same setups.
+
+    def credentials(session):
+        return [r['credential'] for r in broker(session).unlock_notifications.load_quick_unlock()]
+    # The first upgraded broker may start in another logon session: the old session's setups still count
+    # (crossfire S1), and a save there moves them to the one file.
     later = broker(2).unlock_notifications
-    assert [r['credential'] for r in later.load_quick_unlock()] == [record['credential'], 'another']
+    assert later.load_quick_unlock() == [record]
+    later.save_quick_unlock([*later.load_quick_unlock(), {**record, 'credential': 'another'}])
+    assert not legacy.exists() and (state / QUICK_UNLOCK_DEFAULT).stat().st_mode & 0o777 == 0o600
+    assert credentials(1) == credentials(2) == [record['credential'], 'another']
+    # Old files beside the new one (setups of sessions not read yet) are merged, never dropped by a save
+    # (crossfire A1); a setup that is already in the new file counts once.
+    old.unlock_notifications.save_quick_unlock([record, {**record, 'credential': 'third'}])
+    Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-3.json'
+           ).unlock_notifications.save_quick_unlock([{**record, 'credential': 'fourth'}])
+    restarted = broker(1).unlock_notifications
+    merged = restarted.load_quick_unlock()
+    assert [r['credential'] for r in merged] == [record['credential'], 'another', 'third', 'fourth']
+    restarted.save_quick_unlock([r for r in merged if r['credential'] != 'another'])  # the user removes one
+    assert credentials(2) == [record['credential'], 'third', 'fourth']
     assert later.quick_unlock_available() and not list(state.glob('*.quick-unlock'))
 
 

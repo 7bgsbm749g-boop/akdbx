@@ -755,6 +755,12 @@ class ExtensionHub:
             digest = found[0]
         return pairing_code(digest)
 
+    def pairing_issued(self, token):
+        """Whether this pairing page token is live (page_results): one read of the table, without the lock,
+        which the hub holds while it releases pins; a form never waits here."""
+        found = self.pairings.get(token) if isinstance(token, str) and 0 < len(token) <= 128 else None
+        return found is not None and found[1] > self.clock()
+
     def clear_selections(self):
         with self._lock:
             self.selections.clear()
