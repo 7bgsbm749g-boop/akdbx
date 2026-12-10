@@ -138,20 +138,44 @@ async function main() {
   }
   const [tab] = await akdbxBrowser.tabs.query({active: true, currentWindow: true});
   if (!tab) return;
-  let found = await send({op: "probe", tab_id: tab.id});
+  const probe = purpose => send({op: "probe", tab_id: tab.id, ...(purpose ? {purpose} : {})});
+  let found = await probe(null);
   if (found && Array.isArray(found.choose) && found.choose.length) {
     // A field with no hint: only the user's own click names what it takes.
     const purpose = await choosePurpose(found.choose, status, list);
     if (!purpose) return;
-    found = await send({op: "probe", tab_id: tab.id, purpose});
+    found = await probe(purpose);
   }
+  showFound(found, status, list, send, probe);
+}
+
+// What the probe found, as buttons. A field that its role guess gives to another detail
+// also offers the card details it may take; only the user's click names one (crossfire S5).
+function showFound(found, status, list, send, probe) {
+  const also = found && Array.isArray(found.also) ? found.also.filter(choice => CARD_PURPOSE_NAMES[choice]) : [];
+  const offerCard = () => {
+    if (!also.length) return;
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.textContent = "Fill a card detail instead";
+    button.addEventListener("click", async event => {
+      if (!userGesture(event, navigator.userActivation)) return;
+      list.replaceChildren();
+      const purpose = await choosePurpose(also, status, list, "Choose the card detail that this field takes:");
+      if (purpose) showFound(await probe(purpose), status, list, send, probe);
+    });
+    item.append(button);
+    list.append(item);
+  };
   if (!found || !found.ok) {
     status.textContent = (found && found.error) || "Click into a login, authenticator code, card or address field first.";
+    offerCard();
     return;
   }
   if (!found.entries.length) {
     status.textContent = found.kind === "totp" ? `No authenticator code or text matches ${found.origin}.`
       : `No saved ${found.kind === "login" ? "login" : found.kind} matches ${found.origin}.`;
+    offerCard();
     return;
   }
   // akdbx cannot tell which site sent a text: the user checks its sender and words.
@@ -184,11 +208,12 @@ async function main() {
     item.append(button);
     list.append(item);
   }
+  offerCard();
 }
 
 // Ask which card detail the focused field takes; resolves to the user's choice.
-function choosePurpose(choices, status, list) {
-  status.textContent = "This field does not say what it takes. Choose it to fill a saved card:";
+function choosePurpose(choices, status, list, prompt = "This field does not say what it takes. Choose it to fill a saved card:") {
+  status.textContent = prompt;
   return new Promise(resolve => {
     for (const purpose of choices.filter(choice => CARD_PURPOSE_NAMES[choice])) {
       const item = document.createElement("li");
@@ -210,4 +235,4 @@ if (typeof document !== "undefined" && typeof akdbxBrowser !== "undefined" && ak
     document.getElementById("status").textContent = "akdbx request failed.";
   });
 }
-if (typeof module !== "undefined") module.exports = {userGesture, privateLink, label, versionText, age, showConfirm};
+if (typeof module !== "undefined") module.exports = {userGesture, privateLink, label, versionText, age, showConfirm, showFound};

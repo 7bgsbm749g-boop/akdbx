@@ -1671,3 +1671,177 @@ test("explain runs the password pin's checks in the page and arms nothing", asyn
   assert.ok(scripts.some(s => String(s.func || "").includes("ownerListen")));
   assert.ok(scripts.every(s => !String(s.func || "").includes(".pin(")));
 });
+
+// ----- named refusals of card, identity and code pins (fill extension 0.29.0) -----
+test("a refused card, identity or code pin names its first failed check, as the CDP route does", async () => {
+  const {exports, chrome} = loadBackground();
+  const pin = async message => JSON.parse(JSON.stringify(await exports.pin(message)));
+  const top = "https://shop.example/checkout", processor = "https://pay.example.net/card";
+  let tabURL = top, diagnosis = ["field-hidden", "field-covered"], guard = null;
+  let frames = [{frameId: 0, documentId: "DOC", url: top}];
+  chrome.tabs.get = async () => ({id: 7, url: tabURL, active: true, windowId: 1});
+  chrome.webNavigation.getAllFrames = async () => frames;
+  const scripts = [];
+  chrome.scripting.executeScript = async details => {
+    scripts.push(details);
+    if (details.files) return [{result: undefined}];
+    const source = String(details.func);
+    if (source.includes(".diagnose(")) return [{result: diagnosis}];
+    if (source.includes(".pin(")) return [{result: details.target.documentIds[0] === "CARD" ? "p".repeat(32) : null}];
+    if (source.includes(".guard(")) return [{result: guard}];
+    return [{result: null}];
+  };
+  const card = {tab_id: 7, document_id: "DOC", top_url: top, frame_url: null, kind: "card",
+    spec: {selector: "#number", field: "cc-number"}};
+  assert.deepEqual(await pin(card), {ok: false, reason: "field-hidden"});
+  // The diagnosis gets the pin's own arguments, in the pinned document.
+  const call = scripts.find(s => String(s.func || "").includes(".diagnose("));
+  assert.deepEqual(JSON.parse(JSON.stringify(call.args)), ["card", card.spec, top, top, false]);
+  assert.deepEqual(JSON.parse(JSON.stringify(call.target)), {tabId: 7, documentIds: ["DOC"]});
+  for (const [kind, spec] of [["identity", {selector: "#tel", field: "tel"}],
+    ["code", {selector: "#code", field: "one-time-code"}]]) {
+    assert.deepEqual(await pin({...card, kind, spec}), {ok: false, reason: "field-hidden"});
+  }
+  // No failed check (the pin script refused for another cause): the refusal stays generic.
+  diagnosis = [];
+  assert.deepEqual(await pin(card), {ok: false});
+  // A password pin names no such reason and runs no diagnosis.
+  scripts.length = 0;
+  diagnosis = ["field-hidden"];
+  const password = {selector: "#password", username_selector: null, mode: "password", password_purpose: null,
+    allow_autocomplete_off: false, frame_origin: null};
+  chrome.scripting.executeScript = (original => async details =>
+    String(details.func || "").includes("hasFocus") ? [{result: true}] : original(details))(chrome.scripting.executeScript);
+  assert.deepEqual(await pin({...card, kind: "password", spec: password}), {ok: false});
+  assert.ok(scripts.every(s => !String(s.func || "").includes(".diagnose(")));
+  // The page and frame checks before the pin script.
+  tabURL = top + "?next";
+  assert.deepEqual(await pin(card), {ok: false, reason: "page-changed"});
+  tabURL = top;
+  assert.deepEqual(await pin({...card, document_id: "GONE"}), {ok: false, reason: "frame-changed"});
+  assert.deepEqual(await pin({...card, frame_url: top + "#other"}), {ok: false, reason: "frame-changed"});
+  // A card frame of another origin that passed its own checks: its owner on the merchant page did not.
+  frames = [...frames, {frameId: 4, parentFrameId: 0, documentId: "CARD", parentDocumentId: "DOC", url: processor}];
+  assert.deepEqual(await pin({...card, document_id: "CARD"}), {ok: false, reason: "frame-owner"});
+  // The owner guard holds, but its <iframe> does not hold the field's point: frame-owner. A card frame that
+  // gives no field point changed its field, not its owner: generic (crossfire A5).
+  let point = {x: 4, y: 4}, holds = false;
+  guard = "g".repeat(32);
+  chrome.scripting.executeScript = (original => async details => {
+    const source = String(details.func || "");
+    if (source.includes(".geometry(")) return [{result: point}];
+    if (source.includes(".guardCheck(")) return [{result: holds}];
+    return original(details);
+  })(chrome.scripting.executeScript);
+  assert.deepEqual(await pin({...card, document_id: "CARD"}), {ok: false, reason: "frame-owner"});
+  point = null;
+  assert.deepEqual(await pin({...card, document_id: "CARD"}), {ok: false});
+  point = {x: 4, y: 4};
+  holds = true;
+  assert.equal((await pin({...card, document_id: "CARD"})).ok, true);
+  // Only a web address of another scheme is page-insecure, as on the CDP route; a frame with no host and a
+  // chain deeper than the broker takes name nothing (crossfire O1).
+  for (const [url, expected] of [["http://shop.example/card", {ok: false, reason: "page-insecure"}],
+    ["about:blank", {ok: false}], ["about:srcdoc", {ok: false}], ["data:text/html,x", {ok: false}],
+    ["blob:https://shop.example/0b6c", {ok: false}]]) {
+    frames = [{frameId: 0, documentId: "DOC", url: top}, {frameId: 5, parentFrameId: 0, documentId: "SAME", parentDocumentId: "DOC", url}];
+    assert.deepEqual(await pin({...card, document_id: "SAME"}), expected, url);
+  }
+  frames = [{frameId: 0, documentId: "D0", url: top}];
+  for (let i = 1; i <= 10; ++i) {
+    frames.push({frameId: i, parentFrameId: i - 1, documentId: "D" + i, parentDocumentId: "D" + (i - 1), url: top});
+  }
+  assert.deepEqual(await pin({...card, document_id: "D10"}), {ok: false});
+  assert.deepEqual(await pin({...card, document_id: "D8", frame_url: top + "#other"}), {ok: false, reason: "frame-changed"});
+});
+
+test("explain checks each frame owner once and keeps no guard, so no pin's guard is pushed out", async () => {
+  const {exports, chrome} = loadBackground();
+  const explain = async message => JSON.parse(JSON.stringify(await exports.explainPin(message)));
+  const top = {document_id: "DOC", url: "https://shop.example/login"};
+  const child = {document_id: "AUTH", url: "https://auth.shop.example/login"};
+  chrome.tabs.get = async () => ({id: 7, url: top.url, active: true, windowId: 1});
+  chrome.webNavigation.getAllFrames = async () => [{frameId: 0, documentId: "DOC", url: top.url},
+    {frameId: 3, parentFrameId: 0, documentId: "AUTH", parentDocumentId: "DOC", url: child.url}];
+  const scripts = [];
+  let shown = true;
+  chrome.scripting.executeScript = async details => {
+    scripts.push(details);
+    if (details.files) return [{result: undefined}];
+    const source = String(details.func);
+    if (source.includes("hasFocus")) return [{result: true}];
+    if (source.includes(".ownerListen(")) return [{result: "listen"}];
+    if (source.includes(".ownerProbe(")) return [{result: "probe"}];
+    if (source.includes(".ownerHeard(")) return [{result: ["nonce"]}];
+    if (source.includes(".ownerOnce(")) return [{result: shown}];
+    if (source.includes(".ownerGuard(")) return [{result: "g".repeat(32)}];
+    if (source.includes(".explain(")) return [{result: []}];
+    return [{result: null}];
+  };
+  const request = {tab_id: 7, document_id: "AUTH", top_url: top.url, kind: "password",
+    spec: {selector: "#password", username_selector: null, mode: "password", password_purpose: null,
+      allow_autocomplete_off: false, frame_origin: "https://auth.shop.example"}};
+  assert.deepEqual(await explain(request), {ok: true, reasons: [], chain: [top, child]});
+  shown = false;
+  assert.deepEqual(await explain(request), {ok: true, reasons: ["frame-owner"], chain: [top, child]});
+  const calls = scripts.map(s => String(s.func || ""));
+  assert.ok(calls.some(source => source.includes(".ownerOnce(")));
+  // No guard enters the content script's map (it holds 16 and drops the oldest), so none needs a release.
+  assert.ok(calls.every(source => !source.includes(".ownerGuard(") && !source.includes(".ownerRelease(")));
+});
+
+// A minimal DOM for the popup's lists: elements with children, text and click listeners.
+function popupList() {
+  const make = tag => {
+    const element = {tag, children: [], textContent: "", className: "", disabled: false, listeners: {},
+      append(...nodes) { this.children.push(...nodes); },
+      replaceChildren() { this.children = []; },
+      addEventListener(type, fn) { this.listeners[type] = fn; },
+      querySelectorAll() {
+        const found = [];
+        const walk = node => { for (const c of node.children) { if (c.tag === "button") found.push(c); walk(c); } };
+        walk(this);
+        return found;
+      }};
+    return element;
+  };
+  return {make, list: make("ul"), status: {textContent: ""},
+    buttons(list) { return list.querySelectorAll(); }};
+}
+
+test("a field guessed as another detail also offers the card details it may take, by the user's click only", async () => {
+  const {showFound} = require(path.join(root, "popup.js"));
+  const dom = popupList();
+  const probes = [];
+  const card = {ok: true, session: "s", kind: "card", origin: "https://shop.example",
+    entries: [{index: 0, title: "Synthetic card", brand: "visa", last_four: "1111"}]};
+  const probe = async purpose => { probes.push(purpose); return card; };
+  const globals = {document: {createElement: dom.make}, navigator: {userActivation: {isActive: true}}};
+  await withGlobals(globals, async () => {
+    // The guessed action found nothing to fill: the card offer still shows.
+    showFound({ok: false, error: "akdbx refused this field", also: ["cc-name", "not-a-card-detail"]}, dom.status,
+      dom.list, async () => null, probe);
+    assert.equal(dom.status.textContent, "akdbx refused this field");
+    const [offer] = dom.buttons(dom.list);
+    assert.equal(offer.textContent, "Fill a card detail instead");
+    await offer.listeners.click({isTrusted: false});  // A script's click names nothing.
+    assert.deepEqual(probes, []);
+    const asking = offer.listeners.click({isTrusted: true});  // Resolves after the user's choice.
+    const choices = dom.buttons(dom.list);
+    assert.deepEqual(choices.map(b => b.textContent), ["Name on card"]);
+    assert.equal(dom.status.textContent, "Choose the card detail that this field takes:");
+    choices[0].listeners.click({isTrusted: true});
+    await asking;
+    assert.deepEqual(probes, ["cc-name"]);
+    // The chosen detail's own probe: its entries, and no second offer.
+    assert.deepEqual(dom.buttons(dom.list).map(b => b.textContent), ["Synthetic card"]);
+  });
+  // Entries of the guessed kind keep their buttons, with the offer after them; no offer without card details.
+  const other = popupList();
+  withGlobals(globals, () => showFound({...card, kind: "login", entries: [{index: 0, title: "A", username: "u"}],
+    also: ["cc-number"]}, other.status, other.list, async () => null, probe));
+  assert.deepEqual(other.buttons(other.list).slice(-1).map(b => b.textContent), ["Fill a card detail instead"]);
+  const none = popupList();
+  withGlobals(globals, () => showFound(card, none.status, none.list, async () => null, probe));
+  assert.ok(none.buttons(none.list).every(b => b.textContent !== "Fill a card detail instead"));
+});

@@ -96,22 +96,30 @@ def closed_shadow(cdp, session, obj):
     ``DOM.describeNode`` lists each element's shadow roots and their type. True also when the
     check cannot finish, so an unchecked field never counts as shown (issue #69).
     """
+    return closed_root(cdp, session, obj) is not False
+
+
+def closed_root(cdp, session, obj):
+    """closed_shadow() in three states: True for a closed root found, None when the check cannot finish.
+
+    Only a root that was found names its reason (``field-shadow``, 0.69.0).
+    """
     group = 'akdbx-shadow-hosts'
     try:
         result = cdp.call('Runtime.callFunctionOn', dict(objectId=obj, functionDeclaration=ANCESTORS,
                           objectGroup=group, silent=True), session)
         array = result.get('result', {})
         if 'exceptionDetails' in result or not array.get('objectId'):
-            return True
+            return None
         listed = cdp.call('Runtime.getProperties', dict(objectId=array['objectId'], ownProperties=True), session)
         if 'exceptionDetails' in listed or not isinstance(listed.get('result'), list):
-            return True
+            return None
         for prop in listed['result']:
             if not str(prop.get('name', '')).isdigit():
                 continue
             element = prop.get('value', {}).get('objectId')
             if not element:
-                return True
+                return None
             described = cdp.call('DOM.describeNode', dict(objectId=element, depth=0), session)['node']
             if any(root.get('shadowRootType') == 'closed' for root in described.get('shadowRoots') or ()):
                 return True

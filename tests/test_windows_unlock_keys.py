@@ -117,3 +117,21 @@ def test_windows_keeps_the_security_key_choice_private_across_logon_sessions(pri
     later.save_key_setup_hidden(False)
     assert UnlockNotifications(state_path=state / 'akdbx-s-3.unlock-notifications.json',
                                offer_path=offer).load_key_setup_hidden() is False
+
+
+def test_windows_keeps_the_security_key_setups_private_across_logon_sessions(private_dir):
+    from akdbx.cli import QUICK_UNLOCK_DEFAULT
+    from akdbx.notifications import UnlockNotifications
+    state = private_dir / 'state'
+    setups = state / QUICK_UNLOCK_DEFAULT
+    record = {'v': 2, 'credential': 'synthetic'}
+    # 0.68.0 kept them under the name of each logon session; a broker in any session reads them and its
+    # next save moves them to the one file.
+    UnlockNotifications(state_path=state / 'akdbx-s-1.unlock-notifications.json').save_quick_unlock([record])
+    later = UnlockNotifications(state_path=state / 'akdbx-s-2.unlock-notifications.json', quick_path=setups)
+    assert later.load_quick_unlock() == [record]
+    later.save_quick_unlock([record])
+    security.read_private(setups, limit=512 * 1024)  # the same private checks as the block file
+    assert not (state / 'akdbx-s-1.unlock-notifications.json.quick-unlock').exists()
+    first = UnlockNotifications(state_path=state / 'akdbx-s-1.unlock-notifications.json', quick_path=setups)
+    assert first.load_quick_unlock() == [record]

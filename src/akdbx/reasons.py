@@ -32,6 +32,8 @@ REASONS = {
     'field-covered': 'another element covers the field',
     'field-style': ('a transform, clip, filter, mask or blend on the field or an element around it changes '
                     'how it is drawn'),
+    'field-shadow': ('the field is drawn inside a closed shadow root, so the broker cannot check how it is '
+                     'drawn'),
     'field-focus': 'the field does not have the keyboard focus (click the field first)',
     'field-form': 'the username and password fields are not in one form',
     'field-place': ('the box is not the one for this digit, or the page shows another number of boxes '

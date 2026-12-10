@@ -418,10 +418,17 @@ their own checks ([support matrix](docs/support-matrix.md)).
 From 0.67.0 the agent pins and the popup (fill extension 0.28.0) share one
 field rule ([field rules](docs/field-rules.md)). When the focused field has no
 card token, the popup asks which card detail it takes and fills only after the
-user picks one, for that field only. A CDP pin that refuses before any entry is
-read names its cause in `reason`; `pin-password-target --explain` (both routes)
-and `capture-page-shape` (any kind, read-only, values never read, origins only)
-list every failed check without arming a pin.
+user picks one. The choice applies to that field only; card fields of the same
+form that carry their own card token fill with it, as in every popup card fill.
+From fill extension 0.29.0 the popup also offers the card details beside another
+guessed action, for example a cardholder field marked `autocomplete=name` or a
+masked field with no hint. A CDP pin that
+refuses before any entry is read names its cause in `reason`, also a field
+drawn through a closed shadow root (`field-shadow`, 0.69.0); from fill extension
+0.29.0 a card, identity or code pin through the extension names it too.
+`pin-password-target --explain` (both routes) and `capture-page-shape` (any
+kind, read-only, values never read, origins only) list every failed check
+without arming a pin.
 
 ## Browser extension route (0.21.0)
 

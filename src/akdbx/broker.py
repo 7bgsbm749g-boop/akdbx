@@ -129,6 +129,7 @@ class Broker:
         notification_state_path=None,
         unlock_block_path=None,
         key_offer_path=None,
+        quick_unlock_path=None,
         password_browser_profile=None,
         secret_sinks_path=None,
         default_fill_route=None,
@@ -191,7 +192,8 @@ class Broker:
         self.relay = None
         self.unlock_notifications = UnlockNotifications(state_path=notification_state_path,
                                                         blocked_path=unlock_block_path,
-                                                        offer_path=key_offer_path)
+                                                        offer_path=key_offer_path,
+                                                        quick_path=quick_unlock_path)
         self.card_save_notifications = CardSaveNotifications(
             expire_handler=self._expire_card_save, clock=clock,
             state_path=(Path(str(notification_state_path) + '.card-saves')
@@ -332,6 +334,9 @@ class Broker:
                             self._handles.clear()
                             if link is not None:
                                 self.unlock_url = link.url if link.public_base else None
+                    if link is not None:
+                        # A security key setup belongs to the unlock that made its page (0.69.0).
+                        link.quick.end_setups()
                     self.writes.invalidate_revision()
                     self.writes.keep_receipts()
                     self.targets.pins.clear()

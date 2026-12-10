@@ -387,7 +387,7 @@ async function chainFor(tabId, documentId) {
   while (frame) {
     if (frame.documentLifecycle && frame.documentLifecycle !== "active") return null;
     chain.unshift({document_id: frame.documentId, url: frame.url});
-    if (chain.length > 9) return null;
+    if (chain.length > 9) return false;  // Deeper than the broker takes: no frame changed (pin names nothing).
     if (frame.frameId === 0) return chain;
     frame = frame.parentDocumentId ? byDocument.get(frame.parentDocumentId) : null;
   }
@@ -395,6 +395,17 @@ async function chainFor(tabId, documentId) {
 }
 
 const sameChain = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// The CDP route's page-insecure rule (browser_card.secure_url): a web address of another scheme. A frame
+// with no host (about:blank, srcdoc, data:, blob:) is not one, and its pin names nothing.
+function insecure(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol !== "https:" && parsed.hostname !== "";
+  } catch {
+    return false;
+  }
+}
 
 // Key-order independent JSON, to compare broker-sealed facts with local ones.
 function canonical(value) {
@@ -482,9 +493,11 @@ async function frames(message) {
   return {ok: true, tabs: result};
 }
 
+// True: the merchant's <iframe> holds the field's point. False: it does not (frame-owner). Null: the card
+// frame gives no field point (its field changed, not its owner).
 async function frameGuardCheck(tabId, chain, pinId, guardId) {
   const point = await run(tabId, chain[chain.length - 1].document_id, id => globalThis.__akdbxContent.geometry(id), [pinId]);
-  if (!point) return false;
+  if (!point) return null;
   return (await run(tabId, chain[chain.length - 2].document_id,
     (id, p) => globalThis.__akdbxContent.guardCheck(id, p), [guardId, point])) === true;
 }
@@ -503,7 +516,9 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // For each hop, find the parent's <iframe> element that holds the child document
 // and retain the CDP route's owner guard on it (see content.js ownerListen).
-async function holdOwners(tabId, chain) {
+// `once` (--explain): each owner's checks run once and no guard is kept, so no pin's guard is
+// pushed out (crossfire A12); an empty list then means every owner held.
+async function holdOwners(tabId, chain, once = false) {
   const held = [];
   try {
     for (let i = 1; i < chain.length; ++i) {
@@ -528,6 +543,12 @@ async function holdOwners(tabId, chain) {
         await pause(OWNER_SETTLE_MS);
         heard = await run(tabId, child, id => globalThis.__akdbxContent.ownerHeard(id), [listen]);
         if (!Array.isArray(heard) || heard.length !== 1) throw new Error();
+        if (once) {
+          const shown = await run(tabId, parent, (id, nonce) => globalThis.__akdbxContent.ownerOnce(id, nonce),
+            [probe, heard[0]]);
+          if (shown !== true) throw new Error();
+          continue;
+        }
         const guard = await run(tabId, parent, (id, nonce) => globalThis.__akdbxContent.ownerGuard(id, nonce),
           [probe, heard[0]]);
         if (typeof guard !== "string") throw new Error();
@@ -588,18 +609,8 @@ async function explainPin(message) {
     if (chain.length !== 1) return {ok: true, reasons: [...found, "frame-changed"], chain};
     spec.frame_origin = new URL(frameURL).origin;
   }
-  // The pin's owner checks of a child frame, held and released at once: nothing stays armed.
-  if (chain.length > 1) {
-    const owners = await holdOwners(message.tab_id, chain);
-    let held = false;
-    try {
-      held = Boolean(owners) && await ownersHold(message.tab_id, owners);
-    } catch {
-      held = false;
-    }
-    await releaseOwners(message.tab_id, owners);
-    if (!held) found.push("frame-owner");
-  }
+  // The pin's owner checks of a child frame, run once: nothing stays armed, and no pin's guard is replaced.
+  if (chain.length > 1 && !Array.isArray(await holdOwners(message.tab_id, chain, true))) found.push("frame-owner");
   let list = null;
   try {
     await inject(message.tab_id, message.document_id);
@@ -617,8 +628,12 @@ async function pin(message) {
   if (message.kind === "passkey") return armPasskey(message).catch(error => ({ok: false, reason: safeReason(error)}));
   // What this browser pinned, before any local completion of the spec.
   const pinned = canonical({kind: message.kind, spec: message.spec});
+  // Card, identity and code pins name a refusal (fill extension 0.29.0) by the CDP route's codes
+  // (reasons.py): page and frame state the agent can see, never page content. Other kinds stay generic.
+  const named = ["card", "identity", "code"].includes(message.kind);
+  const refuse = reason => (named && reason ? {ok: false, reason} : {ok: false});
   const tab = await akdbxBrowser.tabs.get(message.tab_id);
-  if (!tab || tab.url !== message.top_url) return {ok: false};
+  if (!tab || tab.url !== message.top_url) return refuse(tab ? "page-changed" : null);
   // Password and read pins name one refusal (fill extension 0.26.0): the tab's top document
   // has no focus (the window is not in front, or the address bar has the focus) or is hidden.
   // It runs before any frame or selector query and reads only the top document's focus and
@@ -641,10 +656,13 @@ async function pin(message) {
     if (shown === false) return {ok: false, reason: "no-focus"};
   }
   const chain = await chainFor(message.tab_id, message.document_id);
-  if (!chain || chain[0].url !== message.top_url) return {ok: false};
+  if (!chain) return refuse(chain === false ? null : "frame-changed");
+  if (chain[0].url !== message.top_url) return refuse("page-changed");
   const frameURL = chain[chain.length - 1].url;
-  if (message.frame_url !== null && message.frame_url !== undefined && message.frame_url !== frameURL) return {ok: false};
-  if (!frameURL.startsWith("https://")) return {ok: false};
+  if (message.frame_url !== null && message.frame_url !== undefined && message.frame_url !== frameURL) {
+    return refuse("frame-changed");
+  }
+  if (!frameURL.startsWith("https://")) return refuse(insecure(frameURL) ? "page-insecure" : null);
   const spec = {...message.spec};
   if (message.kind === "password" || message.kind === "read") {
     const origin = new URL(frameURL).origin;
@@ -687,21 +705,33 @@ async function pin(message) {
   }
   if (typeof pinId !== "string") {
     await releaseOwners(message.tab_id, owners);
-    return {ok: false};
+    if (!named) return {ok: false};
+    // The first failed check of the pin script, as the CDP route's diagnosis names it.
+    let found = null;
+    try {
+      found = await run(message.tab_id, message.document_id,
+        (kind, value, url, top, cross) => globalThis.__akdbxContent.diagnose(kind, value, url, top, cross),
+        [message.kind, spec, frameURL, message.top_url, crossOrigin]);
+    } catch {
+      found = null;
+    }
+    return refuse(Array.isArray(found) ? found.find(code => typeof code === "string") : null);
   }
   if (crossOrigin) {
-    let guardId = null;
+    let guardId = null, held = null;
     try {
       const parent = chain[chain.length - 2].document_id;
       await inject(message.tab_id, parent);
       guardId = await run(message.tab_id, parent, (url, top) => globalThis.__akdbxContent.guard(url, top),
         [frameURL, message.top_url]);
-      if (typeof guardId !== "string" || !(await frameGuardCheck(message.tab_id, chain, pinId, guardId))) {
-        throw new Error();
-      }
+      held = typeof guardId === "string" ? await frameGuardCheck(message.tab_id, chain, pinId, guardId) : false;
     } catch {
+      held = null;
+    }
+    if (held !== true) {
       await release({tab_id: message.tab_id, document_id: message.document_id, pin_id: pinId, chain});
-      return {ok: false};
+      // The card frame passed its own checks; frame-owner only when its owner on the merchant page did not.
+      return refuse(held === false ? "frame-owner" : null);
     }
     frameGuards.set(pinId, guardId);
   }
@@ -1315,11 +1345,14 @@ async function popupProbe(message) {
     return choose.length ? {ok: false, choose, error: "this field has no hint"} :
       {ok: false, error: "click into a login, authenticator code, card or address field first"};
   }
+  // The card details that a field guessed as another kind may take (crossfire S5): the popup offers them too.
+  const also = Array.isArray(best.result.also) ? CARD_PURPOSES.filter(field => best.result.also.includes(field)) : [];
+  const offer = also.length ? {also} : {};
   const chain = await chainFor(tab.id, best.documentId);
   if (!chain || chain[0].url !== tab.url) return {ok: false, error: "page changed; try again"};
   const match = await brokerRequest("match", {tab_id: tab.id, document_id: best.documentId, top_url: tab.url, chain,
     kind: best.result.kind, ...(best.result.kind === "totp" ? {probe_id: best.result.id} : {})});
-  if (!match || match.ok !== true) return {ok: false, error: (match && match.error) || "akdbx refused this field"};
+  if (!match || match.ok !== true) return {ok: false, error: (match && match.error) || "akdbx refused this field", ...offer};
   let entries;
   try {
     const sealed = await unseal(match.sealed, "match");
@@ -1340,7 +1373,7 @@ async function popupProbe(message) {
     roles: best.result.roles, formats: best.result.formats, handles: entries.map(e => e.handle),
     created: Date.now()});
   return {ok: true, session: id, kind: best.result.kind, origin: new URL(chain[chain.length - 1].url).origin,
-    entries: entries.map(({handle, ...metadata}, index) => ({index, ...metadata}))};
+    entries: entries.map(({handle, ...metadata}, index) => ({index, ...metadata})), ...offer};
 }
 
 async function popupFill(message) {

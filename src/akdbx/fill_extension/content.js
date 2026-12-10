@@ -41,6 +41,8 @@
   const MAX_PINS = 16, MAX_PROBES = 4, PIN_MS = 30000, PROBE_MS = 60000;
   // The shared field rules (field_rules.py), as the agent pins use them.
   const RULES = __FIELD_RULES__;
+  // Their diagnosis (field_rules.DIAGNOSE): why a card, identity or code pin refused, by the CDP route's codes.
+  const DIAGNOSE = __DIAGNOSE__;
   const pins = new Map(), guards = new Map(), probes = new Map();
   const owners = new Map(), listens = new Map(), ownerProbes = new Map();
   const MAX_NODES = 50000, MAX_FRAMES = 256, LISTEN_MS = 5000;
@@ -244,6 +246,23 @@
     pins.set(id, {kind, mode: kind === "password" ? spec.mode : kind === "read" ? "read" : spec.field, state,
       created: performance.now()});
     return id;
+  }
+
+  // A refused card, identity or code pin (fill extension 0.29.0): the shared diagnosis with the
+  // pin's own arguments in this document. It retains nothing; only reason codes leave this world.
+  function diagnose(kind, spec, frameURL, topURL, crossOrigin = false) {
+    if (!["card", "identity", "code"].includes(kind)) return null;
+    const purpose = typeof spec.field_purpose === "string";
+    const digit = kind === "identity" && Number.isInteger(spec.phone_digit) && Number.isInteger(spec.of_last)
+      ? {index: spec.phone_digit - 1, count: spec.of_last} : false;
+    let found = null;
+    try {
+      found = DIAGNOSE(spec.selector, kind, spec.field, frameURL, topURL, kind === "card" && crossOrigin === true,
+        purpose, purpose && spec.allow_autocomplete_off === true, digit, shadowRootOf);
+    } catch {
+      found = null;
+    }
+    return Array.isArray(found) ? found.filter(code => typeof code === "string") : null;
   }
 
   // --explain (fill extension 0.28.0): the password pin's own checks with explain on, which
@@ -451,6 +470,23 @@
     return id;
   }
 
+  // --explain (fill extension 0.29.0): ownerGuard's checks once, kept nowhere. A guard in the map
+  // would push out the oldest pin's guard when the map is full (crossfire A12).
+  function ownerOnce(probeId, nonce) {
+    const sent = ownerProbes.get(probeId);
+    ownerProbes.delete(probeId);
+    const view = sent && sent.get(nonce);
+    if (!view) return false;
+    const frames = Array.from(document.querySelectorAll("iframe")).slice(0, MAX_FRAMES + 1)
+      .filter(frame => frame.contentWindow === view);
+    if (frames.length !== 1) return false;
+    try {
+      return Boolean(OWNER_GUARD.call(frames[0], false));
+    } catch {
+      return false;
+    }
+  }
+
   function ownerCheck(id) {
     const item = owners.get(id);
     try {
@@ -619,9 +655,17 @@
       return {t: focus.t, choose: cardChoices(focus.el)};
     }
     if (!first || index < 0) return null;
+    // A field that its role guess gives to another detail may still take a card detail (an
+    // autocomplete=name cardholder field, a hintless masked input): the popup offers the card
+    // details beside the guessed action, and only the user's click names one (crossfire S5).
+    const also = purpose === null && first.kind !== "card" ? cardChoices(focus.el) : [];
+    if (also.length) picked = {el: focus.el, identity: identity(focus.el), url: location.href, created: performance.now()};
+    const onlyCard = () => (also.length ? {t: focus.t, choose: also} : null);
     // Only the top document can use the popup TOTP path. Framed codes need
     // the owner guards that pin-password-target retains for each ancestor.
-    if (first.kind === "totp" && (!window.navigation || window !== window.top || self.origin !== location.origin)) return null;
+    if (first.kind === "totp" && (!window.navigation || window !== window.top || self.origin !== location.origin)) {
+      return onlyCard();
+    }
     const fields = [{el: focus.el, role: first.role}];
     if (first.kind === "login") {
       const text = el => el instanceof HTMLInputElement && ["text", "email"].includes(el.type);
@@ -647,10 +691,10 @@
       try {
         top = window.top.location.href;
       } catch {
-        return null;
+        return onlyCard();
       }
       const held = fields.map(item => identityPin(item.el, item.role, top));
-      if (!held[0]) return null;
+      if (!held[0]) return onlyCard();
       fields.splice(0, fields.length, ...fields.filter((item, i) => held[i]));
     }
     const formats = {};
@@ -703,7 +747,7 @@
       };
     }
     remember(probes, MAX_PROBES, id, probe);
-    return {id, t: focus.t, kind: first.kind, roles: fields.map(item => item.role), formats};
+    return {id, t: focus.t, kind: first.kind, roles: fields.map(item => item.role), formats, ...(also.length ? {also} : {})};
   }
 
   // What a retained field was when the user opened the popup.
@@ -914,9 +958,9 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    pin, explain, geometry, release, fill, read, guard, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    pin, explain, diagnose, geometry, release, fill, read, guard, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
-    ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerCheck, ownerRelease,
+    ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,
   })});
 })();

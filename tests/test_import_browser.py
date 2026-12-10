@@ -48,9 +48,14 @@ def test_real_chromium_qr_image_to_private_form(synthetic_chromium, change_durin
       }
       await reading;Image.prototype.decode=originalDecode;
       const decoded=document.getElementById('message').textContent.includes('read privately');
-      window.fetch=async(url,options)=>{window.syntheticSubmission={url,payloads:JSON.parse(options.body.get('payloads'))};return {ok:false};};
+      window.fetch=async(url,options)=>{
+        window.syntheticSubmission={url,payloads:JSON.parse(options.body.get('payloads')),id:options.headers['X-Akdbx-Request']};
+        return new Response('<main><section class="sheet"><h1 id="portal-title">Import</h1><p>Synthetic refusal.</p></section></main>',
+          {status:400,headers:{'Content-Type':'text/html; charset=utf-8'}});
+      };
       await document.querySelector('form').onsubmit({preventDefault(){}});
-      return {decoded,submission:window.syntheticSubmission,manual:document.getElementById('manual').value,files:document.getElementById('images').files.length};
+      return {decoded,submission:window.syntheticSubmission,manual:document.getElementById('manual').value,files:document.getElementById('images').files.length,
+        message:document.getElementById('message').textContent};
     })()'''.replace('FIXTURE',json.dumps(fixture)).replace('INVALIDATE',json.dumps(change_during_decode))
     response=cdp.call('Runtime.evaluate',dict(expression=expression,awaitPromise=True,returnByValue=True),session)
     assert 'exceptionDetails' not in response
@@ -59,3 +64,5 @@ def test_real_chromium_qr_image_to_private_form(synthetic_chromium, change_durin
     expected=fixture['uri'].replace('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ','JBSWY3DPEHPK3PXP') if change_during_decode else fixture['uri']
     assert result['submission']['payloads']==[expected]
     assert result['manual']=='' and result['files']==0
+    # The broker's own refusal, read by the real DOM parser (0.69.0).
+    assert len(result['submission']['id'])==32 and result['message']=='Synthetic refusal.'

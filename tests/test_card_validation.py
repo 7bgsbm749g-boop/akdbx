@@ -145,21 +145,24 @@ def test_page_script_reads_card_values_only_for_local_checks():
     assert 'form.elements.namedItem("number").value.replace(/[ -]/g, "").length' in script
     assert '["title", "group"].map(name => form.elements.namedItem(name))' in script
     assert script.count('control.value') == 2
-    # The form is sent only by the standard same-origin POST to its own action.
-    # The other requests are the SMS setup page's bodiless status GET and the security-key setup's
-    # same-origin POSTs (the setup, and the box under it that hides it, 0.68.0), whose fields come
-    # from the button, the box's token and checked state and the key's answer, never from an input.
-    # After a lost reply, the page asks its own form's action for the kept reply: a bodiless GET
-    # with only the random request ID (0.67.1).
-    assert script.count('fetch(') == 5 and 'fetch(form.action, {' in script
+    # Every POST is one same-origin request with a random request ID (request()): the form to its
+    # own action, and the security-key setup's fields (the setup, and the box under it that hides
+    # it, 0.68.0), which come from the button, the box's token and checked state and the key's
+    # answer, never from an input. The other requests are the SMS setup page's bodiless status GET
+    # and, after a lost reply, the ask for the kept reply: a bodiless GET of the same address with
+    # only the random request ID (0.67.1).
+    assert script.count('fetch(') == 3
+    send = ('await fetch(action, {\n        method: "POST", body, headers: {"X-Akdbx-Request": id}, '
+            'credentials: "same-origin", cache: "no-store",')
+    assert send in script and script.count('request(') == 3
+    assert 'return await request(form.action, form.enctype === "multipart/form-data" ? data : ' in script
     ask = ('fetch(action, {headers: {"X-Akdbx-Result": id},\n'
            '          signal: AbortSignal.timeout?.(Math.min(20000, Math.ceil(left))),\n'
            '          credentials: "same-origin", cache: "no-store", redirect: "error"});')
-    assert ask in script and script.count('askAgain(') == 2 and 'return await askAgain(form.action, id);' in script
-    assert script.count('await replaceSheet(await fetch("/quick-unlock", {method: "POST", body: fields, '
-                        'credentials: "same-origin",') == 2
-    assert ('const fields = new URLSearchParams({token: box.getAttribute("data-token"), '
-            'action: box.checked ? "hide" : "show"});') in script
+    assert ask in script and script.count('askAgain(') == 2 and 'return await askAgain(action, id);' in script
+    assert 'await request("/quick-unlock?token=" + encodeURIComponent(token), fields);' in script
+    assert script.count('await quickRequest(token, fields);') == 2
+    assert 'const fields = new URLSearchParams({token, action: box.checked ? "hide" : "show"});' in script
     status = 'fetch(panel.getAttribute("data-wait") + "&after=" + count,\n          {credentials: "same-origin", cache: "no-store", redirect: "error"});'
     assert status in script
     assert script.count('new FormData(form)') == 1

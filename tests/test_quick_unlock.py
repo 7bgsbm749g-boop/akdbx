@@ -543,6 +543,29 @@ def test_a_hidden_setup_offer_stays_hidden_after_locks_and_restarts(tmp_path):
         server.server_close()
 
 
+def test_a_lock_ends_the_setup_tokens_of_pages_from_before_it(tmp_path):
+    """A page from before a lock cannot set up a key, or change the choice, after a later unlock."""
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    key = Key()
+    try:
+        status, _, before = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert status == 200 and setup_button(before)[0] in broker.unlock_link.quick.pending
+        broker.lock()
+        assert broker.unlock_link.quick.pending == {}
+        status, _, after = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert status == 200 and not broker.locked
+        # The old page's token no longer works; the new page's does.
+        assert set_up(socket_path, before, key)[0] == 403
+        assert choose(socket_path, before, 'hide')[0] == 403
+        assert broker.unlock_notifications.load_quick_unlock() == []
+        assert broker.unlock_notifications.load_key_setup_hidden() is False
+        assert set_up(socket_path, after, key)[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_the_unlock_form_shows_a_hidden_setup_after_that_unlock(tmp_path):
     database = vault_file(tmp_path)
     broker, server, socket_path = serve(tmp_path, database)
@@ -677,6 +700,112 @@ def test_the_default_windows_broker_keeps_the_choice_across_logon_sessions(tmp_p
     assert later.unlock_notifications.load_key_setup_hidden() is True
     assert (state / KEY_OFFER_DEFAULT).stat().st_mode & 0o777 == 0o600
     assert not list(state.glob('*.quick-unlock-offer'))
+
+
+def test_the_default_windows_broker_keeps_its_setups_across_logon_sessions(tmp_path):
+    from akdbx.cli import QUICK_UNLOCK_DEFAULT, default_quick_unlock_state
+    sid = 'S-1-5-21-1111111111-2222222222-3333333333-1001'
+    session_1, session_2 = (rf'\\.\pipe\akdbx-{sid}-{n}' for n in (1, 2))
+    folder = tmp_path / 'akdbx'
+    first = default_quick_unlock_state(session_1, windows=True, default_pipe=session_1, folder=folder)
+    assert first == default_quick_unlock_state(session_2, windows=True, default_pipe=session_2, folder=folder)
+    assert first == folder / QUICK_UNLOCK_DEFAULT
+    assert default_quick_unlock_state(r'\\.\pipe\akdbx-work', windows=True, default_pipe=session_1,
+                                      folder=folder) is None
+    assert default_quick_unlock_state(tmp_path / 'broker.sock', windows=False) is None
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    record = enrolled()[0].store.records[0]
+    # A broker of 0.68.0 kept the setups beside the block, under the name of its logon session.
+    old = Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-1.json')
+    old.unlock_notifications.save_quick_unlock([record])
+    legacy = state / f'akdbx-{sid}-1.json.quick-unlock'
+    assert legacy.is_file()
+
+    def broker(session):
+        return Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-{session}.json',
+                      quick_unlock_path=state / QUICK_UNLOCK_DEFAULT)
+
+    def credentials(session):
+        return [r['credential'] for r in broker(session).unlock_notifications.load_quick_unlock()]
+    # The first upgraded broker may start in another logon session: the old session's setups still count
+    # (crossfire S1), and a save there moves them to the one file.
+    later = broker(2).unlock_notifications
+    assert later.load_quick_unlock() == [record]
+    later.save_quick_unlock([*later.load_quick_unlock(), {**record, 'credential': 'another'}])
+    assert not legacy.exists() and (state / QUICK_UNLOCK_DEFAULT).stat().st_mode & 0o777 == 0o600
+    assert credentials(1) == credentials(2) == [record['credential'], 'another']
+    # Old files beside the new one (setups of sessions not read yet) are merged, never dropped by a save
+    # (crossfire A1); a setup that is already in the new file counts once.
+    old.unlock_notifications.save_quick_unlock([record, {**record, 'credential': 'third'}])
+    Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-3.json'
+           ).unlock_notifications.save_quick_unlock([{**record, 'credential': 'fourth'}])
+    restarted = broker(1).unlock_notifications
+    merged = restarted.load_quick_unlock()
+    assert [r['credential'] for r in merged] == [record['credential'], 'another', 'third', 'fourth']
+    restarted.save_quick_unlock([r for r in merged if r['credential'] != 'another'])  # the user removes one
+    assert credentials(2) == [record['credential'], 'third', 'fourth']
+    assert later.quick_unlock_available() and not list(state.glob('*.quick-unlock'))
+
+
+def test_old_windows_setups_files_stay_readable_and_a_removed_setup_stays_removed(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from akdbx.cli import QUICK_UNLOCK_DEFAULT
+    from akdbx.notifications import MAX_STATE_FILE
+    sid = 'S-1-5-21-1111111111-2222222222-3333333333-1001'
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    record = enrolled()[0].store.records[0]
+
+    def setup(name, size=0):
+        return {**record, 'credential': name, 'ciphertext': record['ciphertext'] + 'A' * size}
+
+    def old(session, records):  # a broker of 0.68.0, beside the block under its logon session's name
+        Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{sid}-{session}.json'
+               ).unlock_notifications.save_quick_unlock(records)
+        return state / f'akdbx-{sid}-{session}.json.quick-unlock'
+
+    def broker(spelling=sid):
+        return Broker(None, RecordingTyper(), notification_state_path=state / f'akdbx-{spelling}-2.json',
+                      quick_unlock_path=state / QUICK_UNLOCK_DEFAULT).unlock_notifications
+
+    def names(store):
+        return [r['credential'] for r in store.load_quick_unlock()]
+    # A setup holds the vault's key file, so two old files can be too large for one (crossfire A6): a
+    # removal keeps each old file's own setups there, and every file stays readable.
+    first, third = old(1, [setup('big-1', 300_000), setup('small')]), old(3, [setup('big-3', 300_000)])
+    store = broker()
+    assert names(store) == ['big-1', 'small', 'big-3']
+    store.save_quick_unlock([r for r in store.load_quick_unlock() if r['credential'] != 'small'])
+    assert names(broker()) == ['big-1', 'big-3']
+    assert all(path.stat().st_size <= MAX_STATE_FILE for path in state.iterdir())
+    store.save_quick_unlock([r for r in store.load_quick_unlock() if r['credential'] != 'big-3'])
+    assert names(broker()) == ['big-1'] and not first.exists() and not third.exists()
+    # The CLI takes the default pipe name in any case, as Windows does (crossfire A8).
+    old(1, [setup('lower')])
+    assert names(broker(sid.lower())) == ['big-1', 'lower']
+    # An old file that cannot be deleted is emptied, so a removed setup stays removed (crossfire A7).
+    real_unlink = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path.name.endswith('.quick-unlock'):
+            raise PermissionError('in use')
+        return real_unlink(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'unlink', unlink)
+    old(1, [setup('kept'), setup('removed')])
+    store = broker()
+    store.save_quick_unlock([r for r in store.load_quick_unlock() if r['credential'] != 'removed'])
+    assert names(broker()) == ['big-1', 'kept']
+    # When it cannot be emptied either, the save fails and says so: the setup still works.
+    old(1, [setup('again')])
+    store = broker()
+    write = store._write
+    monkeypatch.setattr(store, '_write', lambda path, data, **kw: (_ for _ in ()).throw(PermissionError('in use'))
+                        if path.name.endswith('.quick-unlock') else write(path, data, **kw))
+    with pytest.raises(OSError):
+        store.save_quick_unlock([r for r in store.load_quick_unlock() if r['credential'] != 'again'])
+    assert names(broker()) == ['big-1', 'kept', 'again']
 
 
 def test_a_failed_unlock_keeps_the_show_setup_tick(tmp_path):

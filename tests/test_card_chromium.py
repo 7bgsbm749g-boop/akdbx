@@ -22,7 +22,7 @@ from akdbx.broker import Broker
 from akdbx.browser_card import BrowserCards, CDP, CardTargetError, browser_endpoint, failure, TTL, MAX_PINS
 from akdbx.cards import FIELDS, MARKER
 from test_broker import Entry, Vault, RecordingTyper, running_broker
-from akdbx import cli, reasons
+from akdbx import cli, extension_host, reasons
 from test_cards import CARD
 from test_writes import deployed, template
 from test_target import isolated_x11
@@ -621,24 +621,102 @@ def test_a_same_origin_frame_is_checked_at_the_field_point_as_the_pin_checks_it(
         assert shape['ok'] and shape['reasons'] == [], shape
 
 
-def test_every_page_shape_fixture_is_free_of_values_and_reproduces_its_reason(chrome):
+def shape_pin(chrome, request):
+    """The pin of a fixture's own kind with the options that its capture recorded, on this page (0.69.0: every
+    kind, not only cards). A password pin names a purpose only when the capture did (field_purpose)."""
+    kind, page = request['kind'], dict(page_id=chrome.page, frame_id=chrome.frame, top_url=chrome.url)
+    options = {k: request[k] for k in ('field_purpose', 'allow_autocomplete_off', 'phone_digit', 'of_last')
+               if k in request}
+    if kind in ('username', 'password'):
+        if 'field_purpose' in options:
+            options['password_purpose'] = options.pop('field_purpose')
+        return chrome.broker.dispatch(dict(action='pin-password-target', password_protocol=1, **page,
+                                           selector=request['selector'], mode=kind, **options))
+    action, protocol = {'card': ('pin-card-target', 'card_protocol'), 'identity': ('pin-identity-target', 'identity_protocol'),
+                        'code': ('pin-code-target', 'sms_protocol')}[kind]
+    return chrome.broker.dispatch(dict(action=action, **{protocol: 1}, **page, frame_url=chrome.url,
+                                       field=request['field'], selector=request['selector'], **options))
+
+
+def test_every_page_shape_fixture_is_free_of_values_and_reproduces_its_reason(chrome, monkeypatch):
     from pathlib import Path
     from page_shape_render import load, render
+    from akdbx import page_shape
     fixtures = sorted((Path(__file__).parent / 'page_shapes').glob('*.json'))
-    assert fixtures
+    # A fixture of every kind that capture-page-shape records.
+    assert {load(path)['request']['kind'] for path in fixtures} == set(page_shape.KINDS)
+    # This page's broker pins passwords over the card route's browser.
+    monkeypatch.setattr(chrome.broker.passwords, 'profile', chrome.broker.card_targets.profile)
     for path in fixtures:
         text = path.read_text(encoding='utf-8')
         fixture = load(path)
         assert '@' not in text and not __import__('re').search(r'[0-9]{6,}', text), path.name
         assert '"value"' not in text, path.name
-        evaluate(chrome, 'document.body.innerHTML = ' + json.dumps(render(fixture['shape'])))
         request = fixture['request']
-        # This page's pin helper is the card pin; a fixture of another kind needs that kind's test file.
-        assert request['kind'] == 'card', path.name
-        response = pin(chrome, field=request['field'], selector=request['selector'],
-                       **({'field_purpose': request['field_purpose']} if 'field_purpose' in request else {}))
+        # The field has the keyboard focus only when it had it at the capture (page state, as the shape records).
+        focus = ';document.querySelector(' + json.dumps(request['selector']) + ')?.focus()'
+        evaluate(chrome, 'document.body.innerHTML = ' + json.dumps(render(fixture['shape'])) +
+                 (focus if fixture['shape']['focused'] else ''))
+        response = shape_pin(chrome, request)
         assert response['ok'] is False and response.get('reason') == fixture['reasons'][0], (path.name, response)
 
+
+
+def content_world(chrome):
+    """The built fill extension's content script in an isolated world of the test page (no extension APIs)."""
+    context = chrome.cdp.call('Page.createIsolatedWorld', {'frameId': chrome.frame, 'worldName': 'akdbx-content-test'},
+                              chrome.session)['executionContextId']
+
+    def run(expression):
+        result = chrome.cdp.call('Runtime.evaluate', {'expression': expression, 'contextId': context,
+                                                      'returnByValue': True, 'awaitPromise': True}, chrome.session)
+        assert 'exceptionDetails' not in result, result
+        return result['result'].get('value')
+    run(extension_host._content_script())
+    return run
+
+
+@pytest.mark.parametrize('kind,field,selector,change,reason', [
+    ('card', 'cc-number', '#number', "number.style.opacity = '0'", 'field-hidden'),
+    ('card', 'cc-number', '#number', "number.autocomplete = 'off'", 'token-off'),
+    ('identity', 'street-address', '#address', "address.style.filter = 'blur(1px)'", 'field-style'),
+])
+def test_the_extension_names_a_refused_pin_as_the_cdp_route_does(chrome, kind, field, selector, change, reason):
+    """Fill extension 0.29.0: its content script's diagnosis of a refused card or identity pin gives the CDP
+    route's first reason for the same field."""
+    evaluate(chrome, change + f";document.querySelector({json.dumps(selector)}).focus()")
+    run = content_world(chrome)
+    arguments = json.dumps([kind, dict(selector=selector, field=field), chrome.url, chrome.url, False])
+    assert run(f'globalThis.__akdbxContent.pin(...{arguments})') is None
+    assert run(f'globalThis.__akdbxContent.diagnose(...{arguments})')[0] == reason
+    action = 'pin-identity-target' if kind == 'identity' else 'pin-card-target'
+    refused = chrome.broker.dispatch(dict(action=action, **{kind + '_protocol': 1}, page_id=chrome.page,
+                                          frame_id=chrome.frame, top_url=chrome.url, frame_url=chrome.url,
+                                          field=field, selector=selector))
+    assert refused.get('reason') == reason, refused
+
+
+@pytest.mark.parametrize('markup,kind,also', [
+    # A cardholder field marked with the generic full-name token: the address action, and the name on card.
+    ('<input id="holder" autocomplete="name">', 'identity', ['cc-name']),
+    # A masked input with no hint: taken as a login password, and it may take any card detail.
+    ('<input id="holder" type="password">', 'login', ['cc-name', 'cc-number', 'cc-exp-month', 'cc-exp-year',
+                                                      'cc-exp', 'cc-csc']),
+])
+def test_the_popup_offers_card_details_beside_a_guessed_role(chrome, markup, kind, also):
+    """Crossfire S5 (fill extension 0.29.0): a field that its role guess gives to another detail also offers
+    the card details it may take; the user's choice then pins it as that card detail."""
+    evaluate(chrome, f"document.body.insertAdjacentHTML('beforeend', {json.dumps(markup)})")
+    run = content_world(chrome)
+    run("document.getElementById('holder').focus()")
+    found = run('globalThis.__akdbxContent.probe()')
+    assert found['kind'] == kind and found['also'] == also, found
+    chosen = run(f'globalThis.__akdbxContent.probe({json.dumps(also[0])})')
+    assert chosen['kind'] == 'card' and chosen['roles'][0] == also[0] and 'also' not in chosen, chosen
+    # A field whose own token names a card detail offers nothing more.
+    run("document.getElementById('number').focus()")
+    found = run('globalThis.__akdbxContent.probe()')
+    assert found['kind'] == 'card' and 'also' not in found, found
 
 DRAWER = ("const d=document.createElement('div');d.id='drawer';number.before(d);d.append(number);"
           "d.style.padding='16px';d.style.boxShadow='0 0 16px #000';")
@@ -692,9 +770,15 @@ def test_the_cdp_route_refuses_a_field_slotted_into_a_closed_shadow_root(chrome,
     hit = ("(()=>{const r=number.getBoundingClientRect();"
            "return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===number})()")
     assert evaluate(chrome, hit)  # The hit test alone would accept it.
-    assert pin(chrome)['ok'] is False
+    refused = pin(chrome)
+    # Its own reason (A14, 0.69.0). The pin script sees none of the wrappers; the capture's visibility
+    # check (checkVisibility, on the flat tree) also sees a wrapper's plain opacity.
+    assert refused['ok'] is False and refused.get('reason') == 'field-shadow', refused
     assert chrome.broker.card_targets.pins == {}
     assert no_values(chrome)
+    shape = capture(chrome)
+    hidden = ['field-hidden'] if style == HIDING['opacity'] else []
+    assert shape['ok'] and shape['reasons'] == [*hidden, 'field-shadow'], shape
 
 
 @pytest.mark.parametrize('style', HIDING.values(), ids=HIDING)

@@ -690,6 +690,7 @@ def _content_script():
         '__PASSWORD_FILL__': browser_password.FILL,
         '__CARD_PIN_SCRIPT__': browser_card.PIN_SCRIPT,
         '__FIELD_RULES__': field_rules.FIELD_RULES,
+        '__DIAGNOSE__': field_rules.DIAGNOSE,
         '__CODE_PIN_SCRIPT__': browser_code.CODE_PIN_SCRIPT,
         '__POPUP_IDENTITY_PIN__': browser_identity.POPUP_PIN_SCRIPT,
         '__DIGIT_PIN_SCRIPT__': browser_identity.DIGIT_PIN_SCRIPT,

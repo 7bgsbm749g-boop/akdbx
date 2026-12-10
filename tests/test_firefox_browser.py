@@ -952,6 +952,7 @@ def test_firefox_card_in_clipped_drawer(firefox_lab):
 def test_firefox_sms_code_fills_exact_main_and_child_documents_once(firefox_lab, private_dir):
     """fill-sms-code through Firefox's own document UUIDs; the code never reaches the agent or the keyboard."""
     from akdbx.browser_card import failure
+    from akdbx.reasons import refusal
     from akdbx.sms import SmsInbox
     driver, broker, url = firefox_lab.driver, firefox_lab.broker, firefox_lab.url
     broker.sms = SmsInbox(private_dir / 'sms' / 'sources.json')
@@ -989,7 +990,7 @@ def test_firefox_sms_code_fills_exact_main_and_child_documents_once(firefox_lab,
             frame_url = element.get_attribute('src')
             driver.switch_to.frame(element)
         driver.find_element('id', 'otp').click()
-        assert pin(frame, url + '?other') == refused  # Not this frame's exact URL.
+        assert pin(frame, url + '?other') == refusal('frame-changed', 'code fill')  # Not this frame's exact URL.
         target = pin(frame, frame_url)
         assert target == dict(ok=True, target=target['target'], expires_in=30, field='one-time-code',
                               code_delivery=DELIVERY)
@@ -1002,7 +1003,7 @@ def test_firefox_sms_code_fills_exact_main_and_child_documents_once(firefox_lab,
         assert fill(message, target) == dict(ok=False, error='unknown or expired SMS message')
         driver.switch_to.default_content()
     # A hidden field never pins; a pin of a page that reloaded never fills, and its text stays.
-    assert pin(top, url, '#hidden') == refused
+    assert pin(top, url, '#hidden') == refusal('field-hidden', 'code fill')
     driver.find_element('id', 'otp').click()
     target = pin(top, url)
     assert target['ok'], target

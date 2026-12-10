@@ -39,9 +39,13 @@ or frame (`page-changed`, `frame-changed`), and the frame rule (`frame-cross-sit
 for an identity or code field outside the top page's origin, or below a frame
 of another site; `frame-not-processor` for a card frame of another site that is
 not a listed or approved processor). A box of a split phone-digit challenge
-must be the digit's box in a group of that many boxes (`field-place`). The few
+must be the digit's box in a group of that many boxes (`field-place`). A field
+drawn through a closed shadow root is named `field-shadow` (0.69.0): the page
+cannot see the root's wrappers, so the broker finds the root over CDP and
+refuses, on the page and in a card frame of another origin. The fill extension
+can see closed roots, so it checks their wrappers' styles instead. The few
 checks that these codes cannot describe stay generic: the custom dropdown's
-list, a field drawn through a closed shadow root, and a frame walk that cannot
+list, a closed-root check that cannot finish, and a frame walk that cannot
 finish (a parent frame of another origin).
 
 ## Reasons
@@ -59,8 +63,12 @@ extension 0.28.0). For card,
 identity and code pins the broker reads the first reason after the pin script
 refused, with the same rules and style guard on the same page; `akdbx
 capture-page-shape` (below) lists every reason for any kind and arms nothing.
-A card, identity or code pin through the fill extension still refuses with a
-generic message: capture the shape through CDP to see the reason.
+From fill extension 0.29.0 a card, identity or code pin through the extension
+names its reason too: the extension runs the same diagnosis in the field's
+document after its pin script refused, and names a changed tab or frame and a
+card frame whose owner on the merchant page fails; the broker names the frame
+rule from the browser's frame chain. The broker passes on only a code of the
+table, and only for these kinds.
 
 ## Page shapes
 
@@ -84,7 +92,9 @@ field arguments as the pin and records, through the CDP route:
 
 It reaches the frame the pin reaches, also a processor frame that the browser
 runs in its own process, and runs that frame's merchant-side check, also when
-the field itself has a reason (the hit test needs the field's point). A page or
+the field itself has a reason (the hit test needs the field's point, so a
+hidden, offscreen, covered or disabled field skips it; a style reason does not,
+0.69.0). A page or
 frame that no longer shows the named URL gives its reason (`page-changed`,
 `frame-changed`, `frame-cross-site`) and no shape: another document is never
 recorded. It prints the page's and the frame's origins, never a
@@ -98,4 +108,5 @@ in the evidence store, remove anything personal, and commit only the reviewed
 copy under `tests/page_shapes/` with a `request` and the expected `reasons`.
 `tests/page_shape_render.py` builds a page from a shape, and the fixture test
 checks that each fixture has no values and that the rebuilt page gives the
-same first reason.
+same first reason to a pin of the fixture's own kind (card, identity, code,
+password or username; 0.69.0).

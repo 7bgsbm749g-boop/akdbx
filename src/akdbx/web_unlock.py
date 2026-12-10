@@ -42,10 +42,14 @@ MAX_BODY = 16 * 1024
 # Failed master-password attempts allowed per unlock link, in total.
 MAX_FAILED_ATTEMPTS = UNLOCK_LINK_MAX_FAILURES
 MAX_HTTP_CONNECTIONS = 8
-# Every route whose form the shared page script posts. The script asks one of
-# them again for a reply that it lost (page_results).
+# Every route whose form a page script posts: the shared script, the security key setup
+# (0.69.0) and the authenticator import page (0.69.0). The script asks one of them again for a
+# reply that it lost (page_results).
 RESULT_ROUTES = frozenset({'/', '/write', '/totp', '/card', '/identity', '/url', '/processor', '/app',
-                           '/extension/pair'})
+                           '/extension/pair', '/quick-unlock', '/totp/import'})
+# The kind of write whose token each save or approval page carries (writes.issued).
+WRITE_ROUTES = {'/write': 'password', '/totp': 'totp', '/totp/import': 'totp', '/card': 'card',
+                '/identity': 'identity', '/url': 'url', '/processor': 'processor', '/app': 'app'}
 # A '%' must start a two-digit hex escape. parse_qs keeps any other '%' as
 # text, so such a form would otherwise reach the password check.
 _INVALID_ESCAPE = re.compile(rb'%(?![0-9A-Fa-f]{2})')
@@ -731,6 +735,28 @@ class UnlockState:
         with self.lock:
             return self._matches(token)
 
+    def issued(self, path: str, token: object) -> bool:
+        """Whether the broker issued ``token`` for this page route and it still works (page_results, 0.69.0).
+
+        Only a request with such a token keeps its reply, so requests with made-up
+        tokens cannot push real replies out of the store. No check waits for a lock
+        that slow work holds (the vault lock, the unlock attempts): a form never waits here.
+        """
+        if not isinstance(token, str) or not 0 < len(token) <= 128:
+            return False
+        if path == '/':
+            # One read of the current link token: a replacement after this check
+            # makes no difference, the reply is bound to the token that was sent.
+            current = self.token
+            return secrets.compare_digest(token.encode('utf-8', 'surrogatepass'), current.encode('ascii'))
+        if path == '/quick-unlock':
+            return self.quick.issued(token)
+        if path == '/extension/pair':
+            extension = getattr(self.broker, 'extension', None)
+            return extension is not None and extension.pairing_issued(token)
+        kind = WRITE_ROUTES.get(path)
+        return kind is not None and self.broker.writes.issued(token, kind)
+
     def request_status(self, token: str) -> str:
         """Check one request's token, the block and the lock state together.
 
@@ -905,6 +931,8 @@ GONE = dict(
     failed='The save could not be confirmed. Ask for the save status before you try again.',
     expired='This page has expired or is no longer valid. Ask for a new save page.')
 TOO_LONG = 'The entered details are too long. Shorten them and try again.'
+# A save form that the broker cannot read: nothing was saved, and the page still works (0.69.0).
+REJECTED = dict(ok=False, reason='rejected', error='The request was rejected, so nothing was saved. Try again.')
 
 
 def _gone(kind: str, page_state: tuple) -> dict:
@@ -1145,7 +1173,7 @@ def handler_for(state: UnlockState):
             ids = self.headers.get_all(REQUEST_HEADER, [])
             rid = request_id(ids[0]) if len(ids) == 1 else None
             path, identity = urlsplit(self.path).path, self._identity()
-            if rid is None or path not in RESULT_ROUTES or not identity:
+            if rid is None or path not in RESULT_ROUTES or not identity or not state.issued(path, self._token()):
                 return True
             kept = state.results.begin(rid, path, self._token(), identity)
             if kept is None:
@@ -1216,7 +1244,7 @@ def handler_for(state: UnlockState):
                 if self._expired():
                     return True
                 if read and (raw is None or len(raw) != length):
-                    self._send(HTTPStatus.BAD_REQUEST, _page('Invalid request', '<p>Request rejected.</p>'))
+                    self._send(HTTPStatus.BAD_REQUEST, _result_page(kind, REJECTED))
                     return True
             with state.broker._vault_lock:
                 op = state.broker.writes.by_token(self._token(), kind)
@@ -1311,7 +1339,7 @@ def handler_for(state: UnlockState):
             except Exception:
                 # Too much text can be corrected on the open page; nothing was saved.
                 self._send(HTTPStatus.BAD_REQUEST, _result_page(kind, dict(ok=False, reason='rejected', error=TOO_LONG))
-                           if too_long else _page('Invalid request', '<p>Request rejected.</p>'))
+                           if too_long else _result_page(kind, REJECTED))
                 return True
             with state.broker._vault_lock:
                 # Cancellation/expiry may have happened during the private POST.
@@ -1490,6 +1518,11 @@ def handler_for(state: UnlockState):
                     raise ValueError
                 action, token = values['action'][0], values['token'][0]
                 if action not in ('setup', 'forget', 'forget-all', 'hide', 'show'):
+                    raise ValueError
+                # The page script also names the token in the address, which binds its kept reply
+                # (page_results); it must be the form's token.
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                if query and query != {'token': [token]}:
                     raise ValueError
                 if action in ('hide', 'show') and set(values) != {'action', 'token'}:
                     raise ValueError

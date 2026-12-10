@@ -566,7 +566,9 @@ class BrowserCards:
                 raise CardTargetError()
             input_node = card_hit_test.retained_node(cdp,session,obj['objectId'])
             if card_hit_test.input_point(cdp,session,obj['objectId'],input_node,request['frame_id'],context) is None:
-                raise CardTargetError()
+                # A closed shadow root that draws the field has its own reason (0.69.0); any other miss is generic.
+                raise CardTargetError('field-shadow' if card_hit_test.closed_root(cdp, session, obj['objectId'])
+                                      else None)
             if self.clock() >= created + TTL:
                 raise CardTargetError()
             token = secrets.token_hex(32)

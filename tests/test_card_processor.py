@@ -460,6 +460,47 @@ def test_stripe_card_element_covered_input_refuses_pin_and_fill(chrome, location
     assert empty(chrome, session) and not chrome.broker.typer.events
 
 
+COVER = """(() => { const c = document.createElement('div');
+  c.style.cssText = 'position:fixed;inset:0;background:white;z-index:2147483647';
+  document.body.append(c); })()"""
+
+
+@pytest.mark.parametrize('frame', ['processor', pytest.param('site', id='site-in-process')])
+def test_a_page_shape_names_a_merchant_cover_beside_a_style_reason_of_the_field(chrome, frame):
+    """A10 variant (0.69.0): a field with a style reason keeps its point for the merchant page's hit test."""
+    if frame == 'processor':
+        request, session = prepare(chrome)
+        selector, run = '#number', lambda expression: child(chrome, session, expression)
+    else:
+        selector = HABANERO['cc-number']
+        request, run, oopif = same_site_frame(chrome, CHECKOUT_URL, STRIPE_HABANERO_FRAME, selector)
+        assert not oopif
+    run(f"document.querySelector({json.dumps(selector)}).style.filter = 'blur(1px)'")
+    shape = capture(chrome, selector, **request)
+    assert shape['ok'] and shape['reasons'] == ['field-style'], shape
+    evaluate(chrome, COVER)
+    shape = capture(chrome, selector, **request)
+    assert shape['ok'] and shape['reasons'] == ['field-style', 'frame-owner'], shape
+    refused = pin(chrome, 'cc-number', selector, **request)
+    assert not refused['ok'] and refused.get('reason') == 'field-style', refused
+    assert not chrome.broker.card_targets.pins and not chrome.broker.typer.events
+
+
+@pytest.mark.parametrize('mode', ['closed', 'open'])
+def test_a_processor_field_drawn_through_a_closed_shadow_root_names_its_reason(chrome, mode):
+    """A14 (0.69.0): only CDP sees the card frame's closed root, so the pin and the capture name it."""
+    request, session = prepare(chrome)
+    child(chrome, session, f"document.body.attachShadow({{mode:'{mode}'}}).innerHTML='<div><slot></slot></div>'")
+    target = pin(chrome, **request)
+    shape = capture(chrome, **request)
+    if mode == 'open':
+        assert target['ok'] and shape['ok'] and shape['reasons'] == [], (target, shape)
+        return
+    assert not target['ok'] and target.get('reason') == 'field-shadow', target
+    assert shape['ok'] and shape['reasons'] == ['field-shadow'], shape
+    assert not chrome.broker.card_targets.pins and empty(chrome, session)
+
+
 def test_a_page_shape_that_the_merchant_check_finds_changed_keeps_no_shape(chrome, monkeypatch):
     # The merchant page can move (history.pushState) while the card frame stays loaded.
     request, _ = card_element(chrome)

@@ -275,6 +275,19 @@ class ExtensionRefusal(ExtensionError):
         self.reason = reason
 
 
+# Card, identity and code pins whose refusal fill extension 0.29.0 names by the CDP route's codes.
+NAMED_KINDS = frozenset({'card', 'identity', 'code'})
+
+
+class PageRefusal(ExtensionRefusal):
+    """A card, identity or code pin refused by a check before any entry is read: one code of reasons.REASONS."""
+
+    def __init__(self, reason):
+        if reason not in reasons.REASONS:
+            raise ValueError('unknown refusal reason')
+        super().__init__(reason)
+
+
 def _text(value, limit=4096):
     return isinstance(value, str) and 0 < len(value) <= limit
 
@@ -335,6 +348,22 @@ def identity_route(chain):
     top = _secure(chain[0]['url'])
     if any(_secure(hop['url']) != top for hop in chain):
         raise ExtensionError()
+
+
+def route_reason(kind, chain, approved=()):
+    """The CDP route's code for a frame chain that card_route or identity_route refused, or None."""
+    from . import card_processor
+    from .browser_card import CardTargetError, relation_reason, secure_url
+    try:
+        top = secure_url(chain[0]['url'])
+        if any(secure_url(hop['url']) != top for hop in chain[:-1]):
+            return 'frame-cross-site'
+        secure_url(chain[-1]['url'])
+        return relation_reason(kind, card_processor.frame_kind(chain[0]['url'], chain[-1]['url'], approved))
+    except CardTargetError as exc:
+        return exc.reason  # page-insecure for a frame that is not HTTPS, else None
+    except Exception:
+        return None  # A chain that cannot be read has no named reason.
 
 
 def _facts(message):
@@ -725,6 +754,12 @@ class ExtensionHub:
                 return None
             digest = found[0]
         return pairing_code(digest)
+
+    def pairing_issued(self, token):
+        """Whether this pairing page token is live (page_results): one read of the table, without the lock,
+        which the hub holds while it releases pins; a form never waits here."""
+        found = self.pairings.get(token) if isinstance(token, str) and 0 < len(token) <= 128 else None
+        return found is not None and found[1] > self.clock()
 
     def clear_selections(self):
         with self._lock:
@@ -1334,6 +1369,8 @@ class ExtensionHub:
             reason = result.get('reason')  # From the relay: only a code the extension itself can send.
             if reason == FOCUS_REASON and kind in {'password', 'read'}:
                 raise PageFocusError()  # The top document's focus and visibility only; see background.js pin().
+            if kind in NAMED_KINDS and isinstance(reason, str) and reason in reasons.REASONS:
+                raise PageRefusal(reason)  # Only a code of the fixed table, never page content.
             raise ExtensionRefusal(reason if isinstance(reason, str) and reason in EXTENSION_REASONS else 'reply')
         created = self.clock()
         pin_id = result.get('pin_id')
@@ -1349,7 +1386,7 @@ class ExtensionHub:
             except ExtensionError:
                 raise ExtensionRefusal('reply-chain') from None
             if frame_url is not None and chain[-1]['url'] != frame_url:
-                raise ExtensionError()
+                raise PageRefusal('frame-changed') if kind in NAMED_KINDS else ExtensionError()
         except ExtensionError:
             if isinstance(pin_id, str) and PIN_ID.fullmatch(pin_id):
                 channel.notify('release', tab_id=tab_id, document_id=request['frame_id'], pin_id=pin_id,
@@ -1510,7 +1547,7 @@ class ExtensionHub:
         allowed = {'action', protocol, 'page_id', 'frame_id', 'top_url', 'selector', 'field', 'route'}
         allowed |= set(request) & {'frame_url'}
         fields = {'card': CARD_FIELDS, 'identity': IDENTITY_FIELDS, 'code': CODE_FIELDS}[kind]
-        from .browser_card import CardTargetError, field_purpose
+        from .browser_card import CardTargetError, field_purpose, secure_url
         try:
             purpose, allow_off = field_purpose(kind, request)
         except CardTargetError:
@@ -1530,7 +1567,10 @@ class ExtensionHub:
                 or ('frame_url' in request and not _text(request['frame_url']))
                 or (kind == 'code' and 'frame_url' not in request)):
             raise ExtensionError()
-        _secure(request['top_url'])
+        try:
+            secure_url(request['top_url'])
+        except CardTargetError as exc:
+            raise (PageRefusal(exc.reason) if exc.reason else ExtensionError()) from None
         spec = dict(selector=request['selector'], field=request['field'])
         if purpose is not False:
             # Fill extension 0.7.0 (identities) and 0.18.0 (cards) and newer apply the
@@ -1549,14 +1589,20 @@ class ExtensionHub:
         channel, tab_id, pin_id, chain, created = self._pin(kind, request, spec, request.get('frame_url'), hardened=False,
                                                             needs=needs)
         try:
-            if kind == 'card':
-                card_route(chain, self._approved_processors())
-                # Without a frame URL the broker learns only now that the frame has
-                # another origin; an older extension pins it under other rules.
-                if _secure(chain[-1]['url']) != _secure(chain[0]['url']) and not channel.supports(CARD_FRAME_VERSION):
-                    raise ExtensionError()
-            else:
-                identity_route(chain)  # Identities and codes: only frames of the top origin.
+            approved = self._approved_processors()
+            try:
+                if kind == 'card':
+                    card_route(chain, approved)
+                else:
+                    identity_route(chain)  # Identities and codes: only frames of the top origin.
+            except ExtensionError:
+                reason = route_reason(kind, chain, approved)
+                raise (PageRefusal(reason) if reason else ExtensionError()) from None
+            # Without a frame URL the broker learns only now that the frame has
+            # another origin; an older extension pins it under other rules.
+            if (kind == 'card' and _secure(chain[-1]['url']) != _secure(chain[0]['url'])
+                    and not channel.supports(CARD_FRAME_VERSION)):
+                raise ExtensionError()
         except ExtensionError:
             channel.notify('release', tab_id=tab_id, document_id=request['frame_id'], pin_id=pin_id, chain=chain)
             raise
@@ -1732,8 +1778,9 @@ class RoutedTargets:
             browser_slots.refuse_extension(request)
             try:
                 return self.hub.pin_element(self.kind, {**request, 'route': 'extension'})
-            except ExtensionError:
-                raise CardTargetError() from None
+            except ExtensionError as exc:
+                # A named check before any entry is read (fill extension 0.29.0); any other refusal is generic.
+                raise CardTargetError(exc.reason if isinstance(exc, PageRefusal) else None) from None
         if route != 'cdp':
             raise CardTargetError()
         return self.cdp.pin({k: v for k, v in request.items() if k != 'route'})
