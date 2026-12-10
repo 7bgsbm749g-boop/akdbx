@@ -622,15 +622,16 @@ def test_a_same_origin_frame_is_checked_at_the_field_point_as_the_pin_checks_it(
 
 
 def shape_pin(chrome, request):
-    """The pin of a fixture's own kind, with its options, on this page (0.69.0: every kind, not only cards)."""
+    """The pin of a fixture's own kind with the options that its capture recorded, on this page (0.69.0: every
+    kind, not only cards). A password pin names a purpose only when the capture did (field_purpose)."""
     kind, page = request['kind'], dict(page_id=chrome.page, frame_id=chrome.frame, top_url=chrome.url)
-    options = {k: request[k] for k in ('field_purpose', 'allow_autocomplete_off') if k in request}
+    options = {k: request[k] for k in ('field_purpose', 'allow_autocomplete_off', 'phone_digit', 'of_last')
+               if k in request}
     if kind in ('username', 'password'):
-        purpose = {'password_purpose': request['field']} if kind == 'password' and request['field'] != 'password' else {}
+        if 'field_purpose' in options:
+            options['password_purpose'] = options.pop('field_purpose')
         return chrome.broker.dispatch(dict(action='pin-password-target', password_protocol=1, **page,
-                                           selector=request['selector'], mode=kind, **purpose,
-                                           **({'allow_autocomplete_off': True} if options.get('allow_autocomplete_off')
-                                              else {})))
+                                           selector=request['selector'], mode=kind, **options))
     action, protocol = {'card': ('pin-card-target', 'card_protocol'), 'identity': ('pin-identity-target', 'identity_protocol'),
                         'code': ('pin-code-target', 'sms_protocol')}[kind]
     return chrome.broker.dispatch(dict(action=action, **{protocol: 1}, **page, frame_url=chrome.url,
@@ -643,7 +644,7 @@ def test_every_page_shape_fixture_is_free_of_values_and_reproduces_its_reason(ch
     from akdbx import page_shape
     fixtures = sorted((Path(__file__).parent / 'page_shapes').glob('*.json'))
     # A fixture of every kind that capture-page-shape records.
-    assert {load(path)['request']['kind'] for path in fixtures} >= set(page_shape.KINDS) - {'username'}
+    assert {load(path)['request']['kind'] for path in fixtures} == set(page_shape.KINDS)
     # This page's broker pins passwords over the card route's browser.
     monkeypatch.setattr(chrome.broker.passwords, 'profile', chrome.broker.card_targets.profile)
     for path in fixtures:
@@ -652,9 +653,10 @@ def test_every_page_shape_fixture_is_free_of_values_and_reproduces_its_reason(ch
         assert '@' not in text and not __import__('re').search(r'[0-9]{6,}', text), path.name
         assert '"value"' not in text, path.name
         request = fixture['request']
-        # Identity, code and password pins need the field's focus, as the agent gives it before a pin.
+        # The field has the keyboard focus only when it had it at the capture (page state, as the shape records).
+        focus = ';document.querySelector(' + json.dumps(request['selector']) + ')?.focus()'
         evaluate(chrome, 'document.body.innerHTML = ' + json.dumps(render(fixture['shape'])) +
-                 ';document.querySelector(' + json.dumps(request['selector']) + ')?.focus()')
+                 (focus if fixture['shape']['focused'] else ''))
         response = shape_pin(chrome, request)
         assert response['ok'] is False and response.get('reason') == fixture['reasons'][0], (path.name, response)
 

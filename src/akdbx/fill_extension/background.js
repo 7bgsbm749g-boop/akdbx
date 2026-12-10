@@ -387,7 +387,7 @@ async function chainFor(tabId, documentId) {
   while (frame) {
     if (frame.documentLifecycle && frame.documentLifecycle !== "active") return null;
     chain.unshift({document_id: frame.documentId, url: frame.url});
-    if (chain.length > 9) return null;
+    if (chain.length > 9) return false;  // Deeper than the broker takes: no frame changed (pin names nothing).
     if (frame.frameId === 0) return chain;
     frame = frame.parentDocumentId ? byDocument.get(frame.parentDocumentId) : null;
   }
@@ -395,6 +395,17 @@ async function chainFor(tabId, documentId) {
 }
 
 const sameChain = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// The CDP route's page-insecure rule (browser_card.secure_url): a web address of another scheme. A frame
+// with no host (about:blank, srcdoc, data:, blob:) is not one, and its pin names nothing.
+function insecure(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol !== "https:" && parsed.hostname !== "";
+  } catch {
+    return false;
+  }
+}
 
 // Key-order independent JSON, to compare broker-sealed facts with local ones.
 function canonical(value) {
@@ -482,9 +493,11 @@ async function frames(message) {
   return {ok: true, tabs: result};
 }
 
+// True: the merchant's <iframe> holds the field's point. False: it does not (frame-owner). Null: the card
+// frame gives no field point (its field changed, not its owner).
 async function frameGuardCheck(tabId, chain, pinId, guardId) {
   const point = await run(tabId, chain[chain.length - 1].document_id, id => globalThis.__akdbxContent.geometry(id), [pinId]);
-  if (!point) return false;
+  if (!point) return null;
   return (await run(tabId, chain[chain.length - 2].document_id,
     (id, p) => globalThis.__akdbxContent.guardCheck(id, p), [guardId, point])) === true;
 }
@@ -643,12 +656,13 @@ async function pin(message) {
     if (shown === false) return {ok: false, reason: "no-focus"};
   }
   const chain = await chainFor(message.tab_id, message.document_id);
-  if (!chain || chain[0].url !== message.top_url) return refuse(chain ? "page-changed" : "frame-changed");
+  if (!chain) return refuse(chain === false ? null : "frame-changed");
+  if (chain[0].url !== message.top_url) return refuse("page-changed");
   const frameURL = chain[chain.length - 1].url;
   if (message.frame_url !== null && message.frame_url !== undefined && message.frame_url !== frameURL) {
     return refuse("frame-changed");
   }
-  if (!frameURL.startsWith("https://")) return refuse("page-insecure");
+  if (!frameURL.startsWith("https://")) return refuse(insecure(frameURL) ? "page-insecure" : null);
   const spec = {...message.spec};
   if (message.kind === "password" || message.kind === "read") {
     const origin = new URL(frameURL).origin;
@@ -704,18 +718,20 @@ async function pin(message) {
     return refuse(Array.isArray(found) ? found.find(code => typeof code === "string") : null);
   }
   if (crossOrigin) {
-    let guardId = null;
+    let guardId = null, held = null;
     try {
       const parent = chain[chain.length - 2].document_id;
       await inject(message.tab_id, parent);
       guardId = await run(message.tab_id, parent, (url, top) => globalThis.__akdbxContent.guard(url, top),
         [frameURL, message.top_url]);
-      if (typeof guardId !== "string" || !(await frameGuardCheck(message.tab_id, chain, pinId, guardId))) {
-        throw new Error();
-      }
+      held = typeof guardId === "string" ? await frameGuardCheck(message.tab_id, chain, pinId, guardId) : false;
     } catch {
+      held = null;
+    }
+    if (held !== true) {
       await release({tab_id: message.tab_id, document_id: message.document_id, pin_id: pinId, chain});
-      return refuse("frame-owner");  // The card frame passed its own checks; its owner on the merchant page did not.
+      // The card frame passed its own checks; frame-owner only when its owner on the merchant page did not.
+      return refuse(held === false ? "frame-owner" : null);
     }
     frameGuards.set(pinId, guardId);
   }

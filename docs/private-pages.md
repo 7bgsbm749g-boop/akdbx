@@ -47,9 +47,9 @@ knows. This applies to the unlock page, the save pages (password,
 authenticator, card, identity), the approval pages (`/url`, `/processor`,
 `/app`), the extension pairing page and, from 0.69.0, the security key buttons
 of the **Vault unlocked** page and the authenticator import page. The broker
-keeps a reply only for a request whose link token it issued and that is still
-valid, so requests with made-up tokens cannot push real replies out of its
-store (0.69.0). A save form that the broker cannot read (400) says that nothing
+keeps a reply only for a request whose link token it issued and that can still
+do work (a save that is done or cancelled keeps no new reply), so requests with
+made-up or spent tokens cannot push real replies out of its store (0.69.0). A save form that the broker cannot read (400) says that nothing
 was saved and keeps the page usable.
 
 `akdbx setup` (0.27.0+) sets up the loopback page and one access route in
@@ -777,8 +777,9 @@ same private folder with the same checks (`quick-unlock-<socket>`, or
 `<state file>.quick-unlock` with `--notification-state`). On Windows, the
 broker on the default pipe keeps them in
 `%LOCALAPPDATA%\akdbx\quick-unlock-default.json` (0.69.0), because the default
-pipe's name changes with the logon session; it still reads setups from the
-old file, and its next save moves them. A broker with no private state folder offers no setup.
+pipe's name changes with the logon session; it still reads the setups of the
+old files of every logon session, and its next save moves them into the one
+file. A broker with no private state folder offers no setup.
 
 ## Failed attempts block the link
 

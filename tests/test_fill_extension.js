@@ -1723,6 +1723,36 @@ test("a refused card, identity or code pin names its first failed check, as the 
   // A card frame of another origin that passed its own checks: its owner on the merchant page did not.
   frames = [...frames, {frameId: 4, parentFrameId: 0, documentId: "CARD", parentDocumentId: "DOC", url: processor}];
   assert.deepEqual(await pin({...card, document_id: "CARD"}), {ok: false, reason: "frame-owner"});
+  // The owner guard holds, but its <iframe> does not hold the field's point: frame-owner. A card frame that
+  // gives no field point changed its field, not its owner: generic (crossfire A5).
+  let point = {x: 4, y: 4}, holds = false;
+  guard = "g".repeat(32);
+  chrome.scripting.executeScript = (original => async details => {
+    const source = String(details.func || "");
+    if (source.includes(".geometry(")) return [{result: point}];
+    if (source.includes(".guardCheck(")) return [{result: holds}];
+    return original(details);
+  })(chrome.scripting.executeScript);
+  assert.deepEqual(await pin({...card, document_id: "CARD"}), {ok: false, reason: "frame-owner"});
+  point = null;
+  assert.deepEqual(await pin({...card, document_id: "CARD"}), {ok: false});
+  point = {x: 4, y: 4};
+  holds = true;
+  assert.equal((await pin({...card, document_id: "CARD"})).ok, true);
+  // Only a web address of another scheme is page-insecure, as on the CDP route; a frame with no host and a
+  // chain deeper than the broker takes name nothing (crossfire O1).
+  for (const [url, expected] of [["http://shop.example/card", {ok: false, reason: "page-insecure"}],
+    ["about:blank", {ok: false}], ["about:srcdoc", {ok: false}], ["data:text/html,x", {ok: false}],
+    ["blob:https://shop.example/0b6c", {ok: false}]]) {
+    frames = [{frameId: 0, documentId: "DOC", url: top}, {frameId: 5, parentFrameId: 0, documentId: "SAME", parentDocumentId: "DOC", url}];
+    assert.deepEqual(await pin({...card, document_id: "SAME"}), expected, url);
+  }
+  frames = [{frameId: 0, documentId: "D0", url: top}];
+  for (let i = 1; i <= 10; ++i) {
+    frames.push({frameId: i, parentFrameId: i - 1, documentId: "D" + i, parentDocumentId: "D" + (i - 1), url: top});
+  }
+  assert.deepEqual(await pin({...card, document_id: "D10"}), {ok: false});
+  assert.deepEqual(await pin({...card, document_id: "D8", frame_url: top + "#other"}), {ok: false, reason: "frame-changed"});
 });
 
 test("explain checks each frame owner once and keeps no guard, so no pin's guard is pushed out", async () => {
