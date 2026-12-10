@@ -425,7 +425,15 @@ def test_other_code_forms_and_a_strict_image_policy_capture(qr, page):
 def test_a_cross_origin_image_two_codes_no_code_a_cover_or_text_refuse_the_pin(qr, page):
     url = open_page(qr, page)
     if page.startswith(('/qr-cross-origin', '/qr-redirect')):
-        qr.lab.wait("document.getElementById('qr').complete && document.getElementById('qr').naturalWidth > 0")
+        loaded = "document.getElementById('qr').complete && document.getElementById('qr').naturalWidth > 0"
+        try:
+            qr.lab.wait(loaded)
+        except AssertionError:
+            # Once on Windows CI the redirected image did not load (a CI flake): show what the page saw.
+            seen = qr.lab.evaluate("(i => [i.complete, i.naturalWidth, i.currentSrc, performance.getEntriesByType("
+                                   "'resource').map(e => [e.name, e.responseStatus, Math.round(e.duration)])])"
+                                   "(document.getElementById('qr'))")
+            raise AssertionError(f'the picture did not load: {seen}') from None
     refused = pin(qr, url)
     assert refused == failure(), refused
     assert nothing_saved(qr) and clean(refused)

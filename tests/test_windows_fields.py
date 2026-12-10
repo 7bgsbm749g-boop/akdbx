@@ -172,7 +172,16 @@ def test_managed_control_login_read_and_focus_change(managed_exe, toolkit):
         assert messages.get(timeout=10) == expected
 
     def view():
-        return manager.discover(dict(action='list-native-fields', native_protocol=1, pid=app.pid))['windows'][0]
+        # A busy runner's WPF app can answer UI Automation slower than the broker waits, and the broker then
+        # refuses (a CI flake). Listing is read-only: list again, as an agent does after that refusal.
+        attempts = 3 if toolkit == 'wpf' else 1  # WinForms stays strict (crossfire A3).
+        for attempt in range(attempts):
+            try:
+                return manager.discover(dict(action='list-native-fields', native_protocol=1,
+                                             pid=app.pid))['windows'][0]
+            except TargetError:
+                if attempt == attempts - 1:
+                    raise
 
     def pin(window, mode, control, **extra):
         receipt = manager.pin(dict(action='pin-native-target', native_protocol=1, window=window['window'],

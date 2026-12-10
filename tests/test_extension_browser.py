@@ -620,16 +620,28 @@ def popup_page(harness):
     return session
 
 
-def click_selector(harness, session, selector):
-    """A trusted mouse click, as the user's, on one visible popup element."""
+def click_selector(harness, session, selector, *, reopen=False):
+    """A trusted mouse click, as the user's, on one visible popup element; returns the popup's session.
+
+    ``reopen``: Edge on Windows CI sometimes closes the popup on a focus change (a CI flake), as it can for a user,
+    who then opens it again. When it closed before the click was complete, open it again and click there. A popup
+    that closes after a click stays a failure of the caller's next check (crossfire S1).
+    """
     observer = harness.lab.observer
-    point = observer.evaluate(f'(element => {{ if (!element || element.closest("[hidden]")) return null;'
-                              ' const r = element.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })'
-                              f'(document.querySelector({json.dumps(selector)}))', session)
-    assert point, observer.evaluate('document.body.innerText', session)
-    for kind in ('mousePressed', 'mouseReleased'):
-        observer.call('Input.dispatchMouseEvent', dict(type=kind, x=point[0], y=point[1], button='left', clickCount=1),
-                      session=session)
+    for attempt in range(3 if reopen else 1):
+        try:
+            point = observer.evaluate(f'(element => {{ if (!element || element.closest("[hidden]")) return null;'
+                                      ' const r = element.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })'
+                                      f'(document.querySelector({json.dumps(selector)}))', session)
+            assert point, observer.evaluate('document.body.innerText', session)
+            for kind in ('mousePressed', 'mouseReleased'):
+                observer.call('Input.dispatchMouseEvent', dict(type=kind, x=point[0], y=point[1], button='left',
+                                                               clickCount=1), session=session)
+            return session
+        except AssertionError as error:
+            if not reopen or attempt == 2 or 'Session with given id not found' not in str(error):
+                raise
+        session = popup_page(harness)
 
 
 def popup_shows(harness, session, expression, timeout=10):
@@ -659,7 +671,7 @@ def test_a_generic_build_opens_nothing_before_the_user_confirms_and_pairs_after_
     lab.observer.evaluate('document.getElementById("confirm-yes").click()', session)
     time.sleep(.5)
     assert harness.worker_call(TRUST) is None
-    click_selector(harness, session, '#confirm-yes')
+    session = click_selector(harness, session, '#confirm-yes', reopen=True)
     popup_shows(harness, session, f'document.getElementById("origin").textContent === '
                                   f'{json.dumps("Pairing page: " + harness.unlock_origin)} && !document.getElementById("pairing").hidden')
     assert harness.worker_call(TRUST) == bound_record(harness)

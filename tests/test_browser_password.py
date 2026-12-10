@@ -417,6 +417,8 @@ def test_explain_lists_every_failed_check_of_a_field_and_arms_nothing(synthetic_
     try:
         wait_for(cdp, session, "document.hasFocus() && document.visibilityState === 'visible'")
         cdp.evaluate("password.setAttribute('autocomplete', 'off'); password.disabled = true", session)
+        # Chrome moves the focus off a disabled field at its next update, not at once (a CI flake).
+        wait_for(cdp, session, 'document.activeElement !== password')
         result = broker.dispatch(request | dict(explain=True))
         # Both checks of the one field, and the focus it lost when it was disabled.
         assert result == reasons.explained(['token-off', 'field-disabled', 'field-focus']), result

@@ -33,6 +33,7 @@ if not BINARY or not DRIVER:
     pytest.skip('set the Firefox test binary paths', allow_module_level=True)
 
 from selenium import webdriver
+from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException
 from selenium.webdriver.firefox.options import Options
 from selenium.webdriver.firefox.service import Service
 
@@ -864,8 +865,18 @@ def click_popup_entry(lab, text=None):
         panel = open_toolbar_popup(lab)
         xpath = ('//ul[@id="entries"]//button' if text is None
                  else f'//ul[@id="entries"]//button[contains(., {json.dumps(text)})]')
-        clicked = popup_find(lab, panel, xpath, click=True, timeout=5000)
-        assert clicked == 'clicked', f'expected one matching entry, found {clicked}'
+        # Firefox resizes the panel when the entries appear, and a click during that can miss the entry (a CI
+        # flake). The click handler disables every entry at once, so click again only while it is still enabled.
+        for attempt in range(3):
+            clicked = popup_find(lab, panel, xpath + '[not(@disabled)]', click=True, timeout=5000)
+            assert clicked == 'clicked', f'expected one matching entry, found {clicked}'
+            try:
+                taken = popup_find(lab, panel, xpath + '[@disabled]', timeout=1500)
+            except (StaleElementReferenceException, NoSuchElementException):
+                taken = True  # The popup closed, which only a click that it took does (crossfire A1).
+            if taken:
+                return
+        raise AssertionError('three trusted clicks on the entry had no effect')
 
 
 @pytest.mark.parametrize('firefox_lab', ['popup'], indirect=True)

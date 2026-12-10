@@ -21,7 +21,7 @@ import subprocess
 import socket as sockets
 import threading
 import time
-from http.client import HTTPException
+from http.client import HTTPException, HTTPResponse
 from urllib.parse import urlencode, urlsplit
 
 import pytest
@@ -63,6 +63,36 @@ def send(socket, method, path, body=None, headers=None, *, login=LOGIN):
         connection.request(method, path, body=None if body is None else urlencode(body), headers=sent)
         response = connection.getresponse()
         return response.status, response.headers, response.read().decode()
+    except (HTTPException, ConnectionError):
+        return None
+    finally:
+        connection.close()
+
+
+def send_whole(socket, path, form, headers):
+    """A form POST whose head and form leave in one write; its status, or None as for ``send``.
+
+    A route that refuses a made-up token answers before it reads the form (by
+    design) and closes. A form that ``send`` writes after the head can then
+    reset the connection before the reply is read (a CI flake). In one write,
+    the server's first read takes the form too.
+    """
+    body = urlencode(form).encode()
+    head = {'Host': 'localhost', 'Tailscale-User-Login': LOGIN, 'Content-Type': 'application/x-www-form-urlencoded',
+            'Origin': PAGE_ORIGIN, 'Content-Length': str(len(body)), **headers}
+    request = f'POST {path} HTTP/1.1\r\n' + ''.join(f'{name}: {value}\r\n' for name, value in head.items()) + '\r\n'
+    connection = sockets.socket(sockets.AF_UNIX, sockets.SOCK_STREAM)
+    connection.settimeout(30)
+    try:
+        connection.connect(str(socket))
+        connection.sendall(request.encode() + body)
+        response = HTTPResponse(connection)
+        try:
+            response.begin()
+            response.read()
+            return response.status
+        finally:
+            response.close()
     except (HTTPException, ConnectionError):
         return None
     finally:
@@ -347,7 +377,7 @@ def test_requests_with_made_up_tokens_never_push_out_a_kept_reply(deployed, rout
     assert send(socket, 'POST', path, form, {'X-Akdbx-Request': rid})[0] == 200
     for _ in range(KEEP + 4):
         made_up = f'{route}?token={secrets.token_urlsafe(32)}'
-        assert send(socket, 'POST', made_up, {'password': 'x'}, {'X-Akdbx-Request': request_id()}) is not None
+        assert send_whole(socket, made_up, {'password': 'x'}, {'X-Akdbx-Request': request_id()}) is not None
     code, headers, body = ask(socket, path, rid)
     assert code == 200 and headers['X-Akdbx-Result'] == 'done' and 'data-save-result="saved"' in body
 

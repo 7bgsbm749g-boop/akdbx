@@ -28,9 +28,9 @@ from test_windows_unlock import certificates
 from test_writes import MASTER, begin, reopened, template
 
 
-def xdo(*args):
+def xdo(*args, timeout=12):
     return subprocess.run(['xdotool', *args], text=True, capture_output=True,
-                          check=True, timeout=12).stdout.strip()
+                          check=True, timeout=timeout).stdout.strip()
 
 
 @contextlib.contextmanager
@@ -146,7 +146,9 @@ def test_toolbar_capture_and_private_save(browser, tmp_path, template, certifica
             args += ['--extension-id', extension_id, '--manifest-dir', str(profile / 'NativeMessagingHosts')]
         subprocess.run(args, check=True, capture_output=True)
         with launch(browser, binary, folder, profile, source):
-            window = xdo('search', '--sync', '--onlyvisible', '--name', 'Synthetic QR ready').splitlines()[-1]
+            # A cold browser start on a busy runner can take longer than 12 s (a CI flake).
+            window = xdo('search', '--sync', '--onlyvisible', '--name', 'Synthetic QR ready',
+                         timeout=45).splitlines()[-1]
             xdo('windowfocus', '--sync', window, 'key', 'alt+shift+y')
 
             op = broker.writes.get(prepared['write_handle'])
