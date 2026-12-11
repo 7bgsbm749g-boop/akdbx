@@ -25,7 +25,7 @@ from .merge import ID_PATTERN
 from .web_unlock import start_unlock_server
 from .local_https import is_loopback_origin, reload_certificate, start_local_unlock_server
 from .notifications import validate_webhook_url
-from .writes import BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
+from .writes import BLANK_ENTRY_MINUTES_DEFAULT, BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
 from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import site_access_cli
@@ -549,6 +549,8 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument('handle')
         for field in ENTRY_METADATA_FIELDS:
             command.add_argument('--' + field, required=name != 'create-entry', help='exact selected/destination metadata')
+        if name in ('create-entry', 'update-password'):
+            page_lifetime.add_argument(command)
         if name == 'create-sso-entry':
             command.add_argument('--auth-method', required=True, choices=SSO_AUTH_METHODS,
                                  help='verified SSO provider (apple: Sign in with Apple; broker 0.61.9+); no separate site password')
@@ -1336,6 +1338,8 @@ def _command(args, *, blank_entry: bool) -> int:
             payload['auth_method'] = args.auth_method
         if args.command == 'setup-totp':
             payload['replace'] = args.replace
+        if args.command in ('create-entry', 'update-password'):
+            page_lifetime.add_request(args, payload)
     elif args.command in URL_CHANGES and cross_site:
         payload.update(action=CROSS_SITE_ACTION, handle=args.handle, url=args.url, cross_site_url_protocol=1)
         page_lifetime.add_request(args, payload)
@@ -1440,6 +1444,13 @@ def _command(args, *, blank_entry: bool) -> int:
             protocol = capabilities.get('blank_entry_protocol')
             if capabilities.get('ok') is not True or type(protocol) is not int or protocol != BLANK_ENTRY_PROTOCOL:
                 print(json.dumps({'ok': False, 'error': 'broker lacks blank entry protocol 1; request not sent'}))
+                return 1
+        if args.command in ('create-entry', 'update-password') and getattr(args, 'valid_minutes', None) is not None:
+            capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
+                                   expected_unlock_origin=args.unlock_origin)
+            refused = page_lifetime.refusal(args, capabilities)
+            if capabilities.get('ok') is not True or refused is not None:
+                print(json.dumps({'ok': False, 'error': (refused or 'broker did not answer') + '; request not sent'}))
                 return 1
         if args.command == 'generate-entry':
             capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
@@ -1694,7 +1705,7 @@ def _command(args, *, blank_entry: bool) -> int:
             print("broker request failed", file=sys.stderr)
         return 2
     if blank_entry and response.get('ok') and (
-            set(response) != {'ok', 'state', 'write_handle', 'private_url'} or response['state'] != 'pending'
+            not page_lifetime.valid_receipt(args, response, BLANK_ENTRY_MINUTES_DEFAULT) or response['state'] != 'pending'
             or not isinstance(response['write_handle'], str) or not response['write_handle']
             or urlsplit(response['private_url']).path != '/write'):
         print('blank entry receipt rejected: unexpected broker response', file=sys.stderr)

@@ -904,7 +904,10 @@ capability checks and recovery. In short:
 - **User-chosen password:** `create-entry` or `update-password` return a private
   page where the user types it. With `blank_entry_protocol: 1`, run `create-entry`
   without options when the user should also enter the account details and choose
-  the vault group privately. Register `subscribe-write WRITE_HANDLE` before you
+  the vault group privately; its site URL is optional, and its page works 15
+  minutes (`--valid-minutes N`, 1 to 30, changes it). A login saved without a
+  site gets its first site through `add-url --cross-site` and the user's
+  approval. Register `subscribe-write WRITE_HANDLE` before you
   share the page and resume on the `akdbx.write-result` event.
 - **SSO account (Google, GitHub or Apple):** `create-sso-entry --auth-method
   google|github|apple` saves the metadata with an empty password (`apple` needs

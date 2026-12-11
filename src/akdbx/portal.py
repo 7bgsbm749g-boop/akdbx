@@ -58,6 +58,15 @@ label { display: block; color: #ffffffb3; font-size: 11px; line-height: 1.5; let
 .field label { margin-bottom: 5px; }
 .field:focus-within, label:has(> input:focus-visible) { border-color: #ffffff5c; background-color: #ffffff04; box-shadow: 0 0 0 3px #ffffff04, inset 0 1px 0 #ffffff06; }
 .field:focus-within label { color: #fff; }
+/* Details about the vault entry, not the account: calmer than the fields the user came to type. */
+.field-set { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-bottom: 14px; margin-bottom: 2px; border-bottom: 1px solid #ffffff12; }
+.field-quiet { padding: 9px 14px; border-radius: 12px; border-color: #ffffff12; background: #ffffff03; box-shadow: none; }
+.field-quiet label { margin-bottom: 2px; font-size: 10.5px; letter-spacing: .5px; text-transform: uppercase; color: #ffffff8c; }
+.field-quiet input:not([type=checkbox]), .field-quiet select { color: #ffffffd9; }
+/* The list fills the whole box (the label sits on it and takes no tap), so a tap anywhere opens it. */
+.field-quiet:has(select) { padding: 0; }
+.field-quiet:has(select) label { position: absolute; top: 9px; left: 14px; right: 14px; margin: 0; pointer-events: none; }
+.field-quiet select { display: block; padding: 27px 14px 9px; }
 input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]), select, textarea {
   width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; border-radius: 0;
   background: transparent; color: #fff; font-size: 16px; line-height: 1.5; letter-spacing: -.2px;
@@ -239,6 +248,12 @@ dd { color: #fff; margin: 0; overflow-wrap: anywhere; }
 .field-error { color: #fff; }
 .field-error::before { content: "! "; }
 .field:has([aria-invalid=true]) { border-color: #ffffff8c; border-style: dashed; }
+/* Phones: a blurred layer under a drifting, blurred light flickers and drops out in mobile browsers while the
+   keyboard or the password list opens. Keep the look, drop the effects that need a live blur on a touch screen. */
+@media (hover: none) and (pointer: coarse) {
+  .sheet { -webkit-backdrop-filter: none; backdrop-filter: none; background: linear-gradient(145deg, #ffffff0a, #ffffff01 38%, #ffffff04), #0a0a0af2; }
+  .light { filter: none; animation: none !important; }
+}
 @media (min-width: 700px) { main { padding-top: 80px; padding-bottom: 56px; } .sheet { padding: 30px; } }
 @media (max-width: 360px) { main { padding-left: 16px; padding-right: 16px; } .sheet { padding: 20px; } .field { padding-left: 13px; padding-right: 13px; } dl { grid-template-columns: minmax(0, 1fr); gap: 2px; } dd { margin-bottom: 6px; } }
 @media (prefers-reduced-motion: no-preference) {
@@ -313,6 +328,20 @@ SCRIPT = r""""use strict";
   // Final button state for each failed save result from the broker. A saved
   // page shows the broker's result page instead.
   const SAVE_RESULTS = {expired: "Page expired", stale: "Vault changed", cancelled: "Cancelled", failed: "Not confirmed"};
+  // The whole box of a field takes the tap, not only its input: a tap on the padding must not blur the
+  // input that is focused (it closes the keyboard and the password list). Listeners sit on each box
+  // because iOS sends no click to a document listener for a plain div.
+  const TAKES_OWN_TAP = "input, select, textarea, button, a";
+  document.querySelectorAll(".field").forEach(box => {
+    const control = () => box.querySelector("input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file]), textarea");
+    box.addEventListener("mousedown", event => {
+      if (!event.target.closest(TAKES_OWN_TAP) && control() === document.activeElement) event.preventDefault();
+    });
+    box.addEventListener("click", event => {
+      const input = control();
+      if (input && !event.target.closest(TAKES_OWN_TAP) && event.target.tagName !== "LABEL") input.focus();
+    });
+  });
   function concealPasswords() {
     document.querySelectorAll("[data-password-toggle]").forEach(button => {
       const input = document.getElementById(button.getAttribute("aria-controls"));
@@ -1016,7 +1045,7 @@ def field(label: str, name: str, *, kind: str = "password",
           required: bool = True, autofocus: bool = False,
           submitted: bool = True, value: str | None = None,
           inputmode: str | None = None, note: str = "",
-          describedby: str | None = None) -> str:
+          describedby: str | None = None, quiet: bool = False) -> str:
     """Keep labels associated with inputs without changing submitted field names.
 
     ``value`` prefills non-secret text only. ``note`` is already escaped markup
@@ -1053,7 +1082,7 @@ def field(label: str, name: str, *, kind: str = "password",
                    '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>'
                    '<circle cx="12" cy="12" r="3"/>'
                    '<path class="eye-slash" d="m3 3 18 18"/></svg></button></div>')
-    return (f'<div class="field"><label for="{escaped}">{html.escape(label)}</label>'
+    return (f'<div class="field{" field-quiet" if quiet else ""}"><label for="{escaped}">{html.escape(label)}</label>'
             f'{control}{note}</div>')
 
 

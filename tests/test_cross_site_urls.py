@@ -397,3 +397,59 @@ def test_the_top_level_and_a_folder_named_like_it_look_different(deployed):
     named = stage(broker, handle=selected(broker, 'Folder entry')['handle'])
     _, body = call(socket, 'GET', page(named))
     assert '<dt>Group</dt><dd>\u201cTop level (no folder)\u201d</dd>' in body
+
+
+def no_site_entry(broker, title='Saved without a site'):
+    """The new-entry page can save a login with no site; synthetic."""
+    vault = broker.vault
+    group = vault.find_groups(name='Web', first=True)
+    vault.add_entry(group, title, 'no-site-user', 'synthetic-no-site-secret', url='')
+    return selected(broker, title)
+
+
+def test_a_login_saved_without_a_site_gets_its_first_site_only_after_the_users_approval(deployed):
+    broker, typer, path, socket = deployed
+    entry = no_site_entry(broker)
+    assert entry['url'] == ''
+    # The agent's plain add-url cannot set a site; the cross-site request can, and writes nothing yet.
+    plain = broker.dispatch({'action': 'add-url', 'handle': entry['handle'], 'url': OTHER, 'additional_urls_protocol': 1})
+    assert plain['ok'] is False and 'needs an HTTPS site URL' in plain['error']
+    before = path.read_bytes()
+    result = stage(broker, url='https://x.com/', handle=selected(broker, 'Saved without a site')['handle'])
+    assert result['ok'] and path.read_bytes() == before
+    code, body = call(socket, 'GET', page(result))
+    assert code == 200 and 'set the website' in body and 'None yet' in body and 'https://x.com' in body
+    assert 'synthetic-no-site-secret' not in body and MASTER not in body
+    assert approve(socket, result, password='wrong-password')[0] != 200
+    assert status(broker, result)['state'] == 'pending'
+    code, body = approve(socket, result)
+    assert code == 200 and 'Approved' in body and MASTER not in body
+    saved = reopened(path).find_entries(title='Saved without a site', first=True)
+    assert saved.url == 'https://x.com/' and saved.password == 'synthetic-no-site-secret'
+    assert saved.get_custom_property('KP2A_URL') is None
+    assert status(broker, result) == {'ok': True, 'state': 'saved'}
+    assert selected(broker, 'Saved without a site')['url'] == 'https://x.com/'
+    assert ('https', 'x.com', 443) in allowed_origins(broker.vault.find_entries(title='Saved without a site', first=True))
+    assert typer.events == []
+
+
+@pytest.mark.parametrize('url,error', [
+    ('https://203.0.113.9/', 'registrable domain'),
+    ('https://co.uk/', 'registrable domain'),
+    ('http://x.com/', 'HTTPS origin'),
+])
+def test_the_first_site_follows_the_cross_site_rules(deployed, url, error):
+    broker, _, path, _ = deployed
+    no_site_entry(broker)
+    before = path.read_bytes()
+    result = stage(broker, url=url, handle=selected(broker, 'Saved without a site')['handle'])
+    assert result['ok'] is False and error in result['error']
+    assert path.read_bytes() == before and broker.writes.operations == {}
+
+
+def test_a_login_whose_site_is_not_https_is_not_given_a_first_site(deployed):
+    broker, _, _, _ = deployed
+    vault = broker.vault
+    vault.add_entry(vault.find_groups(name='Web', first=True), 'Plain http', 'http-user', 'synthetic-http-secret', url='http://plain.test/')
+    result = stage(broker, url='https://x.com/', handle=selected(broker, 'Plain http')['handle'])
+    assert result['ok'] is False and 'needs an HTTPS site URL' in result['error']
