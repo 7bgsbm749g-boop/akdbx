@@ -213,7 +213,7 @@ akdbx site-access submit attempt.json           # sign and send (several: one JS
   last 24 hours. `browser.site_data` says what the profile held for the site
   when the attempt started (`none`, `removed`, `from_passed_check`,
   `from_refused_attempt`).
-- `sign_in` says how the attempt reached the account. On the site's own
+- `sign_in` (0.70.0+) says how the attempt reached the account. On the site's own
   pages (its own form, a code or passkey it asks for, or a guest checkout):
   `{"route": "direct", "provider": "none", "provider_session":
   "not_applicable"}`. Through another site's account: `route`
