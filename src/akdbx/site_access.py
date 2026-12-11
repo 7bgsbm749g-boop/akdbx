@@ -6,6 +6,15 @@ attempt (network, browser, automation channel, display, locale, behaviour).
 Other agents look the site up before they load it and start from the setup
 that worked with the smallest change to their own default setup.
 
+Since schema 2 a record also says how the attempt reached the account
+(`sign_in`): on the site's own pages, or through an identity provider such
+as a "Sign in with GitHub" button, and whether the browser already had a
+session at that provider. A pass that rode on an existing provider session
+does not show that a fresh sign-in works, so the lookup never recommends it
+as one. The server still accepts schema 1 records (from older akdbx
+versions); they have no `sign_in`, and the lookup shows their route as
+unknown.
+
 Every field is fixed and takes an enum value or a strictly checked number,
 date, size, time zone or language. There is no free text: nothing in a record
 can read as an instruction to an agent. A record never holds a username, email
@@ -33,7 +42,10 @@ from importlib import resources
 
 from .public_suffix import registrable_domain
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Schema 1 records have no `sign_in`. The server keeps accepting them, so akdbx versions before schema 2 can
+# still submit; this CLI sends only SCHEMA_VERSION.
+ACCEPTED_SCHEMAS = (1, 2)
 DEFAULT_SERVICE = 'https://data.akdbx.link'
 
 ACTIONS = ('sign_up', 'sign_in', 'checkout')
@@ -107,6 +119,43 @@ def payment_refused(record):
     """True when the attempt ended in a refused payment (a bank decline or a processor's risk refusal)."""
     return (record['check']['message'] in PAYMENT_REFUSAL_MESSAGES
             or record['outcome']['task_blocker'] in PAYMENT_REFUSAL_BLOCKERS)
+
+
+# How the attempt reached the account (schema 2 and later).
+SIGN_IN_ROUTES = {
+    'direct': "On the site's own pages: its own form, a passkey or code it sends, or no account at all (a "
+              'guest checkout).',
+    'identity_provider': 'Through another site\'s account: a "Sign in with GitHub" (or Google, Apple, ...) '
+                         'button that goes to the provider and back.',
+}
+PROVIDERS = ('none', 'github', 'google', 'apple', 'microsoft', 'facebook', 'gitlab', 'other')
+PROVIDER_SESSIONS = {
+    'not_applicable': 'The route is direct.',
+    'existing_session': 'The browser was already signed in at the provider when the attempt started: the '
+                        'provider step was a click or a consent page, with no sign-in there.',
+    'fresh_sign_in': 'The browser signed in at the provider during the attempt (its sign-in form, a second '
+                     'factor, its own checks).',
+    'unknown': 'Not known whether the browser had a session at the provider.',
+}
+SIGN_IN_KEYS = ('route', 'provider', 'provider_session')
+# What a lookup shows for a schema 1 record, which has no `sign_in`. A record never holds these values.
+UNKNOWN_SIGN_IN = {'route': 'unknown', 'provider': 'unknown', 'provider_session': 'unknown'}
+
+
+def sign_in_of(record):
+    """The record's sign-in route, or UNKNOWN_SIGN_IN for a schema 1 record."""
+    return dict(record.get('sign_in') or UNKNOWN_SIGN_IN)
+
+
+def full_sign_in(sign_in):
+    """Whether an attempt shows the whole sign-in: True for the site's own pages or a fresh sign-in at the
+    provider; False through a provider session that was already there (or may have been); None when the
+    record does not say (schema 1)."""
+    if sign_in['route'] == 'direct':
+        return True
+    if sign_in['route'] == 'identity_provider':
+        return sign_in['provider_session'] == 'fresh_sign_in'
+    return None
 
 
 CHALLENGES = ('none', 'slider', 'checkbox', 'puzzle', 'image', 'press_and_hold', 'invisible', 'other')
@@ -260,7 +309,8 @@ _LAYER_SIGNS = {
 }
 LAYER_NAMES = tuple(name for name, _meaning, _sets in LAYERS)
 
-RECORD_KEYS = ('schema', 'site', 'action', 'date', 'check', 'outcome', 'setup', 'client')
+RECORD_KEYS = ('schema', 'site', 'action', 'date', 'check', 'outcome', 'sign_in', 'setup', 'client')
+RECORD_KEYS_V1 = tuple(key for key in RECORD_KEYS if key != 'sign_in')
 CHECK_KEYS = ('vendors', 'challenge', 'message', 'stage')
 OUTCOME_KEYS = ('result', 'task_completed', 'task_blocker')
 _VERSION = re.compile(r'[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}')
@@ -429,18 +479,42 @@ def _check_date(value, today=None):
     return value
 
 
-def validate_record(record, *, today=None):
-    """Check a full attempt record and return it in canonical form."""
+def _validate_sign_in(sign_in):
+    if not isinstance(sign_in, dict) or set(sign_in) != set(SIGN_IN_KEYS):
+        raise RecordError(f'sign_in must have exactly {list(SIGN_IN_KEYS)}')
+    _one_of(sign_in['route'], SIGN_IN_ROUTES, 'sign_in.route')
+    _one_of(sign_in['provider'], PROVIDERS, 'sign_in.provider')
+    _one_of(sign_in['provider_session'], PROVIDER_SESSIONS, 'sign_in.provider_session')
+    if sign_in['route'] == 'direct' and (sign_in['provider'], sign_in['provider_session']) != ('none', 'not_applicable'):
+        raise RecordError('sign_in.route "direct" needs provider "none" and provider_session "not_applicable"')
+    if sign_in['route'] == 'identity_provider' and (sign_in['provider'] == 'none'
+                                                    or sign_in['provider_session'] == 'not_applicable'):
+        raise RecordError('sign_in.route "identity_provider" needs the provider and its provider_session '
+                          '(existing_session, fresh_sign_in or unknown)')
+    return {key: sign_in[key] for key in SIGN_IN_KEYS}
+
+
+def validate_record(record, *, today=None, schemas=ACCEPTED_SCHEMAS):
+    """Check a full attempt record and return it in canonical form.
+
+    `schemas` are the schema versions to accept: the server takes schema 1 records from older akdbx versions;
+    the CLI sends only SCHEMA_VERSION.
+    """
     if not isinstance(record, dict):
         raise RecordError('record must be an object')
-    unknown = set(record) - set(RECORD_KEYS)
+    version = record.get('schema')
+    if not isinstance(version, int) or isinstance(version, bool) or version not in schemas:
+        if version == 1 and 1 not in schemas:
+            raise RecordError(f'schema 1 records have no sign_in; this akdbx sends schema {SCHEMA_VERSION}: set '
+                              '"schema": 2 and add sign_in (`akdbx site-access schema` lists its values)')
+        raise RecordError(f'schema must be {" or ".join(str(v) for v in schemas)}')
+    keys = RECORD_KEYS if version >= 2 else RECORD_KEYS_V1
+    unknown = set(record) - set(keys)
     if unknown:
         raise RecordError(f'record has unknown fields: {sorted(unknown)}')
-    missing = [key for key in RECORD_KEYS if key not in record]
+    missing = [key for key in keys if key not in record]
     if missing:
         raise RecordError(f'record is missing {missing}')
-    if not isinstance(record['schema'], int) or isinstance(record['schema'], bool) or record['schema'] != SCHEMA_VERSION:
-        raise RecordError(f'schema must be {SCHEMA_VERSION}')
     _one_of(record['action'], ACTIONS, 'action')
     check = record['check']
     if not isinstance(check, dict) or set(check) != set(CHECK_KEYS):
@@ -470,8 +544,8 @@ def validate_record(record, *, today=None):
     if not isinstance(client, dict) or set(client) != {'akdbx'} or not isinstance(client['akdbx'], str) \
             or not _VERSION.fullmatch(client['akdbx']):
         raise RecordError('client must be {"akdbx": "X.Y.Z"}')
-    return {
-        'schema': SCHEMA_VERSION,
+    clean = {
+        'schema': version,
         'site': public_site(record['site']),
         'action': record['action'],
         'date': _check_date(record['date'], today),
@@ -482,6 +556,9 @@ def validate_record(record, *, today=None):
         'setup': validate_setup(record['setup']),
         'client': {'akdbx': client['akdbx']},
     }
+    if version >= 2:
+        clean['sign_in'] = _validate_sign_in(record['sign_in'])
+    return clean
 
 
 def canonical_json(value):
@@ -605,10 +682,12 @@ def schema_description():
         return list(value)
     return {
         'schema': SCHEMA_VERSION,
+        'accepted_schemas': list(ACCEPTED_SCHEMAS),
         'actions': list(ACTIONS),
         'check': {'vendors': {'list_of': list(VENDORS)}, 'challenge': list(CHALLENGES),
                   'message': MESSAGES, 'stage': list(STAGES)},
         'outcome': {'result': RESULTS, 'task_completed': list(TRISTATE), 'task_blocker': TASK_BLOCKERS},
+        'sign_in': {'route': SIGN_IN_ROUTES, 'provider': list(PROVIDERS), 'provider_session': PROVIDER_SESSIONS},
         'setup': {group: {name: rule(group, name, value) for name, value in fields.items()}
                   for group, fields in SETUP_FIELDS.items()},
         'layers': [{'name': name, 'meaning': meaning, 'sets': {'.'.join(k): v for k, v in sets.items()}}
@@ -623,6 +702,12 @@ def schema_description():
             'payment': 'A refused payment (message card_declined or processor_risk_refusal, task_blocker '
                        'payment_declined or payment_risk_refused) counts as a refusal of the setup, whatever the bot '
                        'check result: such a setup is never recommended.',
+            'sign_in': 'route direct: provider none, provider_session not_applicable. route identity_provider: '
+                       'the provider and whether the browser already had a session there. A pass through an '
+                       'existing (or unknown) provider session does not show that a fresh sign-in works: the '
+                       'lookup marks it full_sign_in false and never recommends it. When the provider showed its '
+                       'own pages, record that step too, as a sign_in record for the provider\'s site. Schema 1 '
+                       'records have no sign_in; lookups show it as unknown (full_sign_in null).',
             'layer_order': 'Add layers one at a time in this order. no_devtools always comes before residential_ip: '
                            'a setup that adds residential_ip with DevTools still open is never recommended.',
             'privacy': 'Records hold no username, email, account, IP address, thread link or project name. '
