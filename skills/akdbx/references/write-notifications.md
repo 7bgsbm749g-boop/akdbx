@@ -7,7 +7,7 @@ event when the page has a result.
 
 | Command that returns the page | The user |
 | --- | --- |
-| `create-entry`, `update-password` | types the chosen password |
+| `create-entry`, `update-password` | types the chosen password (`--valid-minutes N`, 1 to 30; a blank `create-entry` page works 15 minutes by default) |
 | `setup-totp` (also its QR, export and browser-capture import) | imports the authenticator key |
 | `create-identity`, `update-identity` | types address or contact details |
 | `create-card`, `update-card` | types the card |

@@ -147,8 +147,9 @@ def test_create_user_confirmation_duplicates_and_group_safety(deployed):
 
 
 def blank_entry_post(socket, prepared, **fields):
+    # The new-entry page asks for the password once.
     values = dict(title='New synthetic', username='new-account', url='https://new.test/login',
-                  group='Web', password=CHOSEN, confirmation=CHOSEN, confirmed='yes')
+                  group='Web', password=CHOSEN, confirmed='yes')
     values.update(fields)
     parts = urlsplit(prepared['private_url'])
     return call(socket, 'POST', parts.path + '?' + parts.query, urlencode(values))
@@ -165,13 +166,20 @@ def test_blank_entry_cli_and_private_save(deployed, capsys, caplog, group):
     with running_broker(rpc, broker):
         assert cli.main(command) == 0
         prepared = json.loads(capsys.readouterr().out)
-    assert set(prepared) == {'ok', 'state', 'write_handle', 'private_url'}
-    assert prepared['ok'] and prepared['state'] == 'pending'
+    assert set(prepared) == {'ok', 'state', 'write_handle', 'private_url', 'expires_in', 'expires_at'}
+    assert prepared['ok'] and prepared['state'] == 'pending' and prepared['expires_in'] == 15 * 60
     parts = urlsplit(prepared['private_url'])
     pagepath = parts.path + '?' + parts.query
     code, headers, page = call(socket, 'GET', pagepath)
     assert code == 200 and headers['Cache-Control'] == 'no-store'
-    assert all(f'name="{key}"'.encode() in page for key in ('title', 'username', 'url', 'group'))
+    assert all(f'name="{key}"'.encode() in page for key in ('title', 'username', 'url', 'group', 'password'))
+    # Typed once, and the phone's password manager may fill the account.
+    assert b'name="confirmation"' not in page and b'Repeat password' not in page and b'new-password' not in page
+    assert b'autocomplete="username"' in page and b'autocomplete="current-password"' in page
+    # The group leads the page, then the title; the site is optional.
+    assert page.index(b'name="group"') < page.index(b'name="title"') < page.index(b'name="username"') < page.index(b'name="url"')
+    assert b'name="url" type="text" autocomplete="off" maxlength="4096" inputmode="url"' in page and b'Site URL (optional)' in page
+    assert b'id="page-expiry"' in page
     assert b'Top level (no folder)' in page and b'<option value="Web">Web</option>' in page
     assert b'synthetic-account' not in page and CHOSEN.encode() not in page
     assert call(socket, 'GET', pagepath, identity=False)[0] == 404
@@ -179,7 +187,8 @@ def test_blank_entry_cli_and_private_save(deployed, capsys, caplog, group):
     before = path.read_bytes()
     status = dict(action='write-status', write_handle=prepared['write_handle'])
     for invalid in (dict(confirmed='no'), dict(confirmation='mismatch'), dict(username=''),
-                    dict(url='https://user:pass@new.test'), dict(url='https://new.test/login '), dict(group='missing'),
+                    dict(url='https://user:pass@new.test'), dict(url='https://new .test/login'), dict(url='javascript:alert(1)'),
+                    dict(url='ftp://new.test'), dict(group='missing'),
                     dict(username='synthetic-account', url='https://example.test/other')):
         code, _, body = blank_entry_post(socket, prepared, **invalid)
         assert code == 409 and b'data-save-result="rejected"' in body
@@ -223,6 +232,82 @@ def test_blank_entry_refuses_the_configured_recycle_bin_and_its_children(deploye
         assert code == 409 and b'data-save-result="rejected"' in body
     assert path.read_bytes() == before
     assert blank_entry_post(socket, prepared, group='Recycle Bin')[0] == 200
+
+
+@pytest.mark.parametrize('typed,saved', [
+    ('x.com', 'https://x.com/'), ('X.COM', 'https://x.com/'), ('www.x.com/login', 'https://www.x.com/login'),
+    ('  https://X.com  ', 'https://x.com/'), ('https://x.com?ref=1#top', 'https://x.com/'),
+    ('x.com:8443/a', 'https://x.com:8443/a'), ('//x.com', 'https://x.com/'), ('', '')])
+def test_blank_entry_site_is_optional_and_typed_sites_become_exact_urls(deployed, typed, saved):
+    broker, _, path, socket = deployed
+    prepared = broker.dispatch(dict(action='create-entry'))
+    code, _, body = blank_entry_post(socket, prepared, title='My X', username='me', url=typed)
+    assert code == 200, body
+    entry = reopened(path).find_entries(title='My X', first=True)
+    assert metadata(entry) == dict(title='My X', username='me', url=saved, group='Web')
+    assert entry.password == CHOSEN
+    # An entry without a site is saved and found, and nothing can fill it until a site is added.
+    found = broker.dispatch({'action': 'search', 'query': 'My X'})
+    assert found['ok'] and [e['url'] for e in found['entries']] == [saved]
+
+
+def test_blank_entry_without_a_site_refuses_a_second_entry_with_the_same_title_and_account(deployed):
+    broker, _, path, socket = deployed
+    first = broker.dispatch(dict(action='create-entry'))
+    assert blank_entry_post(socket, first, title='My X', username='me', url='')[0] == 200
+    second = broker.dispatch(dict(action='create-entry'))
+    code, _, body = blank_entry_post(socket, second, title='My X', username='me', url='')
+    assert code == 409 and b'duplicate' in body
+    assert blank_entry_post(socket, second, title='My other X', username='me', url='')[0] == 200
+
+
+def test_blank_entry_still_needs_title_account_and_a_matching_repeat_when_one_is_sent(deployed):
+    broker, _, path, socket = deployed
+    prepared = broker.dispatch(dict(action='create-entry'))
+    before = path.read_bytes()
+    for invalid in (dict(title=''), dict(username=''), dict(password=''), dict(confirmation='other')):
+        assert blank_entry_post(socket, prepared, **invalid)[0] == 409
+    assert path.read_bytes() == before
+    assert blank_entry_post(socket, prepared, confirmation=CHOSEN)[0] == 200
+
+
+@pytest.mark.parametrize('minutes,seconds', [(None, 15 * 60), (1, 60), (30, 30 * 60)])
+def test_blank_entry_page_lifetime_is_configurable(deployed, minutes, seconds):
+    broker, _, _, _ = deployed
+    request = dict(action='create-entry', **({} if minutes is None else dict(valid_minutes=minutes)))
+    prepared = broker.dispatch(request)
+    assert prepared['ok'] and prepared['expires_in'] == seconds
+    op = broker.writes.get(prepared['write_handle'])
+    assert op.expires - broker.clock() <= seconds and op.expires - broker.clock() > seconds - 5
+    assert op.expires_at is not None
+
+
+@pytest.mark.parametrize('minutes', [0, 31, True, '5', 5.0])
+def test_blank_entry_page_lifetime_refuses_bad_values(deployed, minutes):
+    broker, _, _, _ = deployed
+    assert not broker.dispatch(dict(action='create-entry', valid_minutes=minutes))['ok']
+    assert not broker.writes.operations
+
+
+def test_page_lifetime_applies_only_to_pages_the_user_types_on(deployed):
+    broker, _, _, _ = deployed
+    selected = broker.dispatch({'action': 'search', 'query': 'Synthetic site'})['entries'][0]
+    values = {key: selected[key] for key in ('title', 'username', 'url', 'group')}
+    assert not broker.dispatch(dict(action='generate-password', handle=selected['handle'], metadata=values, valid_minutes=5))['ok']
+    prepared = broker.dispatch(dict(action='update-password', handle=selected['handle'], metadata=values, valid_minutes=20))
+    assert prepared['ok'] and prepared['expires_in'] == 20 * 60
+
+
+def test_blank_entry_cli_valid_minutes(deployed, capsys):
+    broker, _, _, socket = deployed
+    rpc = socket.with_name('cli.sock')
+    command = ['--socket', str(rpc), '--unlock-origin', 'https://node.example:9443', 'create-entry']
+    with running_broker(rpc, broker):
+        assert cli.main([*command, '--valid-minutes', '25']) == 0
+        prepared = json.loads(capsys.readouterr().out)
+        assert prepared['expires_in'] == 25 * 60
+    with pytest.raises(SystemExit):
+        cli.main([*command, '--valid-minutes', '31'])
 
 
 def test_blank_entry_requires_broker_support_and_preserves_prefilled_cli(monkeypatch, capsys):

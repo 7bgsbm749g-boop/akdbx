@@ -554,6 +554,41 @@ def test_save_page_keeps_a_correctable_form_and_shows_a_final_error(synthetic_ch
     assert cdp.evaluate("document.getElementById('portal-title').textContent", session) == 'Failure'
 
 
+def tap(cdp, session, x, y):
+    for kind in ('mousePressed', 'mouseReleased'):
+        cdp.call('Input.dispatchMouseEvent', {'type': kind, 'x': x, 'y': y, 'button': 'left', 'clickCount': 1}, session)
+
+
+def test_new_entry_page_takes_a_tap_anywhere_in_a_box_and_saves_a_typed_site(synthetic_chromium, password_page):
+    _, _, cdp, session, _, _ = synthetic_chromium
+    broker, _, base = password_page
+    prepared = broker.dispatch(dict(action='create-entry'))
+    cdp.call('Emulation.setDeviceMetricsOverride', {'width': 390, 'height': 1200, 'deviceScaleFactor': 2, 'mobile': True}, session)
+    open_save_page(cdp, session, base, prepared, 'New AKDBX entry')
+    # The boxes slide in; wait until they rest.
+    wait_for(cdp, session, "document.getAnimations().filter(a => a.effect.getComputedTiming().iterations !== Infinity "
+                           "&& a.playState === 'running').length === 0")
+    assert cdp.evaluate("[...document.querySelectorAll('form .field')].map(f => f.querySelector('input,select').id)", session) == [
+        'group', 'title', 'username', 'password', 'url']
+    assert cdp.evaluate("document.querySelectorAll('input[type=password]').length", session) == 1
+    # The box is taller than its input; a tap on the padding below the input must focus it, and a tap
+    # there while it is focused must not take the focus away (that closes the phone's keyboard).
+    box = "(() => { const r = document.getElementById('%s').closest('.field').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()"
+    for name in ('title', 'username', 'password', 'url'):
+        left, top, width, height = cdp.evaluate(box % name, session)
+        tap(cdp, session, left + width / 2, top + height - 3)
+        assert cdp.evaluate('document.activeElement.id', session) == name
+        tap(cdp, session, left + 4, top + height - 3)
+        assert cdp.evaluate('document.activeElement.id', session) == name
+    enter(cdp, session, {'title': 'My X', 'username': 'me', 'password': 'public-synthetic-pass', 'url': 'x.com'})
+    cdp.evaluate("document.getElementById('group').value = 'Web'", session)
+    cdp.evaluate("document.querySelector('input[name=confirmed]').click()", session)
+    cdp.evaluate("document.querySelector('.portal-submit').click()", session)
+    saved_screen(cdp, session)
+    found = broker.dispatch({'action': 'search', 'query': 'My X'})['entries']
+    assert [(e['title'], e['username'], e['url'], e['group']) for e in found] == [('My X', 'me', 'https://x.com/', 'Web')]
+
+
 @pytest.fixture
 def password_page(deployed):
     broker, _, _, socket = deployed

@@ -28,6 +28,8 @@ ENTRY_METADATA_FIELDS = ('title', 'username', 'url', 'group')
 PAGE_LIFETIME_PROTOCOL = 1
 PAGE_MINUTES_DEFAULT = 5
 PAGE_MINUTES_MAX = 30
+# A person types a whole login on this page, often on a phone: it stays open longer.
+BLANK_ENTRY_MINUTES_DEFAULT = 15
 SSO_AUTH_METHODS = ('google', 'github', 'apple')
 # Notes text create-sso-entry writes; edit-entry --auth-method rewrites it only while it is unchanged.
 SSO_LABELS = {'google': 'Google SSO', 'github': 'GitHub SSO', 'apple': 'Apple SSO'}
@@ -402,6 +404,12 @@ def _check_url_change(selected, origin, *, adding, cross_site=False):
     """The additional URL rules for one entry; return the keys that hold the origin."""
     main = _optional_origin(selected.url or '')
     if main is None:
+        if adding and cross_site and not (selected.url or '').strip():
+            # An entry saved without a site: the user's approval sets its first one.
+            if not _site_host(origin[1]):
+                raise WriteError('the site must have a DNS host on a registrable domain, '
+                                 'not an IP address or a public suffix')
+            return []
         raise WriteError('entry needs an HTTPS site URL before additional URLs can be changed')
     present = [key for key, value in _additional_fields(selected) if _optional_origin(value) == origin]
     if adding:
@@ -498,7 +506,33 @@ def site_origin(url):
     return parsed.scheme, host, port
 
 
-def validate_metadata(values):
+def normalize_site_url(text):
+    """The saved site URL for what a person typed on the new-entry page.
+
+    ``x.com``, ``www.x.com/login`` and ``https://X.com`` all become an exact
+    ``https://`` URL with a lower-case host and a path; a query and a fragment
+    are dropped. Empty stays empty (the site URL is optional there). Anything
+    that is not a plain web address still refuses: ``javascript:``, a user name
+    or password in the address, an IP address that browsers read differently.
+    """
+    value = text.strip()
+    if not value:
+        return ''
+    if '://' not in value:
+        value = 'https:' + value if value.startswith('//') else 'https://' + value
+    try:
+        parts = urlsplit(value)
+        scheme, host = parts.scheme.lower(), parts.hostname
+        port = parts.port
+    except ValueError:
+        raise WriteError('invalid site URL') from None
+    if scheme not in {'http', 'https'} or not host or parts.username is not None or parts.password is not None:
+        raise WriteError('invalid site URL')
+    authority = '[' + host + ']' if ':' in host else host
+    return f'{scheme}://{authority}{"" if port is None else ":" + str(port)}{parts.path or "/"}'
+
+
+def validate_metadata(values, *, optional_url=False):
     from lxml import etree
     try:
         if set(values) != set(ENTRY_METADATA_FIELDS) or any(
@@ -514,7 +548,9 @@ def validate_metadata(values):
     except (ValueError, TypeError):
         raise WriteError('invalid destination metadata') from None
     if not values['title'].strip() or not values['username'].strip():
-        raise WriteError('title, account and a site URL are required')
+        raise WriteError('title and account are required' if optional_url else 'title, account and a site URL are required')
+    if optional_url and not values['url']:
+        return
     site_origin(values['url'])
 
 
@@ -560,6 +596,11 @@ def duplicate(vault, values):
     # duplicate even if title, URL path or group differs.
     for entry in active_entries(vault):
         if (entry.username or '').casefold() != values['username'].casefold():
+            continue
+        if not values['url']:
+            # No site to compare: the same account under the same title, also without a site.
+            if not (entry.url or '') and (entry.title or '').casefold() == values['title'].casefold():
+                return True
             continue
         try:
             if site_origin(entry.url or '') == site_origin(values['url']):
@@ -627,18 +668,19 @@ def page_lifetime_capabilities():
     return dict(save_page_lifetime_protocol=PAGE_LIFETIME_PROTOCOL, save_page_max_minutes=PAGE_MINUTES_MAX)
 
 
-def page_lifetime(request, lock_timeout):
+def page_lifetime(request, lock_timeout, default_minutes=PAGE_MINUTES_DEFAULT):
     """Seconds that a prepared identity or card save page stays valid.
 
     ``valid_minutes`` is optional: a whole number from 1 to PAGE_MINUTES_MAX.
-    Without it the page stays valid for PAGE_MINUTES_DEFAULT minutes. A page
+    Without it the page stays valid for ``default_minutes`` (PAGE_MINUTES_DEFAULT,
+    BLANK_ENTRY_MINUTES_DEFAULT for the new-entry page). A page
     stops when the vault locks, and opening it is not vault activity, so the
     lifetime never exceeds the idle lock timeout: a longer ``valid_minutes``
     refuses, and the default is cut to the timeout. The reported expiry is
     then the latest time the page can work.
     """
     if 'valid_minutes' not in request:
-        return min(PAGE_MINUTES_DEFAULT * 60, lock_timeout)
+        return min(default_minutes * 60, lock_timeout)
     minutes = request['valid_minutes']
     if type(minutes) is not int or not 1 <= minutes <= PAGE_MINUTES_MAX:
         raise WriteError('valid_minutes must be a whole number from 1 to %d' % PAGE_MINUTES_MAX)
@@ -957,20 +999,27 @@ class WriteManager:
         """Add or remove one origin with the verified encrypted save; return the saved entry."""
         vault = self.broker.vault
 
-        def selected(candidate):
+        def selected(candidate, expected=values):
             entries = [e for e in active_entries(candidate) if e.uuid == uuid]
-            if len(entries) != 1 or metadata(entries[0]) != values:
+            if len(entries) != 1 or metadata(entries[0]) != expected:
                 raise WriteError('entry changed; search again')
             return entries[0]
 
         password = selected(vault).password
+        # An approved first site goes into the entry's URL, not into an additional URL.
+        first_site = adding and cross_site and not (selected(vault).url or '').strip()
+        after = {**values, 'url': serialized + '/'} if first_site else values
 
         def mutate(candidate):
             target = selected(candidate)
             present = _check_url_change(target, origin, adding=adding, cross_site=cross_site)
             changed_at = _entry_changed_at(target, self.broker.wall_clock)
             target.save_history()
-            if adding:
+            if first_site:
+                if any(e.uuid != uuid and metadata(e) == after for e in active_entries(candidate)):
+                    raise WriteError('another entry already has that title, username, URL and group')
+                target.url = serialized + '/'
+            elif adding:
                 used = {key for key, _ in _additional_fields(target)}
                 key = next(k for k in ('KP2A_URL', *(f'KP2A_URL_{n}' for n in range(1, MAX_ADDITIONAL_URLS + 1)))
                            if k not in used)
@@ -981,9 +1030,10 @@ class WriteManager:
             target.mtime = changed_at
 
         def verify_saved(candidate):
-            target = selected(candidate)
-            if (target.password != password
-                    or (origin in additional_origins(target)) != adding):
+            target = selected(candidate, after)
+            saved = (_optional_origin(target.url or '') == origin if first_site
+                     else (origin in additional_origins(target)) == adding)
+            if target.password != password or not saved:
                 raise WriteError('additional URL save verification failed; vault update not confirmed')
 
         try:
@@ -994,7 +1044,7 @@ class WriteManager:
             raise WriteError('save failed; vault update not confirmed') from None
         finally:
             password = None
-        return selected(self.broker.vault)
+        return selected(self.broker.vault, after)
 
     def stage_cross_site_url(self, request):
         """Stage one exact HTTPS origin on another site for the user's approval.
@@ -1591,6 +1641,11 @@ class WriteManager:
 
     def begin(self, request):
         entry = None
+        # ``valid_minutes`` sets how long the private page works; it is no other part of the request.
+        if 'valid_minutes' in request and request.get('action') not in {'create-entry', 'update-password'}:
+            raise WriteError('valid_minutes applies to create-entry and update-password only')
+        valid = {key: request[key] for key in ('valid_minutes',) if key in request}
+        request = {key: value for key, value in request.items() if key != 'valid_minutes'}
         is_totp = request['action'] == 'setup-totp'
         if is_totp and (set(request) - {'action', 'handle', 'metadata', 'replace'} or type(request.get('replace', False)) is not bool):
             raise WriteError('TOTP setup accepts only selected entry metadata and an explicit replace flag')
@@ -1637,6 +1692,9 @@ class WriteManager:
             group_for(self.broker.vault, values['group'])
             if duplicate(self.broker.vault, values):
                 raise WriteError('duplicate site/account; select an existing entry')
+        # A page the user types on has its own lifetime; the other writes keep the handle's.
+        lifetime = (page_lifetime(valid, self.broker.session.timeout, BLANK_ENTRY_MINUTES_DEFAULT)
+                    if valid or blank_entry else None)
         self._prune()
         if len(self.operations) >= MAX_WRITES:
             raise WriteError('too many recent write requests; wait for earlier requests to expire, then start again')
@@ -1644,6 +1702,10 @@ class WriteManager:
         # with '-' and be parsed as an option; hex keeps all 256 random bits.
         handle = secrets.token_hex(32)
         op = Write(secrets.token_urlsafe(32), self.broker.clock() + self.broker.handle_ttl, self.revision, dict(values), entry.uuid if entry else None)
+        if lifetime is not None:
+            # The page shows when it stops.
+            op.expires = self.broker.clock() + lifetime
+            op.expires_at = self.broker.wall_clock() + lifetime
         if is_totp:
             op.kind = 'totp'
             op.replace = request.get('replace', False)
@@ -1672,7 +1734,10 @@ class WriteManager:
                     'fill_handles': {mode: ref for ref, mode in op.fill_refs.items()},
                     **({'single_field': True} if op.single_field else {})}
         route = '/totp' if is_totp else '/write'
-        return {'ok': True, 'write_handle': handle, 'private_url': self.public_base.rstrip('/') + route + '?token=' + op.token, 'state': op.state}
+        receipt = {'ok': True, 'write_handle': handle, 'private_url': self.public_base.rstrip('/') + route + '?token=' + op.token, 'state': op.state}
+        if lifetime is not None:
+            receipt.update(expires_in=lifetime, expires_at=expiry_text(op.expires_at))
+        return receipt
 
     def status(self, handle, cancel=False):
         """Report stale pending writes as failed before applying cancellation."""
@@ -1722,19 +1787,27 @@ class WriteManager:
     def submit(self, op, password, confirmation, confirmed, *, destination=None):
         if op.kind != 'password' or op.state != 'pending' or op.expires <= self.broker.clock():
             return {'ok': False, 'error': 'unknown or expired write; start again'}
+        blank_entry = op.needs_destination
         try:
             self.broker._validate_credential_text(password)
-            if not confirmed or not password or password != confirmation:
+            # The new-entry page asks for the password once; a second value, if one is sent, must match.
+            repeated = blank_entry and confirmation is None
+            if not confirmed or not password or (not repeated and password != confirmation):
                 raise WriteError('confirm destination and matching nonempty passwords')
         except Exception:
-            return {'ok': False, 'error': 'confirm destination and matching safe nonempty passwords'}
+            return {'ok': False, 'error': ('confirm the destination and a safe nonempty password' if blank_entry
+                                           else 'confirm destination and matching safe nonempty passwords')}
         values = op.values
-        blank_entry = op.needs_destination
         if blank_entry:
             try:
-                validate_metadata(destination)
-                if any(character.isspace() for character in destination['url']):
-                    raise WriteError('use a site URL without whitespace')
+                destination = dict(destination)
+                if isinstance(destination.get('url'), str):
+                    # A person types the site as they know it: x.com is enough, and an empty site is fine.
+                    typed = destination['url'].strip()
+                    if any(character.isspace() for character in typed):
+                        raise WriteError('use a site URL without spaces')
+                    destination['url'] = normalize_site_url(typed)
+                validate_metadata(destination, optional_url=True)
                 group_for(self.broker.vault, destination['group'], exclude_recycle_bin=True)
                 if duplicate(self.broker.vault, destination):
                     raise WriteError('duplicate site/account; correct the account details or select an existing entry')

@@ -190,9 +190,18 @@ become stale after any successful write. Search again for later login fills.
 
 When the user should supply the current account details privately, require
 `blank_entry_protocol: 1` in broker `status` and run `akdbx create-entry` with
-no options. The user enters the title, username and site URL, chooses an
-existing vault group, enters and repeats the password, and confirms the
-destination. The group list includes the top level.
+no options. The page shows the vault group first (the list includes the top
+level), then the title, then the username, the password (typed once) and the
+site URL. The user confirms the destination. The site URL is optional: `x.com`
+becomes `https://x.com/`, and a page may save with no site at all. An entry with
+no site cannot be filled until it has one: stage `add-url --cross-site` for
+it (below), and the user approves the first site on a private page. The page's
+password box asks the phone's password manager to fill a saved login
+(`autocomplete=username` and `current-password`); the page works for 15
+minutes by default and says when it stops. `--valid-minutes N` (1 to 30, at
+most the vault lock timeout) changes that for `create-entry` and
+`update-password`; the receipt of a blank `create-entry` then holds
+`expires_in` and `expires_at`.
 
 When the destination is already known, supply all four metadata options for a
 prefilled confirmation page. An update also requires the selected entry handle.
@@ -494,6 +503,12 @@ The receipt (no secret, no vault value besides the entry's metadata):
  "url": "https://login.example-panel.net/",
  "metadata": {"title": "…", "username": "…", "url": "https://www.example.com/", "group": "…"}}
 ```
+
+An entry saved without a site (the new-entry page can do that) takes the same
+request: the page then says that it sets the website of the login, and the
+user's approval saves the origin as the entry's own URL, not as an additional
+one. The origin rules are the same (HTTPS, a DNS host on a registrable domain).
+An entry with an `http://` or other unusable URL is still refused.
 
 Give the user `private_url` and its expiry, register `subscribe-write
 WRITE_HANDLE` (kind `url`), and end the turn; never poll. The page shows the

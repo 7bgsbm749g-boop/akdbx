@@ -82,6 +82,14 @@ class UrlPage:
 
     def body(self, trusted):
         facts, origin = self.facts, self.origin
+        if not facts['url']:
+            # A login saved without a website (the new-entry page makes them): this sets its first one.
+            rows = _rows((('Entry', facts['title']), ('Username', facts['username']), ('Saved website', 'None yet'),
+                          ('Group', _group(facts['group'])), ('Website', (origin,))))
+            return (f'<p>An agent asks to set the website of one saved login.</p>{rows}'
+                    f'<p>If you approve, akdbx saves <strong>{html.escape(origin)}</strong> as this login\'s website '
+                    'and can fill the login there. Approve only if this website belongs to the same account. '
+                    'You can change it later in KeePassXC.</p>')
         rows = _rows((('Entry', facts['title']), ('Username', facts['username']), ('Saved website', facts['url']),
                       ('Group', _group(facts['group'])), ('New website', (origin,))))
         return (f'<p>An agent asks to use one saved login on another website.</p>{rows}'

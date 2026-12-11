@@ -912,6 +912,7 @@ def _page(title: str, body: str) -> bytes:
 
 
 CARD_FORM = {'name', 'number', 'month', 'year', 'csc', 'confirmed'}
+# 'confirmation' is only accepted from a page that an older broker made; the page no longer asks for it.
 BLANK_ENTRY_FORM = {'password', 'confirmation', 'confirmed', *ENTRY_METADATA_FIELDS}
 CARD_GONE = dict(
     saved='This card was already saved. You may close this page.',
@@ -993,9 +994,10 @@ def _submit(label: str, busy: str) -> str:
             f'<span class="portal-progress" role="progressbar" aria-label="{html.escape(busy.rstrip(chr(0x2026)), quote=True)}" hidden></span></button>')
 
 
-def _save_form(action: str, inner: str, label: str, busy: str, *, card: bool = False) -> str:
+def _save_form(action: str, inner: str, label: str, busy: str, *, card: bool = False, autofill: bool = False) -> str:
     form = 'data-card-form ' if card else ''
-    return (f'<form {form}data-save-form method="post" action="{action}" autocomplete="off">{inner}'
+    # The new-entry page lets the phone's password manager fill the account (autofill=True).
+    return (f'<form {form}data-save-form method="post" action="{action}" autocomplete="{"on" if autofill else "off"}">{inner}'
             f'{_submit(label, busy)}</form>'
             '<p id="save-status" class="portal-status" role="status" aria-live="polite"></p>')
 
@@ -1015,15 +1017,24 @@ def _expiry_note(op) -> str:
 
 
 def _entry_fields(groups: list) -> str:
-    title = field('Title', 'title', kind='text', maxlength=4096)
-    username = field('Username', 'username', kind='text', maxlength=4096)
-    url = field('Site URL', 'url', kind='text', inputmode='url', maxlength=4096)
+    """The new-entry page: the vault details sit quietly on top, the account below.
+
+    The group and the title say where and how the entry is kept, so they come
+    first and look calmer. The username, password and site are what the user
+    came to type, and the site is optional: it can be added later.
+    """
     options = ''.join(f'<option value="{html.escape(path, quote=True)}">'
                       f'{html.escape(_group_label(path))}</option>' for path in groups)
-    group = ('<div class="field"><label for="group">Group</label>'
+    group = ('<div class="field field-quiet"><label for="group">Save to group</label>'
              '<select id="group" name="group" required>'
              '<option value="" disabled selected>Choose a group</option>' + options + '</select></div>')
-    return title + username + url + group
+    title = field('Title', 'title', kind='text', maxlength=4096, quiet=True)
+    username = field('Username', 'username', kind='text', autocomplete='username', maxlength=4096)
+    return (f'<div class="field-set">{group}{title}</div>' + username
+            + field('Password', 'password', autocomplete='current-password')
+            + field('Site URL (optional)', 'url', kind='text', inputmode='url', maxlength=4096, required=False,
+                    describedby='url-hint', note='<p class="field-hint" id="url-hint">A name like x.com is enough. '
+                    'You can add or change it later.</p>'))
 
 
 def _card_form(op, action: str, groups: list) -> str:
@@ -1288,16 +1299,16 @@ def handler_for(state: UnlockState):
                         password_fields = field('Chosen password', 'password', autocomplete='new-password') + field('Repeat password', 'confirmation', autocomplete='new-password')
                         if op.needs_destination:
                             groups = group_paths(state.broker.vault, exclude_recycle_bin=True)
-                            body = '<p>Enter the current account details and choose a vault group.</p>' + _save_form(
-                                action, _entry_fields(groups) + password_fields
+                            body = '<p>Enter the account details and choose where to keep them.</p>' + _save_form(
+                                action, _entry_fields(groups)
                                 + '<label><input type="checkbox" name="confirmed" value="yes" required>I confirm this account and destination</label>',
-                                'Save entry to AKDBX', 'Saving entry\u2026')
+                                'Save entry to AKDBX', 'Saving entry\u2026', autofill=True)
                         else:
                             body = f'<dl>{destination}</dl><p>Save only after the website has accepted this password. This changes AKDBX only.</p>' + _save_form(
                                 action, f'{password_fields}<label><input type="checkbox" name="confirmed" value="yes" required>I confirm this destination and password update</label>',
                                 'Save to AKDBX', 'Saving password\u2026')
-                    if kind in {'card', 'identity'}:
-                        body = _expiry_note(op) + body
+                    # Pages with their own lifetime say when they stop (none for a page without one).
+                    body = _expiry_note(op) + body
                     title = {'card': 'Update AKDBX card' if op.uuid else 'Save AKDBX card',
                              'identity': 'Update AKDBX identity' if op.uuid else 'Save AKDBX identity',
                              'totp': 'Confirm AKDBX authenticator',
@@ -1379,7 +1390,9 @@ def handler_for(state: UnlockState):
             else:
                 destination = ({key: values[key][0] for key in ENTRY_METADATA_FIELDS if key in values}
                                if op.needs_destination else None)
-                return state.broker.writes.submit(op, values.get('password', [''])[0], values.get('confirmation', [''])[0],
+                # The new-entry page asks for the password once: no repeat means nothing to compare.
+                return state.broker.writes.submit(op, values.get('password', [''])[0],
+                                                  values.get('confirmation', [None if op.needs_destination else ''])[0],
                                                   values.get('confirmed') == ['yes'], destination=destination)
 
         def _identity_route(self) -> bool:

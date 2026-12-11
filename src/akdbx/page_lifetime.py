@@ -18,7 +18,7 @@ def minutes(text):
 def add_argument(parser):
     parser.add_argument('--valid-minutes', type=minutes, metavar='N',
                         help=f'keep the private page valid for N minutes (1 to {PAGE_MINUTES_MAX}); '
-                             f'default: {PAGE_MINUTES_DEFAULT}. The page stays single use')
+                             f'default: {PAGE_MINUTES_DEFAULT} (15 for the blank new-entry page). The page stays single use')
 
 
 def refusal(args, caps):
@@ -43,7 +43,7 @@ def add_request(args, payload):
         payload['valid_minutes'] = args.valid_minutes
 
 
-def valid_receipt(args, response):
+def valid_receipt(args, response, default_minutes=PAGE_MINUTES_DEFAULT):
     """The receipt keys and, when present, the lifetime the page got.
 
     A broker without the lifetime protocol sends no expiry; the CLI sends
@@ -52,10 +52,10 @@ def valid_receipt(args, response):
     requested = getattr(args, 'valid_minutes', None)
     if set(response) == RECEIPT:
         return requested is None
-    # The default page is cut to a vault lock timeout below five minutes.
+    # The default page is cut to a vault lock timeout below its default.
     seconds = response.get('expires_in')
     return (set(response) == RECEIPT | LIFETIME
             and type(seconds) is int
-            and (1 <= seconds <= 60 * PAGE_MINUTES_DEFAULT if requested is None else seconds == 60 * requested)
+            and (1 <= seconds <= 60 * default_minutes if requested is None else seconds == 60 * requested)
             and isinstance(response['expires_at'], str)
             and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', response['expires_at']) is not None)
