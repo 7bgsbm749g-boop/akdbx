@@ -63,8 +63,10 @@ label { display: block; color: #ffffffb3; font-size: 11px; line-height: 1.5; let
 .field-quiet { padding: 9px 14px; border-radius: 12px; border-color: #ffffff12; background: #ffffff03; box-shadow: none; }
 .field-quiet label { margin-bottom: 2px; font-size: 10.5px; letter-spacing: .5px; text-transform: uppercase; color: #ffffff8c; }
 .field-quiet input:not([type=checkbox]), .field-quiet select { color: #ffffffd9; }
-/* The whole box opens the list, as a tap anywhere in a text box focuses its input (see the script). */
-.field-quiet select { width: calc(100% + 28px); margin: 0 -14px -9px; padding: 2px 14px 9px; }
+/* The list fills the whole box (the label sits on it and takes no tap), so a tap anywhere opens it. */
+.field-quiet:has(select) { padding: 0; }
+.field-quiet:has(select) label { position: absolute; top: 9px; left: 14px; right: 14px; margin: 0; pointer-events: none; }
+.field-quiet select { display: block; padding: 27px 14px 9px; }
 input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]), select, textarea {
   width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; border-radius: 0;
   background: transparent; color: #fff; font-size: 16px; line-height: 1.5; letter-spacing: -.2px;

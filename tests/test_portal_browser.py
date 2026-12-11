@@ -574,6 +574,12 @@ def test_new_entry_page_takes_a_tap_anywhere_in_a_box_and_saves_a_typed_site(syn
     # The box is taller than its input; a tap on the padding below the input must focus it, and a tap
     # there while it is focused must not take the focus away (that closes the phone's keyboard).
     box = "(() => { const r = document.getElementById('%s').closest('.field').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()"
+    # The group list fills its whole box, label included: a tap on its top edge reaches it.
+    left, top, width, height = cdp.evaluate(box % 'group', session)
+    for y in (top + 2, top + 12, top + height - 3):
+        tap(cdp, session, left + width / 2, y)
+        assert cdp.evaluate('document.activeElement.id', session) == 'group'
+        cdp.evaluate('document.activeElement.blur()', session)
     for name in ('title', 'username', 'password', 'url'):
         left, top, width, height = cdp.evaluate(box % name, session)
         tap(cdp, session, left + width / 2, top + height - 3)

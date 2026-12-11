@@ -513,7 +513,8 @@ def normalize_site_url(text):
     ``https://`` URL with a lower-case host and a path; a query and a fragment
     are dropped. Empty stays empty (the site URL is optional there). Anything
     that is not a plain web address still refuses: ``javascript:``, a user name
-    or password in the address, an IP address that browsers read differently.
+    or password in the address, a number that browsers read as an IP address
+    but that is not a full dotted address (``127.1``).
     """
     value = text.strip()
     if not value:
@@ -528,6 +529,13 @@ def normalize_site_url(text):
         raise WriteError('invalid site URL') from None
     if scheme not in {'http', 'https'} or not host or parts.username is not None or parts.password is not None:
         raise WriteError('invalid site URL')
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        # Browsers read a host whose last label is a number (127.1, 0x7f.1) as an IPv4 address, but the
+        # saved text would not match it: only a name or a full dotted address is a site.
+        if re.fullmatch(r'(?:0x[0-9a-f]*|[0-9]+)', host.rsplit('.', 1)[-1]):
+            raise WriteError('invalid site URL') from None
     authority = '[' + host + ']' if ':' in host else host
     return f'{scheme}://{authority}{"" if port is None else ":" + str(port)}{parts.path or "/"}'
 
@@ -1735,7 +1743,9 @@ class WriteManager:
                     **({'single_field': True} if op.single_field else {})}
         route = '/totp' if is_totp else '/write'
         receipt = {'ok': True, 'write_handle': handle, 'private_url': self.public_base.rstrip('/') + route + '?token=' + op.token, 'state': op.state}
-        if lifetime is not None:
+        if valid:
+            # Only a caller that asked for a lifetime gets the new receipt keys: a CLI from before this
+            # change rejects a blank-entry receipt with keys it does not know (the page still shows its expiry).
             receipt.update(expires_in=lifetime, expires_at=expiry_text(op.expires_at))
         return receipt
 

@@ -166,8 +166,11 @@ def test_blank_entry_cli_and_private_save(deployed, capsys, caplog, group):
     with running_broker(rpc, broker):
         assert cli.main(command) == 0
         prepared = json.loads(capsys.readouterr().out)
-    assert set(prepared) == {'ok', 'state', 'write_handle', 'private_url', 'expires_in', 'expires_at'}
-    assert prepared['ok'] and prepared['state'] == 'pending' and prepared['expires_in'] == 15 * 60
+    # The receipt keeps its old keys unless a lifetime was asked for: an older CLI rejects extra keys.
+    assert set(prepared) == {'ok', 'state', 'write_handle', 'private_url'}
+    assert prepared['ok'] and prepared['state'] == 'pending'
+    op = broker.writes.get(prepared['write_handle'])
+    assert 15 * 60 - 5 < op.expires - broker.clock() <= 15 * 60
     parts = urlsplit(prepared['private_url'])
     pagepath = parts.path + '?' + parts.query
     code, headers, page = call(socket, 'GET', pagepath)
@@ -188,7 +191,7 @@ def test_blank_entry_cli_and_private_save(deployed, capsys, caplog, group):
     status = dict(action='write-status', write_handle=prepared['write_handle'])
     for invalid in (dict(confirmed='no'), dict(confirmation='mismatch'), dict(username=''),
                     dict(url='https://user:pass@new.test'), dict(url='https://new .test/login'), dict(url='javascript:alert(1)'),
-                    dict(url='ftp://new.test'), dict(group='missing'),
+                    dict(url='ftp://new.test'), dict(url='127.1'), dict(url='0x7f.1'), dict(url='https://10.1/'), dict(group='missing'),
                     dict(username='synthetic-account', url='https://example.test/other')):
         code, _, body = blank_entry_post(socket, prepared, **invalid)
         assert code == 409 and b'data-save-result="rejected"' in body
@@ -276,7 +279,7 @@ def test_blank_entry_page_lifetime_is_configurable(deployed, minutes, seconds):
     broker, _, _, _ = deployed
     request = dict(action='create-entry', **({} if minutes is None else dict(valid_minutes=minutes)))
     prepared = broker.dispatch(request)
-    assert prepared['ok'] and prepared['expires_in'] == seconds
+    assert prepared['ok'] and prepared.get('expires_in') == (None if minutes is None else seconds)
     op = broker.writes.get(prepared['write_handle'])
     assert op.expires - broker.clock() <= seconds and op.expires - broker.clock() > seconds - 5
     assert op.expires_at is not None
