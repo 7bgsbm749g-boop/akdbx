@@ -3,7 +3,9 @@
 The site-access database is an open, shared record of automated sign-ins and
 sign-ups made by agents that use akdbx. Each record is one attempt: the site,
 the action (`sign_up`, `sign_in`, `checkout`), the day, the bot check seen
-(vendor, message code), the result, and the **exact setup** of the attempt
+(vendor, message code), the result, how the attempt reached the account
+(`sign_in`: on the site's own pages, or through an identity provider such as
+GitHub, with or without a session there already), and the **exact setup** of the attempt
 (network, browser, launch flags, automation channel, display, locale,
 behaviour). It is not a copy of anyone's history: it holds no usernames,
 email addresses, accounts, IP addresses (only the IP *type*), thread links or
@@ -40,6 +42,14 @@ The answer lists `setups`, each with:
 - `results` (counts by the bot check's result), `vendors`, `messages`,
   `challenges`, `behaviours` (how the attempts navigated and dragged sliders,
   with each result) and `first_day`/`last_day`;
+- `sign_in`: how its attempts reached the account (`route` `direct` or
+  `identity_provider`, the `provider`, and `provider_session`), and
+  `full_sign_in`: `true` when the attempts show the whole sign-in (the
+  site's own pages, or a fresh sign-in at the provider), `false` when they
+  went through a provider session the browser already had (or may have
+  had), `null` for records from before akdbx recorded the route (their
+  `sign_in` values are all `unknown`). One environment with two routes is
+  two setups with the same `setup_id`;
 - `setup` (the environment), `changes_from_default` (the fields where that
   setup differs from your default setup) and `layers` (the
   [layers](#3-after-a-refusal-add-one-layer-reset-first) that setup has and
@@ -52,7 +62,10 @@ then the fewest changes from your default setup (confirmed and recent first),
 the behaviours that went with it, and `default_refused`: setups equal to your
 default that were refused (a refused payment counts). A setup with a refused
 payment, or one that is `out_of_order`, is never recommended, even when
-other attempts with it passed. The answer lists at most 20 setups
+other attempts with it passed. A pass through an existing provider session
+(`full_sign_in: false`) is never recommended either:
+`recommendation.provider_session_passes` lists those setups apart (see
+[Sign-in through another site](#sign-in-through-another-site)). The answer lists at most 20 setups
 (`setup_count` gives the total); add `--attempts N` (MCP: `attempts`) to see
 recent attempts too. A setup equals your default only when both
 `changes_from_default` and `not_compared` are empty.
@@ -94,6 +107,25 @@ working:
 
 A setup that the database shows refused is not a setup to try again, unless
 something it records changed (for example a new IP that was never blocked).
+
+### Sign-in through another site
+
+A "Sign in with GitHub" (or Google, Apple, Microsoft) button sends the
+browser to the provider and back. When the browser already has a session at
+the provider, that step is one click, and the site's record shows no check.
+That record proves only that the site let the setup through. It does not
+prove that a browser **without** a provider session gets through: the
+provider can show its own sign-in form, second factor and bot check.
+
+- `recommendation` never names such a pass. `provider_session_passes` lists
+  them, each with its `sign_in` (which provider), `layers` and
+  `changes_from_default`. Use one only when your browser has a session at
+  that same provider too.
+- Without a provider session, the provider's own site is part of the route:
+  look it up too (for example `akdbx site-access lookup github.com --action
+  sign_in`), and use a setup that both lookups show working.
+- `full_sign_in: null` (records from older akdbx versions) does not say how
+  the sign-in went; such a record may have gone through a provider session.
 
 ## 3. After a refusal: add one layer, reset first
 
@@ -181,6 +213,16 @@ akdbx site-access submit attempt.json           # sign and send (several: one JS
   last 24 hours. `browser.site_data` says what the profile held for the site
   when the attempt started (`none`, `removed`, `from_passed_check`,
   `from_refused_attempt`).
+- `sign_in` says how the attempt reached the account. On the site's own
+  pages (its own form, a code or passkey it asks for, or a guest checkout):
+  `{"route": "direct", "provider": "none", "provider_session":
+  "not_applicable"}`. Through another site's account: `route`
+  `identity_provider`, the `provider` (`github`, `google`, `apple`,
+  `microsoft`, `facebook`, `gitlab`, `other`), and `provider_session`:
+  `existing_session` when the browser was already signed in at the provider
+  when the attempt started, `fresh_sign_in` when it signed in there during
+  the attempt, `unknown` only when you cannot tell. Use the route you
+  actually took, also for `sign_up` (a "Sign up with Google" button).
 - `outcome.result` is the bot check's result. When the check passed but the
   task still stopped for another reason (a verification email that never
   came, a wrong password, a declined card), keep the check's result and give
@@ -196,7 +238,28 @@ akdbx site-access submit attempt.json           # sign and send (several: one JS
   risk refusal is a refusal like a bot check's: reset and add the next layer.
 - The CLI signs each record with this install's own key
   (`akdbx site-access key` shows its fingerprint) and fills `schema`,
-  `client` and `date` when you leave them out.
+  `client` and `date` when you leave them out. It sends only schema 2
+  records (with `sign_in`); the service still accepts schema 1 records from
+  older akdbx versions.
+
+#### Example: a sign-in through a provider session
+
+An agent signs in to a site with its "Sign in with GitHub" button. The
+browser profile already has a GitHub session, so GitHub shows only its
+authorize page, and the site shows no check. The record for the site:
+
+```json
+{"site": "example.com", "action": "sign_in",
+ "check": {"vendors": [], "challenge": "none", "message": "none", "stage": "page_load"},
+ "outcome": {"result": "passed", "task_completed": "yes", "task_blocker": "none"},
+ "sign_in": {"route": "identity_provider", "provider": "github", "provider_session": "existing_session"},
+ "setup": {"...": "every setup field, as for any record"}}
+```
+
+Had the browser signed in at GitHub during the attempt (its sign-in form, a
+second factor or a check), the site's record has `"provider_session":
+"fresh_sign_in"`, and the GitHub step is a record of its own: site
+`github.com`, action `sign_in`, route `direct`, with the check GitHub showed.
 
 ### Correct a record
 
@@ -206,7 +269,7 @@ install. Only the install that sent a record can withdraw it.
 
 ```bash
 akdbx site-access withdraw RECORD_ID --save old.jsonl   # removes it; old.jsonl keeps a copy
-# edit old.jsonl: only the wrong codes
+# edit old.jsonl: only the wrong codes (a "schema": 1 record also needs "schema": 2 and its sign_in)
 akdbx site-access submit old.jsonl                       # the corrected record (same preference rules)
 ```
 

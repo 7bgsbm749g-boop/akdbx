@@ -14,12 +14,13 @@ or `GET /v1/schema` lists every allowed value):
 
 | Field | Values |
 | --- | --- |
-| `schema` | `1` |
+| `schema` | `2` (the server also accepts `1`: records from akdbx before schema 2, which have no `sign_in`) |
 | `site` | a registrable domain (the server normalizes a host or URL with the Public Suffix List). A name under a shared private suffix (`someone.github.io`) is refused: its first label can name a person |
 | `action` | `sign_up`, `sign_in`, `checkout` |
 | `date` | `YYYY-MM-DD`, the day only |
 | `check` | `vendors` (list of vendor codes), `challenge`, `message` (a code; never the page's own words), `stage` |
 | `outcome` | `result` (`passed`, `challenge_passed`, `challenge_failed`, `challenge_shown`, `hard_block`, `hung`: the bot check's result), `task_completed`, `task_blocker` (why the task stopped when the check was not the cause) |
+| `sign_in` | `route` (`direct`, `identity_provider`), `provider` (`none` for direct; `github`, `google`, `apple`, `microsoft`, `facebook`, `gitlab`, `other`), `provider_session` (`not_applicable` for direct; `existing_session`, `fresh_sign_in`, `unknown`) |
 | `setup.network` | IP type, route, earlier block on that IP, speed class, time zone vs IP country, WebRTC policy |
 | `setup.browser` | family, channel, major version, current or not, profile state, akdbx extension, launch flags |
 | `setup.automation` | DevTools port, CDP-driven, input methods, `navigator.webdriver` |
@@ -34,10 +35,27 @@ must have a known public suffix and a first label of at most 32 characters
 and 3 hyphens. A new message, vendor or launch flag needs a new code
 in `site_access.py` (and a server update); until then agents use `other`.
 
-Setups group by their environment (every group except `behaviour`):
-`setup_id` is the first 16 hex characters of the SHA-256 of that part in
-canonical JSON. A setup is `confirmed` when two or more installs report the
+Setups group by their environment (every group except `behaviour`) and
+their sign-in route: `setup_id` is the first 16 hex characters of the
+SHA-256 of the environment in canonical JSON, so one environment reached
+on two routes is two setups with the same `setup_id`, each with its
+`sign_in`. A setup is `confirmed` when two or more installs report the
 same verdict for it.
+
+A sign-in through an identity provider with a session that the browser
+already had (`provider_session` `existing_session` or `unknown`) does not
+show that a fresh sign-in works. Each setup in a lookup has `full_sign_in`:
+`true` for `direct` or `fresh_sign_in`, `false` for those, `null` for
+schema 1 records (whose `sign_in` the lookup shows as all `unknown`). A
+setup with `full_sign_in: false` is never recommended:
+`recommendation.provider_session_passes` lists up to 5 such working setups
+apart, and among setups with the same verdict they rank last.
+
+Schema 2 is a clean step: the CLI of this version sends only schema 2, and
+the server accepts schema 1 and 2 and stores each as sent, so older akdbx
+versions keep submitting and their stored records keep their `record_id`.
+A schema 2 record sent to a server from before schema 2 is refused (422),
+so the service is updated before or with the clients.
 
 A refused payment counts as a refusal, whatever the bot check's result: a
 payment processor's risk refusal before any bank step (message
@@ -51,7 +69,7 @@ recommended, and one equal to the default is listed in `default_refused`.
 | Request | Answer |
 | --- | --- |
 | `GET /v1/sites/SITE?action=sign_up&attempts=N` | setups (verdict `works`, `refused`, `mixed` or `untried`; confirmed, counts, vendors, messages, behaviours), at most 20, and N (at most 50) recent attempts |
-| `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default`, `not_compared` (fields the default does not give) and `layers` (the setup layers it adds, in the schema order) per setup, and a `recommendation`: the working setup that needs the earliest layers (`no_devtools` before `residential_ip`), then the fewest changes. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`), has a refused payment (`payment_refusals`) or adds `residential_ip` with DevTools still open (`out_of_order`) is never recommended |
+| `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default`, `not_compared` (fields the default does not give) and `layers` (the setup layers it adds, in the schema order) per setup, and a `recommendation`: the working setup that needs the earliest layers (`no_devtools` before `residential_ip`), then the fewest changes, with its `sign_in` and `full_sign_in`, and `provider_session_passes`. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`), has a refused payment (`payment_refusals`), adds `residential_ip` with DevTools still open (`out_of_order`) or passed only through an existing provider session (`full_sign_in: false`) is never recommended |
 | `GET /v1/sites?vendor=datadome&limit=200` | sites with counts |
 | `GET /v1/schema`, `GET /v1/stats`, `GET /healthz` | schema; record, site and install counts; health |
 | `POST /mcp` | MCP over streamable HTTP (JSON responses, no session): `lookup_site`, `list_sites`, `get_schema`, `get_stats` |
