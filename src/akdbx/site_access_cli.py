@@ -202,6 +202,10 @@ def template(config):
             'check': {'vendors': [], 'challenge': 'none', 'message': 'none', 'stage': '<one of %s>' % list(schema.STAGES)},
             'outcome': {'result': f'<one of {list(schema.RESULTS)}>', 'task_completed': 'unknown',
                         'task_blocker': 'none'},
+            'sign_in': {'route': f'<one of {list(schema.SIGN_IN_ROUTES)}>',
+                        'provider': f'<none when the route is direct, else one of {list(schema.PROVIDERS[1:])}>',
+                        'provider_session': '<not_applicable when the route is direct, else one of '
+                                            f'{[v for v in schema.PROVIDER_SESSIONS if v != "not_applicable"]}>'},
             'setup': setup, 'client': {'akdbx': __version__}}
 
 
@@ -345,7 +349,9 @@ def _lookup(args, config):
 
 
 def _submit(args, config, folder):
-    records = [schema.validate_record(complete(item)) for item in _read_json_file(args.file)]
+    # Only the current schema: an agent always says how the attempt reached the account (sign_in).
+    records = [schema.validate_record(complete(item), schemas=(schema.SCHEMA_VERSION,))
+               for item in _read_json_file(args.file)]
     if args.check:
         return _print({'ok': True, 'checked': len(records), 'sites': sorted({r['site'] for r in records})}) or 0
     choice = preference(config)

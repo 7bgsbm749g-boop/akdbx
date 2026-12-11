@@ -32,16 +32,21 @@ DEFAULT = {
 }
 
 
+DIRECT = {'route': 'direct', 'provider': 'none', 'provider_session': 'not_applicable'}
+GITHUB_SESSION = {'route': 'identity_provider', 'provider': 'github', 'provider_session': 'existing_session'}
+GITHUB_FRESH = {'route': 'identity_provider', 'provider': 'github', 'provider_session': 'fresh_sign_in'}
+
+
 def record(**changes):
     setup = copy.deepcopy(DEFAULT)
     for dotted, value in changes.pop('setup', {}).items():
         group, name = dotted.split('.')
         setup[group][name] = value
-    base = {'schema': 1, 'site': 'npmjs.com', 'action': 'sign_up', 'date': '2026-11-30',
+    base = {'schema': 2, 'site': 'npmjs.com', 'action': 'sign_up', 'date': '2026-11-30',
             'check': {'vendors': ['cloudflare', 'datadome'], 'challenge': 'none',
                       'message': 'access_temporarily_restricted', 'stage': 'first_request'},
             'outcome': {'result': 'hard_block', 'task_completed': 'no', 'task_blocker': 'none'},
-            'setup': setup, 'client': {'akdbx': '0.56.0'}}
+            'sign_in': dict(DIRECT), 'setup': setup, 'client': {'akdbx': '0.56.0'}}
     for key, value in changes.items():
         base[key] = value
     return base
@@ -853,3 +858,154 @@ def test_withdraw_needs_this_installs_key_and_valid_ids(tmp_path, capsys):
     assert 'no signing key' in json.loads(capsys.readouterr().out)['error']
     assert cli.run(cli_args('withdraw', 'NOT-AN-ID', '--service', 'http://127.0.0.1:9'), folder=folder) == 2
     assert '16 lower-case hex' in json.loads(capsys.readouterr().out)['error']
+
+
+# --- the sign-in route (schema 2) ------------------------------------------------
+
+def old_record(**changes):
+    """A record as akdbx before schema 2 sent it: schema 1, no sign_in."""
+    item = record(**changes)
+    item['schema'] = 1
+    del item['sign_in']
+    return item
+
+
+@pytest.mark.parametrize('sign_in, message', [
+    ({'route': 'direct', 'provider': 'github', 'provider_session': 'not_applicable'}, 'direct'),
+    ({'route': 'direct', 'provider': 'none', 'provider_session': 'existing_session'}, 'direct'),
+    ({'route': 'identity_provider', 'provider': 'none', 'provider_session': 'existing_session'}, 'identity_provider'),
+    ({'route': 'identity_provider', 'provider': 'github', 'provider_session': 'not_applicable'},
+     'identity_provider'),
+    ({'route': 'unknown', 'provider': 'none', 'provider_session': 'not_applicable'}, 'sign_in.route'),
+    ({'route': 'identity_provider', 'provider': 'Sign in with my work account', 'provider_session': 'unknown'},
+     'sign_in.provider'),
+    ({'route': 'direct', 'provider': 'none'}, 'exactly'),
+    ({**DIRECT, 'account': 'someone'}, 'exactly'),
+    ('github', 'exactly'),
+], ids=lambda value: value if isinstance(value, str) else '')
+def test_the_sign_in_route_takes_only_consistent_fixed_values(sign_in, message):
+    with pytest.raises(schema.RecordError, match=message):
+        schema.validate_record(record(sign_in=sign_in))
+
+
+def test_schema_2_needs_sign_in_and_schema_1_has_none():
+    item = record()
+    del item['sign_in']
+    with pytest.raises(schema.RecordError, match='missing'):
+        schema.validate_record(item)
+    with pytest.raises(schema.RecordError, match='unknown fields'):
+        schema.validate_record({**old_record(), 'sign_in': dict(DIRECT)})
+    with pytest.raises(schema.RecordError, match='schema must be 1 or 2'):
+        schema.validate_record({**record(), 'schema': 3})
+    for provider_case in (GITHUB_SESSION, GITHUB_FRESH, {**GITHUB_SESSION, 'provider_session': 'unknown'}):
+        assert schema.validate_record(record(sign_in=provider_case))['sign_in'] == provider_case
+    clean = schema.validate_record(old_record())
+    assert clean['schema'] == 1 and 'sign_in' not in clean
+    assert schema.sign_in_of(clean) == schema.UNKNOWN_SIGN_IN
+    # The CLI sends only the current schema, and says how to fix an old record.
+    with pytest.raises(schema.RecordError, match='add sign_in'):
+        schema.validate_record(old_record(), schemas=(schema.SCHEMA_VERSION,))
+
+
+def test_full_sign_in_tells_the_cases_apart():
+    assert schema.full_sign_in(DIRECT) is True
+    assert schema.full_sign_in(GITHUB_FRESH) is True
+    assert schema.full_sign_in(GITHUB_SESSION) is False
+    assert schema.full_sign_in({**GITHUB_SESSION, 'provider_session': 'unknown'}) is False
+    assert schema.full_sign_in(schema.UNKNOWN_SIGN_IN) is None
+
+
+def test_an_old_client_record_is_still_accepted_and_shown_as_unknown(tmp_path, service):
+    """akdbx before schema 2 signs schema 1 records with no sign_in: the new server stores them as sent (the
+    same record_id as before) and shows their route as unknown. Its old lookups still work."""
+    url, _ = service
+    key = cli.load_key(tmp_path)
+    item = schema.validate_record(old_record(**PASSED))
+    status, answer = post(url + '/v1/attempts', cli.sign(item, key))
+    assert status == 200 and answer['added'] is True
+    assert answer['record_id'] == __import__('hashlib').sha256(schema.canonical_json(item)).hexdigest()[:16]
+    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'default_setup': DEFAULT, 'attempts': 1})
+    assert status == 200
+    assert answer['setups'][0]['sign_in'] == schema.UNKNOWN_SIGN_IN and answer['setups'][0]['full_sign_in'] is None
+    assert answer['attempts'][0]['sign_in'] == schema.UNKNOWN_SIGN_IN
+    # Still a working setup: nothing says it went through a provider session.
+    assert answer['recommendation']['setup_id'] == answer['setups'][0]['setup_id']
+    assert answer['recommendation']['full_sign_in'] is None and answer['recommendation']['provider_session_passes'] == []
+    assert get(url + '/v1/sites/npmjs.com')['setups'][0]['verdict'] == 'works'
+    assert get(url + '/v1/stats')['schema'] == 2
+
+
+def test_a_pass_through_an_existing_provider_session_is_never_recommended(tmp_path, service, capsys):
+    """A site with a "Sign in with GitHub" button showed no check, because the browser was already signed in
+    at GitHub. That pass must not read as proof that the setup gets through a fresh sign-in."""
+    url, _ = service
+    folder = install(tmp_path, 'a')
+    site = dict(site='example.com', action='sign_in')
+    via_session = record(sign_in=GITHUB_SESSION, **site, **PASSED)  # The default setup, no changes.
+    direct_refused = record(**site)  # The same setup on the site's own form: refused.
+    no_devtools = {'automation.devtools_port': 'closed', 'automation.cdp_driven': 'no',
+                   'automation.input': ['desktop_pixel', 'extension_dom_fill']}
+    code, out = submit(folder, url, [via_session, direct_refused], capsys)
+    assert code == 0 and out['sent'] == 2
+
+    code = cli.run(cli_args('lookup', 'example.com', '--action', 'sign_in', '--attempts', '5', '--service', url),
+                   folder=folder)
+    answer = json.loads(capsys.readouterr().out)
+    assert code == 0
+    # Same environment, two routes: two setups, never merged.
+    assert {s['setup_id'] for s in answer['setups']} == {schema.setup_key(schema.validate_record(via_session)['setup'])}
+    by_route = {s['sign_in']['route']: s for s in answer['setups']}
+    assert by_route['identity_provider']['verdict'] == 'works' and by_route['identity_provider']['full_sign_in'] is False
+    assert by_route['identity_provider']['sign_in'] == GITHUB_SESSION
+    assert by_route['direct']['verdict'] == 'refused' and by_route['direct']['full_sign_in'] is True
+    assert {a['sign_in']['route'] for a in answer['attempts']} == {'direct', 'identity_provider'}
+    recommendation = answer['recommendation']
+    assert recommendation['setup_id'] is None
+    assert [p['sign_in'] for p in recommendation['provider_session_passes']] == [GITHUB_SESSION]
+    assert recommendation['provider_session_passes'][0]['changes_from_default'] == []
+    assert 'provider_session_passes' in recommendation['meaning']
+
+    # A direct pass with DevTools off is recommended; the provider-session pass stays apart.
+    submit(folder, url, [record(setup=no_devtools, **site, **PASSED)], capsys)
+    status, answer = post(url + '/v1/lookup', {'site': 'example.com', 'action': 'sign_in', 'default_setup': DEFAULT})
+    recommendation = answer['recommendation']
+    assert recommendation['layers'] == ['no_devtools'] and recommendation['sign_in'] == DIRECT
+    assert recommendation['full_sign_in'] is True
+    assert [p['sign_in'] for p in recommendation['provider_session_passes']] == [GITHUB_SESSION]
+    # Among working setups the one that shows the whole sign-in ranks first, though it needs a layer.
+    assert answer['setups'][0]['setup_id'] == recommendation['setup_id']
+
+    # A fresh sign-in at the provider shows the whole route: it is recommended (no layer needed).
+    submit(folder, url, [record(sign_in=GITHUB_FRESH, **site, **PASSED)], capsys)
+    status, answer = post(url + '/v1/lookup', {'site': 'example.com', 'action': 'sign_in', 'default_setup': DEFAULT})
+    recommendation = answer['recommendation']
+    assert recommendation['sign_in'] == GITHUB_FRESH and recommendation['full_sign_in'] is True
+    assert recommendation['layers'] == [] and recommendation['changes_from_default'] == []
+
+
+def test_one_setup_refused_on_two_routes_is_named_once(tmp_path):
+    app = server.App(server.Store(str(tmp_path / 'db.sqlite3')))
+    key = cli.load_key(tmp_path)
+    closed = copy.deepcopy(DEFAULT)
+    closed['network']['ip_blocked_before'] = 'no'
+    setup = {'network.ip_blocked_before': 'no'}
+    for item in (record(setup=setup), record(setup=setup, sign_in=GITHUB_SESSION), old_record(setup=setup)):
+        app.submit(cli.sign(schema.validate_record(item), key), 'x')
+    answer = app.site('npmjs.com', default=closed)
+    assert answer['setup_count'] == 3
+    assert answer['recommendation']['default_refused'] == [answer['setups'][0]['setup_id']]
+
+
+def test_the_template_and_schema_describe_the_sign_in_route(tmp_path, capsys):
+    folder = install(tmp_path, 'a')
+    cli.run(cli_args('template'), folder=folder)
+    template = json.loads(capsys.readouterr().out)
+    assert template['schema'] == 2 and set(template['sign_in']) == set(schema.SIGN_IN_KEYS)
+    assert 'github' in template['sign_in']['provider']
+    described = schema.schema_description()
+    assert described['accepted_schemas'] == [1, 2]
+    assert set(described['sign_in']['route']) == {'direct', 'identity_provider'}
+    assert 'existing_session' in described['sign_in']['provider_session'] and 'sign_in' in described['notes']
+    # submit refuses a schema 1 record before anything is sent.
+    code, out = submit(folder, 'http://127.0.0.1:9', [old_record()], capsys, '--check')
+    assert code == 2 and 'add sign_in' in out['error']
