@@ -308,7 +308,7 @@ def summarize(rows, default=None, attempts_limit=0):
         if record['outcome']['task_blocker'] != 'none':
             group['task_blockers'].add(record['outcome']['task_blocker'])
         attempts.append({**{k: record[k] for k in ('action', 'date', 'check', 'outcome')}, 'sign_in': sign_in,
-                         'setup': record['setup']})
+                         'full_sign_in': schema.full_sign_in(sign_in), 'setup': record['setup']})
     setups = []
     for group in groups.values():
         good, bad = group['kinds'].get('passed', 0), group['kinds'].get('refused', 0)
@@ -380,7 +380,7 @@ def recommend(working, setups, default, via_session=()):
     counts = {'default_maybe_refused_count': len(maybe_all)}
     sessions = [{'setup_id': s['setup_id'], 'sign_in': s['sign_in'], 'verdict': s['verdict'],
                  'confirmed': s['confirmed'], 'layers': s['layers'], 'changes_from_default': s['changes_from_default'],
-                 'not_compared': s['not_compared']} for s in via_session[:MAX_NEAR]]
+                 'not_compared': s['not_compared'], 'setup': s['setup']} for s in via_session[:MAX_NEAR]]
     session_meaning = (' provider_session_passes lists setups that passed only through a session the browser '
                        'already had at an identity provider (or may have had): they show that the site let the '
                        'setup through, not that a fresh sign-in at the provider works. Use one only when your '

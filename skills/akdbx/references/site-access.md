@@ -118,8 +118,8 @@ prove that a browser **without** a provider session gets through: the
 provider can show its own sign-in form, second factor and bot check.
 
 - `recommendation` never names such a pass. `provider_session_passes` lists
-  them, each with its `sign_in` (which provider), `layers` and
-  `changes_from_default`. Use one only when your browser has a session at
+  them, each with its `sign_in` (which provider), `layers`,
+  `changes_from_default` and `setup`. Use one only when your browser has a session at
   that same provider too.
 - Without a provider session, the provider's own site is part of the route:
   look it up too (for example `akdbx site-access lookup github.com --action

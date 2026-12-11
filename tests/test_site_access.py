@@ -927,7 +927,7 @@ def test_an_old_client_record_is_still_accepted_and_shown_as_unknown(tmp_path, s
     status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'default_setup': DEFAULT, 'attempts': 1})
     assert status == 200
     assert answer['setups'][0]['sign_in'] == schema.UNKNOWN_SIGN_IN and answer['setups'][0]['full_sign_in'] is None
-    assert answer['attempts'][0]['sign_in'] == schema.UNKNOWN_SIGN_IN
+    assert answer['attempts'][0]['sign_in'] == schema.UNKNOWN_SIGN_IN and answer['attempts'][0]['full_sign_in'] is None
     # Still a working setup: nothing says it went through a provider session.
     assert answer['recommendation']['setup_id'] == answer['setups'][0]['setup_id']
     assert answer['recommendation']['full_sign_in'] is None and answer['recommendation']['provider_session_passes'] == []
@@ -958,11 +958,14 @@ def test_a_pass_through_an_existing_provider_session_is_never_recommended(tmp_pa
     assert by_route['identity_provider']['verdict'] == 'works' and by_route['identity_provider']['full_sign_in'] is False
     assert by_route['identity_provider']['sign_in'] == GITHUB_SESSION
     assert by_route['direct']['verdict'] == 'refused' and by_route['direct']['full_sign_in'] is True
-    assert {a['sign_in']['route'] for a in answer['attempts']} == {'direct', 'identity_provider'}
+    assert {(a['sign_in']['route'], a['full_sign_in']) for a in answer['attempts']} == {
+        ('direct', True), ('identity_provider', False)}
     recommendation = answer['recommendation']
     assert recommendation['setup_id'] is None
     assert [p['sign_in'] for p in recommendation['provider_session_passes']] == [GITHUB_SESSION]
     assert recommendation['provider_session_passes'][0]['changes_from_default'] == []
+    # Self-contained: the setup is there even when the setups list is cut off.
+    assert recommendation['provider_session_passes'][0]['setup'] == by_route['identity_provider']['setup']
     assert 'provider_session_passes' in recommendation['meaning']
 
     # A direct pass with DevTools off is recommended; the provider-session pass stays apart.

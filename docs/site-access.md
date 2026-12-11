@@ -44,12 +44,12 @@ same verdict for it.
 
 A sign-in through an identity provider with a session that the browser
 already had (`provider_session` `existing_session` or `unknown`) does not
-show that a fresh sign-in works. Each setup in a lookup has `full_sign_in`:
+show that a fresh sign-in works. Each setup and attempt in a lookup has `full_sign_in`:
 `true` for `direct` or `fresh_sign_in`, `false` for those, `null` for
 schema 1 records (whose `sign_in` the lookup shows as all `unknown`). A
 setup with `full_sign_in: false` is never recommended:
 `recommendation.provider_session_passes` lists up to 5 such working setups
-apart, and among setups with the same verdict they rank last.
+apart, each with its `setup`, and among setups with the same verdict they rank last.
 
 Schema 2 is a clean step: the CLI of this version sends only schema 2, and
 the server accepts schema 1 and 2 and stores each as sent, so older akdbx
