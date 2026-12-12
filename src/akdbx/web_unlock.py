@@ -1019,22 +1019,21 @@ def _expiry_note(op) -> str:
 def _entry_fields(groups: list) -> str:
     """The new-entry page: the vault details sit quietly on top, the account below.
 
-    The group and the title say where and how the entry is kept, so they come
+    The title and the group say how and where the entry is kept, so they come
     first and look calmer. The username, password and site are what the user
     came to type, and the site is optional: it can be added later.
     """
-    options = ''.join(f'<option value="{html.escape(path, quote=True)}">'
+    options = ''.join(f'<option value="{html.escape(path, quote=True)}"{" selected" if path == "" else ""}>'
                       f'{html.escape(_group_label(path))}</option>' for path in groups)
-    group = ('<div class="field field-quiet"><label for="group">Save to group</label>'
-             '<select id="group" name="group" required>'
-             '<option value="" disabled selected>Choose a group</option>' + options + '</select></div>')
+    # The top level is the default, so a save needs no extra tap. Not `required`: the top level has the
+    # value "" (HTML treats that first option as a placeholder); the broker checks the group.
+    group = ('<div class="field field-quiet"><label for="group">Group</label>'
+             '<select id="group" name="group">' + options + '</select></div>')
     title = field('Title', 'title', kind='text', maxlength=4096, quiet=True)
     username = field('Username', 'username', kind='text', autocomplete='username', maxlength=4096)
-    return (f'<div class="field-set">{group}{title}</div>' + username
+    return (f'<div class="field-set">{title}{group}</div>' + username
             + field('Password', 'password', autocomplete='current-password')
-            + field('Site URL (optional)', 'url', kind='text', inputmode='url', maxlength=4096, required=False,
-                    describedby='url-hint', note='<p class="field-hint" id="url-hint">A name like x.com is enough. '
-                    'You can add or change it later.</p>'))
+            + field('Site URL (optional)', 'url', kind='text', inputmode='url', maxlength=4096, required=False))
 
 
 def _card_form(op, action: str, groups: list) -> str:
@@ -1300,19 +1299,19 @@ def handler_for(state: UnlockState):
                         if op.needs_destination:
                             groups = group_paths(state.broker.vault, exclude_recycle_bin=True)
                             body = '<p>Enter the account details and choose where to keep them.</p>' + _save_form(
-                                action, _entry_fields(groups)
-                                + '<label><input type="checkbox" name="confirmed" value="yes" required>I confirm this account and destination</label>',
-                                'Save entry to AKDBX', 'Saving entry\u2026', autofill=True)
+                                action, _entry_fields(groups), 'Save entry to AKDBX', 'Saving entry\u2026', autofill=True)
                         else:
                             body = f'<dl>{destination}</dl><p>Save only after the website has accepted this password. This changes AKDBX only.</p>' + _save_form(
                                 action, f'{password_fields}<label><input type="checkbox" name="confirmed" value="yes" required>I confirm this destination and password update</label>',
                                 'Save to AKDBX', 'Saving password\u2026')
                     # Pages with their own lifetime say when they stop (none for a page without one).
-                    body = _expiry_note(op) + body
+                    # (The new-entry page keeps its lifetime but does not announce it.)
+                    if not op.needs_destination:
+                        body = _expiry_note(op) + body
                     title = {'card': 'Update AKDBX card' if op.uuid else 'Save AKDBX card',
                              'identity': 'Update AKDBX identity' if op.uuid else 'Save AKDBX identity',
                              'totp': 'Confirm AKDBX authenticator',
-                             'password': 'New AKDBX entry' if op.needs_destination else 'Confirm AKDBX password'}[kind]
+                             'password': 'New Credential' if op.needs_destination else 'Confirm AKDBX password'}[kind]
                     self._send(HTTPStatus.OK, _page(title, body))
                     return True
             too_long = False
@@ -1390,10 +1389,13 @@ def handler_for(state: UnlockState):
             else:
                 destination = ({key: values[key][0] for key in ENTRY_METADATA_FIELDS if key in values}
                                if op.needs_destination else None)
-                # The new-entry page asks for the password once: no repeat means nothing to compare.
+                # The new-entry page asks for the password once and has no confirmation box: pressing
+                # save is the confirmation. An explicit "no" is still refused.
+                confirmed = (None if op.needs_destination and 'confirmed' not in values
+                             else values.get('confirmed') == ['yes'])
                 return state.broker.writes.submit(op, values.get('password', [''])[0],
                                                   values.get('confirmation', [None if op.needs_destination else ''])[0],
-                                                  values.get('confirmed') == ['yes'], destination=destination)
+                                                  confirmed, destination=destination)
 
         def _identity_route(self) -> bool:
             """``/.well-known/akdbx-identity``: the broker's public signed origin statement.

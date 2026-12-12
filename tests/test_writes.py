@@ -147,9 +147,9 @@ def test_create_user_confirmation_duplicates_and_group_safety(deployed):
 
 
 def blank_entry_post(socket, prepared, **fields):
-    # The new-entry page asks for the password once.
+    # The new-entry page asks for the password once and has no confirmation box.
     values = dict(title='New synthetic', username='new-account', url='https://new.test/login',
-                  group='Web', password=CHOSEN, confirmed='yes')
+                  group='Web', password=CHOSEN)
     values.update(fields)
     parts = urlsplit(prepared['private_url'])
     return call(socket, 'POST', parts.path + '?' + parts.query, urlencode(values))
@@ -179,11 +179,15 @@ def test_blank_entry_cli_and_private_save(deployed, capsys, caplog, group):
     # Typed once, and the phone's password manager may fill the account.
     assert b'name="confirmation"' not in page and b'Repeat password' not in page and b'new-password' not in page
     assert b'autocomplete="username"' in page and b'autocomplete="current-password"' in page
-    # The group leads the page, then the title; the site is optional.
-    assert page.index(b'name="group"') < page.index(b'name="title"') < page.index(b'name="username"') < page.index(b'name="url"')
+    # The title leads the page, then the group; the site is optional and carries no hint.
+    assert page.index(b'name="title"') < page.index(b'name="group"') < page.index(b'name="username"') < page.index(b'name="url"')
     assert b'name="url" type="text" autocomplete="off" maxlength="4096" inputmode="url"' in page and b'Site URL (optional)' in page
-    assert b'id="page-expiry"' in page
-    assert b'Top level (no folder)' in page and b'<option value="Web">Web</option>' in page
+    assert b'url-hint' not in page and b'A name like' not in page
+    # No confirmation box and no expiry paragraph; the page is named New Credential.
+    assert b'name="confirmed"' not in page and b'id="page-expiry"' not in page and b'<title>AKDBX: New Credential</title>' in page
+    # The top level is the default group, so a save needs no extra tap.
+    assert b'<option value="" selected>Top level (no folder)</option>' in page and b'Choose a group' not in page
+    assert b'<option value="Web">Web</option>' in page
     assert b'synthetic-account' not in page and CHOSEN.encode() not in page
     assert call(socket, 'GET', pagepath, identity=False)[0] == 404
 
@@ -997,7 +1001,7 @@ def test_deployed_cli_wire_flow_and_origin_validation(deployed, capsys, caplog, 
         return json.loads(captured.out)
     with running_broker(socket.with_name('cli.sock'), broker):
         status = command('status')
-        assert status['version'] == '0.71.0' and status['writes_available']
+        assert status['version'] == '0.71.1' and status['writes_available']
         selected = command('search', 'Synthetic site')['entries'][0]
         args = [arg for field in ('title', 'username', 'url', 'group') for arg in ('--' + field, selected[field])]
         generated = command('generate-password', selected['handle'], *args, '--length', '28', '--symbols', '')
@@ -1063,7 +1067,7 @@ def test_actual_installed_executable_against_running_synthetic_broker(deployed, 
         assert all(secret not in result.stdout for secret in (MASTER, OLD, CHOSEN))
         return json.loads(result.stdout)
     version = subprocess.run([str(executable), '--version'], text=True, capture_output=True, check=True)
-    assert version.stdout.strip() == '0.71.0'
+    assert version.stdout.strip() == '0.71.1'
     with running_broker(socket.with_name('installed-cli.sock'), broker):
         assert command('status')['writes_available']
         selected = command('search', 'Synthetic site')['entries'][0]
