@@ -1802,7 +1802,8 @@ class WriteManager:
             self.broker._validate_credential_text(password)
             # The new-entry page asks for the password once; a second value, if one is sent, must match.
             repeated = blank_entry and confirmation is None
-            if not confirmed or not password or (not repeated and password != confirmation):
+            # The new-entry page has no confirmation box: pressing save is the confirmation (None).
+            if confirmed is False or (confirmed is None and not blank_entry) or not password or (not repeated and password != confirmation):
                 raise WriteError('confirm destination and matching nonempty passwords')
         except Exception:
             return {'ok': False, 'error': ('confirm the destination and a safe nonempty password' if blank_entry

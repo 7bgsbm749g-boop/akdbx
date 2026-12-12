@@ -564,12 +564,12 @@ def test_new_entry_page_takes_a_tap_anywhere_in_a_box_and_saves_a_typed_site(syn
     broker, _, base = password_page
     prepared = broker.dispatch(dict(action='create-entry'))
     cdp.call('Emulation.setDeviceMetricsOverride', {'width': 390, 'height': 1200, 'deviceScaleFactor': 2, 'mobile': True}, session)
-    open_save_page(cdp, session, base, prepared, 'New AKDBX entry')
+    open_save_page(cdp, session, base, prepared, 'New Credential')
     # The boxes slide in; wait until they rest.
     wait_for(cdp, session, "document.getAnimations().filter(a => a.effect.getComputedTiming().iterations !== Infinity "
                            "&& a.playState === 'running').length === 0")
     assert cdp.evaluate("[...document.querySelectorAll('form .field')].map(f => f.querySelector('input,select').id)", session) == [
-        'group', 'title', 'username', 'password', 'url']
+        'title', 'group', 'username', 'password', 'url']
     assert cdp.evaluate("document.querySelectorAll('input[type=password]').length", session) == 1
     # The box is taller than its input; a tap on the padding below the input must focus it, and a tap
     # there while it is focused must not take the focus away (that closes the phone's keyboard).
@@ -584,11 +584,12 @@ def test_new_entry_page_takes_a_tap_anywhere_in_a_box_and_saves_a_typed_site(syn
         left, top, width, height = cdp.evaluate(box % name, session)
         tap(cdp, session, left + width / 2, top + height - 3)
         assert cdp.evaluate('document.activeElement.id', session) == name
-        tap(cdp, session, left + 4, top + height - 3)
+        tap(cdp, session, left + 16, top + height - 3)
         assert cdp.evaluate('document.activeElement.id', session) == name
     enter(cdp, session, {'title': 'My X', 'username': 'me', 'password': 'public-synthetic-pass', 'url': 'x.com'})
+    # The top level is already chosen; the entry is saved there unless another group is picked.
+    assert cdp.evaluate("document.getElementById('group').value", session) == ''
     cdp.evaluate("document.getElementById('group').value = 'Web'", session)
-    cdp.evaluate("document.querySelector('input[name=confirmed]').click()", session)
     cdp.evaluate("document.querySelector('.portal-submit').click()", session)
     saved_screen(cdp, session)
     found = broker.dispatch({'action': 'search', 'query': 'My X'})['entries']

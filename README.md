@@ -1581,8 +1581,8 @@ search handle. Creation checks the destination group and rejects duplicate
 site/accounts. Create/update returns a private confirmation page where the user
 reviews metadata and enters/repeats a chosen password; secrets never pass
 through the CLI. With `blank_entry_protocol: 1`, run `create-entry` without
-options to let the user choose an existing vault group, then enter the title,
-username, password (once) and an optional site URL on the private page (`x.com`
+options to let the user enter the title, choose an existing vault group (the top
+level by default), then enter the username, password (once) and an optional site URL on the private page (`x.com`
 is saved as `https://x.com/`; with no site, `add-url --cross-site` and the
 user's approval set the first one later). That page works 15 minutes by default;
 `create-entry` and `update-password` take `--valid-minutes N` (1 to 30). Supply all four options for a

@@ -61,7 +61,7 @@ label { display: block; color: #ffffffb3; font-size: 11px; line-height: 1.5; let
 /* Details about the vault entry, not the account: calmer than the fields the user came to type. */
 .field-set { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-bottom: 14px; margin-bottom: 2px; border-bottom: 1px solid #ffffff12; }
 .field-quiet { padding: 9px 14px; border-radius: 12px; border-color: #ffffff12; background: #ffffff03; box-shadow: none; }
-.field-quiet label { margin-bottom: 2px; font-size: 10.5px; letter-spacing: .5px; text-transform: uppercase; color: #ffffff8c; }
+.field-quiet label { margin-bottom: 2px; color: #ffffff8c; }
 .field-quiet input:not([type=checkbox]), .field-quiet select { color: #ffffffd9; }
 /* The list fills the whole box (the label sits on it and takes no tap), so a tap anywhere opens it. */
 .field-quiet:has(select) { padding: 0; }

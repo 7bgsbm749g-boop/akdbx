@@ -190,15 +190,16 @@ become stale after any successful write. Search again for later login fills.
 
 When the user should supply the current account details privately, require
 `blank_entry_protocol: 1` in broker `status` and run `akdbx create-entry` with
-no options. The page shows the vault group first (the list includes the top
-level), then the title, then the username, the password (typed once) and the
-site URL. The user confirms the destination. The site URL is optional: `x.com`
+no options. The page is called "New Credential" and shows the title, the vault
+group (it starts at the top level, so the user need not pick one), the username,
+the password (typed once) and the site URL. Saving is the confirmation: the page
+has no checkbox. The site URL is optional: `x.com`
 becomes `https://x.com/`, and a page may save with no site at all. An entry with
 no site cannot be filled until it has one: stage `add-url --cross-site` for
 it (below), and the user approves the first site on a private page. The page's
 password box asks the phone's password manager to fill a saved login
 (`autocomplete=username` and `current-password`); the page works for 15
-minutes by default and says when it stops. `--valid-minutes N` (1 to 30, at
+minutes by default (the page does not say so). `--valid-minutes N` (1 to 30, at
 most the vault lock timeout) changes that for `create-entry` and
 `update-password`; the receipt of a blank `create-entry` then holds
 `expires_in` and `expires_at`.
