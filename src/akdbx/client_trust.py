@@ -109,7 +109,7 @@ def load(uid: int | None = None) -> dict | None:
     for name, item in (('socket', socket_path), ('capture_socket', capture)):
         if (item is not None or name == 'socket') and (
                 not isinstance(item, str) or not item.startswith('/') or '\0' in item
-                or Path(item).name in {'', '.', '..'}):
+                or item.rsplit('/', 1)[-1] in {'', '.', '..'}):
             raise TrustError(f'{path}: {name} must be an absolute path of a socket file')
     if origin is not None:
         # The same rule as the CLI's check of each unlock link.

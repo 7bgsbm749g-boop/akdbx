@@ -298,6 +298,9 @@ def test_a_trust_file_must_belong_to_root(tmp_path, monkeypatch):
     ({'version': 1, 'broker_uid': OTHER, 'socket': '/run/a/akdbx.sock', 'extra': 1}, 'only'),
     ({'version': 1, 'broker_uid': OTHER, 'socket': '/run/a/akdbx.sock', 'capture_socket': 'c.sock'}, 'capture_socket'),
     ({'version': 1, 'broker_uid': OTHER, 'socket': '/'}, 'socket'),
+    ({'version': 1, 'broker_uid': OTHER, 'socket': '/run/akdbx/'}, 'socket'),
+    ({'version': 1, 'broker_uid': OTHER, 'socket': '/run/a/akdbx.sock', 'capture_socket': '/run/akdbx/.'},
+     'capture_socket'),
 ])
 def test_trust_file_contents(tmp_path, monkeypatch, content, error):
     path = tmp_path / 'client.json'
