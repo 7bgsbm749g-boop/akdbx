@@ -237,11 +237,13 @@ from akdbx.persistence import SaveError, VaultStore
 if sys.argv[2] != 'none':
     runtime.set_client_uid(int(sys.argv[2]))
 store = VaultStore(Path(sys.argv[1]))
+stage = 'open'
 try:
     vault = store.open('synthetic-master-password')
+    stage = 'commit'
     store.commit(vault, lambda c: c.add_entry(c.root_group, sys.argv[5], 'synthetic', 'synthetic-value'))
 except (SaveError, OSError) as exc:
-    print('REFUSED', type(exc).__name__, exc)
+    print('REFUSED', stage, type(exc).__name__, exc)
 else:
     print('SAVED')
 '''
@@ -271,6 +273,8 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_acc
     # The desktop user's folders, as the README sets them up: read and search on the folder above,
     # read, write and search on the vault folder, read and write on the vault.
     home = Path(tempfile.mkdtemp(prefix='akdbx-keep-'))
+    # A bound snapshot folder outside the home folder, so that its checks never decide the vault refusals.
+    snapshots = Path(tempfile.mkdtemp(prefix='akdbx-keep-snapshots-'))
     try:
         folder = home / 'Sync'
         folder.mkdir(mode=0o700)
@@ -283,8 +287,7 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_acc
                      lambda c: c.add_entry(c.root_group, 'Saved by the desktop user', 'synthetic', 'synthetic-old'))
         assert (folder / '.vault.kdbx.akdbx.lock').exists()
         # It also bound a snapshot folder for admission recovery (`admit --snapshot-dir`).
-        snapshots = home / 'snapshots'
-        snapshots.mkdir(mode=0o700)
+        assert stat.S_IMODE(snapshots.stat().st_mode) == 0o700
         directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.close(store.snapshot_directory(directory, str(snapshots)))
@@ -307,13 +310,14 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_acc
                                    str(vault), client, str(broker_account.src), SAVE, title],
                                   capture_output=True, text=True, timeout=120)
 
-        # The bound snapshot folder still belongs to the desktop user: the broker refuses.
+        # The bound snapshot folder still belongs to the desktop user: the broker refuses to open the vault.
         result = save(str(os.getuid()))
-        assert result.stdout.startswith('REFUSED'), result.stdout + result.stderr
+        assert result.stdout.startswith('REFUSED open'), result.stdout + result.stderr
         _sudo('chown', '-R', broker_account.name, str(snapshots))
-        # Without --client-uid the broker account refuses a vault folder of another user, as before.
+        # Without --client-uid the broker account opens the vault but refuses to save it in a folder of
+        # another user, as before.
         result = save('none')
-        assert result.stdout.startswith('REFUSED') and 'unsafe vault directory' in result.stdout, \
+        assert result.stdout.startswith('REFUSED commit') and 'unsafe vault directory' in result.stdout, \
             result.stdout + result.stderr
         result = save(str(os.getuid()))
         assert result.stdout.strip() == 'SAVED', result.stdout + result.stderr
@@ -340,4 +344,5 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_acc
         assert final.find_entries(title='Saved by the editor', first=True).password == 'synthetic-editor'
         assert final.find_entries(title='Saved by the broker again', first=True) is not None
     finally:
-        subprocess.run(['sudo', '-n', 'rm', '-rf', '--one-file-system', str(home)], capture_output=True)
+        subprocess.run(['sudo', '-n', 'rm', '-rf', '--one-file-system', str(home), str(snapshots)],
+                       capture_output=True)
