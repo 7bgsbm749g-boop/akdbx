@@ -95,6 +95,47 @@ def grant(fd, uid, perms, *, default=False):
     return True
 
 
+def entry(fd, uid, *, default=False):
+    """(whether the ACL exists, the permissions of the named entry for ``uid`` or None)."""
+    current = read(fd, DEFAULT if default else ACCESS)
+    if current is None:
+        return False, None
+    return True, next((perm for tag, perm, ident in current if tag == USER and ident == uid), None)
+
+
+def _mask(entries):
+    mask = 0
+    for tag, perm, _ in entries:
+        if tag in (GROUP_OBJ, USER, GROUP):
+            mask |= perm
+    return mask
+
+
+def restore(fd, uid, perms, *, existed, default=False):
+    """Put the named entry for ``uid`` back as :func:`entry` saw it; return True when the ACL changed.
+
+    ``perms`` None removes the entry. Other named entries stay, and the mask
+    becomes the union of the group class again. A default ACL that did not
+    exist before (``existed`` False) is removed when no named entry is left.
+    """
+    name = DEFAULT if default else ACCESS
+    current = read(fd, name)
+    if current is None:
+        return False
+    rest = [(tag, perm, ident) for tag, perm, ident in current if not (tag == USER and ident == uid) and tag != MASK]
+    if perms is not None:
+        rest.append((USER, perms, uid))
+    if any(tag in (USER, GROUP) for tag, _, _ in rest):
+        rest.append((MASK, _mask(rest), NO_ID))
+    elif default and not existed:
+        os.removexattr(fd, name)
+        return True
+    if sorted(rest) == sorted(current):
+        return False
+    os.setxattr(fd, name, pack(rest))
+    return True
+
+
 def user_perms(fd, uid):
     """The effective permissions of the named entry for ``uid`` (0 when it has none)."""
     entries = read(fd) or []
