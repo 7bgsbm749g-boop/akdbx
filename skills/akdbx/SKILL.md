@@ -132,6 +132,8 @@ step that you will take, or the akdbx change that removes the blocker.
   connection or `autofill outcome uncertain`, check the page and broker first.
 - **Filling is not buying.** A card fill does not authorize submitting a
   purchase. Submit only what the user's task authorizes.
+- **Review your fills.** A task that fills opens a fill session first and
+  checks it at the end ([Fill sessions](#fill-sessions-check-your-fills)).
 - akdbx does not protect against a malicious process running as the same OS
   user, a compromised browser, or the destination site itself.
 
@@ -1036,6 +1038,46 @@ If something only the user can do blocks you (unlock, pairing, MFA on their
 device) and no automated route is left
 ([Automate first](#automate-first-do-not-give-the-work-back-to-the-user)),
 say exactly what is needed, keep the task state, and resume on the event.
+
+## Fill sessions: check your fills
+
+The broker logs every fill that it makes (0.72.0+), in its memory only and
+without secrets. Before the first fill of a task, open a session; name it on
+every fill of the task; close it when the task ends, before you report:
+
+```bash
+akdbx fill-session start --label 'sign in to example.com'
+# {"ok": true, "fill_session": "fs-0123456789abcdef", "log_id": "..."}
+AKDBX_FILL_SESSION=fs-0123456789abcdef akdbx fill 'HANDLE' --mode password --target 'PIN'
+akdbx fill-session end fs-0123456789abcdef
+```
+
+The variable works on every command that fills (`fill`, `fill-totp`,
+`fill-card`, `fill-identity`, `fill-sms-code`, `fill-generated`,
+`deliver-secret`, `android google-sign-in`, `sms-add-source --target`). Keep
+the session ID private, as a handle. In the `end` result:
+
+- `fills`: each line must be a fill that you asked for (time, entry title,
+  site, mode). A line that you did not ask for means another program used your
+  session.
+- `outside_any_session`: fills that named no session while yours was open,
+  and earlier ones that no other review has shown (for example between two
+  tasks). They can be the user's own CLI use or another agent without a
+  session; they can also be another program of the user that uses the broker.
+- `in_progress` above 0: a fill that names the session is still running. Run
+  `end` again when your fills have finished; the result then has it.
+  `unnamed_in_progress_at_end` above 0: a fill without a session was running
+  at the end; the next review shows it.
+- `ok: false` with `cannot be checked`: the broker restarted during the task,
+  or more than 200 sessions were open. `lines_lost` above 0: the log was full.
+  In these cases the check is incomplete.
+
+Tell the user at once about each fill that you did not ask for, with its time,
+entry title, site and route, and about an incomplete check. Recommend that they
+change that password from another, trusted device, not from this computer, and
+that they look for the program that made the fill. Do not change it yourself
+from this computer. Fills that the user starts in the extension popup are not
+in the log. `akdbx fill-log` prints the whole log.
 
 ## Reporting
 

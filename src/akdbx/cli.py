@@ -26,7 +26,7 @@ from .web_unlock import start_unlock_server
 from .local_https import is_loopback_origin, reload_certificate, start_local_unlock_server
 from .notifications import validate_webhook_url
 from .writes import BLANK_ENTRY_MINUTES_DEFAULT, BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
-from . import capture_cli, card_cli, extension_host, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
+from . import capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import site_access_cli
 from . import memory_guard
@@ -330,6 +330,7 @@ def request(
     timeout: int | None = None,
 ) -> dict:
     timeout = _request_timeout(payload) if timeout is None else timeout
+    payload = fill_log_cli.session_for(payload)
     if os.name == 'nt':
         from .windows_rpc import connect
         if broker_uid is not None:
@@ -413,6 +414,7 @@ def parser() -> argparse.ArgumentParser:
     commands = result.add_subparsers(dest="command", required=True)
     card_cli.add_parsers(commands)
     pairing_cli.add_parsers(commands)
+    fill_log_cli.add_parsers(commands)
     write_cli.add_parsers(commands)
     identity_cli.add_parsers(commands)
     extension_host.add_parser(commands)
@@ -1206,6 +1208,9 @@ def _command(args, *, blank_entry: bool) -> int:
     if args.command in write_cli.COMMANDS:
         return write_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
                                                          expected_unlock_origin=args.unlock_origin))
+    if args.command in fill_log_cli.COMMANDS:
+        return fill_log_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
+                                                            expected_unlock_origin=args.unlock_origin))
     if args.command in pairing_cli.COMMANDS:
         return pairing_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
                                                            expected_unlock_origin=args.unlock_origin))

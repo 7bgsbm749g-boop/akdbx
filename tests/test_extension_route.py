@@ -2337,6 +2337,11 @@ def test_a_webhook_url_goes_into_an_extension_pin_and_never_into_the_receipt(tmp
     url = value['value']
     assert url.startswith('https://box.example.test/sms/in/') and url not in json.dumps(receipt)
     assert broker.sms.source_for(url.rsplit('/', 1)[1]).name == 'twilio-us'
+    # The fill log has the delivery, without the URL.
+    [line] = broker.dispatch({'action': 'fill-log'})['lines']
+    assert (line['action'], line['outcome'], line['mode'], line['route']) == (
+        'sms-add-source', 'filled', 'webhook-url', route.DELIVERY)
+    assert url.rsplit('/', 1)[1] not in json.dumps(line)
     # A code pin never receives a webhook URL.
     target = code_pin(broker, channel)
     refused = broker.dispatch(dict(action='sms-add-source', sms_protocol=1, name='other', kind='webhook',
