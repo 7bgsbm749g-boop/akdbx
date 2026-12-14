@@ -156,7 +156,8 @@ def _validate_socket_path(socket_path: Path, broker_uid: int) -> tuple[Path, int
         # A broker in another account opens its socket to the user it serves and checks each peer.
         modes = {0o600} if broker_uid == os.getuid() else {0o600, 0o666}
         if stat.S_IMODE(socket_info.st_mode) not in modes:
-            raise PermissionError("broker socket must have mode 0600")
+            raise PermissionError("broker socket must have mode 0600" if len(modes) == 1 else
+                                  "broker socket must have mode 0600, or 0666 for a broker in its own account")
         return runtime_path / socket_path.name, runtime_fd
     except Exception:
         os.close(runtime_fd)

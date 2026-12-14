@@ -102,6 +102,15 @@ def _endpoint(config):
     return origin or config['origin'], socket_path
 
 
+def _same_registration(existing, config):
+    """True when a saved capture configuration already serves this registration: the same one,
+    or, after an isolated setup, one made before it that reaches the same broker."""
+    if existing == config:
+        return True
+    return (existing['extension_id'] == config['extension_id'] and _trusted_endpoint() != (None, None)
+            and _endpoint(existing) == _endpoint(config))
+
+
 def capture(message, config):
     """Only the native host calls this. Do not add an agent-facing equivalent."""
     from .cli import _validate_unlock_url
@@ -116,14 +125,15 @@ def capture(message, config):
         raise ValueError
     if os.name == 'nt':
         return _capture_windows(message, config, parsed)
-    from .cli import _validate_socket_path, _peer_credentials, default_broker_uid
+    from .cli import _validate_socket_path, _peer_credentials
+    from .client_trust import native_host_broker_uid
     from .runtime import anchored_socket_path
     # HTTP is strictly over the configured UDS, never a URL chosen by a webpage.
     body = json.dumps({'source_url': message['source_url'], 'payloads': message['payloads']}, separators=(',', ':')).encode()
     if len(body) > MAX_NATIVE_MESSAGE:
         raise ValueError
     # The broker of an isolated setup runs in its own account (client_trust).
-    broker_uid = default_broker_uid()
+    broker_uid = native_host_broker_uid()
     path, directory = _validate_socket_path(socket_path, broker_uid)
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
@@ -337,7 +347,7 @@ def install_host(args):
                 created = os.fstat(stream.fileno())
                 json.dump(config, stream)
         else:
-            if existing != config:
+            if not _same_registration(existing, config):
                 raise ValueError('a different private import configuration exists')
         host = executable
         script = _macos_launcher(executable, path)

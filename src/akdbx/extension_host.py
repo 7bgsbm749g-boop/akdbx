@@ -114,10 +114,11 @@ def connect_broker(socket_path=None):
         connection = connect(path)
         connection.settimeout(5)
         return connection
-    from .cli import _peer_credentials, _validate_socket_path, default_broker_uid
+    from .cli import _peer_credentials, _validate_socket_path
+    from .client_trust import native_host_broker_uid
     from .runtime import anchored_socket_path
     # The broker of an isolated setup runs in its own account (client_trust).
-    broker_uid = default_broker_uid()
+    broker_uid = native_host_broker_uid()
     path, directory = _validate_socket_path(path, broker_uid)
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:

@@ -196,6 +196,40 @@ def test_the_capture_host_uses_the_trusted_origin_and_the_capture_socket_beside_
     assert browser_import._endpoint(old) == ('https://old.example.test', Path(old['socket']))
 
 
+def test_a_second_browser_reuses_a_registration_made_before_the_isolated_setup(monkeypatch):
+    from akdbx import browser_import
+    old = {'extension_id': 'a' * 32, 'origin': 'https://old.example.test', 'socket': '/tmp/akdbx-1000/akdbx-unlock.sock'}
+    new = {'extension_id': 'a' * 32, 'origin': 'https://box.example.test',
+           'socket': '/run/akdbx-alice/akdbx-unlock.sock'}
+    # Without a trust file, a different registration is refused as before.
+    monkeypatch.setattr(client_trust, 'load', lambda uid=None: None)
+    assert not browser_import._same_registration(old, new)
+    monkeypatch.setattr(client_trust, 'load', lambda uid=None: dict(TRUST))
+    assert browser_import._same_registration(old, new)
+    # Another extension is still another registration.
+    assert not browser_import._same_registration(old, dict(new, extension_id='b' * 32))
+
+
+def test_the_native_hosts_take_the_broker_uid_only_from_the_trust_file(monkeypatch):
+    monkeypatch.setenv('AKDBX_BROKER_UID', 'not-a-number')
+    monkeypatch.setattr(client_trust, 'load', lambda uid=None: None)
+    assert client_trust.native_host_broker_uid() == os.getuid()
+    monkeypatch.setattr(client_trust, 'load', lambda uid=None: dict(TRUST))
+    assert client_trust.native_host_broker_uid() == OTHER
+
+
+def test_relay_commands_of_the_desktop_user_show_the_isolated_brokers_state(monkeypatch, capsys):
+    from akdbx import relay_cli
+    monkeypatch.setattr(client_trust, 'load', lambda uid=None: dict(TRUST))
+    status = lambda: {'ok': True, 'relay': {'connected': True}, 'active_origin': 'https://name.relay.example'}
+    assert relay_cli.run(SimpleNamespace(relay_command='status'), status) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result['isolated'] is True and result['broker']['uses_relay'] is True
+    assert 'registered' not in result
+    assert relay_cli.run(SimpleNamespace(relay_command='enable'), status) == 2
+    assert 'its own account' in json.loads(capsys.readouterr().out)['error']
+
+
 def test_an_unsafe_trust_file_stops_the_cli_with_its_reason(monkeypatch, capsys):
     def refuse(uid=None):
         raise client_trust.TrustError('/etc/akdbx/client-1000.json must be a regular file of root')
@@ -204,13 +238,25 @@ def test_an_unsafe_trust_file_stops_the_cli_with_its_reason(monkeypatch, capsys)
     assert 'isolated setup: /etc/akdbx/client-1000.json' in capsys.readouterr().err
 
 
+def _small_root_file():
+    for name in ('/etc/hostname', '/etc/shells', '/etc/host.conf', '/etc/issue', '/etc/passwd'):
+        try:
+            info = os.lstat(name)
+        except OSError:
+            continue
+        if (stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+                and info.st_size <= client_trust.MAX_SIZE):
+            return Path(name)
+    pytest.skip('no small root-owned file in /etc')
+
+
 def test_a_trust_file_must_belong_to_root(tmp_path, monkeypatch):
     path = tmp_path / 'client.json'
     path.write_text(json.dumps({'version': 1, 'broker_uid': OTHER, 'socket': '/run/a/akdbx.sock'}))
     with pytest.raises(client_trust.TrustError, match='root'):
         client_trust._open_root_owned(path)
     # A real root file in root's folders opens.
-    os.close(client_trust._open_root_owned(Path('/etc/passwd')))
+    os.close(client_trust._open_root_owned(_small_root_file()))
 
 
 @pytest.mark.parametrize('content, error', [
@@ -262,12 +308,25 @@ def _start_broker(account, work, run):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     socket_path = run / 'akdbx.sock'
     deadline = time.monotonic() + 30
-    while not (socket_path.exists() and stat.S_IMODE(socket_path.stat().st_mode) == 0o666):
+    # The folder is 0700 until the broker opens it, and an old broker's socket may remain:
+    # wait until this broker answers a ping.
+    while not _answers(socket_path):
         if process.poll() is not None or time.monotonic() > deadline:
             process.kill()
             pytest.fail('broker did not start: ' + (process.stdout.read() or '')[-2000:])
         time.sleep(0.1)
     return process
+
+
+def _answers(socket_path):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(2)
+            client.connect(str(socket_path))
+            send_message(client, {'action': 'ping'})
+            return receive_message(client).get('ok') is True
+    except (OSError, ProtocolError):
+        return False
 
 
 def _stop_broker(account, process):

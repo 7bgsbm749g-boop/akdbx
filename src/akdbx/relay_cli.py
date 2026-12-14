@@ -59,6 +59,14 @@ def _explicit_origin(args):
 
 def run(args, broker_status, *, store=None, endpoint_factory=None, sleep=time.sleep):
     """``broker_status`` sends the peer-verified ``relay-status`` request to the running broker."""
+    from . import client_trust
+    if client_trust.load() is not None:
+        # Isolated setup: the relay settings belong to the broker's own account, not to this user.
+        if args.relay_command != 'status':
+            return _fail('the broker runs in its own account (isolated setup): run '
+                         f"'akdbx relay {args.relay_command}' as that account", 2)
+        _print({'ok': True, 'isolated': True, 'broker': _broker_state(broker_status)})
+        return 0
     store = store or RelayStore()
     endpoint_factory = endpoint_factory or relay_module.endpoint
     try:

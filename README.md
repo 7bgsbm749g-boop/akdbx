@@ -779,7 +779,10 @@ connection to the relay, renews the certificate, and loads the new one without
 a restart. Every akdbx command uses the relay origin by itself; an explicit
 `--unlock-origin` or `AKDBX_UNLOCK_ORIGIN` still wins, except for
 `serve --relay`, which ignores `AKDBX_UNLOCK_ORIGIN` and refuses another
-`--unlock-origin`.
+`--unlock-origin`. On Linux, an isolated setup's trust file comes before
+`AKDBX_UNLOCK_ORIGIN` (not before `--unlock-origin`); the relay settings then
+belong to the broker's account, `akdbx relay status` shows only the running
+broker's relay state, and the other `akdbx relay` commands run as that account.
 
 On a public route (3, 4 or 5), anyone on the internet can reach the page: the
 secret link and the three-attempt block are the only protections.

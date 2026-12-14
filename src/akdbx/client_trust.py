@@ -64,6 +64,15 @@ def _open_root_owned(path: Path) -> int:
             os.close(fd)
 
 
+def native_host_broker_uid() -> int:
+    """The broker UID for the browser native hosts: the trust file's, else this user's.
+
+    The hosts never read AKDBX_BROKER_UID: a browser may inherit a CLI setting.
+    """
+    trusted = load()
+    return os.getuid() if trusted is None else trusted['broker_uid']
+
+
 def load(uid: int | None = None) -> dict | None:
     """The broker that the administrator set for this user, or None when there is no trust file."""
     if sys.platform != 'linux':
