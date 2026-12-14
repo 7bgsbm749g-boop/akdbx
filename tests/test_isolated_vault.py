@@ -42,8 +42,17 @@ def _set_acl(path, data):
         os.setxattr(path, ACL, data)
     except OSError as exc:
         if exc.errno in {errno.ENOTSUP, errno.EOPNOTSUPP}:
+            if os.environ.get('AKDBX_TEST_ISOLATED') == '1':
+                pytest.fail('the CI file system must keep POSIX ACLs')
             pytest.skip('this file system keeps no POSIX ACL')
         raise
+
+
+def _file_acl(*named_users):
+    """A file access ACL: owner rw, the named users rw, group and other none."""
+    entries = [(0x01, 0o6, NO_ID), *[(0x02, 0o6, uid) for uid in named_users], (0x04, 0, NO_ID),
+               (0x10, 0o6, NO_ID), (0x20, 0, NO_ID)]
+    return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
 
 
 @pytest.fixture
@@ -102,12 +111,11 @@ def test_the_served_user_may_own_the_vault_file(serving_other):
 def test_a_vault_saved_in_the_served_users_folder_stays_open_to_that_user(tmp_path, serving_other):
     folder = tmp_path / 'vault'
     folder.mkdir(mode=0o700)
+    (folder / 'probe').write_bytes(b'')
+    _set_acl(folder / 'probe', _file_acl(OTHER))
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        try:
-            VaultStore._write_file(fd, 'staged', b'encrypted', shared=True)
-        except SaveError:
-            pytest.skip('this file system keeps no POSIX ACL')
+        VaultStore._write_file(fd, 'staged', b'encrypted', shared=True)
     finally:
         os.close(fd)
     raw = os.getxattr(folder / 'staged', ACL)
@@ -115,6 +123,36 @@ def test_a_vault_saved_in_the_served_users_folder_stays_open_to_that_user(tmp_pa
     assert (0x02, 0o6, OTHER) in entries and (0x20, 0, NO_ID) in entries and (0x04, 0, NO_ID) in entries
     assert stat.S_IMODE((folder / 'staged').stat().st_mode) == 0o660
     assert (folder / 'staged').read_bytes() == b'encrypted'
+
+
+def test_a_file_system_without_acls_refuses_the_save_and_leaves_nothing(tmp_path, serving_other, monkeypatch):
+    from pykeepass import create_database
+    folder = tmp_path / 'vault'
+    folder.mkdir(mode=0o700)
+    vault = folder / 'vault.kdbx'
+    create_database(str(vault), password='synthetic-master-password')
+    vault.chmod(0o600)
+    store = VaultStore(vault)
+    opened = store.open('synthetic-master-password')
+    before = vault.read_bytes()
+
+    def no_acl(*args):
+        raise OSError(errno.EOPNOTSUPP, 'Operation not supported')
+    monkeypatch.setattr(persistence.os, 'setxattr', no_acl)
+    # The staged copy of a merge or a save is removed when its ACL cannot be set.
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(SaveError, match='no file ACL'):
+            VaultStore._write_file(fd, 'staged.replace', b'encrypted', shared=True)
+    finally:
+        os.close(fd)
+    assert not (folder / 'staged.replace').exists()
+    # A save in a folder of the served user: refused, the vault unchanged, no staged copy left.
+    monkeypatch.setattr(VaultStore, 'shared_folder', staticmethod(lambda directory: True))
+    with pytest.raises(SaveError, match='no file ACL'):
+        store.commit(opened, lambda c: c.add_entry(c.root_group, 'Refused', 'synthetic', 'synthetic-value'))
+    assert vault.read_bytes() == before
+    assert not [name for name in os.listdir(folder) if '.akdbx-write-' in name]
 
 
 # A real save by a second account ---------------------------------------------------------------
@@ -163,16 +201,25 @@ def broker_account():
 
 def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_account, tmp_path):
     from pykeepass import PyKeePass, create_database
-    # The desktop user's vault folder: the broker account may pass through and write there (ACL).
-    folder = Path(tempfile.mkdtemp(prefix='akdbx-keep-'))
+    # The desktop user's folders, as the README sets them up: read and search on the folder above,
+    # read, write and search on the vault folder, read and write on the vault.
+    home = Path(tempfile.mkdtemp(prefix='akdbx-keep-'))
     try:
+        folder = home / 'Sync'
+        folder.mkdir(mode=0o700)
         vault = folder / 'vault.kdbx'
         create_database(str(vault), password='synthetic-master-password')
         vault.chmod(0o600)
+        # The desktop user's own broker saved this vault before: its write lock and backup exist.
+        store = VaultStore(vault)
+        store.commit(store.open('synthetic-master-password'),
+                     lambda c: c.add_entry(c.root_group, 'Saved by the desktop user', 'synthetic', 'synthetic-old'))
+        assert (folder / '.vault.kdbx.akdbx.lock').exists()
+        _set_acl(home, _acl(broker_account.uid, other=0, group=0).replace(
+            struct.pack('<HHI', 0x02, 0o7, broker_account.uid), struct.pack('<HHI', 0x02, 0o5, broker_account.uid)))
         _set_acl(folder, _acl(broker_account.uid, other=0, group=0))
-        _set_acl(vault, struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in (
-            (0x01, 0o6, NO_ID), (0x02, 0o6, broker_account.uid), (0x04, 0, NO_ID), (0x10, 0o6, NO_ID),
-            (0x20, 0, NO_ID))))
+        _set_acl(vault, _file_acl(broker_account.uid))
+        _sudo('sh', '-c', 'chown -R "$1" "$2"/.vault.kdbx.akdbx*', 'sh', broker_account.name, str(folder))
 
         def save(client):
             return subprocess.run(['sudo', '-n', '-u', broker_account.name, 'env', '-i',
@@ -192,5 +239,6 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_acc
         assert reopened.find_entries(title='Saved by the broker', first=True).password == 'synthetic-value'
         with open(vault, 'r+b'):
             pass
+        assert reopened.find_entries(title='Saved by the desktop user', first=True).password == 'synthetic-old'
     finally:
-        subprocess.run(['sudo', '-n', 'rm', '-rf', '--one-file-system', str(folder)], capture_output=True)
+        subprocess.run(['sudo', '-n', 'rm', '-rf', '--one-file-system', str(home)], capture_output=True)

@@ -724,9 +724,17 @@ class VaultStore:
     @staticmethod
     def _write_file(directory, name, data, *, shared=False):
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-        with os.fdopen(fd, 'wb') as stream:
-            if shared:
-                _share_with_client(stream.fileno())
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                if shared:
+                    _share_with_client(stream.fileno())
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            # Only this attempt created the file (O_EXCL): leave no partial copy behind.
+            try:
+                os.unlink(name, dir_fd=directory)
+            except OSError:
+                pass
+            raise

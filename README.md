@@ -415,15 +415,21 @@ your user then cannot read its memory or its files, change its code or settings,
   changes them; `AKDBX_BROKER_UID` and `AKDBX_UNLOCK_ORIGIN` do not. Without the file, the CLI works as before.
 - Install akdbx for the broker account in a folder that only root can change, and keep the broker's state (TLS
   key, relay, broker identity, SMS sources) in that account's home. `akdbx setup` does not do these steps yet.
-- The vault can stay in your folder (0.74.0). Give the broker account search access to the folders above it and
-  read and write access to the vault folder and file with POSIX ACLs, for example
-  `setfacl -m u:BROKER:x ~ && setfacl -m u:BROKER:rwx,d:u:BROKER:rw,d:u:$USER:rw VAULT_FOLDER && setfacl -m
-  u:BROKER:rw VAULT` (the default entries keep a vault that another program saves open to the broker). A broker
-  with `--client-uid` then accepts you as the owner of the vault and its folders, and accepts an ACL that lets
-  only you and the broker account change the vault folder (a group or another user that can write still stops
-  saves). Each vault that it saves there belongs to the broker account and gets an ACL that gives you read and
-  write access, so KeePassXC and sync tools keep working. A file system without POSIX ACLs refuses the save and
-  changes nothing.
+- The vault can stay in your folder (0.74.0). Stop your own broker first. Then, with POSIX ACLs, give the broker
+  account read and search access to each folder above the vault folder, read, write and search access to the
+  vault folder, and read and write access to the vault (and read access to a key file); and give it the vault's
+  akdbx files in their places (the write lock, backups, merge records and snapshot-admission locator, all named
+  `.VAULT_NAME.akdbx…`, and a bound snapshot folder). For a vault `~/Sync/vault.kdbx`, run
+  `setfacl -m u:BROKER:rx ~`, `setfacl -m u:BROKER:rwx,d:u:BROKER:rw,d:u:$USER:rw ~/Sync`,
+  `setfacl -m u:BROKER:rw ~/Sync/vault.kdbx` and `sudo chown -R BROKER ~/Sync/.vault.kdbx.akdbx*`.
+  A broker with `--client-uid` then accepts you as the owner of the vault and its folders, and accepts an ACL
+  that lets only you and the broker account change the vault folder (a group or another user that can write
+  still stops saves). Each vault that it saves there belongs to the broker account and gets an ACL that gives
+  you read and write access, so KeePassXC and sync tools can still open and save it. A program that replaces
+  the vault with a file that has no entry for the broker account (for example, mode `0600`, or a file moved in
+  from another folder) takes the broker's access away until you run `setfacl -m u:BROKER:rw VAULT` again; the
+  default entries (`d:`) cover a new file that a program creates in the vault folder. On a file system without
+  POSIX ACLs the broker refuses each save: the vault stays unchanged, and a backup copy beside it may remain.
 - In this version, the routes that reach your desktop directly (CDP debugging-port pins, X11 and AT-SPI fills,
   Android) need files of your user and refuse with a broker in its own account. Use the browser extension route
   (`--route extension`), which goes through the socket.
