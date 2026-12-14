@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -155,6 +156,62 @@ def test_a_file_system_without_acls_refuses_the_save_and_leaves_nothing(tmp_path
     assert not [name for name in os.listdir(folder) if '.akdbx-write-' in name]
 
 
+def _quick_vault(path, title):
+    """A small vault with a fast key function, mode 0600."""
+    from pykeepass import create_database
+    vault = create_database(str(path), password='synthetic-master-password')
+    params = vault.kdbx.header.value.dynamic_header.kdf_parameters.data.dict
+    params['I'].value = 1
+    params['M'].value = 1024 * 1024
+    vault.add_entry(vault.root_group, title, 'synthetic', 'synthetic-value')
+    vault.save()
+    path.chmod(0o600)
+
+
+def test_a_merge_in_the_served_users_folder_keeps_the_vault_open_to_that_user(tmp_path, serving_other,
+                                                                              monkeypatch):
+    from pykeepass import PyKeePass
+    from test_broker import RecordingTyper
+    from akdbx.broker import Broker, open_vault_with_password
+    folder = tmp_path / 'vault'
+    folder.mkdir(mode=0o700)
+    target, source = folder / 'vault.kdbx', tmp_path / 'incoming.kdbx'
+    _quick_vault(target, 'Target only')
+    shutil.copyfile(target, source)
+    incoming = PyKeePass(str(source), password='synthetic-master-password')
+    incoming.add_entry(incoming.root_group, 'Incoming only', 'synthetic', 'synthetic-value')
+    incoming.save()
+    (folder / 'probe').write_bytes(b'')
+    _set_acl(folder / 'probe', _file_acl(OTHER))
+    # The vault folder belongs to the served user (the test cannot chown, so it says so).
+    monkeypatch.setattr(VaultStore, 'shared_folder', staticmethod(lambda directory: True))
+    broker = Broker(open_vault_with_password(target, 'synthetic-master-password'), RecordingTyper())
+
+    def merge():
+        return broker.dispatch({'action': 'merge', 'source': str(source), 'operation_id': uuid.uuid4().hex})
+
+    # Without a file ACL, the merge is refused: the vault is unchanged and no staged copy remains.
+    before = target.read_bytes()
+    real_setxattr = persistence.os.setxattr
+
+    def no_acl(*args):
+        raise OSError(errno.EOPNOTSUPP, 'Operation not supported')
+    monkeypatch.setattr(persistence.os, 'setxattr', no_acl)
+    result = merge()
+    assert not result['ok'] and target.read_bytes() == before, result
+    assert not list(folder.glob('*.replace'))
+    # With a file ACL, the merged vault gives the served user read and write access.
+    monkeypatch.setattr(persistence.os, 'setxattr', real_setxattr)
+    result = merge()
+    assert result['ok'] and result['state'] == 'saved', result
+    raw = os.getxattr(target, ACL)
+    entries = {struct.unpack_from('<HHI', raw, offset) for offset in range(4, len(raw), 8)}
+    assert (0x02, 0o6, OTHER) in entries and (0x20, 0, NO_ID) in entries
+    assert stat.S_IMODE(target.stat().st_mode) == 0o660
+    merged = PyKeePass(str(target), password='synthetic-master-password')
+    assert merged.find_entries(title='Incoming only', first=True) is not None
+
+
 # A real save by a second account ---------------------------------------------------------------
 
 
@@ -170,11 +227,11 @@ from akdbx.persistence import SaveError, VaultStore
 if sys.argv[2] != 'none':
     runtime.set_client_uid(int(sys.argv[2]))
 store = VaultStore(Path(sys.argv[1]))
-vault = store.open('synthetic-master-password')
 try:
+    vault = store.open('synthetic-master-password')
     store.commit(vault, lambda c: c.add_entry(c.root_group, 'Saved by the broker', 'synthetic', 'synthetic-value'))
-except SaveError as exc:
-    print('REFUSED', exc)
+except (SaveError, OSError) as exc:
+    print('REFUSED', type(exc).__name__, exc)
 else:
     print('SAVED')
 '''
@@ -215,11 +272,22 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_acc
         store.commit(store.open('synthetic-master-password'),
                      lambda c: c.add_entry(c.root_group, 'Saved by the desktop user', 'synthetic', 'synthetic-old'))
         assert (folder / '.vault.kdbx.akdbx.lock').exists()
+        # It also bound a snapshot folder for admission recovery (`admit --snapshot-dir`).
+        snapshots = home / 'snapshots'
+        snapshots.mkdir(mode=0o700)
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.close(store.snapshot_directory(directory, str(snapshots)))
+        finally:
+            os.close(directory)
+        assert (folder / '.vault.kdbx.akdbx-admission.json').exists()
+        # The README steps, in order.
         _set_acl(home, _acl(broker_account.uid, other=0, group=0).replace(
             struct.pack('<HHI', 0x02, 0o7, broker_account.uid), struct.pack('<HHI', 0x02, 0o5, broker_account.uid)))
         _set_acl(folder, _acl(broker_account.uid, other=0, group=0))
         _set_acl(vault, _file_acl(broker_account.uid))
-        _sudo('sh', '-c', 'chown -R "$1" "$2"/.vault.kdbx.akdbx*', 'sh', broker_account.name, str(folder))
+        _sudo('find', str(folder), '-maxdepth', '1', '-name', '.vault.kdbx.akdbx*',
+              '-exec', 'chown', '-R', broker_account.name, '{}', '+')
 
         def save(client):
             return subprocess.run(['sudo', '-n', '-u', broker_account.name, 'env', '-i',
@@ -231,6 +299,10 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_acc
         # Without --client-uid the broker account refuses a vault folder of another user, as before.
         result = save('none')
         assert result.stdout.startswith('REFUSED'), result.stdout + result.stderr
+        # The bound snapshot folder still belongs to the desktop user: the broker refuses.
+        result = save(str(os.getuid()))
+        assert result.stdout.startswith('REFUSED'), result.stdout + result.stderr
+        _sudo('chown', '-R', broker_account.name, str(snapshots))
         result = save(str(os.getuid()))
         assert result.stdout.strip() == 'SAVED', result.stdout + result.stderr
         # The broker account now owns the vault file, and the desktop user can still read and write it.

@@ -421,7 +421,10 @@ your user then cannot read its memory or its files, change its code or settings,
   akdbx files in their places (the write lock, backups, merge records and snapshot-admission locator, all named
   `.VAULT_NAME.akdbx…`, and a bound snapshot folder). For a vault `~/Sync/vault.kdbx`, run
   `setfacl -m u:BROKER:rx ~`, `setfacl -m u:BROKER:rwx,d:u:BROKER:rw,d:u:$USER:rw ~/Sync`,
-  `setfacl -m u:BROKER:rw ~/Sync/vault.kdbx` and `sudo chown -R BROKER ~/Sync/.vault.kdbx.akdbx*`.
+  `setfacl -m u:BROKER:rw ~/Sync/vault.kdbx` and
+  `sudo find ~/Sync -maxdepth 1 -name '.vault.kdbx.akdbx*' -exec chown -R BROKER {} +`. If you bound a snapshot
+  folder (`admit --snapshot-dir`), also run `sudo chown -R BROKER SNAPSHOT_FOLDER`, and give the broker account
+  read and search access to each folder above it (`setfacl -m u:BROKER:rx FOLDER`).
   A broker with `--client-uid` then accepts you as the owner of the vault and its folders, and accepts an ACL
   that lets only you and the broker account change the vault folder (a group or another user that can write
   still stops saves). Each vault that it saves there belongs to the broker account and gets an ACL that gives
