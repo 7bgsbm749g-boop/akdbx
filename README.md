@@ -346,9 +346,10 @@ limits are in [Android devices](skills/akdbx/references/android.md).
 - The broker starts locked. The user enters the master password only on the private HTTPS unlock page, never in chat, terminal input, arguments, or environment variables. The page is HTTPS on `127.0.0.1` with the broker's own certificate, or (Linux or macOS) a Unix socket behind Tailscale Serve; it never binds the LAN or tailnet and never serves plain HTTP over TCP. Through the optional akdbx relay, TLS still ends in the broker: the relay forwards only encrypted bytes, and the broker trusts no name, certificate or header from it without checking.
 - After unlock, browser password fills go to a retained DOM password input, through the extension route or an explicitly configured Chromium CDP connection. Native field pins use retained masked native controls (on macOS from 0.52.0). Neither path sends password keys or Tab. Unsupported targets refuse delivery without terminal approval.
 - Errors are deliberately generic after the typing boundary.
-- Other programs of your OS user cannot read or change the broker's memory on
-  Linux and Windows (0.66.0). The broker sets this at start, before the vault
-  opens; a broker that cannot set it does not start.
+- Other programs of your OS user cannot read or change the broker's memory: on
+  Linux and Windows the broker blocks it (0.66.0), and macOS blocks it by
+  default. The broker sets its block at start, before the vault opens; a
+  broker that cannot set it does not start.
   - Linux: the broker is not dumpable (`PR_SET_DUMPABLE` 0). Only root can
     attach to it or read `/proc/PID/mem`, and a crash writes no core file.
   - Windows: the access lists of the broker process and of its threads give
@@ -373,7 +374,13 @@ limits are in [Android devices](skills/akdbx/references/android.md).
     line from memory (for example `Get-CimInstance Win32_Process`) gets none
     for the broker; find the launcher, whose command line stays visible.
     Stopping the launcher stops the broker.
-  - macOS: no change.
+  - macOS: the broker changes nothing, because macOS already blocks it. A
+    program of your user gets the broker's task port (`task_for_pid`) only
+    with the debugger entitlement, and then macOS first asks for an
+    administrator's authorization. A test on macOS 15 showed this: a program
+    without the entitlement got error 5, and `lldb` and a program with the
+    entitlement stopped at the authorization prompt. Do not approve a
+    "Developer Tools Access" prompt that you did not start.
   - Limits. The block starts when the broker starts: a program of your user
     that was already running then can open the broker before the block and
     keep what it opened, so restart the broker after you remove such a
