@@ -344,10 +344,12 @@ def test_embedded_web_area_is_refused(lab):
         window = listing(manager, pid)
         states.append((pin(manager, window, focused(window), 'username'), listing(manager, pid)))
     try:
+        # The web view has no page until 'load', so the first state cannot race WebKit.
         command('web')
         assert web_children(pid) == 0
         for attached, (target, unused) in enumerate(states):
             if attached:
+                command('load')
                 # The web process attaches its page about a second later.
                 deadline = time.monotonic() + 8
                 while web_children(pid) == 0:
