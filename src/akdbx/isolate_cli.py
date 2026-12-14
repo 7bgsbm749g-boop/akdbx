@@ -47,6 +47,8 @@ STATE_LIMIT = 64 * 1024
 RECORD_VERSION = 1
 START_TIMEOUT = 30
 USER_START_CHECKS = 6  # half-second checks that the user's own broker keeps running after --undo starts it
+MIN_PYTHON = (3, 11)
+PYTHON_VERSION = 'import sys; print("%d.%d.%d" % sys.version_info[:3])'
 PLACES = ('keep', 'move')
 ACCESS = ('tailscale', 'relay')
 TAILNET_NAME = re.compile(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+')
@@ -341,6 +343,11 @@ def write_root_file(path, text, mode=0o644):
         os.fchmod(stream.fileno(), mode)
         os.fsync(stream.fileno())
     os.replace(temporary, path)
+    folder = os.open(path.parent, O_DIR)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 def _properties(text):
@@ -400,7 +407,8 @@ class Isolation:
         self.unit_state = self.user_unit = dict(NO_UNIT)
         self.unit_pid = 0
         self.trust_before = None
-        self.wheel_path = self.workdir = self.base_python = None
+        self.wheel_path = self.workdir = self.base_python = self.base_version = None
+        self.rebuild = False
         self._config_home = None
         self.ssh_socket = None
         self.root_uid = 0  # the owner of the record file
@@ -554,7 +562,11 @@ class Isolation:
             self.origin = f'https://{name}' + ('' if port == 443 else f':{port}')
         else:
             self.origin = None  # the relay registration of the broker account decides it
-        self.relay_url = self.args.relay_url or prior.get('relay_url')
+            # Kept for a later change back to Tailscale.
+            self.tailscale_name, self.tailnet_port = prior.get('tailscale_name'), prior.get('tailnet_port')
+        # The record keeps the last relay URL that worked; a new one is saved after its registration works.
+        self.relay_url = prior.get('relay_url')
+        self.asked_relay = self.args.relay_url or self.relay_url
         ssh = self.args.ssh_agent
         self.ssh_agent = bool(ssh if ssh is not None else prior.get('ssh_agent', saved.get('ssh_agent')))
         if self.place == 'keep':
@@ -651,6 +663,10 @@ class Isolation:
                 raise Refusal(f'{folder} must belong to root and be writable by root only (use --python)')
         return python
 
+    def python_version(self, python):
+        result = self.run([python, '-I', '-c', PYTHON_VERSION], timeout=60)
+        return result.stdout.strip() if result.returncode == 0 else None
+
     def installed_version(self):
         if not self.python.exists():
             return None
@@ -680,9 +696,19 @@ class Isolation:
 
     def plan_install(self):
         """Check the Python and get the wheel now, before the user's broker stops."""
-        if self.args.wheel is None and self.installed_version() == __version__:
-            return
         self.base_python = self.check_python()
+        self.base_version = self.python_version(self.base_python)
+        try:
+            new_enough = tuple(int(part) for part in self.base_version.split('.')[:2]) >= MIN_PYTHON
+        except (AttributeError, ValueError):
+            new_enough = False
+        if not new_enough:
+            raise Refusal(f'{self.base_python} is Python {self.base_version or "of an unknown version"}; akdbx needs '
+                          'Python 3.11 or newer: name one with --python')
+        # An install made with another Python (an earlier --python) is made again with this one.
+        self.rebuild = not self.python.exists() or self.python_version(self.python) != self.base_version
+        if self.args.wheel is None and not self.rebuild and self.installed_version() == __version__:
+            return
         if self.args.wheel is not None:
             self.wheel_path = self.absolute(self.args.wheel)
             if not self.dry and not self.wheel_path.is_file():
@@ -699,6 +725,10 @@ class Isolation:
         self.check_files()
         self.plan_install()
         self.unit_state = self.user_unit_state()
+        try:
+            unit_text(self.account, self.home, self.runtime, self.serve_argv())
+        except ValueError as exc:
+            raise Refusal(f'the system unit cannot name these paths: {exc}') from None
         others = self.broker_processes()
         if others:
             raise Refusal(f'{self.user.pw_name} runs a broker outside its login service (process '
@@ -828,8 +858,7 @@ class Isolation:
         def install():
             self.venv.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
             # An earlier run that stopped while it made the environment can leave Python there without pip.
-            if not self.python.exists() or self.run([self.python, '-I', '-m', 'pip', '--version'],
-                                                    timeout=60).returncode != 0:
+            if self.rebuild or self.run([self.python, '-I', '-m', 'pip', '--version'], timeout=60).returncode != 0:
                 self.checked([self.base_python, '-m', 'venv', '--clear', self.venv], umask=0o022, timeout=300)
             pip = [self.python, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input']
             self.checked([*pip, '--upgrade', self.wheel_path], umask=0o022, timeout=900)
@@ -967,8 +996,8 @@ class Isolation:
     # -- access, unit and trust
     def relay_origin(self):
         argv = [self.python, '-I', '-m', 'akdbx.cli', '--socket', self.socket, 'relay', 'enable']
-        if self.relay_url:
-            argv += ['--relay', self.relay_url]
+        if self.asked_relay:
+            argv += ['--relay', self.asked_relay]
         result = self.run(self.as_account(*argv), timeout=600)
         try:
             value = json.loads(result.stdout)
@@ -979,7 +1008,21 @@ class Isolation:
                           + (value.get('error') or (result.stderr or '').strip()[-300:] or 'no answer'))
         if value.get('changed', True):
             self.restart_pending = True
+        self.relay_url = self.asked_relay
         return value['origin']
+
+    def follow_relay_origin(self, uid):
+        """Take the relay origin that the broker account saved: a broker moves to the relay's new port at its start."""
+        script = ('from akdbx.relay import RelayStore; config = RelayStore().load(); '
+                  'print(config.origin if config is not None and config.enabled else "")')
+        result = self.run(self.as_account(self.python, '-I', '-c', script), timeout=60)
+        origin = result.stdout.strip() if result.returncode == 0 else ''
+        if not origin.startswith('https://') or origin == self.origin:
+            return False
+        self.origin = origin
+        self.write_if_changed(self.paths.trust(self.user.pw_uid), self.trust_text(uid), 'the trust file')
+        self.save_record()
+        return True
 
     def serve_argv(self):
         argv = [str(self.python), '-I', '-m', 'akdbx.cli', '--socket', str(self.socket)]
@@ -1018,7 +1061,7 @@ class Isolation:
         return json.dumps({'version': 1, 'broker_uid': uid, 'socket': str(self.socket),
                            'unlock_origin': self.origin}, indent=2) + '\n'
 
-    def wait_and_check(self):
+    def wait_and_check(self, uid=None):
         """Ask the broker for its status as the desktop user until it answers (or the start time ends)."""
         deadline = time.monotonic() + START_TIMEOUT
         detail = f'{self.socket} does not exist'
@@ -1032,6 +1075,8 @@ class Isolation:
                 if isinstance(value, dict) and value.get('ok'):
                     break
                 detail = (result.stderr or '').strip()[-300:] or result.stdout.strip()[-300:] or 'no answer'
+                if self.access == 'relay' and uid is not None and self.follow_relay_origin(uid):
+                    continue
             if time.monotonic() > deadline:
                 raise Refusal(f'{self.user.pw_name} could not reach the isolated broker ({detail}); '
                               f'see journalctl -u {self.unit_name}')
@@ -1126,7 +1171,7 @@ class Isolation:
         self.change(f'enable and {verb} {self.unit_name}', start)
         status = None
         if not self.dry:
-            status = self.wait_and_check()
+            status = self.wait_and_check(uid)
             self.restart_pending = False
             self.save_record()
         self.next_steps()
@@ -1136,28 +1181,35 @@ class Isolation:
                 'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
 
     def next_steps(self):
-        self.next.append(f"As {self.user.pw_name}, run 'akdbx status' to get the unlock link, then unlock the vault.")
+        unlock = self.socket.with_name('akdbx-unlock.sock')
+        first = self.previous is None
         if self.access == 'tailscale':
-            self.next.append("Point Tailscale Serve at the broker's Unix socket (this replaces the earlier target of "
-                             f'that port): sudo tailscale serve --bg --https={self.tailnet_port} '
-                             f'"unix:{self.socket.with_name("akdbx-unlock.sock")}"')
-        else:
+            self.next.append(
+                f'Point Tailscale Serve at the broker\'s Unix socket: first run sudo tailscale serve status. If port '
+                f'{self.tailnet_port} already shows "unix:{unlock}", nothing more is needed. If it serves something '
+                f'other than your own broker (another user\'s broker, another service), run this command again with '
+                f'another --tailnet-port instead of replacing it. Otherwise run: sudo tailscale serve --bg '
+                f'--https={self.tailnet_port} "unix:{unlock}"')
+        elif first or (self.previous or {}).get('origin') != self.origin:
             self.next.append(f'The page now opens at {self.origin}. Forget the old address: it is no longer used.')
-        old = (self.previous or {}).get('tailnet_port') if (self.previous or {}).get('access') == 'tailscale' else None
-        if old and not (self.access == 'tailscale' and old == self.tailnet_port):
-            self.next.append(f'Remove the earlier Tailscale Serve route of the broker: '
-                             f'sudo tailscale serve --https={old} off')
-        self.next.append('The browser extension asks you once to confirm the new broker (it has a new identity key). '
-                         f'If you installed its launcher with --socket, run as {self.user.pw_name}: '
-                         f'akdbx --socket {self.socket} extension refresh')
+        for port in self.tailscale_ports:
+            if not (self.access == 'tailscale' and port == self.tailnet_port):
+                self.next.append(f'If sudo tailscale serve status still shows port {port} with "unix:{unlock}", remove '
+                                 f'that earlier route: sudo tailscale serve --https={port} off')
+        self.next.append(f"As {self.user.pw_name}, run 'akdbx status' to get the unlock link, then unlock the vault.")
+        if first:
+            self.next.append('The browser extension asks you once to confirm the new broker (it has a new identity '
+                             f'key). If you installed its launcher with --socket, run as {self.user.pw_name}: '
+                             f'akdbx --socket {self.socket} extension refresh')
         if self.ssh_socket:
             self.next.append(f'Use SSH_AUTH_SOCK={self.ssh_socket} for ssh and Git.')
         if self.place == 'move':
             self.next.append(f'Your vault now lives in {self.served_vault.parent}; your old file is not used until '
                              '--undo copies the vault back. Do not edit it in KeePassXC: changes there do not reach '
                              'the broker.')
-        self.next.append('Fills use the browser extension route; CDP, X11, AT-SPI and Android routes are not yet '
-                         'available with a broker in its own account. SMS sources start empty: add them again.')
+        if first:
+            self.next.append('Fills use the browser extension route; CDP, X11, AT-SPI and Android routes are not yet '
+                             'available with a broker in its own account. SMS sources start empty: add them again.')
         for line in self.next:
             self.say('next: ' + line)
 
@@ -1190,7 +1242,12 @@ class Isolation:
                     f'to {record["vault"]}')
         else:
             what = f'give back what the interrupted run changed for {record["vault"]}'
-        self.change(what + ', and put the ACL entries back as they were', lambda: self.release_vault(record))
+        if not record.get('given_back'):
+            self.change(what + ', and put the ACL entries back as they were', lambda: self.release_vault(record))
+            # A retry (after a failed start of your broker) must not copy the broker's vault over your later work.
+            record['given_back'] = True
+            if not self.dry:
+                write_root_file(path, json.dumps(record, indent=2) + '\n', 0o600)
         state = record.get('user_unit') or NO_UNIT
         runtime = ['--runtime'] if state.get('runtime') else []
         if state.get('enabled'):
@@ -1230,8 +1287,10 @@ class Isolation:
                 self.next.append('Point Tailscale Serve back at your own broker: sudo tailscale serve --bg '
                                  f'--https={own} https://127.0.0.1:{saved["local_port"]}')
             else:
-                self.next.append(f'Remove the Tailscale Serve route of the broker account: '
-                                 f'sudo tailscale serve --https={port} off')
+                self.next.append(f'If sudo tailscale serve status still shows port {port} with '
+                                 f'"unix:{self.socket.with_name("akdbx-unlock.sock")}", remove that route of the '
+                                 f'broker account: sudo tailscale serve --https={port} off')
+        self.next.append(f"As {self.user.pw_name}, run 'akdbx status' to check that your own broker answers.")
         self.next.append("If you installed the browser extension's launcher with --socket, run akdbx --socket "
                          "YOUR_BROKER_SOCKET extension refresh again.")
         if record.get('vault_place') == 'move' and not record.get('moved'):
@@ -1281,6 +1340,18 @@ class Isolation:
             for name in os.listdir(folder):
                 if name.startswith(prefix) or name == vault.name:
                     chown_tree(folder, name, uid, gid, changed)
+            # A save by the broker account gave the vault an entry for you; as its owner you need none.
+            try:
+                fd = os.open(vault.name, O_FILE, dir_fd=folder)
+            except FileNotFoundError:
+                return changed
+            try:
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    posix_acl.revoke(fd, uid)
+            except posix_acl.AclError:
+                pass  # a file system without ACLs: no entry to remove
+            finally:
+                os.close(fd)
         return changed
 
     def copy_back(self, record):
@@ -1342,10 +1413,13 @@ class Isolation:
 
 def run(args, **options):
     isolation = Isolation(args, **options)
+    # Folders that this command makes must be readable by the broker account and the desktop user, whatever the
+    # administrator's umask (for example 077). Files get their modes explicitly.
+    umask = os.umask(0o022)
     try:
         result = isolation.undo() if args.undo else isolation.execute()
         code = 0
-    except (Refusal, OSError, subprocess.SubprocessError, posix_acl.AclError) as exc:
+    except (Refusal, OSError, ValueError, subprocess.SubprocessError, posix_acl.AclError) as exc:
         code = 2 if isinstance(exc, Refusal) else 1
         error = str(exc) if code == 2 else f'{type(exc).__name__}: {exc}'
         if isolation.recorded and not isolation.dry:
@@ -1354,6 +1428,7 @@ def run(args, **options):
         result = {'ok': False, 'error': error, 'changes': isolation.changes, 'notes': isolation.notes}
         isolation.say(f'akdbx isolate: {error}')
     finally:
+        os.umask(umask)
         isolation.cleanup()
     if args.json:
         print(json.dumps(result), file=isolation.out)

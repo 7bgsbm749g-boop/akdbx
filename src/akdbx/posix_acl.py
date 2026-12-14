@@ -139,8 +139,10 @@ def restore(fd, uid, perms, *, existed, mask=None, default=False):
     rest = [(tag, perm, ident) for tag, perm, ident in current if not (tag == USER and ident == uid) and tag != MASK]
     if perms is not None:
         rest.append((USER, perms, uid))
-    if any(tag in (USER, GROUP) for tag, _, _ in rest):
-        rest.append((MASK, _mask(rest) if mask is None else mask, NO_ID))
+    if mask is not None:
+        rest.append((MASK, mask, NO_ID))
+    elif any(tag in (USER, GROUP) for tag, _, _ in rest):
+        rest.append((MASK, _mask(rest), NO_ID))
     elif default and not existed:
         os.removexattr(fd, name)
         return True

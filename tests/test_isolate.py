@@ -138,6 +138,46 @@ def test_undo_puts_each_acl_back_exactly_the_last_grant_first(tmp_path):
         os.close(fd)
 
 
+def test_restore_keeps_a_mask_without_named_entries(tmp_path):
+    folder = tmp_path / 'folder'
+    folder.mkdir(mode=0o770)
+    _acl_or_skip(folder)
+    before = [(posix_acl.USER_OBJ, 7, posix_acl.NO_ID), (posix_acl.GROUP_OBJ, 7, posix_acl.NO_ID),
+              (posix_acl.MASK, 4, posix_acl.NO_ID), (posix_acl.OTHER, 0, posix_acl.NO_ID)]
+    os.setxattr(folder, posix_acl.ACCESS, posix_acl.pack(before))
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        existed, perms = posix_acl.entry(fd, ACCOUNT_UID)
+        mask = posix_acl.mask(fd)
+        assert posix_acl.grant(fd, ACCOUNT_UID, 7)
+        posix_acl.restore(fd, ACCOUNT_UID, perms, existed=existed, mask=mask)
+        assert sorted(posix_acl.read(fd)) == sorted(before)
+    finally:
+        os.close(fd)
+
+
+def test_giving_the_vault_back_removes_the_entry_that_a_broker_save_added(tmp_path):
+    folder = tmp_path / 'Sync'
+    folder.mkdir(mode=0o700)
+    _acl_or_skip(folder)
+    vault = folder / 'vault.kdbx'
+    vault.write_bytes(b'synthetic encrypted vault')
+    # A save by the broker account: a named entry for the desktop user, whose mask the group bits show.
+    os.setxattr(vault, posix_acl.ACCESS, posix_acl.pack([
+        (posix_acl.USER_OBJ, 6, posix_acl.NO_ID), (posix_acl.USER, 6, os.getuid()),
+        (posix_acl.GROUP_OBJ, 0, posix_acl.NO_ID), (posix_acl.MASK, 6, posix_acl.NO_ID),
+        (posix_acl.OTHER, 0, posix_acl.NO_ID)]))
+    assert stat.S_IMODE(vault.stat().st_mode) == 0o660
+    isolation = Isolation(_args(), runner=None, paths=Paths(tmp_path / 'root'), users=None, euid=lambda: 0,
+                          platform='linux', out=io.StringIO())
+    isolation.user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_name='alice')
+    isolation.give_back({'vault': str(vault)})
+    assert stat.S_IMODE(vault.stat().st_mode) == 0o600
+    with pytest.raises(OSError) as error:
+        os.getxattr(vault, posix_acl.ACCESS)
+    assert error.value.errno == errno.ENODATA
+
+
 def test_with_user_recomputes_the_mask_from_the_group_class():
     entries = posix_acl.from_mode(0o750) + [(posix_acl.USER, 4, 7), (posix_acl.MASK, 4, posix_acl.NO_ID)]
     result = posix_acl.with_user(entries, 9, posix_acl.WRITE)
@@ -203,6 +243,9 @@ class Runner:
         self.fail = set()  # commands that contain one of these texts fail
         self.status = [dict(STATUS)]  # answers in order (None: no answer); the last one repeats
         self.location = (0, '', '')
+        self.versions = {}  # Python path -> version (default 3.12.0)
+        self.saved_origin = ''  # the relay origin that the broker account saved
+        self.expect_origin = None  # the status fails unless the trust file names this origin
 
     def __call__(self, argv, *, timeout=120, umask=None):
         argv = [str(part) for part in argv]
@@ -234,10 +277,17 @@ class Runner:
         elif 'relay' in argv and 'enable' in argv:
             out = json.dumps(self.relay)
         elif argv[-1] == 'status':
+            trust = self.paths.etc / f'client-{os.getuid()}.json'
+            if self.expect_origin and json.loads(trust.read_text())['unlock_origin'] != self.expect_origin:
+                return subprocess.CompletedProcess(argv, 1, '', 'the broker serves another unlock origin')
             answer = self.status.pop(0) if len(self.status) > 1 else self.status[0]
             if answer is None:
                 return subprocess.CompletedProcess(argv, 1, '', 'could not connect to the broker')
             out = json.dumps(answer)
+        elif '-c' in argv and 'sys.version_info' in argv[argv.index('-c') + 1]:
+            out = self.versions.get(argv[0], '3.12.0')
+        elif '-c' in argv and 'RelayStore' in argv[argv.index('-c') + 1]:
+            out = self.saved_origin
         elif '-c' in argv and 'check_location' in argv[argv.index('-c') + 1]:
             return subprocess.CompletedProcess(argv, *self.location)
         elif '-c' in argv and 'akdbx.__version__' in argv[argv.index('-c') + 1]:
@@ -359,8 +409,9 @@ def test_a_dry_run_shows_every_change_and_makes_none(system):
         assert part in text, part
     assert system.grants == [] and system.chowns == []
     assert not system.paths.etc.exists() and not system.paths.units.exists()
-    # Only read-only queries ran.
-    assert all(call[4] in {'show', 'show-environment'} for call in system.runner.calls)
+    # Only read-only queries ran: the user's service manager and the Python version.
+    for call in system.runner.calls:
+        assert call[4] in {'show', 'show-environment'} if call[0].endswith('systemctl') else 'sys.version_info' in call[-1]
 
 
 def test_a_relay_dry_run_shows_the_planned_registration(system):
@@ -414,7 +465,9 @@ def test_tailscale_keep_writes_the_unit_and_trust_file_and_gives_the_vault_in_pl
     assert record['user_unit'] == UNIT_BEFORE and record['restart_pending'] is False
     assert [sync, 'access', None, False, None] in record['granted']
     assert stat.S_IMODE(system.record.stat().st_mode) == 0o600
-    assert any('tailscale serve --bg --https=9443' in line and 'akdbx-unlock.sock' in line for line in result['next'])
+    route = next(i for i, line in enumerate(result['next'])
+                 if 'tailscale serve --bg --https=9443' in line and 'akdbx-unlock.sock' in line)
+    assert route < next(i for i, line in enumerate(result['next']) if "run 'akdbx status'" in line)
     assert any(f'akdbx --socket {socket} extension refresh' in line for line in result['next'])
 
 
@@ -433,6 +486,8 @@ def test_a_second_run_keeps_the_record_and_restarts_nothing(system, monkeypatch)
     assert ['/usr/bin/systemctl', 'start', 'akdbx-alice.service'] in system.runner.calls
     second = json.loads(system.record.read_text())
     assert second['granted'] == first['granted']
+    # The account home is the same: no new identity, and SMS sources stay.
+    assert not any('new identity key' in line or 'SMS sources' in line for line in result['next'])
     # The state of the user's own broker before the first run stays the one that --undo gives back.
     assert second['user_unit'] == UNIT_BEFORE
 
@@ -873,6 +928,82 @@ def test_a_restart_that_did_not_happen_is_done_by_the_next_run(system, monkeypat
     assert json.loads(system.record.read_text())['restart_pending'] is False
 
 
+def test_python_older_than_3_11_is_refused_before_any_change(system):
+    system.runner.versions[sys.executable] = '3.10.12'  # Ubuntu 22.04's python3
+    with pytest.raises(Refusal, match='needs Python 3.11 or newer'):
+        _tailscale(system).execute()
+    assert not system.record.exists() and not any('disable' in call for call in system.runner.lines())
+
+
+def test_an_install_made_with_another_python_is_made_again(system):
+    python = system.paths.install / 'alice' / 'venv' / 'bin' / 'python'
+    python.parent.mkdir(parents=True)
+    python.write_text('')
+    system.runner.versions[str(python)] = '3.10.12'  # an earlier run with the default python3
+    _tailscale(system).execute()
+    assert any(call.endswith(f'-m venv --clear {python.parent.parent}') for call in system.runner.lines())
+
+
+def test_a_refused_relay_url_is_not_kept_for_the_next_run(system):
+    system.make(vault=system.vault, access='relay', relay_url='https://relay.test').execute()
+    system.runner.relay = {'ok': False, 'error': 'this broker is registered with https://relay.test'}
+    with pytest.raises(Refusal, match='registered with'):
+        system.make(relay_url='https://other.test').execute()
+    assert json.loads(system.record.read_text())['relay_url'] == 'https://relay.test'
+
+
+def test_a_relay_broker_that_moves_to_a_new_port_at_its_start_is_followed(system):
+    moved = 'https://abcdefghijkl.relay.test:8443'
+    system.runner.saved_origin = system.runner.expect_origin = moved
+    result = system.make(vault=system.vault, access='relay').execute()
+    assert result['ok'] and result['origin'] == moved
+    assert json.loads(system.trust.read_text())['unlock_origin'] == moved
+    assert json.loads(system.record.read_text())['origin'] == moved
+
+
+def test_a_change_back_to_tailscale_keeps_its_name_and_port(system):
+    _tailscale(system, tailnet_port=8443).execute()
+    system.make(access='relay').execute()
+    assert system.make(access='tailscale').execute()['origin'] == 'https://node.tailnet.ts.net:8443'
+
+
+def test_a_restrictive_umask_still_makes_readable_folders(system):
+    umask = os.umask(0o077)
+    try:
+        code = isolate_cli.run(_tailscale(system).args, runner=system.runner, paths=system.paths,
+                               users=system.users, euid=lambda: 0, which=lambda name, path=None: '/usr/bin/' + name,
+                               out=io.StringIO(), platform='linux')
+    finally:
+        os.umask(umask)
+    assert code == 0
+    for folder in (system.paths.etc, system.paths.install, system.paths.install / 'alice'):
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o755, folder
+    assert stat.S_IMODE(system.trust.stat().st_mode) == 0o644
+
+
+def test_a_path_that_a_unit_cannot_name_is_refused_before_any_change(system):
+    vault = system.sync / 'line\nbreak.kdbx'
+    vault.write_bytes(b'synthetic encrypted vault')
+    vault.chmod(0o600)
+    with pytest.raises(Refusal, match='cannot name these paths'):
+        _tailscale(system, vault=vault).execute()
+    assert not system.record.exists() and not any('disable' in call for call in system.runner.lines())
+
+
+def test_a_second_undo_does_not_copy_the_vault_back_again(system):
+    _tailscale(system, vault_place='move').execute()
+    system.copy.write_bytes(b'the broker saved this')
+    system.runner.started = ('failed', 'failed')
+    with pytest.raises(Refusal, match='did not keep running'):
+        _undo(system)
+    assert system.vault.read_bytes() == b'the broker saved this'
+    system.vault.write_bytes(b'you changed it after the undo')
+    system.runner.started = ('active', 'running')
+    assert _undo(system)['undone']
+    assert system.vault.read_bytes() == b'you changed it after the undo'
+    assert len(list(system.sync.glob('vault.before-akdbx-undo-*.kdbx'))) == 1
+
+
 def test_names_for_copies_aside_are_new_each_time():
     assert isolate_cli._stamp() != isolate_cli._stamp()
 
@@ -902,18 +1033,20 @@ def _existing(user, uid):
     except KeyError:
         pass
     # The command stops the user's own broker: the test never runs where one is set up.
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     for path in (f'/opt/akdbx/{user}', f'/var/lib/akdbx/{user}', f'/etc/systemd/system/akdbx-{user}.service',
                  f'/etc/akdbx/client-{uid}.json', f'/etc/akdbx/isolated-{uid}.json',
-                 Path.home() / '.config' / 'systemd' / 'user' / 'akdbx.service'):
+                 Path.home() / '.config' / 'systemd' / 'user' / 'akdbx.service',
+                 config / 'systemd' / 'user' / 'akdbx.service'):
         if os.path.lexists(path):
             found.append(str(path))
     return found
 
 
 def _acl_state(path):
-    """The mode bits and both ACLs of a folder, as the kernel keeps them."""
+    """The mode bits and the ACLs (both of a folder, the access ACL of a file), as the kernel keeps them."""
     state = [stat.S_IMODE(os.stat(path).st_mode)]
-    for name in (posix_acl.ACCESS, posix_acl.DEFAULT):
+    for name in (posix_acl.ACCESS, posix_acl.DEFAULT) if os.path.isdir(path) else (posix_acl.ACCESS,):
         try:
             state.append(sorted(posix_acl.parse(os.getxattr(path, name))))
         except OSError as exc:
@@ -959,7 +1092,7 @@ def test_isolate_and_undo_on_a_real_system():
     vault = folder / 'vault.kdbx'
     create_database(str(vault), password='synthetic-master-password')
     vault.chmod(0o600)
-    acls = {path: _acl_state(path) for path in (work, folder)}
+    acls = {path: _acl_state(path) for path in (work, folder, vault)}
     isolate = [sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); from akdbx.cli import main; '
                'sys.exit(main(sys.argv[2:]))', src, 'isolate', '--user', user, '--json']
     tailscale = ['--access', 'tailscale', '--tailscale-name', 'ci.tailnet.ts.net']

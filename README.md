@@ -423,7 +423,8 @@ your user then cannot read its memory or its files, change its code or settings,
   `akdbx-USER.service`, and writes the trust file. It takes the vault, key file and access from `--vault`,
   `--keyfile` and `--access`, then from its last run, then from the answers that `akdbx setup` saved (it asks
   your service manager for your `XDG_CONFIG_HOME`). `--dry-run` shows each change and makes none. It checks the
-  paths, the unit, the Python and the wheel before it stops your broker, and it refuses while your user runs
+  paths, the unit, the Python (3.11 or newer; an install made with another Python is made again) and the wheel
+  before it stops your broker, and it refuses while your user runs
   `akdbx serve` outside its login service (stop that broker first). It keeps a record
   (`/etc/akdbx/isolated-UID.json`) and writes each change to it before it makes the change, so `--undo` also
   reverses a run that stopped part way; a broker that cannot open the vault stops the run. Run it again to update
@@ -436,9 +437,11 @@ your user then cannot read its memory or its files, change its code or settings,
   point the page back at your own broker.
   - `--access tailscale`: the page opens at `https://NAME:PORT` through Tailscale Serve to the broker's Unix socket
     `/run/akdbx-USER/akdbx-unlock.sock`, which only root can reach. Isolate prints the `tailscale serve` command,
-    and the command that removes the old route when the port or the access changes.
+    and the command that removes the old route when the port or the access changes. Check `tailscale serve status`
+    first: if the port serves another user's broker or another service, choose another `--tailnet-port`.
   - `--access relay`: the broker account gets its own relay registration, so the page gets a new address. The old
-    address is no longer used. Later runs keep the `--relay-url` of the first.
+    address is no longer used. Later runs keep the last `--relay-url` that worked. When the broker moves to the
+    relay's new port at its start, isolate writes the new origin to the trust file.
   - Local access is refused: when the broker is stopped, a program of your user can serve a fake page on its
     loopback port, with a certificate from your own mkcert authority.
   - `--vault-place keep` (default) makes the ACL and ownership changes of the next item, without following
