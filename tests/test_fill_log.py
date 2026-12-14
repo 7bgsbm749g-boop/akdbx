@@ -29,6 +29,11 @@ def review(dispatch, session):
     return fill_log_cli.review(dispatch, session)
 
 
+def put(log, action, request, response, note=None, session=None):
+    """One fill as the broker runs it: the session check, then the line."""
+    log.record(action, request, response, note or {}, log.begin({'fill_session': session} if session else {}))
+
+
 def test_fills_in_a_session_and_outside_any_session_are_reviewed_without_secrets():
     broker, typer = make_broker()
     other = start(broker, 'another agent')
@@ -117,42 +122,113 @@ def test_uncertain_deliveries_are_logged_and_a_full_log_reports_lost_lines(monke
     monkeypatch.setattr(fill_log, 'MAX_LINES', 3)
     log = FillLog(clock=lambda: 100.0)
     session = log.dispatch({'action': 'fill-session-start'})['fill_session']
-    log.record('fill', {'mode': 'login'}, {'ok': False, 'delivery': 'uncertain'}, {}, None)
-    log.record('fill', {'mode': 'login'}, {'ok': False, 'delivery': 'not-started'}, {}, None)
-    log.record('fill-sms-code', {}, {'ok': False, 'error': 'code fill outcome uncertain; do not retry automatically'},
-               {}, None)
-    log.record('deliver-secret', {'field': 'password'},
-               {'ok': False, 'error': 'sink helper reply unconfirmed; check the sink before any retry'}, {}, None)
+    put(log, 'fill', {'mode': 'login'}, {'ok': False, 'delivery': 'uncertain'})
+    put(log, 'fill', {'mode': 'login'}, {'ok': False, 'delivery': 'not-started'})
+    put(log, 'fill-sms-code', {}, {'ok': False, 'error': 'code fill outcome uncertain; do not retry automatically'})
+    put(log, 'deliver-secret', {'field': 'password'},
+        {'ok': False, 'error': 'sink helper reply unconfirmed; check the sink before any retry'})
     review_ = review(log.dispatch, session)
     assert review_['lines_lost'] == 0
     assert [(line['action'], line['outcome'], line['mode']) for line in review_['outside_any_session']] == [
         ('fill', 'uncertain', 'login'), ('fill-sms-code', 'uncertain', 'one-time-code'),
         ('deliver-secret', 'uncertain', 'password')]
     for _ in range(3):
-        log.record('fill-card', {'field': 'number'}, {'ok': True, 'card_delivery': 'cdp-card-element-v1'}, {}, None)
+        put(log, 'fill-card', {'field': 'number'}, {'ok': True, 'card_delivery': 'cdp-card-element-v1'})
     # The three lines of the closed session's window are gone; later fills do not add to the count.
     assert review(log.dispatch, session)['lines_lost'] == 3
-    log.record('fill-card', {'field': 'number'}, {'ok': True, 'card_delivery': 'cdp-card-element-v1'}, {}, None)
+    put(log, 'fill-card', {'field': 'number'}, {'ok': True, 'card_delivery': 'cdp-card-element-v1'})
     assert review(log.dispatch, session)['lines_lost'] == 3
 
 
 def test_android_sign_in_sink_and_mode_details():
     log = FillLog()
     delivery = 'android-accessibility-set-text-v1'
-    log.record('android-google-sign-in', {}, {'ok': True, 'filled': [], 'target_delivery': delivery,
-                                              'stopped_at': 'email'}, {}, None)
-    log.record('android-google-sign-in', {}, {'ok': True, 'filled': ['email', 'password'],
-                                              'target_delivery': delivery}, {}, None)
-    log.record('deliver-secret', {'field': 'password'}, {'ok': True, 'state': 'delivered', 'sink': 'app-env',
-                                                         'field': 'password', 'restarted': None}, {}, None)
-    log.record('fill-totp', {'target_url': 'https://[2001:db8::1]:8443/login'},
-               {'ok': True, 'filled': 'totp', 'target_delivery': delivery}, {}, None)
-    log.record('fill', {}, {'ok': True, 'filled': 'login'}, {}, None)
+    sink = 's' * 64  # The longest sink name.
+    put(log, 'android-google-sign-in', {}, {'ok': True, 'filled': [], 'target_delivery': delivery,
+                                            'stopped_at': 'email'})
+    put(log, 'android-google-sign-in', {}, {'ok': True, 'filled': ['email', 'password'],
+                                            'target_delivery': delivery})
+    put(log, 'android-google-sign-in', {}, {'ok': False, 'delivery': 'uncertain'})
+    put(log, 'deliver-secret', {'field': 'password'}, {'ok': True, 'state': 'delivered', 'sink': sink,
+                                                       'field': 'password', 'restarted': None})
+    put(log, 'deliver-secret', {}, {'ok': False, 'error': 'sink write failed; check the sink file'})
+    put(log, 'fill-totp', {'target_url': 'https://[2001:db8::1]:8443/login'},
+        {'ok': True, 'filled': 'totp', 'target_delivery': delivery})
+    put(log, 'fill', {}, {'ok': True, 'filled': 'login'})
     lines = log.dispatch({'action': 'fill-log'})['lines']
-    assert [(line['action'], line['mode'], line['route']) for line in lines] == [
-        ('android-google-sign-in', 'email+password', delivery), ('deliver-secret', 'password', 'sink:app-env'),
-        ('fill-totp', 'totp', delivery), ('fill', 'login', None)]
-    assert lines[2]['target_site'] == 'https://[2001:db8::1]:8443'
+    assert [(line['action'], line['outcome'], line['mode'], line['route']) for line in lines] == [
+        ('android-google-sign-in', 'filled', 'email+password', delivery),
+        ('android-google-sign-in', 'uncertain', 'sign-in', None),
+        ('deliver-secret', 'filled', 'password', 'sink:' + sink), ('deliver-secret', 'uncertain', None, None),
+        ('fill-totp', 'filled', 'totp', delivery), ('fill', 'filled', 'login', None)]
+    assert lines[4]['target_site'] == 'https://[2001:db8::1]:8443'
+
+
+def test_card_and_identity_fills_through_the_broker_name_their_entry_without_the_value():
+    import re
+    from akdbx.broker import Broker
+    from test_broker import RecordingTyper, Vault
+    from test_card_target import CardEntry, FakeCDP, target
+    from test_identities import IDENTITY, LABEL, PhoneIdentity, RecordingTargets, search
+    broker = Broker(Vault([CardEntry()]), RecordingTyper())
+    broker.card_targets.pins['target'] = target(FakeCDP(), broker.clock)
+    session = start(broker)
+    handle = broker.dispatch({'action': 'search-cards', 'card_protocol': 1})['entries'][0]['handle']
+    assert broker.dispatch({'action': 'fill-card', 'card_protocol': 1, 'field': 'cc-number', 'target': 'target',
+                            'handle': handle, 'fill_session': session})['ok'] is True
+    fills = review(broker.dispatch, session)['fills']
+    assert [(line['action'], line['mode'], line['route'], line['entry']) for line in fills] == [
+        ('fill-card', 'cc-number', 'cdp-card-element-v1', {'title': 'Example', 'site': 'https://example.com'})]
+    assert not re.search(r'\d{12}', json.dumps(fills))
+    broker = Broker(Vault([PhoneIdentity(uuid='phone', title=LABEL, path=('Web', LABEL))]), RecordingTyper())
+    broker.identity_targets = RecordingTargets()
+    handle = search(broker)['entries'][0]['handle']
+    assert broker.dispatch({'action': 'fill-identity', 'identity_protocol': 1, 'handle': handle, 'target': 't' * 64,
+                            'field': 'tel', 'start_deadline': broker.clock() + 3})['ok'] is True
+    lines = broker.dispatch({'action': 'fill-log'})['lines']
+    assert [(line['action'], line['mode'], line['entry']['title']) for line in lines] == [('fill-identity', 'tel', LABEL)]
+    assert IDENTITY['tel'] not in json.dumps(lines)
+
+
+def test_every_fill_without_a_session_is_in_one_review():
+    log = FillLog()
+    early = log.dispatch({'action': 'fill-session-start'})['fill_session']
+    put(log, 'fill', {}, {'ok': True})  # Before any review: in the first one.
+    first = review(log.dispatch, early)
+    put(log, 'fill', {}, {'ok': True})  # Between two tasks.
+    running = log.begin({})  # Still running when the next session ends.
+    one = log.dispatch({'action': 'fill-session-start'})['fill_session']
+    two = log.dispatch({'action': 'fill-session-start'})['fill_session']
+    put(log, 'fill', {}, {'ok': True}, session=two)
+    second = review(log.dispatch, one)
+    log.record('fill', {}, {'ok': True}, {}, running)
+    third = review(log.dispatch, two)
+    assert [line['id'] for line in first['outside_any_session']] == [1]
+    assert [line['id'] for line in second['outside_any_session']] == [2]
+    assert second['unnamed_in_progress_at_end'] == 1
+    # The fill that finished after the second review is in the next one.
+    assert [line['id'] for line in third['outside_any_session']] == [4] and third['unnamed_in_progress_at_end'] == 0
+    assert [line['id'] for line in third['fills']] == [3]
+
+
+def test_a_late_fill_that_leaves_a_full_log_counts_as_lost(monkeypatch):
+    monkeypatch.setattr(fill_log, 'MAX_LINES', 2)
+    log = FillLog()
+    session = log.dispatch({'action': 'fill-session-start'})['fill_session']
+    log.begin({'fill_session': session})
+    assert review(log.dispatch, session)['in_progress'] == 1
+    log.record('fill', {}, {'ok': True}, {}, session)
+    for _ in range(2):
+        put(log, 'fill', {}, {'ok': True})
+    result = review(log.dispatch, session)
+    assert result['fills'] == [] and result['lines_lost'] == 1
+
+
+def test_a_paged_read_across_a_broker_restart_is_refused():
+    replies = iter([{'ok': True, 'log_id': 'a', 'lines': [{'id': 1}], 'more': True},
+                    {'ok': True, 'log_id': 'b', 'lines': [{'id': 1}], 'more': False}])
+    result = fill_log_cli._pages(lambda payload: next(replies), {'action': 'fill-log'})
+    assert result['ok'] is False and 'restarted' in result['error']
 
 
 def test_a_generated_password_fill_names_the_staged_entry(deployed):
@@ -172,8 +248,8 @@ def test_every_reply_fits_one_message_and_the_cli_collects_every_page():
     session = log.dispatch({'action': 'fill-session-start'})['fill_session']
     entry = SimpleNamespace(title='Long title ' + 'x' * 200, url='https://' + 'a' * 60 + '.example/login')
     for index in range(fill_log.MAX_LINES):
-        log.record('fill', {'mode': 'login'}, {'ok': True, 'filled': 'login', 'target_delivery': 'r' * 60},
-                   {'entries': [entry]}, session if index % 2 else None)
+        put(log, 'fill', {'mode': 'login'}, {'ok': True, 'filled': 'login', 'target_delivery': 'r' * 60},
+            {'entries': [entry]}, session if index % 2 else None)
     pages = []
 
     def request(payload):

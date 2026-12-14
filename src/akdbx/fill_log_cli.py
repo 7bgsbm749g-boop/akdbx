@@ -15,8 +15,9 @@ def add_parsers(commands):
     p = commands.add_parser(
         'fill-session', help='open or close a fill session: the fills of one task, for review at its end',
         description=('start prints a session ID. Name it on every fill of the task with the environment variable '
-                     f'{ENVIRONMENT}=ID. end closes the session and prints its fills and every fill that named no '
-                     'session while it was open. Tell the user about any fill that you did not ask for.'))
+                     f'{ENVIRONMENT}=ID. end closes the session and prints its fills, and the fills that named no '
+                     'session while it was open or since the previous review. Tell the user about any fill that you '
+                     'did not ask for.'))
     actions = p.add_subparsers(dest='fill_session_command', required=True)
     start = actions.add_parser('start', help='open a session and print its ID')
     start.add_argument('--label', default='', help=f'short text that says what the task is (at most {fill_log.MAX_LABEL} '
@@ -38,13 +39,18 @@ def session_for(payload):
 def _pages(request, payload):
     """Every page of a paged reply, merged into the first page's fields."""
     response = request(payload)
-    lines = []
+    lines, log_id = [], None
     while True:
         if (not isinstance(response, dict) or type(response.get('ok')) is not bool
                 or response['ok'] and not isinstance(response.get('lines'), list)):
             raise ValueError
         if not response['ok']:
             return response
+        # Line IDs start again after a broker restart: pages of two logs do not merge.
+        if log_id is not None and response.get('log_id') != log_id:
+            return {'ok': False, 'error': 'the broker restarted during the read; the earlier lines are gone',
+                    'log_id': response.get('log_id')}
+        log_id = response.get('log_id')
         lines += response['lines']
         if response.get('more') is not True:
             break
@@ -57,7 +63,7 @@ def _pages(request, payload):
 
 
 def review(request, session):
-    """Close a session; its own fills and the fills that named no session while it was open."""
+    """Close a session; its own fills, and the fills without a session that its review took."""
     response = _pages(request, {'action': 'fill-session-end', 'fill_session': session})
     if response['ok']:
         lines = response.pop('lines')

@@ -1054,17 +1054,20 @@ akdbx fill-session end fs-0123456789abcdef
 
 The variable works on every command that fills (`fill`, `fill-totp`,
 `fill-card`, `fill-identity`, `fill-sms-code`, `fill-generated`,
-`deliver-secret`, `android google-sign-in`). Keep the session ID private, as a
-handle. In the `end` result:
+`deliver-secret`, `android google-sign-in`, `sms-add-source --target`). Keep
+the session ID private, as a handle. In the `end` result:
 
 - `fills`: each line must be a fill that you asked for (time, entry title,
   site, mode). A line that you did not ask for means another program used your
   session.
-- `outside_any_session`: fills that named no session while yours was open. They
-  can be the user's own CLI use or another agent without a session; they can
-  also be another program of the user that uses the broker.
+- `outside_any_session`: fills that named no session while yours was open,
+  and earlier ones that no other review has shown (for example between two
+  tasks). They can be the user's own CLI use or another agent without a
+  session; they can also be another program of the user that uses the broker.
 - `in_progress` above 0: a fill that names the session is still running. Run
   `end` again when your fills have finished; the result then has it.
+  `unnamed_in_progress_at_end` above 0: a fill without a session was running
+  at the end; the next review shows it.
 - `ok: false` with `cannot be checked`: the broker restarted during the task,
   or more than 200 sessions were open. `lines_lost` above 0: the log was full.
   In these cases the check is incomplete.

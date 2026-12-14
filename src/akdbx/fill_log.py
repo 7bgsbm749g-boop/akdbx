@@ -35,12 +35,13 @@ MAX_TEXT = 100
 PAGE_BYTES = 48 * 1024
 # The mode of a fill whose request names none.
 DEFAULT_MODES = {'fill': 'login', 'fill-totp': 'totp', 'fill-sms-code': 'one-time-code',
-                 'sms-add-source': 'webhook-url'}
+                 'sms-add-source': 'webhook-url', 'android-google-sign-in': 'sign-in'}
 # Fixed error texts of handlers whose value may have been delivered.
-UNCERTAIN = ('outcome uncertain', 'unconfirmed', 'check the sink before any retry')
-SESSION_DROPPED = ('fill session dropped: more than 200 sessions were open; fills after it started '
+UNCERTAIN = ('outcome uncertain', 'unconfirmed', 'check the sink')
+SESSION_DROPPED = ('fill session dropped at the limit of 200 sessions; the fills since it started '
                    'cannot all be checked')
-SESSION_UNKNOWN = 'unknown fill session: the broker restarted since it started; fills before the restart cannot be checked'
+SESSION_UNKNOWN = ('unknown fill session: the broker restarted, or dropped the session at its limit; '
+                   'the fills since it started cannot be checked')
 
 
 def logged(request):
@@ -74,7 +75,7 @@ def _route(action, response):
         if key.endswith('_delivery') and isinstance(value, str) and len(value) <= 60:
             return value
     if action == 'deliver-secret' and isinstance(response.get('sink'), str):
-        return 'sink:' + response['sink'][:60]
+        return 'sink:' + response['sink'][:64]
     return None
 
 
@@ -118,6 +119,9 @@ class FillLog:
         self.next_id = 1
         self.sessions = {}
         self.dropped = deque(maxlen=1000)
+        # Fills that named no session, up to this line, were in a review already.
+        self.reviewed_upto = 0
+        self.unnamed_in_progress = 0
         self.lock = threading.Lock()
 
     def begin(self, request):
@@ -130,33 +134,38 @@ class FillLog:
         with self.lock:
             info = self.sessions.get(session) if isinstance(session, str) else None
             if info is None or info['ended'] is not None:
+                self.unnamed_in_progress += 1
                 return None
             info['in_progress'] += 1
             return session
 
     def record(self, action, request, response, note, session):
         """Add the line of one fill; ``note`` holds what the handlers learned about it."""
+        line = None
         try:
             outcome = _outcome(response) if isinstance(response, dict) else None
-            if outcome is None:
-                return
-            entries = note.get('entries') or [None]
-            title = note.get('title', getattr(entries[0], 'title', None))
-            site = note.get('site', getattr(entries[0], 'url', None))
-            line = {'time': round(self.clock(), 3), 'action': action, 'outcome': outcome, 'session': session,
-                    'mode': _mode(action, request, response, note), 'route': _route(action, response),
-                    'entry': None if title is None and site is None else {'title': _text(title), 'site': _origin(site)},
-                    'target_site': _origin(request.get('target_url'))}
-            with self.lock:
-                line['id'] = self.next_id
-                self.next_id += 1
-                self.lines.append(line)
+            if outcome is not None:
+                entries = note.get('entries') or [None]
+                title = note.get('title', getattr(entries[0], 'title', None))
+                site = note.get('site', getattr(entries[0], 'url', None))
+                line = {'time': round(self.clock(), 3), 'action': action, 'outcome': outcome, 'session': session,
+                        'mode': _mode(action, request, response, note), 'route': _route(action, response),
+                        'entry': None if title is None and site is None else {
+                            'title': _text(title), 'site': _origin(site)},
+                        'target_site': _origin(request.get('target_url'))}
         finally:
-            if session is not None:
-                with self.lock:
-                    info = self.sessions.get(session)
+            with self.lock:
+                info = self.sessions.get(session) if session is not None else None
+                if session is None:
+                    self.unnamed_in_progress -= 1
+                elif info is not None:
+                    info['in_progress'] -= 1
+                if line is not None:
+                    line['id'] = self.next_id
+                    self.next_id += 1
+                    self.lines.append(line)
                     if info is not None:
-                        info['in_progress'] -= 1
+                        info['named'] += 1
 
     def dispatch(self, request):
         action = request.get('action')
@@ -175,8 +184,7 @@ class FillLog:
                     self.sessions.pop(oldest)
                     self.dropped.append(oldest)
                 self.sessions[session] = {'label': _text(label, MAX_LABEL), 'started': round(self.clock(), 3),
-                                          'ended': None, 'first_id': self.next_id, 'last_id': None,
-                                          'in_progress': 0}
+                                          'ended': None, 'first_id': self.next_id, 'in_progress': 0, 'named': 0}
             return {'ok': True, 'fill_session': session, 'log_id': self.log_id}
         if action == 'fill-session-end':
             session, after = request.get('fill_session'), request.get('after', 0)
@@ -190,8 +198,14 @@ class FillLog:
                     return {'ok': False, 'error': SESSION_DROPPED if session in self.dropped else SESSION_UNKNOWN,
                             'log_id': self.log_id, 'log_started': self.started}
                 if info['ended'] is None:
-                    info['ended'], info['last_id'] = round(self.clock(), 3), self.next_id - 1
-                return self._review(session, info, after)
+                    # The review takes the fills that named no session while this session was open, and
+                    # every earlier one that no review took yet, so a fill between two sessions is in one too.
+                    info.update(ended=round(self.clock(), 3), outside_to=self.next_id - 1,
+                                outside_from=min(info['first_id'], self.reviewed_upto + 1),
+                                named_at_end=info['named'], unnamed_running=self.unnamed_in_progress)
+                    self.reviewed_upto = max(self.reviewed_upto, self.next_id - 1)
+                lines, oldest, info = list(self.lines), (self.lines[0]['id'] if self.lines else self.next_id), dict(info)
+            return self._review(session, info, after, lines, oldest)
         if action == 'fill-log':
             after = request.get('after', 0)
             if set(request) - {'action', 'after'}:
@@ -199,23 +213,27 @@ class FillLog:
             if type(after) is not int or after < 0:
                 return {'ok': False, 'error': 'after must be a line ID'}
             with self.lock:
-                lines, more = _page(self.lines, after)
-                return {'ok': True, 'log_id': self.log_id, 'log_started': self.started,
-                        'next_id': self.next_id, 'lines': lines, 'more': more}
+                lines, next_id = list(self.lines), self.next_id
+            lines, more = _page(lines, after)
+            return {'ok': True, 'log_id': self.log_id, 'log_started': self.started,
+                    'next_id': next_id, 'lines': lines, 'more': more}
         return {'ok': False, 'error': 'unknown action'}
 
-    def _review(self, session, info, after):
-        """One page of the session's fills and of the fills that named no session while it was open.
+    def _review(self, session, info, after, lines, oldest):
+        """One page of the session's fills and of the fills without a session that the end took.
 
         A fill that started before the end and finished after it still carries the
-        session, so it is in the session's lines whenever it finishes.
+        session, so it is in the session's lines whenever it finishes. A fill without
+        a session that finishes after the end is in the next session's review.
         """
-        first, last = info['first_id'], info['last_id']
-        oldest = self.lines[0]['id'] if self.lines else self.next_id
-        lines, more = _page((line for line in self.lines if line['id'] >= first and (
-            line['session'] == session or line['session'] is None and line['id'] <= last)), after)
+        start, end = info['outside_from'], info['outside_to']
+        late = sum(1 for line in lines if line['session'] == session and line['id'] > end)
+        page, more = _page((line for line in lines if line['session'] == session
+                            or line['session'] is None and start <= line['id'] <= end), after)
         return {'ok': True, 'fill_session': session, 'label': info['label'], 'started': info['started'],
                 'ended': info['ended'], 'log_id': self.log_id, 'in_progress': info['in_progress'],
-                'lines': lines, 'more': more,
-                # Lines of the window that a full log dropped: the review is incomplete.
-                'lines_lost': max(0, min(oldest, last + 1) - first)}
+                'unnamed_in_progress_at_end': info['unnamed_running'], 'lines': page, 'more': more,
+                # Lines that a full log dropped before this review (lines leave the log oldest first):
+                # those up to the end, and the session's own lines after it.
+                'lines_lost': max(0, min(oldest, end + 1) - start)
+                + max(0, info['named'] - info['named_at_end'] - late)}
