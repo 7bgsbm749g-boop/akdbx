@@ -35,6 +35,37 @@ def session_for(payload):
     return payload
 
 
+def _pages(request, payload):
+    """Every page of a paged reply, merged into the first page's fields."""
+    response = request(payload)
+    lines = []
+    while True:
+        if (not isinstance(response, dict) or type(response.get('ok')) is not bool
+                or response['ok'] and not isinstance(response.get('lines'), list)):
+            raise ValueError
+        if not response['ok']:
+            return response
+        lines += response['lines']
+        if response.get('more') is not True:
+            break
+        if not response['lines'] or not all(type(line.get('id')) is int for line in response['lines']):
+            raise ValueError
+        response = request({**payload, 'after': response['lines'][-1]['id']})
+    response = {**response, 'lines': lines}
+    response.pop('more', None)
+    return response
+
+
+def review(request, session):
+    """Close a session; its own fills and the fills that named no session while it was open."""
+    response = _pages(request, {'action': 'fill-session-end', 'fill_session': session})
+    if response['ok']:
+        lines = response.pop('lines')
+        response['fills'] = [line for line in lines if line.get('session') == session]
+        response['outside_any_session'] = [line for line in lines if line.get('session') is None]
+    return response
+
+
 def run(args, request):
     if args.command == 'fill-session' and args.fill_session_command == 'end' and not SESSION.fullmatch(args.session):
         print(json.dumps({'ok': False, 'error': 'not a fill session ID; nothing sent'}))
@@ -45,18 +76,18 @@ def run(args, request):
             print(json.dumps({'ok': False, 'error': 'broker has no fill log; require broker 0.72.0 or newer'}))
             return 1
         if args.command == 'fill-log':
-            payload = {'action': 'fill-log', 'after': args.after}
+            response = _pages(request, {'action': 'fill-log', 'after': args.after})
         elif args.fill_session_command == 'start':
-            payload = {'action': 'fill-session-start', 'label': args.label}
+            response = request({'action': 'fill-session-start', 'label': args.label})
+            if not isinstance(response, dict) or type(response.get('ok')) is not bool:
+                raise ValueError
         else:
-            payload = {'action': 'fill-session-end', 'fill_session': args.session}
-        response = request(payload)
-        if not isinstance(response, dict) or type(response.get('ok')) is not bool:
-            raise ValueError
+            response = review(request, args.session)
     except Exception:
         print(json.dumps({'ok': False, 'error': 'fill log request failed'}))
         return 1
-    print(json.dumps(response, ensure_ascii=False))
+    # ASCII escapes: a redirected Windows console code page cannot fail on a title.
+    print(json.dumps(response))
     if response['ok'] and args.command == 'fill-session' and args.fill_session_command == 'start':
         print(f'Name this session on each fill: {ENVIRONMENT}={response.get("fill_session")} akdbx fill ...',
               file=sys.stderr)

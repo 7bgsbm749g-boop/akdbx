@@ -156,7 +156,7 @@ class Broker:
         self.wall_clock = wall_clock
         # Every secret delivery, in memory only (fill_log.py); _resolve notes each entry a fill uses.
         self.fill_log = fill_log.FillLog(wall_clock)
-        self._fill_entries = threading.local()
+        self._fill_note = threading.local()
         self._key = secrets.token_bytes(32)
         self._handles: dict[str, Handle] = {}
         self._state_lock = threading.Lock()
@@ -397,10 +397,16 @@ class Broker:
             item = self._handles.pop(handle, None)  # one use, successful or not
         if item is None:
             raise ValueError("unknown or expired handle; search again")
-        used = getattr(self._fill_entries, 'entries', None)
-        if used is not None:
-            used.append(item.entry)
+        self.note_fill(entry=item.entry)
         return item.entry
+
+    def note_fill(self, *, entry=None, **values):
+        """Tell the fill log about the fill that this thread runs (fill_log.FillLog.record)."""
+        note = getattr(self._fill_note, 'value', None)
+        if note is not None:
+            if entry is not None:
+                note.setdefault('entries', []).append(entry)
+            note.update(values)
 
     @staticmethod
     def _validate_credential_text(*values: str) -> None:
@@ -426,14 +432,15 @@ class Broker:
         if not fill_log.logged(request):
             return self._dispatch_request(request, delivery_ready=delivery_ready)
         # A fill: the log gets one line if a secret was, or may have been, delivered.
-        session = self.fill_log.session_of(request)
+        session = self.fill_log.begin(request)
         request = {key: value for key, value in request.items() if key != 'fill_session'}
-        self._fill_entries.entries = []
+        self._fill_note.value = note = {}
+        response = None
         try:
             response = self._dispatch_request(request, delivery_ready=delivery_ready)
         finally:
-            entries, self._fill_entries.entries = self._fill_entries.entries, None
-        self.fill_log.record(action, request, response, entries, session)
+            self._fill_note.value = None
+            self.fill_log.record(action, request, response, note, session)
         return response
 
     def _dispatch_request(self, request: dict, *, delivery_ready=None) -> dict:

@@ -1063,8 +1063,11 @@ handle. In the `end` result:
 - `outside_any_session`: fills that named no session while yours was open. They
   can be the user's own CLI use or another agent without a session; they can
   also be another program of the user that uses the broker.
-- `ok: false` with `cannot be checked`: the broker restarted during the task.
-  `lines_lost` above 0: the log was full. In both cases the check is incomplete.
+- `in_progress` above 0: a fill that names the session is still running. Run
+  `end` again when your fills have finished; the result then has it.
+- `ok: false` with `cannot be checked`: the broker restarted during the task,
+  or more than 200 sessions were open. `lines_lost` above 0: the log was full.
+  In these cases the check is incomplete.
 
 Tell the user at once about each fill that you did not ask for, with its time,
 entry title, site and route, and about an incomplete check. Recommend that they

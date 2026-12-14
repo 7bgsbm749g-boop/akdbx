@@ -1967,6 +1967,9 @@ class WriteManager:
         if found is None:
             raise WriteError('unknown or expired generated fill handle; start again')
         op, mode = found
+        # The fill log names the staged entry, not the proxy below.
+        getattr(self.broker, 'note_fill', lambda **_: None)(title=op.values.get('title'),
+                                                            site=op.values.get('url'), mode=mode)
         if op.state != 'pending' or op.password is None or op.revision != self.revision:
             raise WriteError('stale generated password; start again')
         self._require_available()
