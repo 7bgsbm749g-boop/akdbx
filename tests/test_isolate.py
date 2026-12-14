@@ -156,26 +156,46 @@ def test_restore_keeps_a_mask_without_named_entries(tmp_path):
         os.close(fd)
 
 
-def test_giving_the_vault_back_removes_the_entry_that_a_broker_save_added(tmp_path):
+MANUAL_ACL = [(posix_acl.USER_OBJ, 6, posix_acl.NO_ID), (posix_acl.USER, 4, ACCOUNT_UID + 1),
+              (posix_acl.GROUP_OBJ, 4, posix_acl.NO_ID), (posix_acl.MASK, 4, posix_acl.NO_ID),
+              (posix_acl.OTHER, 0, posix_acl.NO_ID)]
+
+
+@pytest.mark.parametrize('acl, mode', [(None, 0o600), (MANUAL_ACL, 0o640)])
+def test_giving_the_vault_back_puts_its_mode_and_acl_back_after_a_broker_save(tmp_path, acl, mode):
     folder = tmp_path / 'Sync'
     folder.mkdir(mode=0o700)
     _acl_or_skip(folder)
     vault = folder / 'vault.kdbx'
     vault.write_bytes(b'synthetic encrypted vault')
-    # A save by the broker account: a named entry for the desktop user, whose mask the group bits show.
-    os.setxattr(vault, posix_acl.ACCESS, posix_acl.pack([
+    vault.chmod(mode)
+    if acl:  # an ACL that the user set before (a manual setup of 0.74.0 gives other accounts entries)
+        os.setxattr(vault, posix_acl.ACCESS, posix_acl.pack(acl))
+    fd = os.open(vault, os.O_RDONLY)
+    try:
+        before = isolate_cli.vault_state(fd, os.fstat(fd))
+    finally:
+        os.close(fd)
+    assert before == {'mode': mode, 'acl': [list(entry) for entry in acl] if acl else None}
+    # A save by the broker account replaces the file: a new ACL with only a named entry for the desktop user.
+    saved = folder / '.vault.kdbx.tmp'
+    saved.write_bytes(b'the broker saved this')
+    os.setxattr(saved, posix_acl.ACCESS, posix_acl.pack([
         (posix_acl.USER_OBJ, 6, posix_acl.NO_ID), (posix_acl.USER, 6, os.getuid()),
         (posix_acl.GROUP_OBJ, 0, posix_acl.NO_ID), (posix_acl.MASK, 6, posix_acl.NO_ID),
         (posix_acl.OTHER, 0, posix_acl.NO_ID)]))
+    os.replace(saved, vault)
     assert stat.S_IMODE(vault.stat().st_mode) == 0o660
     isolation = Isolation(_args(), runner=None, paths=Paths(tmp_path / 'root'), users=None, euid=lambda: 0,
                           platform='linux', out=io.StringIO())
     isolation.user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_name='alice')
-    isolation.give_back({'vault': str(vault)})
-    assert stat.S_IMODE(vault.stat().st_mode) == 0o600
-    with pytest.raises(OSError) as error:
-        os.getxattr(vault, posix_acl.ACCESS)
-    assert error.value.errno == errno.ENODATA
+    isolation.give_back({'vault': str(vault), 'vault_before': json.loads(json.dumps(before))})
+    assert stat.S_IMODE(vault.stat().st_mode) == mode
+    fd = os.open(vault, os.O_RDONLY)
+    try:
+        assert sorted(posix_acl.read(fd) or []) == sorted(acl or [])
+    finally:
+        os.close(fd)
 
 
 def test_with_user_recomputes_the_mask_from_the_group_class():
@@ -187,6 +207,21 @@ def test_with_user_recomputes_the_mask_from_the_group_class():
         result, key=lambda entry: (entry[0], entry[2] if entry[0] in (posix_acl.USER, posix_acl.GROUP) else 0))
     with pytest.raises(posix_acl.AclError):
         posix_acl.parse(b'\x01\x00\x00\x00')
+
+
+def test_a_vault_with_the_longest_name_is_copied(tmp_path):
+    name = 'v' * 250 + '.kdbx'  # 255 bytes, the longest name of a file
+    (tmp_path / name).write_bytes(b'synthetic encrypted vault')
+    target = tmp_path / 'target'
+    target.mkdir()
+    source = os.open(tmp_path / name, os.O_RDONLY)
+    folder = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        isolate_cli.copy_file(source, folder, name, os.getuid(), os.getgid())
+    finally:
+        os.close(source)
+        os.close(folder)
+    assert (target / name).read_bytes() == b'synthetic encrypted vault' and os.listdir(target) == [name]
 
 
 def test_a_copy_is_complete_or_absent(tmp_path, monkeypatch):
@@ -464,11 +499,13 @@ def test_tailscale_keep_writes_the_unit_and_trust_file_and_gives_the_vault_in_pl
     assert record['vault_place'] == 'keep' and record['served_vault'] == vault
     assert record['user_unit'] == UNIT_BEFORE and record['restart_pending'] is False
     assert [sync, 'access', None, False, None] in record['granted']
+    assert record['vault_before'] == {'mode': 0o600, 'acl': None} and record['completed'] is True
     assert stat.S_IMODE(system.record.stat().st_mode) == 0o600
     route = next(i for i, line in enumerate(result['next'])
                  if 'tailscale serve --bg --https=9443' in line and 'akdbx-unlock.sock' in line)
     assert route < next(i for i, line in enumerate(result['next']) if "run 'akdbx status'" in line)
     assert any(f'akdbx --socket {socket} extension refresh' in line for line in result['next'])
+    assert any('Reset broker trust' in line and 'the isolated broker' in line for line in result['next'])
 
 
 def test_a_second_run_keeps_the_record_and_restarts_nothing(system, monkeypatch):
@@ -487,7 +524,7 @@ def test_a_second_run_keeps_the_record_and_restarts_nothing(system, monkeypatch)
     second = json.loads(system.record.read_text())
     assert second['granted'] == first['granted']
     # The account home is the same: no new identity, and SMS sources stay.
-    assert not any('new identity key' in line or 'SMS sources' in line for line in result['next'])
+    assert not any('Reset broker trust' in line or 'SMS sources' in line for line in result['next'])
     # The state of the user's own broker before the first run stays the one that --undo gives back.
     assert second['user_unit'] == UNIT_BEFORE
 
@@ -797,7 +834,11 @@ def test_undo_gives_the_broker_back_to_the_user(system, monkeypatch):
     assert '/usr/bin/systemctl disable --now akdbx-alice.service' in calls
     assert '/usr/bin/systemctl --user -M alice@ enable akdbx.service' in calls
     assert '/usr/bin/systemctl --user -M alice@ start akdbx.service' in calls
-    assert any('sudo tailscale serve --bg --https=9443 https://127.0.0.1:9444' in line for line in result['next'])
+    point_back = next(line for line in result['next'] if 'https://127.0.0.1:9444' in line)
+    # Only a port that still shows the broker account's socket is pointed back (another service may use it now).
+    assert point_back.startswith('If sudo tailscale serve status still shows port 9443 with "unix:')
+    assert 'sudo tailscale serve --bg --https=9443 https://127.0.0.1:9444' in point_back
+    assert any('Reset broker trust' in line and 'your own broker' in line for line in result['next'])
 
 
 def test_undo_puts_back_a_trust_file_that_was_there_before(system, monkeypatch):
@@ -957,6 +998,8 @@ def test_a_relay_broker_that_moves_to_a_new_port_at_its_start_is_followed(system
     system.runner.saved_origin = system.runner.expect_origin = moved
     result = system.make(vault=system.vault, access='relay').execute()
     assert result['ok'] and result['origin'] == moved
+    # A move at a later start (a reboot) needs another run, which writes the new origin.
+    assert any('run this command again' in line for line in result['next'])
     assert json.loads(system.trust.read_text())['unlock_origin'] == moved
     assert json.loads(system.record.read_text())['origin'] == moved
 
@@ -1004,6 +1047,70 @@ def test_a_second_undo_does_not_copy_the_vault_back_again(system):
     assert len(list(system.sync.glob('vault.before-akdbx-undo-*.kdbx'))) == 1
 
 
+@pytest.mark.parametrize('place', ['move', 'keep'])
+def test_a_run_after_an_interrupted_undo_starts_from_the_users_vault(system, place):
+    _tailscale(system, vault_place='move').execute()
+    system.copy.write_bytes(b'the broker saved this')
+    system.runner.started = ('failed', 'failed')
+    with pytest.raises(Refusal, match='did not keep running'):
+        _undo(system)
+    assert json.loads(system.record.read_text())['given_back'] is True
+    system.vault.write_bytes(b'you changed it after the undo')
+    system.runner.started = ('active', 'running')
+    result = system.make(vault_place=place).execute()
+    # The placement that the undo gave back is not given back again, and the new one starts from your file.
+    assert not any('back as it was' in change for change in result['changes'])
+    assert system.vault.read_bytes() == b'you changed it after the undo'
+    assert len(list(system.sync.glob('vault.before-akdbx-undo-*.kdbx'))) == 1
+    if place == 'move':
+        assert system.copy.read_bytes() == b'you changed it after the undo'
+    record = json.loads(system.record.read_text())
+    assert 'given_back' not in record and record['moved'] is (place == 'move')
+    assert any('Reset broker trust' in line for line in result['next'])
+
+
+def test_a_retry_after_a_failed_first_start_still_shows_the_first_steps(system):
+    system.runner.fail = {'systemctl restart'}
+    with pytest.raises(Refusal, match='restart'):
+        _tailscale(system).execute()
+    assert json.loads(system.record.read_text())['completed'] is False
+    system.runner.fail = set()
+    result = system.make().execute()
+    assert any('Reset broker trust' in line for line in result['next'])
+    assert any('SMS sources' in line for line in result['next'])
+    assert json.loads(system.record.read_text())['completed'] is True
+
+
+def test_a_planned_restart_is_in_the_record_before_the_install_or_unit_changes(system, monkeypatch):
+    seen = []
+    call = Runner.__call__
+
+    def runner(self, argv, **kwargs):
+        if '--force-reinstall' in map(str, argv):
+            seen.append(('install', json.loads(system.record.read_text())['restart_pending']))
+        return call(self, argv, **kwargs)
+    monkeypatch.setattr(Runner, '__call__', runner)
+    write = isolate_cli.write_root_file
+
+    def write_root_file(path, text, *args, **kwargs):
+        if path.suffix == '.service':
+            seen.append(('unit', json.loads(system.record.read_text())['restart_pending']))
+        return write(path, text, *args, **kwargs)
+    monkeypatch.setattr(isolate_cli, 'write_root_file', write_root_file)
+    _tailscale(system).execute()
+    assert ('install', True) in seen
+    seen.clear()
+    isolation = system.make(wheel=None, ssh_agent=True)  # a new unit, and no install
+    isolation.installed_version = lambda: __version__
+    isolation.execute()
+    assert seen == [('unit', True)]
+
+
+def test_a_dry_run_checks_that_a_named_wheel_exists(system, tmp_path):
+    with pytest.raises(Refusal, match='is not a file'):
+        _tailscale(system, dry_run=True, wheel=tmp_path / 'missing.whl').execute()
+
+
 def test_names_for_copies_aside_are_new_each_time():
     assert isolate_cli._stamp() != isolate_cli._stamp()
 
@@ -1040,6 +1147,11 @@ def _existing(user, uid):
                  config / 'systemd' / 'user' / 'akdbx.service'):
         if os.path.lexists(path):
             found.append(str(path))
+    # The user's service manager can know the unit from another folder than this environment names.
+    result = subprocess.run(['systemctl', '--user', '-M', user + '@', 'show', 'akdbx.service', '--property=LoadState',
+                             '--value'], capture_output=True, text=True, timeout=30)
+    if result.returncode != 0 or result.stdout.strip() != 'not-found':
+        found.append(f"the unit akdbx.service of {user}'s service manager ({result.stdout.strip() or 'no answer'})")
     return found
 
 

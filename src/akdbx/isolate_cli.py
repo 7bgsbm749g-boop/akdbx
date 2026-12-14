@@ -45,7 +45,7 @@ WHEEL_LIMIT = 64 * 1024 * 1024
 SUMS_LIMIT = 64 * 1024
 STATE_LIMIT = 64 * 1024
 RECORD_VERSION = 1
-START_TIMEOUT = 30
+START_TIMEOUT = 90
 USER_START_CHECKS = 6  # half-second checks that the user's own broker keeps running after --undo starts it
 MIN_PYTHON = (3, 11)
 PYTHON_VERSION = 'import sys; print("%d.%d.%d" % sys.version_info[:3])'
@@ -57,6 +57,11 @@ LOCAL_REFUSAL = (
     'local access cannot be isolated: when the broker is stopped, a program of your user can serve a fake page '
     'on its loopback port, with a certificate from your own mkcert authority. Use --access tailscale (Tailscale '
     'Serve to the broker\'s Unix socket, which only root can reach) or --access relay.')
+# The browser extension trusts one broker key; a broker in another account has another key.
+EXTENSION_PAIRING = ('The browser extension trusts one broker key. To pair it with {who}: in its popup, click Reset '
+                     'broker trust... and then Reset and pair again when the address stays the same, or Forget this '
+                     'broker... and then Forget and confirm again when the address changes (see "Reset" and "Forget" '
+                     'in docs/private-pages.md).')
 NO_UNIT = {'present': False, 'enabled': False, 'runtime': False, 'active': False}
 
 
@@ -192,6 +197,29 @@ def chown_tree(directory, name, uid, gid, changed):
             os.close(fd)
 
 
+def vault_state(fd, info):
+    """The mode and access ACL entries (None: no ACL) of an open vault file, for :func:`put_vault_state`."""
+    try:
+        acl = posix_acl.read(fd)
+    except posix_acl.AclError:
+        acl = None
+    return {'mode': stat.S_IMODE(info.st_mode), 'acl': [list(entry) for entry in acl] if acl else None}
+
+
+def put_vault_state(fd, state):
+    """Give an open vault file the mode and access ACL that :func:`vault_state` saw."""
+    try:
+        if state.get('acl'):
+            os.setxattr(fd, posix_acl.ACCESS, posix_acl.pack([tuple(entry) for entry in state['acl']]))
+        else:
+            os.removexattr(fd, posix_acl.ACCESS)
+    except OSError as exc:
+        if exc.errno not in {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}:
+            raise
+    # After the ACL: the group bits of the mode are its mask (or the group entry), as they were.
+    os.fchmod(fd, state['mode'])
+
+
 def _exists(name, folder):
     try:
         os.stat(name, dir_fd=folder, follow_symlinks=False)
@@ -208,7 +236,7 @@ def copy_file(source, folder, name, uid, gid, mode=0o600):
     """
     if not stat.S_ISREG(os.fstat(source).st_mode):
         raise Refusal(f'{name}: the source is not a regular file')
-    temporary = f'.{name}.akdbx-copy-{secrets.token_hex(8)}'
+    temporary = f'.akdbx-copy-{secrets.token_hex(8)}'  # short: a long vault name must not make it too long
     out = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600, dir_fd=folder)
     try:
         try:
@@ -401,6 +429,9 @@ class Isolation:
         self.dry = bool(args.dry_run)
         self.changes, self.notes, self.next = [], [], []
         self.installed = self.install_needed = self.moved = self.transition = self.restart_pending = False
+        self.fresh = False  # an interrupted --undo gave the last placement back: start a new one
+        self.completed = False  # a run of this record reached a working broker
+        self.vault_before = None  # the vault's mode and access ACL before the first placement
         self.recorded = False  # a record of this run exists: --undo can reverse it
         self.granted, self.snapshots, self.tailscale_ports = [], [], []
         self.previous = None
@@ -533,6 +564,7 @@ class Isolation:
             self.place = self.args.vault_place or record['vault_place']
             # A new vault, key file or place: the last run's placement is given back first.
             self.transition = (self.vault, self.keyfile, self.place) != (old_vault, old_key, record['vault_place'])
+            self.fresh = bool(record.get('given_back'))
         else:
             vault = self.args.vault or saved.get('vault')
             if not vault:
@@ -631,7 +663,7 @@ class Isolation:
 
     def check_files(self):
         """The vault, key file and snapshot folder must be reachable without links before anything changes."""
-        if self.place == 'move' and not self.transition and (self.previous or {}).get('moved'):
+        if self.place == 'move' and not (self.transition or self.fresh) and (self.previous or {}).get('moved'):
             return  # the broker account has its copy; the user's old file is not needed
         with Chain(self.vault) as chain:
             _, _, info = chain.leaf
@@ -711,7 +743,7 @@ class Isolation:
             return
         if self.args.wheel is not None:
             self.wheel_path = self.absolute(self.args.wheel)
-            if not self.dry and not self.wheel_path.is_file():
+            if not self.wheel_path.is_file():
                 raise Refusal(f'{self.wheel_path} is not a file')
         elif not self.dry:
             self.workdir = tempfile.mkdtemp(prefix='akdbx-isolate-')
@@ -749,7 +781,8 @@ class Isolation:
                 'tailscale_name': self.tailscale_name, 'tailnet_port': self.tailnet_port,
                 'tailscale_ports': self.tailscale_ports, 'relay_url': self.relay_url, 'ssh_agent': self.ssh_agent,
                 'user_unit': self.user_unit, 'trust_before': self.trust_before,
-                'restart_pending': self.restart_pending, 'granted': self.granted, 'snapshots': self.snapshots}
+                'restart_pending': self.restart_pending, 'completed': self.completed, 'granted': self.granted,
+                'snapshots': self.snapshots, 'vault_before': self.vault_before}
 
     def save_record(self):
         if not self.dry:
@@ -777,10 +810,14 @@ class Isolation:
         if self.access == 'tailscale' and self.tailnet_port not in self.tailscale_ports:
             self.tailscale_ports.append(self.tailnet_port)
         self.restart_pending = bool(previous.get('restart_pending'))
-        if not self.transition:
+        # After an interrupted --undo the vault is back with the user: the next placement starts from their file.
+        if not self.fresh:
+            self.completed = bool(previous.get('completed'))
+        if not (self.transition or self.fresh):
             self.granted = [list(item) for item in previous.get('granted', [])]
             self.snapshots = list(dict.fromkeys([*previous.get('snapshots', []), *self.snapshots]))
             self.moved = bool(previous.get('moved')) and self.place == 'move'
+            self.vault_before = previous.get('vault_before')
         self.save_record()
 
     def load_record(self):
@@ -865,6 +902,7 @@ class Isolation:
             # The same version from another build (an explicit --wheel) replaces the installed files.
             self.checked([*pip, '--force-reinstall', '--no-deps', self.wheel_path], umask=0o022, timeout=300)
         self.restart_pending = True
+        self.save_record()  # a stop after the install must still restart the broker at the next run
         self.change(f'install akdbx in {self.venv} from {source}', install)
         self.installed = True
 
@@ -903,6 +941,10 @@ class Isolation:
             path, fd, info = chain.leaf
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid not in {self.user.pw_uid, uid}:
                 raise Refusal(f'{self.vault} must be a regular file of {self.user.pw_name} with one link')
+            if self.vault_before is None:
+                # --undo puts back the whole ACL: a save by the broker replaces the file and its ACL.
+                self.vault_before = vault_state(fd, info)
+                self.save_record()
             folder_path, folder, _ = chain.folders[-1]
             self.grant_folders(chain.folders[1:-1], uid)
             self.grant(folder_path, folder, uid, rwx, 'access')
@@ -1046,6 +1088,7 @@ class Isolation:
         if current == text:
             return False
         self.restart_pending = True
+        self.save_record()
         self.change(f'write the system unit {self.unit_path}', lambda: write_root_file(self.unit_path, text))
         return True
 
@@ -1125,7 +1168,7 @@ class Isolation:
         self.own_code_note()
         self.settings()
         self.preflight()
-        if self.transition:
+        if self.transition and not self.fresh:
             self.change(f'stop {self.unit_name} and give {self.previous["vault"]} back as it was (the vault, key '
                         'file or vault place changes)', lambda: self.release(self.previous))
         self.begin_record()
@@ -1173,16 +1216,20 @@ class Isolation:
         if not self.dry:
             status = self.wait_and_check(uid)
             self.restart_pending = False
+            first = not self.completed
+            self.completed = True
             self.save_record()
-        self.next_steps()
+        else:
+            first = not self.completed
+        self.next_steps(first)
         return {'ok': True, 'dry_run': self.dry, 'user': self.user.pw_name, 'account': self.account,
                 'unit': self.unit_name, 'socket': str(self.socket), 'vault': str(self.served_vault),
                 'vault_place': self.place, 'access': self.access, 'origin': self.origin,
                 'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
 
-    def next_steps(self):
+    def next_steps(self, first):
+        """What the administrator and the user do next; ``first``: no earlier run of this record reached a broker."""
         unlock = self.socket.with_name('akdbx-unlock.sock')
-        first = self.previous is None
         if self.access == 'tailscale':
             self.next.append(
                 f'Point Tailscale Serve at the broker\'s Unix socket: first run sudo tailscale serve status. If port '
@@ -1190,16 +1237,20 @@ class Isolation:
                 f'other than your own broker (another user\'s broker, another service), run this command again with '
                 f'another --tailnet-port instead of replacing it. Otherwise run: sudo tailscale serve --bg '
                 f'--https={self.tailnet_port} "unix:{unlock}"')
-        elif first or (self.previous or {}).get('origin') != self.origin:
-            self.next.append(f'The page now opens at {self.origin}. Forget the old address: it is no longer used.')
+        else:
+            if first or (self.previous or {}).get('origin') != self.origin:
+                self.next.append(f'The page now opens at {self.origin}. Forget the old address: it is no longer used.')
+            # The broker moves to a new relay port at a later start of its own; the trust file names the origin.
+            self.next.append("If the unlock link later fails because the relay moved the broker to a new port, run "
+                             "this command again: it writes the broker's new address to the trust file.")
         for port in self.tailscale_ports:
             if not (self.access == 'tailscale' and port == self.tailnet_port):
                 self.next.append(f'If sudo tailscale serve status still shows port {port} with "unix:{unlock}", remove '
                                  f'that earlier route: sudo tailscale serve --https={port} off')
         self.next.append(f"As {self.user.pw_name}, run 'akdbx status' to get the unlock link, then unlock the vault.")
         if first:
-            self.next.append('The browser extension asks you once to confirm the new broker (it has a new identity '
-                             f'key). If you installed its launcher with --socket, run as {self.user.pw_name}: '
+            self.next.append(EXTENSION_PAIRING.format(who='the isolated broker'))
+            self.next.append(f'If you installed the extension\'s launcher with --socket, run as {self.user.pw_name}: '
                              f'akdbx --socket {self.socket} extension refresh')
         if self.ssh_socket:
             self.next.append(f'Use SSH_AUTH_SOCK={self.ssh_socket} for ssh and Git.')
@@ -1209,7 +1260,8 @@ class Isolation:
                              'the broker.')
         if first:
             self.next.append('Fills use the browser extension route; CDP, X11, AT-SPI and Android routes are not yet '
-                             'available with a broker in its own account. SMS sources start empty: add them again.')
+                             'available with a broker in its own account. The broker account keeps its own SMS '
+                             'sources (none at its first start), not those of your own broker: add them there.')
         for line in self.next:
             self.say('next: ' + line)
 
@@ -1284,13 +1336,16 @@ class Isolation:
             own = saved.get('tailnet_port') or DEFAULT_TAILNET_PORT
         for port in ports:
             if port == own:
-                self.next.append('Point Tailscale Serve back at your own broker: sudo tailscale serve --bg '
-                                 f'--https={own} https://127.0.0.1:{saved["local_port"]}')
+                self.next.append(f'If sudo tailscale serve status still shows port {own} with '
+                                 f'"unix:{self.socket.with_name("akdbx-unlock.sock")}", point it back at your own '
+                                 f'broker: sudo tailscale serve --bg --https={own} '
+                                 f'https://127.0.0.1:{saved["local_port"]}')
             else:
                 self.next.append(f'If sudo tailscale serve status still shows port {port} with '
                                  f'"unix:{self.socket.with_name("akdbx-unlock.sock")}", remove that route of the '
                                  f'broker account: sudo tailscale serve --https={port} off')
         self.next.append(f"As {self.user.pw_name}, run 'akdbx status' to check that your own broker answers.")
+        self.next.append(EXTENSION_PAIRING.format(who='your own broker'))
         self.next.append("If you installed the browser extension's launcher with --socket, run akdbx --socket "
                          "YOUR_BROKER_SOCKET extension refresh again.")
         if record.get('vault_place') == 'move' and not record.get('moved'):
@@ -1340,16 +1395,17 @@ class Isolation:
             for name in os.listdir(folder):
                 if name.startswith(prefix) or name == vault.name:
                     chown_tree(folder, name, uid, gid, changed)
-            # A save by the broker account gave the vault an entry for you; as its owner you need none.
+            # A save by the broker account replaced the file, its mode and its ACL: put back what was there first.
+            before = record.get('vault_before')
+            if before is None:
+                return changed
             try:
                 fd = os.open(vault.name, O_FILE, dir_fd=folder)
             except FileNotFoundError:
                 return changed
             try:
                 if stat.S_ISREG(os.fstat(fd).st_mode):
-                    posix_acl.revoke(fd, uid)
-            except posix_acl.AclError:
-                pass  # a file system without ACLs: no entry to remove
+                    put_vault_state(fd, before)
             finally:
                 os.close(fd)
         return changed

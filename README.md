@@ -430,18 +430,21 @@ your user then cannot read its memory or its files, change its code or settings,
   reverses a run that stopped part way; a broker that cannot open the vault stops the run. Run it again to update
   the install or any setting. A new vault, key file or vault place first stops the broker account's unit and gives
   the old placement back, as `--undo` does. `--undo` stops and removes the unit, puts the trust file back as it
-  was (or removes it), gives the vault back (ownership and the ACL entries as they were, the last change first,
-  or a copy of the moved vault), and enables and starts your own broker again if it was enabled and running
+  was (or removes it), gives the vault back (ownership, the vault file's mode and ACL as they were before the
+  first run, the other ACL entries as they were, the last change first, or a copy of the moved vault), and enables and starts your own broker again if it was enabled and running
   before; it then checks that your broker keeps running, and keeps its record until it does. The account, its
   home and the install stay. It prints the `tailscale serve` commands that remove the broker account's routes or
-  point the page back at your own broker.
+  point the page back at your own broker (check `tailscale serve status` first). A run after an `--undo` that
+  stopped part way starts a new placement from your vault file.
   - `--access tailscale`: the page opens at `https://NAME:PORT` through Tailscale Serve to the broker's Unix socket
     `/run/akdbx-USER/akdbx-unlock.sock`, which only root can reach. Isolate prints the `tailscale serve` command,
     and the command that removes the old route when the port or the access changes. Check `tailscale serve status`
     first: if the port serves another user's broker or another service, choose another `--tailnet-port`.
   - `--access relay`: the broker account gets its own relay registration, so the page gets a new address. The old
-    address is no longer used. Later runs keep the last `--relay-url` that worked. When the broker moves to the
-    relay's new port at its start, isolate writes the new origin to the trust file.
+    address is no longer used. Later runs keep the last `--relay-url` that worked; another relay host is refused,
+    as for any broker (`akdbx relay disable --forget` as the broker account first). When the broker moves to the
+    relay's new port at a start while isolate waits, isolate writes the new origin to the trust file. If it moves
+    at a later start (a reboot), the unlock link fails until you run isolate again, which writes the new origin.
   - Local access is refused: when the broker is stopped, a program of your user can serve a fake page on its
     loopback port, with a certificate from your own mkcert authority.
   - `--vault-place keep` (default) makes the ACL and ownership changes of the next item, without following
@@ -451,9 +454,11 @@ your user then cannot read its memory or its files, change its code or settings,
     stays beside the vault as `NAME.before-akdbx-undo-TIME.kdbx`. A new move keeps an earlier copy as
     `vault.previous-TIME` (and `key.previous-TIME`).
   - Pending unlock notifications are kept in the account's home, so they outlive a restart of the broker.
-  - The broker account starts with its own state: a new broker identity key (the browser extension asks you once to
-    confirm the broker) and no SMS sources (add them again). An extension launcher that you installed with
-    `--socket` needs `akdbx --socket /run/akdbx-USER/akdbx.sock extension refresh`.
+  - The broker account has its own state: its own broker identity key and its own SMS sources (none at its first
+    start: add them again). The browser extension trusts one broker key, so pair it again after the first run
+    and after `--undo`: in its popup, **Reset broker trust…** when the address stays the same, or **Forget this
+    broker…** when it changes (see [private pages](docs/private-pages.md)). An extension launcher that you
+    installed with `--socket` needs `akdbx --socket /run/akdbx-USER/akdbx.sock extension refresh`.
   - sudo runs the `akdbx` that you name as root. After the first run, use the root-owned install:
     `sudo /opt/akdbx/USER/venv/bin/akdbx isolate`.
 - The vault can stay in your folder (0.74.0). Stop your own broker first. Then, with POSIX ACLs, give the broker
