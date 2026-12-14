@@ -523,9 +523,9 @@ URL_SAFE = string.punctuation.replace('\\', '')
 def normalize_site_url(text):
     """The saved site URL for what a person typed on the new-entry page.
 
-    ``x.com``, ``www.x.com/login`` and ``https://X.com`` all become an exact
-    ``https://`` URL with a lower-case host and a path; the path, query and
-    fragment stay. The result is ASCII, the spelling that a fill accepts: a
+    ``x.com``, ``www.x.com/login``, ``https://X.com`` and ``http://x.com`` all
+    become an exact ``https://`` URL (fills need HTTPS) with a lower-case host
+    and a path; the path, query and fragment stay as typed. The result is ASCII, the spelling that a fill accepts: a
     host such as ``bücher.de`` becomes punycode. Empty stays empty (the site
     URL is optional there). Anything that is not a plain web address still
     refuses: ``javascript:``, a user name or password in the address, a number
@@ -535,7 +535,7 @@ def normalize_site_url(text):
     value = text.strip()
     if not value:
         return ''
-    if '://' not in value:
+    if not re.match(r'[a-z][a-z0-9+.-]*://', value, re.IGNORECASE):  # not '://' inside a query
         # ``javascript:1`` would otherwise read as the host "javascript" with port 1.
         if value.partition(':')[0].lower() in NON_WEB_SCHEMES and ':' in value:
             raise WriteError('invalid site URL')
@@ -548,9 +548,13 @@ def normalize_site_url(text):
         raise WriteError('invalid site URL') from None
     if scheme not in {'http', 'https'} or not host or parts.username is not None or parts.password is not None:
         raise WriteError('invalid site URL')
+    if scheme == 'http' and port == 80:
+        port = None
     try:
         ipaddress.ip_address(host)
     except ValueError:
+        if '%' in host:  # a browser decodes it into another spelling
+            raise WriteError('invalid site URL') from None
         if not host.isascii():
             try:
                 host = site_origin('https://' + host)[1]
@@ -562,8 +566,11 @@ def normalize_site_url(text):
             raise WriteError('invalid site URL') from None
     authority = '[' + host + ']' if ':' in host else host
     # Percent-encode anything outside ASCII, as a browser does; existing escapes stay.
-    rest = (parts.path or '/') + ('?' + parts.query if parts.query else '') + ('#' + parts.fragment if parts.fragment else '')
-    return f'{scheme}://{authority}{"" if port is None else ":" + str(port)}{quote(rest, safe=URL_SAFE)}'
+    # Cut from the typed text: the split parts would lose an empty '?' or '#'.
+    rest = value[value.index('://') + 3 + len(parts.netloc):]
+    if not rest.startswith('/'):
+        rest = '/' + rest
+    return f'https://{authority}{"" if port is None else ":" + str(port)}{quote(rest, safe=URL_SAFE)}'
 
 
 def validate_metadata(values, *, optional_url=False):

@@ -195,7 +195,7 @@ def test_blank_entry_cli_and_private_save(deployed, capsys, caplog, group):
     status = dict(action='write-status', write_handle=prepared['write_handle'])
     for invalid in (dict(confirmed='no'), dict(confirmation='mismatch'), dict(username=''),
                     dict(url='https://user:pass@new.test'), dict(url='https://new .test/login'), dict(url='javascript:alert(1)'),
-                    dict(url='ftp://new.test'), dict(url='javascript:1'), dict(url='DATA:8080'), dict(url='127.1'), dict(url='0x7f.1'), dict(url='https://10.1/'), dict(group='missing'),
+                    dict(url='ftp://new.test'), dict(url='javascript:1'), dict(url='DATA:8080'), dict(url='fa%C3%9F.example'), dict(url='127.1'), dict(url='0x7f.1'), dict(url='https://10.1/'), dict(group='missing'),
                     dict(username='synthetic-account', url='https://example.test/other')):
         code, _, body = blank_entry_post(socket, prepared, **invalid)
         assert code == 409 and b'data-save-result="rejected"' in body
@@ -246,6 +246,9 @@ def test_blank_entry_refuses_the_configured_recycle_bin_and_its_children(deploye
     ('  https://X.com  ', 'https://x.com/'), ('https://x.com?ref=1#top', 'https://x.com/?ref=1#top'),
     ('merchant.test/#/checkout', 'https://merchant.test/#/checkout'),
     ('Bücher.de/café?q=ß#é', 'https://xn--bcher-kva.de/caf%C3%A9?q=%C3%9F#%C3%A9'), ('faß.test', 'https://xn--fa-hia.test/'),
+    ('http://x.com', 'https://x.com/'), ('HTTP://x.com:80/a', 'https://x.com/a'), ('http://x.com:8080', 'https://x.com:8080/'),
+    ('x.com/login#', 'https://x.com/login#'), ('x.com?#top', 'https://x.com/?#top'), ('https://x.com/?', 'https://x.com/?'),
+    ('x.com/login?next=https://x.com/home', 'https://x.com/login?next=https://x.com/home'),
     ('x.com/a%20b', 'https://x.com/a%20b'), ('x.com:8443/a', 'https://x.com:8443/a'), ('//x.com', 'https://x.com/'), ('', '')])
 def test_blank_entry_site_is_optional_and_typed_sites_become_exact_urls(deployed, typed, saved):
     broker, _, path, socket = deployed
