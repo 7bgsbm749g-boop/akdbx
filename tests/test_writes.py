@@ -18,8 +18,6 @@ import pytest
 from pykeepass import PyKeePass, create_database
 
 from akdbx import cli
-from akdbx.totp import https_origin
-from akdbx.writes import allowed_origins
 from akdbx.broker import Broker, open_vault_with_password
 from akdbx.persistence import VaultStore
 from akdbx.web_unlock import start_unlock_server
@@ -261,7 +259,10 @@ def test_blank_entry_site_is_optional_and_typed_sites_become_exact_urls(deployed
     found = broker.dispatch({'action': 'search', 'query': 'My X'})
     assert found['ok'] and [e['url'] for e in found['entries']] == [saved]
     if saved:
-        # Whatever was saved is a spelling that a fill accepts.
+        # Whatever was saved is a spelling that a fill accepts. Imported here: tests of old releases
+        # import this module, and those releases lack these names.
+        from akdbx.totp import https_origin
+        from akdbx.writes import allowed_origins
         assert allowed_origins(entry) == {https_origin(saved)}
 
 
