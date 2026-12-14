@@ -82,6 +82,26 @@ def load_config(path):
 IO_TIMEOUT = 10
 
 
+def _trusted_endpoint():
+    """Linux isolated setup: the administrator's unlock origin and capture socket, else (None, None)."""
+    from . import client_trust
+    trusted = client_trust.load()
+    if trusted is None:
+        return None, None
+    from .cli import default_unlock_socket
+    return trusted['unlock_origin'], default_unlock_socket(trusted['socket'])
+
+
+def _endpoint(config):
+    """The origin and capture socket to use. An isolated setup's trust file wins over a
+    registration made for another broker; a capture socket beside the trusted socket stays."""
+    origin, socket_path = _trusted_endpoint()
+    registered = Path(config['socket'])
+    if socket_path is None or registered.parent == socket_path.parent:
+        socket_path = registered
+    return origin or config['origin'], socket_path
+
+
 def capture(message, config):
     """Only the native host calls this. Do not add an agent-facing equivalent."""
     from .cli import _validate_unlock_url
@@ -89,7 +109,8 @@ def capture(message, config):
     if not isinstance(message, dict) or set(message) != {'private_url', 'source_url', 'payloads'}:
         raise ValueError
     private_url = message['private_url']
-    _validate_unlock_url(private_url, config['origin'])
+    origin, socket_path = _endpoint(config)
+    _validate_unlock_url(private_url, origin)
     parsed = urlsplit(private_url)
     if parsed.path != '/totp' or len(private_url) > 4096:
         raise ValueError
@@ -103,7 +124,7 @@ def capture(message, config):
         raise ValueError
     # The broker of an isolated setup runs in its own account (client_trust).
     broker_uid = default_broker_uid()
-    path, directory = _validate_socket_path(Path(config['socket']), broker_uid)
+    path, directory = _validate_socket_path(socket_path, broker_uid)
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         client.settimeout(IO_TIMEOUT)
@@ -276,6 +297,12 @@ def install_host(args):
     from .cli import _validate_unlock_url
     from .runtime import prepare_private_runtime_directory, prepare_registration_directory
     extension_id, allowed = host_identity(args)
+    trusted_origin, trusted_socket = _trusted_endpoint()
+    # An isolated setup (Linux): the administrator's broker is the default.
+    args.origin = args.origin or trusted_origin
+    args.socket = args.socket or trusted_socket
+    if args.origin is None or args.socket is None:
+        raise ValueError('--origin and --socket are required')
     _validate_unlock_url(args.origin.rstrip('/') + '/totp?token=configuration-check', args.origin)
     executable = Path(sys.argv[0]).absolute()
     if (executable.name != 'akdbx-browser-import' or not executable.is_file()
@@ -459,14 +486,15 @@ def main(argv=None):
     build.add_argument('--browser', choices=BROWSERS, default='chrome')
     install = commands.add_parser('install-host')
     install.add_argument('--extension-id', help='required for Chromium browsers')
-    install.add_argument('--origin', required=True)
+    # Linux: an isolated setup's trust file gives the default origin and socket.
+    install.add_argument('--origin', required=os.name == 'nt')
     if os.name == 'nt':
         install.add_argument('--browser', required=True, choices=BROWSERS)
         install.add_argument('--socket', help='broker capture pipe; default: this user\'s broker pipe plus -capture')
         uninstall = commands.add_parser('uninstall-host')
         uninstall.add_argument('--browser', required=True, choices=BROWSERS)
     else:
-        install.add_argument('--socket', required=True, type=Path)
+        install.add_argument('--socket', type=Path)
         install.add_argument('--browser', choices=BROWSERS, default='chrome')
         install.add_argument('--manifest-dir', type=Path)
     args = parser.parse_args(argv)

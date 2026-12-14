@@ -406,8 +406,10 @@ your user then cannot read its memory or its files, change its code or settings,
 - The administrator writes `/etc/akdbx/client-UID.json` for the desktop user, as root, mode `0644`:
   `{"version": 1, "broker_uid": BROKER_UID, "socket": "/run/akdbx-USER/akdbx.sock", "unlock_origin": "https://..."}`.
   The file and its folders must belong to root and be writable by root only. The CLI, the browser extension host
-  and the authenticator capture host of that user then use that socket, require that broker UID on each
-  connection, and trust that unlock origin. Only an explicit `--socket`, `--broker-uid` or `--unlock-origin`
+  and the authenticator capture host of that user then use that socket (the capture host: the unlock socket
+  beside it, unless its registration names another socket in that folder), require that broker UID on each
+  connection, and trust that unlock origin. `akdbx-browser-import install-host` then needs no `--origin` or
+  `--socket`. Only an explicit `--socket`, `--broker-uid` or `--unlock-origin`
   changes them; `AKDBX_BROKER_UID` and `AKDBX_UNLOCK_ORIGIN` do not. Without the file, the CLI works as before.
 - Install akdbx for the broker account in a folder that only root can change, keep the broker's state (TLS key,
   relay, broker identity, SMS sources) in that account's home, and give that account read and write access to
@@ -701,7 +703,8 @@ The CLI independently trusts that HTTPS origin; it rejects broker responses
 containing an HTTP, malformed, credential-bearing, or different-origin unlock
 link. Every deployment must configure the client with the intended origin
 using global `--unlock-origin HTTPS_ORIGIN` (or `AKDBX_UNLOCK_ORIGIN`) before the
-subcommand. With neither, the CLI uses the origin of an enabled akdbx relay
+subcommand. On Linux, the `unlock_origin` of an isolated setup's trust file comes
+before `AKDBX_UNLOCK_ORIGIN` (not for `serve`). With none of these, the CLI uses the origin of an enabled akdbx relay
 (0.26.0+), then `https://localhost:9443`. The same setting configures the broker's private-page origin at startup; the built-in default is `https://localhost:9443` on every platform (before 0.23.0, Linux used a non-routable example). Existing deployments must set their current trusted origin before updating the CLI or restarting the broker. Keep real hostnames and deployment paths in private configuration, outside Git. For a broker that runs in its own
 account, see [Broker in its own account](#broker-in-its-own-account-linux-0730).
 

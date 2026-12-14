@@ -169,8 +169,8 @@ def _peer_credentials(client: socket.socket) -> tuple[int, int, int]:
         return peer_credentials(client)
     if not hasattr(socket, "SO_PEERCRED"):
         raise RuntimeError("Unix peer credential verification is unavailable on this platform")
-    size = struct.calcsize("3i")
-    return struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))
+    size = struct.calcsize("iII")
+    return struct.unpack("iII", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))
 
 
 def _same_origin(first: str, second: str) -> bool:
@@ -415,7 +415,8 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument(
         "--unlock-origin",
-        help=("deployment HTTPS origin for private pages. Order: this option, then AKDBX_UNLOCK_ORIGIN, then the "
+        help=("deployment HTTPS origin for private pages. Order: this option, then (Linux, not for 'serve') the "
+              "unlock_origin of an isolated setup's /etc/akdbx/client-UID.json, then AKDBX_UNLOCK_ORIGIN, then the "
               "origin of an enabled akdbx relay ('akdbx relay enable'), then https://localhost:9443. "
               "'serve --relay' ignores AKDBX_UNLOCK_ORIGIN and refuses this option unless it is the relay origin"),
     )
@@ -839,6 +840,12 @@ def refuse_untrusted_unlock_block(broker) -> bool:
     return True
 
 
+def default_unlock_socket(socket_path: Path) -> Path:
+    """Linux: the unlock (or, with local HTTPS, capture) socket beside a broker socket."""
+    return socket_path.with_name("agentic-kdbx-unlock.sock" if socket_path.name == "agentic-kdbx.sock"
+                                 else "akdbx-unlock.sock")
+
+
 def default_broker_uid() -> int:
     """The broker UID: an isolated setup's trust file, then AKDBX_BROKER_UID, then this user (Linux)."""
     trusted = client_trust.load()
@@ -1173,11 +1180,8 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
             return 2
         if refuse_untrusted_unlock_block(broker):
             return 2
-    unlock_name = ("agentic-kdbx-unlock.sock"
-                   if args.socket.name == "agentic-kdbx.sock"
-                   else "akdbx-unlock.sock")
     unlock_socket = (capture if sys.platform == 'darwin' else
-                     args.unlock_socket or args.socket.with_name(unlock_name))
+                     args.unlock_socket or default_unlock_socket(args.socket))
     if os.name != 'nt' and local_https:
         try:
             # The unlock socket path then serves only the browser native

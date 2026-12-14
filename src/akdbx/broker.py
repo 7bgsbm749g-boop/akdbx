@@ -8,7 +8,6 @@ import os
 import secrets
 import select
 import socket
-import struct
 import stat
 import sys
 import time
@@ -67,6 +66,7 @@ from . import fill_log
 from .runtime import (
     acquire_lifecycle_lock,
     anchored_socket_path,
+    linux_peer_uid,
     listener_mode,
     peer_allowed,
     prepare_private_runtime_directory,
@@ -1161,8 +1161,7 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
 
 
 def _linux_peer_uid(connection: socket.socket) -> int:
-    return struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
-                                                     struct.calcsize('3i')))[1]
+    return linux_peer_uid(connection)
 
 
 def _connection_is_alive(connection: socket.socket) -> bool:

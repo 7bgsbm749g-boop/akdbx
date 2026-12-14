@@ -4,6 +4,7 @@ import errno
 import os
 import socket
 import stat
+import struct
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -45,6 +46,18 @@ def peer_allowed(uid: int) -> bool:
 def listener_mode() -> int:
     """Socket mode: the desktop user of a broker in its own account must be able to connect."""
     return 0o666 if serves_another_user() else 0o600
+
+
+def _own_leaf_modes() -> set[int]:
+    """Modes of this process's own private folders. The socket folder of a broker that serves
+    another user has mode 0711, and its state files may sit beside the sockets."""
+    return {0o700, SHARED_LEAF_MODE} if serves_another_user() else {0o700}
+
+
+def linux_peer_uid(connection) -> int:
+    """The UID of a Unix socket peer (Linux SO_PEERCRED: signed PID, unsigned UID and GID)."""
+    size = struct.calcsize('iII')
+    return struct.unpack('iII', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))[1]
 
 
 class UntrustedAncestor(RuntimeError):
@@ -112,7 +125,8 @@ def prepare_private_runtime_directory(
     shared = listeners and serves_another_user()
     return _open_private_runtime_directory(
         directory, owner_uid=owner_uid, create=True, create_ancestors=create_ancestors,
-        leaf_modes={SHARED_LEAF_MODE} if shared else {0o700}, set_leaf_mode=SHARED_LEAF_MODE if shared else None,
+        leaf_modes={SHARED_LEAF_MODE} if shared else _own_leaf_modes(),
+        set_leaf_mode=SHARED_LEAF_MODE if shared else None,
     )
 
 
@@ -133,7 +147,7 @@ def open_private_runtime_directory(
     foreign = owner_uid is not None and owner_uid != os.getuid()
     return _open_private_runtime_directory(
         directory, owner_uid=owner_uid, create=False,
-        leaf_modes={0o700, SHARED_LEAF_MODE} if foreign else {0o700},
+        leaf_modes={0o700, SHARED_LEAF_MODE} if foreign else _own_leaf_modes(),
     )
 
 
@@ -147,6 +161,10 @@ def _open_private_runtime_directory(
         raise RuntimeError("runtime directory must not be the filesystem root")
 
     flags = os.O_RDONLY | os.O_CLOEXEC
+    if sys.platform == 'linux' and not create and owner_uid != os.getuid():
+        # The 0711 folder of a broker in another account allows search but not read:
+        # open each folder only as a path. fstat, *at() calls and /proc/self/fd names still work.
+        flags = os.O_PATH | os.O_CLOEXEC
     if hasattr(os, "O_DIRECTORY"):
         flags |= os.O_DIRECTORY
     if hasattr(os, "O_NOFOLLOW"):

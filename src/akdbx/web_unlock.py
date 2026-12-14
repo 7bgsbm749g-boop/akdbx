@@ -7,7 +7,6 @@ import platform
 import re
 import secrets
 import socket
-import struct
 import socketserver
 import sys
 import threading
@@ -35,6 +34,7 @@ from .unlock_keys import (
 from .runtime import (
     acquire_lifecycle_lock,
     listener_mode,
+    linux_peer_uid,
     peer_allowed,
     prepare_private_runtime_directory,
     remove_stale_socket,
@@ -469,10 +469,12 @@ class ThreadingUnixHTTPServer(ThreadingHTTPServer):
     request_queue_size = MAX_HTTP_CONNECTIONS
 
     def __init__(
-        self, server_address, *args, **kwargs,
+        self, server_address, *args, admit_root=False, **kwargs,
     ) -> None:
         if self.address_family is None:
             raise RuntimeError('Unix HTTP backend is unavailable on this platform')
+        # Only the Tailscale Serve socket admits tailscaled (root) when the broker serves another user.
+        self._admit_root = admit_root
         self._connection_slots = threading.BoundedSemaphore(MAX_HTTP_CONNECTIONS)
         self._deadline_lock = threading.Lock()
         self._deadlines: dict[socket.socket, ConnectionDeadline] = {}
@@ -527,10 +529,10 @@ class ThreadingUnixHTTPServer(ThreadingHTTPServer):
             request, client_address = super().get_request()
             if self.address_family == getattr(socket, 'AF_UNIX', None) and serves_another_user():
                 # Any local user can reach the socket of a broker in its own account. Only
-                # tailscaled (root), the desktop user and the broker account get a byte read.
-                uid = struct.unpack('3i', request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
-                                                             struct.calcsize('3i')))[1]
-                if uid != 0 and not peer_allowed(uid):
+                # the desktop user, the broker account and, for Tailscale Serve, tailscaled (root)
+                # get a byte read.
+                uid = linux_peer_uid(request)
+                if not (uid == 0 and self._admit_root) and not peer_allowed(uid):
                     request.close()
                     raise OSError('socket peer of another user')
             request.settimeout(REQUEST_IO_TIMEOUT)
@@ -1759,7 +1761,7 @@ def start_unlock_server(
     if not socket_path.is_absolute():
         raise ValueError("unlock socket path must be absolute")
     state = UnlockState(broker, database, keyfile, opener, public_base=public_base_url)
-    server = ThreadingUnixHTTPServer(str(socket_path), handler_for(state))
+    server = ThreadingUnixHTTPServer(str(socket_path), handler_for(state), admit_root=True)
     url = state.url
     broker.unlock_url = url
     broker.unlock_link = state

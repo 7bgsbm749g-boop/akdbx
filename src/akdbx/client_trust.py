@@ -93,9 +93,11 @@ def load(uid: int | None = None) -> dict | None:
     if not isinstance(socket_path, str) or not socket_path.startswith('/') or '\0' in socket_path:
         raise TrustError(f'{path}: socket must be an absolute path')
     if origin is not None:
-        from .totp import https_origin
+        # The same rule as the CLI's check of each unlock link.
+        from .cli import _validate_unlock_url
         try:
-            https_origin(origin)
+            _validate_unlock_url(origin.rstrip('/') + '/totp?token=configuration-check', origin)
         except Exception:
-            raise TrustError(f'{path}: unlock_origin must be an https origin') from None
+            raise TrustError(f'{path}: unlock_origin must be an https origin without path, query or '
+                             'credentials') from None
     return {'broker_uid': broker_uid, 'socket': Path(socket_path), 'unlock_origin': origin}

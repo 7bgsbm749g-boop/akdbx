@@ -6,12 +6,13 @@ user and fake the second account.
 """
 import json
 import os
-import pwd
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,9 +55,36 @@ def test_the_socket_folder_of_a_broker_in_its_own_account_opens_only_to_pass_thr
     path, fd = runtime.prepare_private_runtime_directory(tmp_path / 'state')
     os.close(fd)
     assert stat.S_IMODE((tmp_path / 'state').stat().st_mode) == 0o700
+    # The broker's state files beside its sockets: the 0711 folder stays as it is.
+    for opener in (runtime.prepare_private_runtime_directory, runtime.open_private_runtime_directory):
+        os.close(opener(folder)[1])
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o711
     # A CLI of the same account still requires 0700; only a broker in another account may use 0711.
+    runtime.set_client_uid(None)
     with pytest.raises(RuntimeError, match='0700'):
         runtime.open_private_runtime_directory(folder, owner_uid=os.getuid())
+
+
+def test_a_broker_in_its_own_account_restarts_with_its_notification_state_beside_the_socket(tmp_path,
+                                                                                         serving_other):
+    socket_path = tmp_path / 'run' / 'akdbx.sock'
+    state = socket_path.with_name('notifications.json')
+    for _ in range(2):
+        broker = Broker(SimpleNamespace(entries=[]), RecordingTyper(), notification_state_path=state)
+        stop, thread = _running(socket_path, broker)
+        stop.set()
+        thread.join(5)
+        assert not thread.is_alive()
+        # The broker saved its (empty) subscriptions on the way out.
+        assert json.loads(state.read_text()) == []
+    assert stat.S_IMODE(socket_path.parent.stat().st_mode) == 0o711
+
+
+def test_a_peer_uid_above_the_signed_range_is_read_unsigned():
+    high = 2**32 - 2
+    packed = struct.pack('iII', 4321, high, high)
+    connection = SimpleNamespace(getsockopt=lambda *args: packed)
+    assert runtime.linux_peer_uid(connection) == high
 
 
 def test_without_a_client_uid_nothing_changes(tmp_path):
@@ -73,7 +101,8 @@ def _running(socket_path, broker):
     thread = threading.Thread(target=serve, args=(socket_path, broker, stop), daemon=True)
     thread.start()
     deadline = time.monotonic() + 5
-    while not socket_path.exists():
+    # bind creates the socket file before listen and chmod: wait for its final mode.
+    while not (socket_path.exists() and stat.S_IMODE(socket_path.stat().st_mode) == runtime.listener_mode()):
         assert thread.is_alive() and time.monotonic() < deadline
         time.sleep(0.01)
     return stop, thread
@@ -92,11 +121,13 @@ def test_the_socket_reads_nothing_from_a_peer_that_is_not_the_served_user(tmp_pa
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(5)
             client.connect(str(socket_path))
-            send_message(client, {'action': 'ping'})
             if answered:
+                send_message(client, {'action': 'ping'})
                 assert receive_message(client)['ok'] is True
             else:
+                # The broker may close before the request is sent.
                 with pytest.raises((ProtocolError, ConnectionError, OSError)):
+                    send_message(client, {'action': 'ping'})
                     receive_message(client)
     finally:
         stop.set()
@@ -110,6 +141,27 @@ def test_the_session_lock_follows_the_served_user(monkeypatch, serving_other):
         monkeypatch.setattr(desktop_lock.subprocess, 'run', lambda *a, owner=owner, **k: SimpleNamespace(
             stdout=f'(<uint32 {owner}>,)'.encode()))
         assert desktop_lock._logind_lock(line) is locks
+
+
+@pytest.mark.parametrize('admit_root', [True, False])
+def test_only_the_tailscale_serve_socket_admits_root(tmp_path, monkeypatch, serving_other, admit_root):
+    from http.server import BaseHTTPRequestHandler
+    from akdbx import web_unlock
+    monkeypatch.setattr(web_unlock, 'linux_peer_uid', lambda request: 0)
+    path = tmp_path / 'run' / 'akdbx-unlock.sock'
+    server = web_unlock.ThreadingUnixHTTPServer(str(path), BaseHTTPRequestHandler, admit_root=admit_root)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(str(path))
+            if admit_root:
+                request, _ = server.get_request()
+                request.close()
+                server._connection_slots.release()
+            else:
+                with pytest.raises(OSError, match='another user'):
+                    server.get_request()
+    finally:
+        server.server_close()
 
 
 TRUST = {'broker_uid': OTHER, 'socket': Path('/run/akdbx-alice/akdbx.sock'),
@@ -128,6 +180,20 @@ def test_the_trust_file_decides_socket_uid_and_origin_before_variables(monkeypat
     args = SimpleNamespace(command='status', unlock_origin='https://explicit.example.test')
     cli.resolve_unlock_origin(args)
     assert args.unlock_origin == 'https://explicit.example.test'
+
+
+def test_the_capture_host_uses_the_trusted_origin_and_the_capture_socket_beside_the_trusted_socket(monkeypatch):
+    from akdbx import browser_import
+    monkeypatch.setattr(client_trust, 'load', lambda uid=None: dict(TRUST))
+    # A registration made for the user's own broker before the isolated setup.
+    old = {'extension_id': 'a' * 32, 'origin': 'https://old.example.test', 'socket': '/tmp/akdbx-1000/akdbx-unlock.sock'}
+    assert browser_import._endpoint(old) == ('https://box.example.test', Path('/run/akdbx-alice/akdbx-unlock.sock'))
+    # A capture socket that the registration names in the trusted folder stays.
+    custom = dict(old, socket='/run/akdbx-alice/capture.sock')
+    assert browser_import._endpoint(custom)[1] == Path('/run/akdbx-alice/capture.sock')
+    # Without a trust file, the registration decides.
+    monkeypatch.setattr(client_trust, 'load', lambda uid=None: None)
+    assert browser_import._endpoint(old) == ('https://old.example.test', Path(old['socket']))
 
 
 def test_an_unsafe_trust_file_stops_the_cli_with_its_reason(monkeypatch, capsys):
@@ -154,6 +220,10 @@ def test_a_trust_file_must_belong_to_root(tmp_path, monkeypatch):
     ({'version': 1, 'broker_uid': os.getuid(), 'socket': '/run/a/akdbx.sock'}, 'broker_uid'),
     ({'version': 1, 'broker_uid': OTHER, 'socket': 'relative.sock'}, 'absolute'),
     ({'version': 1, 'broker_uid': OTHER, 'socket': '/run/a/akdbx.sock', 'unlock_origin': 'http://b.example'}, 'https'),
+    ({'version': 1, 'broker_uid': OTHER, 'socket': '/run/a/akdbx.sock', 'unlock_origin': 'https://b.example/private'},
+     'path'),
+    ({'version': 1, 'broker_uid': OTHER, 'socket': '/run/a/akdbx.sock', 'unlock_origin': 'https://u@b.example'},
+     'credentials'),
     ({'version': 1, 'broker_uid': OTHER, 'socket': '/run/a/akdbx.sock', 'extra': 1}, 'only'),
 ])
 def test_trust_file_contents(tmp_path, monkeypatch, content, error):
@@ -176,54 +246,78 @@ def test_no_trust_file_keeps_the_old_defaults(monkeypatch):
 
 # A real broker in a second account -------------------------------------------------------------
 
-ACCOUNT = 'akdbx-ci'
-RUN = Path('/run') / ACCOUNT
-
 
 def _sudo(*argv, **kwargs):
     return subprocess.run(['sudo', '-n', *argv], check=True, capture_output=True, text=True, timeout=60, **kwargs)
 
 
+def _start_broker(account, work, run):
+    """Start the broker as ``account``, with its notification state at the default place beside the socket."""
+    process = subprocess.Popen(
+        ['sudo', '-n', '-u', account, 'env', '-i', f'PYTHONPATH={work / "src"}', f'HOME={work / "vault"}',
+         'LC_ALL=C.UTF-8',
+         sys.executable, '-m', 'akdbx.cli', '--socket', str(run / 'akdbx.sock'),
+         '--unlock-origin', 'https://box.example.test', 'serve', str(work / 'vault' / 'vault.kdbx'),
+         '--client-uid', str(os.getuid()), '--no-print-unlock-link'],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    socket_path = run / 'akdbx.sock'
+    deadline = time.monotonic() + 30
+    while not (socket_path.exists() and stat.S_IMODE(socket_path.stat().st_mode) == 0o666):
+        if process.poll() is not None or time.monotonic() > deadline:
+            process.kill()
+            pytest.fail('broker did not start: ' + (process.stdout.read() or '')[-2000:])
+        time.sleep(0.1)
+    return process
+
+
+def _stop_broker(account, process):
+    subprocess.run(['sudo', '-n', 'pkill', '-u', account, '-f', 'akdbx.cli'], capture_output=True)
+    try:
+        process.wait(15)
+    except subprocess.TimeoutExpired:
+        subprocess.run(['sudo', '-n', 'pkill', '-KILL', '-u', account], capture_output=True)
+        process.wait(15)
+
+
 @pytest.fixture
 def second_account(tmp_path):
+    """A new system account, used only by this test run, runs the broker; only what this run made is removed."""
     if os.environ.get('AKDBX_TEST_ISOLATED') != '1':
         pytest.skip('needs passwordless sudo to add a system account (CI: AKDBX_TEST_ISOLATED=1)')
+    import pwd
+    trust = client_trust.path_for(os.getuid())
+    if os.path.lexists(trust):
+        pytest.skip(f'{trust} exists: this test does not change a real isolated setup')
+    account = 'akdbx-t-' + os.urandom(4).hex()
+    run = Path('/run') / account
+    work = Path(tempfile.mkdtemp(prefix='akdbx-isolated-'))
+    made_trust_dir = not client_trust.TRUST_DIR.exists()
+    _sudo('useradd', '--system', '--no-create-home', '--shell', '/usr/sbin/nologin', account)
+    state = SimpleNamespace(uid=pwd.getpwnam(account).pw_uid, account=account, run=run, work=work,
+                            trust=trust, made_trust_dir=made_trust_dir, wrote_trust=False, process=None)
     try:
-        pwd.getpwnam(ACCOUNT)
-    except KeyError:
-        _sudo('useradd', '--system', '--no-create-home', '--shell', '/usr/sbin/nologin', ACCOUNT)
-    uid = pwd.getpwnam(ACCOUNT).pw_uid
-    # The account reads a copy of the source and a synthetic vault; it cannot read the runner's home.
-    source = Path('/tmp/akdbx-isolated-src')
-    _sudo('rm', '-rf', str(source), '/tmp/akdbx-isolated-vault', str(RUN))
-    shutil.copytree(Path(__file__).resolve().parents[1] / 'src', source)
-    subprocess.run(['chmod', '-R', 'a+rX', str(source)], check=True)
-    from pykeepass import create_database
-    vault = tmp_path / 'vault.kdbx'
-    create_database(str(vault), password='synthetic-master-password')
-    _sudo('install', '-d', '-o', ACCOUNT, '-m', '0700', '/tmp/akdbx-isolated-vault')
-    _sudo('install', '-o', ACCOUNT, '-m', '0600', str(vault), '/tmp/akdbx-isolated-vault/vault.kdbx')
-    _sudo('install', '-d', '-o', ACCOUNT, '-m', '0700', str(RUN))
-    process = subprocess.Popen(
-        ['sudo', '-n', '-u', ACCOUNT, 'env', '-i', f'PYTHONPATH={source}', 'HOME=/tmp/akdbx-isolated-vault',
-         'LC_ALL=C.UTF-8',
-         sys.executable, '-m', 'akdbx.cli', '--socket', str(RUN / 'akdbx.sock'),
-         '--unlock-origin', 'https://box.example.test', 'serve', '/tmp/akdbx-isolated-vault/vault.kdbx',
-         '--client-uid', str(os.getuid()), '--no-print-unlock-link',
-         '--notification-state', str(RUN / 'notifications.json')],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    try:
-        deadline = time.monotonic() + 30
-        while not (RUN / 'akdbx.sock').exists():
-            if process.poll() is not None or time.monotonic() > deadline:
-                process.kill()
-                pytest.fail('broker did not start: ' + (process.stdout.read() or '')[-2000:])
-            time.sleep(0.1)
-        yield uid
+        # The account reads a copy of the source and a synthetic vault; it cannot read the runner's home.
+        os.chmod(work, 0o755)
+        shutil.copytree(Path(__file__).resolve().parents[1] / 'src', work / 'src')
+        subprocess.run(['chmod', '-R', 'a+rX', str(work / 'src')], check=True)
+        from pykeepass import create_database
+        vault = tmp_path / 'vault.kdbx'
+        create_database(str(vault), password='synthetic-master-password')
+        _sudo('install', '-d', '-o', account, '-m', '0700', str(work / 'vault'))
+        _sudo('install', '-o', account, '-m', '0600', str(vault), str(work / 'vault' / 'vault.kdbx'))
+        _sudo('install', '-d', '-o', account, '-m', '0700', str(run))
+        state.process = _start_broker(account, work, run)
+        yield state
     finally:
-        subprocess.run(['sudo', '-n', 'pkill', '-u', ACCOUNT, '-f', 'akdbx.cli'], capture_output=True)
-        process.wait(15)
-        subprocess.run(['sudo', '-n', 'rm', '-f', str(client_trust.path_for(os.getuid()))], capture_output=True)
+        if state.process is not None:
+            _stop_broker(account, state.process)
+        subprocess.run(['sudo', '-n', 'pkill', '-KILL', '-u', account], capture_output=True)
+        if state.wrote_trust:
+            subprocess.run(['sudo', '-n', 'rm', '-f', str(trust)], capture_output=True)
+            if made_trust_dir:
+                subprocess.run(['sudo', '-n', 'rmdir', str(client_trust.TRUST_DIR)], capture_output=True)
+        subprocess.run(['sudo', '-n', 'rm', '-rf', '--one-file-system', str(run), str(work)], capture_output=True)
+        subprocess.run(['sudo', '-n', 'userdel', account], capture_output=True)
 
 
 def _ping_as(user, socket_path):
@@ -240,10 +334,10 @@ def _ping_as(user, socket_path):
 
 
 def test_a_broker_in_its_own_account_serves_only_the_desktop_user(second_account, capsys):
-    uid = second_account
-    socket_path = RUN / 'akdbx.sock'
+    uid, run = second_account.uid, second_account.run
+    socket_path = run / 'akdbx.sock'
     assert socket_path.stat().st_uid == uid and stat.S_IMODE(socket_path.stat().st_mode) == 0o666
-    assert stat.S_IMODE(RUN.stat().st_mode) == 0o711
+    assert stat.S_IMODE(run.stat().st_mode) == 0o711
     # The desktop user: the CLI checks that the peer is the broker account.
     options = ['--socket', str(socket_path), '--unlock-origin', 'https://box.example.test']
     assert cli.main([*options, '--broker-uid', str(uid), 'status']) == 0
@@ -254,11 +348,17 @@ def test_a_broker_in_its_own_account_serves_only_the_desktop_user(second_account
     # Another user can reach the socket file, but the broker reads nothing from it.
     result = _ping_as('nobody', socket_path)
     assert result.startswith(('CLOSED', 'REFUSED')), result
+    # A restart in the same (now 0711) folder restores the notification state beside the socket.
+    _stop_broker(second_account.account, second_account.process)
+    second_account.process = None
+    second_account.process = _start_broker(second_account.account, second_account.work, run)
     # The administrator's trust file: no option is needed.
     trust = json.dumps({'version': 1, 'broker_uid': uid, 'socket': str(socket_path),
                         'unlock_origin': 'https://box.example.test'})
-    _sudo('install', '-d', '-o', 'root', '-m', '0755', str(client_trust.TRUST_DIR))
-    _sudo('tee', str(client_trust.path_for(os.getuid())), input=trust)
-    _sudo('chmod', '0644', str(client_trust.path_for(os.getuid())))
+    if second_account.made_trust_dir:
+        _sudo('install', '-d', '-o', 'root', '-m', '0755', str(client_trust.TRUST_DIR))
+    # noclobber: never replace a trust file that this run did not write.
+    _sudo('sh', '-c', 'set -C && umask 022 && cat > "$1"', 'sh', str(second_account.trust), input=trust)
+    second_account.wrote_trust = True
     assert cli.main(['status']) == 0
     assert json.loads(capsys.readouterr().out)['ok'] is True

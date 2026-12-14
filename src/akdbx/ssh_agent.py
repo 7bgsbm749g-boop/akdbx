@@ -127,8 +127,8 @@ def _peer_uid(connection: socket.socket) -> int:
     if sys.platform == 'darwin':
         from .macos import peer_credentials
         return peer_credentials(connection)[1]
-    return struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
-                                                     struct.calcsize('3i')))[1]
+    from .runtime import linux_peer_uid
+    return linux_peer_uid(connection)
 
 
 class AgentServer:
