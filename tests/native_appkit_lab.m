@@ -59,6 +59,7 @@ int main(int argc, const char **argv) {
         Truncate *limiter = [Truncate new];
         NSString *command = [directory stringByAppendingPathComponent:@"command"];
         NSString *result = [directory stringByAppendingPathComponent:@"result"];
+        __block WKWebView *web = nil;
         [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
             NSString *cmd = [NSString stringWithContentsOfFile:command encoding:NSUTF8StringEncoding error:NULL];
             if (!cmd) return;
@@ -79,11 +80,13 @@ int main(int argc, const char **argv) {
                 [group addSubview:other];
                 [window makeFirstResponder:other];
             }
+            // 'web' adds a WKWebView with no page, so it stays without web
+            // content until 'load' gives it one.
             if ([cmd isEqual:@"web"]) {
-                WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(20, 45, 340, 80)];
+                web = [[WKWebView alloc] initWithFrame:NSMakeRect(20, 45, 340, 80)];
                 [window.contentView addSubview:web];
-                [web loadHTMLString:@"<input value='fixture'>" baseURL:nil];
             }
+            if ([cmd isEqual:@"load"]) [web loadHTMLString:@"<input value='fixture'>" baseURL:nil];
             NSMutableArray *values = [NSMutableArray new];
             for (NSTextField *field in @[plain, stock]) {
                 [values addObject:field.currentEditor ? field.currentEditor.string : field.stringValue];
