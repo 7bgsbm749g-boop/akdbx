@@ -95,18 +95,20 @@ def capture(message, config):
         raise ValueError
     if os.name == 'nt':
         return _capture_windows(message, config, parsed)
-    from .cli import _validate_socket_path, _peer_credentials
+    from .cli import _validate_socket_path, _peer_credentials, default_broker_uid
     from .runtime import anchored_socket_path
     # HTTP is strictly over the configured UDS, never a URL chosen by a webpage.
     body = json.dumps({'source_url': message['source_url'], 'payloads': message['payloads']}, separators=(',', ':')).encode()
     if len(body) > MAX_NATIVE_MESSAGE:
         raise ValueError
-    path, directory = _validate_socket_path(Path(config['socket']), os.getuid())
+    # The broker of an isolated setup runs in its own account (client_trust).
+    broker_uid = default_broker_uid()
+    path, directory = _validate_socket_path(Path(config['socket']), broker_uid)
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         client.settimeout(IO_TIMEOUT)
         client.connect(anchored_socket_path(directory, path.name))
-        if _peer_credentials(client)[1] != os.getuid():
+        if _peer_credentials(client)[1] != broker_uid:
             raise ValueError
         connection = http.client.HTTPConnection('localhost', timeout=IO_TIMEOUT)
         connection.sock = client

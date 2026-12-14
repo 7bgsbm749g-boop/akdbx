@@ -13,6 +13,38 @@ if os.name != 'nt':
 
 
 SOCKET_PROBE_TIMEOUT = 0.2
+# The desktop user that a broker in its own account serves (Linux, ``serve --client-uid``).
+_client_uid: int | None = None
+# A runtime folder of such a broker: other users may pass through it to the sockets, but
+# not list or change it. Each socket then checks its peer's UID.
+SHARED_LEAF_MODE = 0o711
+
+
+def set_client_uid(uid: int | None) -> None:
+    """Serve another user's desktop: this process runs in the broker's own account."""
+    global _client_uid
+    if uid is not None and (sys.platform != 'linux' or type(uid) is not int or uid <= 0 or uid == os.getuid()):
+        raise ValueError('the client UID must be another, non-root Linux user')
+    _client_uid = uid
+
+
+def client_uid() -> int:
+    """The UID of the desktop user whose agents, browsers and sessions this broker serves."""
+    return os.getuid() if _client_uid is None else _client_uid
+
+
+def serves_another_user() -> bool:
+    return _client_uid is not None
+
+
+def peer_allowed(uid: int) -> bool:
+    """A socket peer that may use the broker: its own account or the desktop user."""
+    return uid in {os.getuid(), client_uid()}
+
+
+def listener_mode() -> int:
+    """Socket mode: the desktop user of a broker in its own account must be able to connect."""
+    return 0o666 if serves_another_user() else 0o600
 
 
 class UntrustedAncestor(RuntimeError):
@@ -68,15 +100,19 @@ def trusted_user_directory(path, *, create_leaf=False):
 
 
 def prepare_private_runtime_directory(
-    directory: Path, *, owner_uid: int | None = None, create_ancestors=False,
+    directory: Path, *, owner_uid: int | None = None, create_ancestors=False, listeners=False,
 ) -> tuple[Path, int]:
     """Create/verify a private leaf below trusted, non-symlinked ancestry.
 
     The returned descriptor anchors later lock, stat, and unlink operations to
-    the verified leaf even if a pathname is concurrently changed.
+    the verified leaf even if a pathname is concurrently changed. ``listeners``
+    marks the folder of the broker's sockets: a broker that serves another user
+    gives it mode 0711, so that user can reach the sockets.
     """
+    shared = listeners and serves_another_user()
     return _open_private_runtime_directory(
         directory, owner_uid=owner_uid, create=True, create_ancestors=create_ancestors,
+        leaf_modes={SHARED_LEAF_MODE} if shared else {0o700}, set_leaf_mode=SHARED_LEAF_MODE if shared else None,
     )
 
 
@@ -89,14 +125,21 @@ def prepare_registration_directory(directory: Path, *, create_ancestors: bool):
 def open_private_runtime_directory(
     directory: Path, *, owner_uid: int | None = None,
 ) -> tuple[Path, int]:
-    """Open an existing private runtime leaf using the server's trust policy."""
+    """Open an existing private runtime leaf using the server's trust policy.
+
+    The folder of a broker in another account may also have mode 0711: no other
+    user can list, add or replace its sockets.
+    """
+    foreign = owner_uid is not None and owner_uid != os.getuid()
     return _open_private_runtime_directory(
         directory, owner_uid=owner_uid, create=False,
+        leaf_modes={0o700, SHARED_LEAF_MODE} if foreign else {0o700},
     )
 
 
 def _open_private_runtime_directory(
     directory: Path, *, owner_uid: int | None, create: bool, create_ancestors=False, private_leaf=True,
+    leaf_modes=frozenset({0o700}), set_leaf_mode=None,
 ) -> tuple[Path, int]:
     owner_uid = os.getuid() if owner_uid is None else owner_uid
     directory = Path(os.path.abspath(os.fspath(directory)))
@@ -157,9 +200,14 @@ def _open_private_runtime_directory(
         if info.st_uid != owner_uid:
             os.close(leaf_fd)
             raise RuntimeError("runtime directory is not owned by the broker user")
-        if private_leaf and stat.S_IMODE(info.st_mode) != 0o700:
+        if set_leaf_mode is not None and stat.S_IMODE(info.st_mode) in {0o700, set_leaf_mode}:
+            # Our own folder (checked above): open it to the served user, or keep it.
+            os.fchmod(leaf_fd, set_leaf_mode)
+            info = os.fstat(leaf_fd)
+        if private_leaf and stat.S_IMODE(info.st_mode) not in leaf_modes:
             os.close(leaf_fd)
-            raise RuntimeError("runtime directory must have mode 0700")
+            raise RuntimeError("runtime directory must have mode "
+                               + " or ".join(f"{mode:04o}" for mode in sorted(leaf_modes)))
         if info.st_mode & 0o022:
             os.close(leaf_fd)
             raise RuntimeError("registration directory is writable by other users")

@@ -29,7 +29,7 @@ from .writes import BLANK_ENTRY_MINUTES_DEFAULT, BLANK_ENTRY_PROTOCOL, ENTRY_MET
 from . import capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import site_access_cli
-from . import memory_guard
+from . import client_trust, memory_guard
 from . import ssh_agent, ssh_cli
 from . import processor_cli, reasons
 from .native_fields import DELIVERY as NATIVE_DELIVERY
@@ -107,6 +107,10 @@ def default_socket() -> Path:
     if os.name == 'nt':
         from .windows_rpc import default_pipe
         return default_pipe()
+    trusted = client_trust.load()
+    if trusted is not None:
+        # A broker in its own account (isolated setup): the administrator names its socket.
+        return trusted['socket']
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime:
         canonical, legacy = _socket_candidates(Path(runtime))
@@ -149,7 +153,9 @@ def _validate_socket_path(socket_path: Path, broker_uid: int) -> tuple[Path, int
             raise PermissionError("broker path is not a Unix socket")
         if socket_info.st_uid != broker_uid:
             raise PermissionError("socket is not owned by the configured broker UID")
-        if stat.S_IMODE(socket_info.st_mode) != 0o600:
+        # A broker in another account opens its socket to the user it serves and checks each peer.
+        modes = {0o600} if broker_uid == os.getuid() else {0o600, 0o666}
+        if stat.S_IMODE(socket_info.st_mode) not in modes:
             raise PermissionError("broker socket must have mode 0600")
         return runtime_path / socket_path.name, runtime_fd
     except Exception:
@@ -402,8 +408,10 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--version", action="version", version=__version__)
     result.add_argument("--socket", type=_socket_option)
     result.add_argument(
-        "--broker-uid", type=int, default=(None if os.name == 'nt' else os.environ.get("AKDBX_BROKER_UID", os.getuid())),
-        help="expected operating-system UID of the broker",
+        "--broker-uid", type=int,
+        help=("expected operating-system UID of the broker (Linux). Default: the administrator's "
+              f"{client_trust.TRUST_DIR}/client-UID.json of an isolated setup, then AKDBX_BROKER_UID, "
+              "then your own UID"),
     )
     result.add_argument(
         "--unlock-origin",
@@ -475,6 +483,10 @@ def parser() -> argparse.ArgumentParser:
                        help=('operator file naming Android devices for the android commands (env '
                              + android_route.CONFIG_ENV + '; default ' + str(android_route.default_config_path())
                              + '); read at each request, so a change needs no restart'))
+    start.add_argument('--client-uid', type=int, default=os.environ.get('AKDBX_CLIENT_UID') or None,
+                       help=('Linux, isolated setup: this broker runs in its own account and serves the desktop '
+                             'user with this UID (env AKDBX_CLIENT_UID). Its socket folder gets mode 0711 and its '
+                             'sockets accept only that user and the broker account'))
     start.add_argument('--ssh-agent', action='store_true',
                        default=os.environ.get('AKDBX_SSH_AGENT', '') in {'1', 'true', 'yes'},
                        help=('also serve an ssh-agent endpoint that signs with the vault\'s SSH keys (KeeAgent '
@@ -827,8 +839,18 @@ def refuse_untrusted_unlock_block(broker) -> bool:
     return True
 
 
+def default_broker_uid() -> int:
+    """The broker UID: an isolated setup's trust file, then AKDBX_BROKER_UID, then this user (Linux)."""
+    trusted = client_trust.load()
+    if trusted is not None:
+        return trusted['broker_uid']
+    raw = os.environ.get('AKDBX_BROKER_UID')
+    return os.getuid() if raw is None else int(raw)
+
+
 def resolve_unlock_origin(args) -> None:
-    """Set ``args.unlock_origin``: the option, AKDBX_UNLOCK_ORIGIN, an enabled relay, then the default.
+    """Set ``args.unlock_origin``: the option, an isolated setup's trust file (not for `serve`),
+    AKDBX_UNLOCK_ORIGIN, an enabled relay, then the default.
 
     `serve` and every other command resolve it the same way, so the CLI
     trusts the relay origin without the user copying it. A relay directory
@@ -836,7 +858,15 @@ def resolve_unlock_origin(args) -> None:
     """
     relay = args.command == 'serve' and getattr(args, 'relay', False)
     # `serve --relay` takes the relay origin: an inherited variable must not change it.
-    explicit = args.unlock_origin or (None if relay else os.environ.get('AKDBX_UNLOCK_ORIGIN')) or None
+    trusted = None
+    if args.command != 'serve':
+        try:
+            trusted = (client_trust.load() or {}).get('unlock_origin')
+        except client_trust.TrustError:
+            trusted = None  # The command that needs the broker refuses with the reason.
+    # The administrator's origin of an isolated broker comes before the variable, as its socket does.
+    explicit = (args.unlock_origin or trusted or (None if relay else os.environ.get('AKDBX_UNLOCK_ORIGIN'))
+                or None)
     if args.command == 'serve' and getattr(args, 'unlock_url', None):
         explicit = explicit or args.unlock_url
     args.unlock_origin_explicit = explicit is not None
@@ -962,6 +992,15 @@ def main(argv: list[str] | None = None) -> int:
     if os.name == 'nt' and args.broker_uid is not None:
         print('--broker-uid applies only to Linux; Windows requires the same user/session', file=sys.stderr)
         return 2
+    if os.name != 'nt' and args.broker_uid is None:
+        try:
+            args.broker_uid = default_broker_uid()
+        except client_trust.TrustError as exc:
+            print(f'isolated setup: {exc}', file=sys.stderr)
+            return 2
+        except ValueError:
+            command_parser.error('argument --broker-uid: invalid int value in AKDBX_BROKER_UID: '
+                                 + repr(os.environ.get('AKDBX_BROKER_UID')))
     resolve_unlock_origin(args)
     if args.command == 'extension':
         return extension_host.run(args, args.socket, args.unlock_origin)
@@ -970,6 +1009,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.socket is None:
         try:
             args.socket = default_socket()
+        except client_trust.TrustError as exc:
+            print(f'isolated setup: {exc}', file=sys.stderr)
+            return 2
         except OSError:
             print('could not locate default broker socket; use --socket', file=sys.stderr)
             return 2
@@ -981,6 +1023,13 @@ def main(argv: list[str] | None = None) -> int:
                                                    broker_uid=args.broker_uid,
                                                    expected_unlock_origin=args.unlock_origin))
     if args.command == "serve":
+        try:
+            # Before any socket or state folder exists: a broker in its own account serves this user.
+            from .runtime import set_client_uid
+            set_client_uid(args.client_uid)
+        except ValueError as exc:
+            print(f'--client-uid: {exc}', file=sys.stderr)
+            return 2
         database = args.database.expanduser()
         keyfile = args.keyfile.expanduser() if args.keyfile else None
         relay_choice = _relay_for_serve(args)

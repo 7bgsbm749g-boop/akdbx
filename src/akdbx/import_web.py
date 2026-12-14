@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import html
 import json
-import os
 from http import HTTPStatus
 from importlib.resources import files
 from urllib.parse import parse_qs, urlsplit
@@ -34,9 +33,10 @@ def handle_import(handler, state):
         native = route == '/totp/capture'
         if native:
             from .cli import _peer_credentials
+            from .runtime import peer_allowed
             # A separate, deliberately local-only ingestion path. It never
             # pretends to be a Tailscale user or accepts unlock credentials.
-            if (_peer_credentials(handler.request)[1] != os.getuid()
+            if (not peer_allowed(_peer_credentials(handler.request)[1])
                     or handler.command != 'POST' or handler.headers.get('Origin') is not None
                     or handler.headers.get('Tailscale-User-Login') is not None):
                 raise ValueError

@@ -7,6 +7,7 @@ import platform
 import re
 import secrets
 import socket
+import struct
 import socketserver
 import sys
 import threading
@@ -33,8 +34,11 @@ from .unlock_keys import (
 )
 from .runtime import (
     acquire_lifecycle_lock,
+    listener_mode,
+    peer_allowed,
     prepare_private_runtime_directory,
     remove_stale_socket,
+    serves_another_user,
     unlink_socket_if_same,
 )
 
@@ -476,7 +480,7 @@ class ThreadingUnixHTTPServer(ThreadingHTTPServer):
         self._lifecycle_lock: int | None = None
         socket_path = Path(os.path.abspath(os.fspath(server_address)))
         runtime_path, self._runtime_fd = prepare_private_runtime_directory(
-            socket_path.parent,
+            socket_path.parent, listeners=True,
         )
         socket_path = runtime_path / socket_path.name
         self._socket_name = socket_path.name
@@ -521,6 +525,14 @@ class ThreadingUnixHTTPServer(ThreadingHTTPServer):
         self._connection_slots.acquire()
         try:
             request, client_address = super().get_request()
+            if self.address_family == getattr(socket, 'AF_UNIX', None) and serves_another_user():
+                # Any local user can reach the socket of a broker in its own account. Only
+                # tailscaled (root), the desktop user and the broker account get a byte read.
+                uid = struct.unpack('3i', request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                             struct.calcsize('3i')))[1]
+                if uid != 0 and not peer_allowed(uid):
+                    request.close()
+                    raise OSError('socket peer of another user')
             request.settimeout(REQUEST_IO_TIMEOUT)
             return request, client_address
         except BaseException:
@@ -609,7 +621,7 @@ class ThreadingUnixHTTPServer(ThreadingHTTPServer):
         self.server_name = "localhost"
         self.server_port = None
         assert self._runtime_fd is not None
-        os.chmod(self._socket_name, 0o600, dir_fd=self._runtime_fd)
+        os.chmod(self._socket_name, listener_mode(), dir_fd=self._runtime_fd)
         info = os.stat(
             self._socket_name, dir_fd=self._runtime_fd, follow_symlinks=False,
         )

@@ -29,7 +29,9 @@ def _logind_lock(line):
                             env={**os.environ, 'LC_ALL': 'C'})
     # If the session vanished, err on the side of locking.
     owner = re.search(rb'uint32 (\d+)', result.stdout)
-    return owner is None or int(owner[1]) == os.getuid()
+    # A broker in its own account locks with the session of the desktop user it serves.
+    from .runtime import client_uid
+    return owner is None or int(owner[1]) == client_uid()
 
 
 @contextmanager
