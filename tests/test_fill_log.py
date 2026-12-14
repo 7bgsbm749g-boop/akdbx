@@ -152,6 +152,7 @@ def test_android_sign_in_sink_and_mode_details():
     put(log, 'deliver-secret', {'field': 'password'}, {'ok': True, 'state': 'delivered', 'sink': sink,
                                                        'field': 'password', 'restarted': None})
     put(log, 'deliver-secret', {}, {'ok': False, 'error': 'sink write failed; check the sink file'})
+    put(log, 'deliver-secret', {}, {'ok': False, 'error': 'sink helper refused; nothing confirmed'})
     put(log, 'fill-totp', {'target_url': 'https://[2001:db8::1]:8443/login'},
         {'ok': True, 'filled': 'totp', 'target_delivery': delivery})
     put(log, 'fill', {}, {'ok': True, 'filled': 'login'})
@@ -160,15 +161,16 @@ def test_android_sign_in_sink_and_mode_details():
         ('android-google-sign-in', 'filled', 'email+password', delivery),
         ('android-google-sign-in', 'uncertain', 'sign-in', None),
         ('deliver-secret', 'filled', 'password', 'sink:' + sink), ('deliver-secret', 'uncertain', None, None),
-        ('fill-totp', 'filled', 'totp', delivery), ('fill', 'filled', 'login', None)]
-    assert lines[4]['target_site'] == 'https://[2001:db8::1]:8443'
+        ('deliver-secret', 'uncertain', None, None), ('fill-totp', 'filled', 'totp', delivery),
+        ('fill', 'filled', 'login', None)]
+    assert lines[5]['target_site'] == 'https://[2001:db8::1]:8443'
 
 
 def test_card_and_identity_fills_through_the_broker_name_their_entry_without_the_value():
-    import re
     from akdbx.broker import Broker
     from test_broker import RecordingTyper, Vault
     from test_card_target import CardEntry, FakeCDP, target
+    from test_cards import CARD
     from test_identities import IDENTITY, LABEL, PhoneIdentity, RecordingTargets, search
     broker = Broker(Vault([CardEntry()]), RecordingTyper())
     broker.card_targets.pins['target'] = target(FakeCDP(), broker.clock)
@@ -179,7 +181,7 @@ def test_card_and_identity_fills_through_the_broker_name_their_entry_without_the
     fills = review(broker.dispatch, session)['fills']
     assert [(line['action'], line['mode'], line['route'], line['entry']) for line in fills] == [
         ('fill-card', 'cc-number', 'cdp-card-element-v1', {'title': 'Example', 'site': 'https://example.com'})]
-    assert not re.search(r'\d{12}', json.dumps(fills))
+    assert CARD['number'] not in json.dumps(fills) and CARD['csc'] not in json.dumps(fills)
     broker = Broker(Vault([PhoneIdentity(uuid='phone', title=LABEL, path=('Web', LABEL))]), RecordingTyper())
     broker.identity_targets = RecordingTargets()
     handle = search(broker)['entries'][0]['handle']
@@ -222,6 +224,30 @@ def test_a_late_fill_that_leaves_a_full_log_counts_as_lost(monkeypatch):
         put(log, 'fill', {}, {'ok': True})
     result = review(log.dispatch, session)
     assert result['fills'] == [] and result['lines_lost'] == 1
+
+
+def test_other_sessions_fills_that_leave_a_full_log_do_not_make_a_review_incomplete(monkeypatch):
+    monkeypatch.setattr(fill_log, 'MAX_LINES', 3)
+    log = FillLog()
+    busy = log.dispatch({'action': 'fill-session-start'})['fill_session']
+    for _ in range(5):
+        put(log, 'fill', {}, {'ok': True}, session=busy)
+    quiet = log.dispatch({'action': 'fill-session-start'})['fill_session']
+    put(log, 'fill', {}, {'ok': True}, session=quiet)
+    result = review(log.dispatch, quiet)
+    assert result['lines_lost'] == 0 and [line['id'] for line in result['fills']] == [6]
+    # The busy session lost its own first lines.
+    assert review(log.dispatch, busy)['lines_lost'] == 3
+
+
+def test_the_first_end_starts_at_the_first_line_whatever_the_cursor():
+    log = FillLog()
+    session = log.dispatch({'action': 'fill-session-start'})['fill_session']
+    put(log, 'fill', {}, {'ok': True})
+    first = log.dispatch({'action': 'fill-session-end', 'fill_session': session, 'after': 1})
+    assert [line['id'] for line in first['lines']] == [1]
+    # Later pages of the same review use the cursor.
+    assert log.dispatch({'action': 'fill-session-end', 'fill_session': session, 'after': 1})['lines'] == []
 
 
 def test_a_paged_read_across_a_broker_restart_is_refused():

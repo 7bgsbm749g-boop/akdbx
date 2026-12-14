@@ -37,7 +37,7 @@ PAGE_BYTES = 48 * 1024
 DEFAULT_MODES = {'fill': 'login', 'fill-totp': 'totp', 'fill-sms-code': 'one-time-code',
                  'sms-add-source': 'webhook-url', 'android-google-sign-in': 'sign-in'}
 # Fixed error texts of handlers whose value may have been delivered.
-UNCERTAIN = ('outcome uncertain', 'unconfirmed', 'check the sink')
+UNCERTAIN = ('outcome uncertain', 'unconfirmed', 'check the sink', 'nothing confirmed')
 SESSION_DROPPED = ('fill session dropped at the limit of 200 sessions; the fills since it started '
                    'cannot all be checked')
 SESSION_UNKNOWN = ('unknown fill session: the broker restarted, or dropped the session at its limit; '
@@ -122,6 +122,9 @@ class FillLog:
         # Fills that named no session, up to this line, were in a review already.
         self.reviewed_upto = 0
         self.unnamed_in_progress = 0
+        # Lines without a session ever added, and how many of them were up to reviewed_upto.
+        self.unnamed_total = 0
+        self.reviewed_unnamed = 0
         self.lock = threading.Lock()
 
     def begin(self, request):
@@ -166,6 +169,8 @@ class FillLog:
                     self.lines.append(line)
                     if info is not None:
                         info['named'] += 1
+                    elif session is None:
+                        self.unnamed_total += 1
 
     def dispatch(self, request):
         action = request.get('action')
@@ -184,7 +189,8 @@ class FillLog:
                     self.sessions.pop(oldest)
                     self.dropped.append(oldest)
                 self.sessions[session] = {'label': _text(label, MAX_LABEL), 'started': round(self.clock(), 3),
-                                          'ended': None, 'first_id': self.next_id, 'in_progress': 0, 'named': 0}
+                                          'ended': None, 'first_id': self.next_id, 'in_progress': 0, 'named': 0,
+                                          'unnamed_at_start': self.unnamed_total}
             return {'ok': True, 'fill_session': session, 'log_id': self.log_id}
         if action == 'fill-session-end':
             session, after = request.get('fill_session'), request.get('after', 0)
@@ -200,12 +206,16 @@ class FillLog:
                 if info['ended'] is None:
                     # The review takes the fills that named no session while this session was open, and
                     # every earlier one that no review took yet, so a fill between two sessions is in one too.
+                    # The line counts are monotonic in the line ID, so the smaller one is at the earlier start.
+                    unnamed_before = min(info['unnamed_at_start'], self.reviewed_unnamed)
                     info.update(ended=round(self.clock(), 3), outside_to=self.next_id - 1,
                                 outside_from=min(info['first_id'], self.reviewed_upto + 1),
-                                named_at_end=info['named'], unnamed_running=self.unnamed_in_progress)
-                    self.reviewed_upto = max(self.reviewed_upto, self.next_id - 1)
-                lines, oldest, info = list(self.lines), (self.lines[0]['id'] if self.lines else self.next_id), dict(info)
-            return self._review(session, info, after, lines, oldest)
+                                unnamed=self.unnamed_total - unnamed_before, unnamed_running=self.unnamed_in_progress)
+                    self.reviewed_upto, self.reviewed_unnamed = self.next_id - 1, self.unnamed_total
+                    # The first page starts at the beginning: the window above is now taken from later reviews.
+                    after = 0
+                lines, info = list(self.lines), dict(info)
+            return self._review(session, info, after, lines)
         if action == 'fill-log':
             after = request.get('after', 0)
             if set(request) - {'action', 'after'}:
@@ -219,7 +229,7 @@ class FillLog:
                     'next_id': next_id, 'lines': lines, 'more': more}
         return {'ok': False, 'error': 'unknown action'}
 
-    def _review(self, session, info, after, lines, oldest):
+    def _review(self, session, info, after, lines):
         """One page of the session's fills and of the fills without a session that the end took.
 
         A fill that started before the end and finished after it still carries the
@@ -227,13 +237,12 @@ class FillLog:
         a session that finishes after the end is in the next session's review.
         """
         start, end = info['outside_from'], info['outside_to']
-        late = sum(1 for line in lines if line['session'] == session and line['id'] > end)
+        own = sum(1 for line in lines if line['session'] == session)
+        unnamed = sum(1 for line in lines if line['session'] is None and start <= line['id'] <= end)
         page, more = _page((line for line in lines if line['session'] == session
                             or line['session'] is None and start <= line['id'] <= end), after)
         return {'ok': True, 'fill_session': session, 'label': info['label'], 'started': info['started'],
                 'ended': info['ended'], 'log_id': self.log_id, 'in_progress': info['in_progress'],
                 'unnamed_in_progress_at_end': info['unnamed_running'], 'lines': page, 'more': more,
-                # Lines that a full log dropped before this review (lines leave the log oldest first):
-                # those up to the end, and the session's own lines after it.
-                'lines_lost': max(0, min(oldest, end + 1) - start)
-                + max(0, info['named'] - info['named_at_end'] - late)}
+                # Lines of this review that a full log dropped: the review is incomplete.
+                'lines_lost': info['unnamed'] - unnamed + info['named'] - own}
