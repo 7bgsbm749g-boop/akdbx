@@ -223,10 +223,10 @@ def test_race_faults_and_restart_recovery(case,monkeypatch,phase):
         return real_receipt(fd,value)
     monkeypatch.setattr(broker.merges,'_receipt',receipt)
     if phase=='write-failure':
-        original=VaultStore._write_file
-        def fail(fd,name,data):
-            if name.endswith('.replace'): raise OSError('synthetic secret exception')
-            return original(fd,name,data)
+        original=VaultStore._write_file;fired=[]
+        def fail(fd,name,data,**kwargs):
+            if name.endswith('.replace'): fired.append(name);raise OSError('synthetic secret exception')
+            return original(fd,name,data,**kwargs)
         monkeypatch.setattr(VaultStore,'_write_file',staticmethod(fail))
     if phase=='interrupt':
         with pytest.raises(KeyboardInterrupt):admit(case)
@@ -234,6 +234,7 @@ def test_race_faults_and_restart_recovery(case,monkeypatch,phase):
         assert reopened._akdbx_store.recovery_required
     else:
         result=admit(case);assert not result['ok'],result
+        if phase=='write-failure':assert fired,'the injected write fault never ran'
         assert 'synthetic secret exception' not in json.dumps(result)
         if phase in {'after-replace','receipt-failure'}:
             assert result['state']=='uncertain'
@@ -432,7 +433,7 @@ def test_structural_metadata_and_snapshot_readback_fail_closed(case,kind,monkeyp
         v.save()
     else:
         real=VaultStore._write_file
-        def corrupt(fd,name,data):return real(fd,name,data+b'synthetic-corruption' if name=='broker.kdbx' else data)
+        def corrupt(fd,name,data,**kwargs):return real(fd,name,data+b'synthetic-corruption' if name=='broker.kdbx' else data,**kwargs)
         monkeypatch.setattr(VaultStore,'_write_file',staticmethod(corrupt))
     result=admit(case);assert not result['ok'] and result['state']=='failed',result
     assert target.read_bytes()==before

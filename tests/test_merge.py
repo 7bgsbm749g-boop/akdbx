@@ -342,10 +342,12 @@ def test_save_faults_never_claim_success_or_leak(pair, monkeypatch, capsys, capl
         monkeypatch.setattr(merging, 'run_engine', corrupt)
     elif failure in {'snapshot', 'stage'}:
         real_write = VaultStore._write_file
-        def fault_write(directory, name, data):
+        fired = []
+        def fault_write(directory, name, data, **kwargs):
             if name == 'source.kdbx' and failure == 'snapshot' or name.endswith('.replace') and failure == 'stage':
+                fired.append(name)
                 fail()
-            return real_write(directory, name, data)
+            return real_write(directory, name, data, **kwargs)
         monkeypatch.setattr(VaultStore, '_write_file', staticmethod(fault_write))
     else:
         real_replace = os.replace
@@ -365,6 +367,8 @@ def test_save_faults_never_claim_success_or_leak(pair, monkeypatch, capsys, capl
         monkeypatch.setattr(os, 'replace', fault_replace)
     result = merge(pair)
     assert not result['ok']
+    if failure in {'snapshot', 'stage'}:
+        assert fired, 'the injected write fault never ran'
     assert source.read_bytes() == incoming
     assert MASTER not in json.dumps(result) + capsys.readouterr().out + caplog.text
     assert SECRET not in json.dumps(result) + caplog.text
@@ -438,7 +442,7 @@ def test_real_cli_locked_private_unlock_merge_and_restart_status(pair, tmp_path)
             code, headers, body = call(web_socket, 'POST', path, urlencode({'password': MASTER}), timeout=10)
             assert code == 200 and headers['Cache-Control'] == 'no-store'
             ready = command('status')
-            assert ready['version'] == '0.73.0' and ready['merge_available']
+            assert ready['version'] == '0.74.0' and ready['merge_available']
             result = command('merge', str(source), '--operation-id', operation_id)
             assert result['state'] == 'saved'
             assert command('merge-status', operation_id)['state'] == 'saved'

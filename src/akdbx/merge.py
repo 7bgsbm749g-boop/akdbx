@@ -488,7 +488,7 @@ class MergeManager:
                     # Retain the candidate too. Rename a separate encrypted file
                     # from the target directory, with the existing lock held.
                     staging = name + '.replace'
-                    VaultStore._write_file(directory, staging, encrypted)
+                    VaultStore._write_file(directory, staging, encrypted, shared=VaultStore.shared_folder(directory))
                     try:
                         store.check_current(directory, target_snapshot)
                         source.check_current(source_directory, source_snapshot)

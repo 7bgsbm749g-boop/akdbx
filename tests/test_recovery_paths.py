@@ -110,13 +110,13 @@ def test_receipt_finalization_failure_blocks_live_saves(recovery_case, monkeypat
     before = target.read_bytes(), source.read_bytes()
     original = VaultStore._write_file
 
-    def fail_receipt(directory, name, data):
+    def fail_receipt(directory, name, data, **kwargs):
         if partial and name == 'receipt-next.json' and json.loads(data)['state'] == 'prepared':
             original(directory, name, b'{')
             raise OSError(errno.ENOSPC, 'synthetic short receipt write')
         if not partial and name == 'source.kdbx':
             raise OSError(errno.ENOSPC, 'synthetic pre-replacement failure')
-        return original(directory, name, data)
+        return original(directory, name, data, **kwargs)
 
     operation_id = uuid.uuid4().hex
     with monkeypatch.context() as patch:

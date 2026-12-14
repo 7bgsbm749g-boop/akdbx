@@ -671,7 +671,12 @@ is confirmed. Backups are `.VAULT_NAME.akdbx-backup-*` beside the vault and are
 never automatically deleted. Treat them as sensitive encrypted vaults; clean
 up only through an authorized retention/recovery task. Writes require trusted
 non-symlinked ancestry owned by root/broker UID without group/world write
-(except root-owned sticky `/tmp`).
+(except root-owned sticky `/tmp`). On Linux, a broker in its own account
+(`serve --client-uid`) also accepts folders and a vault that the served
+desktop user owns, and a POSIX ACL that gives write access only to the broker
+account and that user (within the ACL mask); a group or any other user that
+can write still stops the save. Each vault it saves in a folder that it does
+not own gets an ACL that gives the desktop user read and write access.
 
 The lock is advisory: unrelated editors do not necessarily honor it. Observed
 external changes are rejected; operating-system atomic replacement cannot
