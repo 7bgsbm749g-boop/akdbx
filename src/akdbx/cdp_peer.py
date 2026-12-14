@@ -18,7 +18,7 @@ class PeerError(Exception):
     """Missing, ambiguous, foreign or over-budget kernel proof."""
 
 
-def _linux_peer(local, remote, deadline):
+def _linux_peer(local, remote, deadline, uid):
     def address(value):
         return f'{int.from_bytes(socket.inet_aton(value[0]), sys.byteorder):08X}:{value[1]:04X}'.encode('ascii')
     server, client = address(remote), address(local)
@@ -34,7 +34,7 @@ def _linux_peer(local, remote, deadline):
                 break
             fields = line.split()
             if len(fields) >= 4 and fields[1:4] == [server, client, b'01']:
-                if found or len(fields) < 8 or int(fields[7]) != os.getuid():
+                if found or len(fields) < 8 or int(fields[7]) != uid:
                     raise PeerError()
                 found = True
     if not found:
@@ -154,18 +154,25 @@ def _darwin_rows(data, local, remote, deadline):
         raise PeerError()
 
 
-def verify_peer(connection):
-    """Check this open socket. The caller retains it for the handshake."""
+def verify_peer(connection, uid=None):
+    """Check this open socket. The caller retains it for the handshake.
+
+    ``uid`` (Linux only): the user that must own the server side, when it is not
+    this process's user. A broker in its own account checks a browser connection
+    that the desktop user's CLI passed to it (devtools_handoff).
+    """
     local, remote = connection.getsockname(), connection.getpeername()
     if connection.family != socket.AF_INET or local[0] != '127.0.0.1' or remote[0] != '127.0.0.1':
         raise PeerError()
     deadline = time.monotonic() + PEER_SCAN_TIMEOUT
+    if uid is not None and (not sys.platform.startswith('linux') or type(uid) is not int or uid < 0):
+        raise PeerError()
     if sys.platform == 'win32':
         _windows_peer(local, remote, deadline)
     elif sys.platform == 'darwin':
         _darwin_peer(local, remote, deadline)
     elif sys.platform.startswith('linux'):
-        _linux_peer(local, remote, deadline)
+        _linux_peer(local, remote, deadline, os.getuid() if uid is None else uid)
     else:
         raise PeerError()
     if time.monotonic() >= deadline:

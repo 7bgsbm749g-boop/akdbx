@@ -7,6 +7,10 @@ child of the root, and the existing profile checks (owner, mode, no symlink
 component, DevToolsActivePort, TCP peer UID) then apply to that exact
 directory. A pin keeps the browser connection it was created with, so a pin
 made in one slot can never deliver into another.
+
+A broker in its own account (devtools_handoff) cannot read the slot folders:
+the desktop user's CLI connects to the slot's Chrome and passes the connection.
+The broker then checks only the slot name, and the CLI applies the profile checks.
 """
 from __future__ import annotations
 
@@ -14,6 +18,9 @@ import os
 from pathlib import Path
 import re
 import stat
+
+from . import devtools_handoff
+from .runtime import serves_another_user
 
 PROTOCOL = 1
 FIELD = 'browser_slot'
@@ -30,7 +37,9 @@ MESSAGES = re.compile(
     r'|browser slot not supported: this broker has no --browser-profile-root; omit --browser-slot'
     r'|browser slot applies only to the cdp route; omit --browser-slot with --route extension'
     r'|browser slot not running: slot[1-9][0-9]? has no verified Chrome on a local X display; start the slot and pin again'
-    r'|browser slot window pins need Linux X11')
+    r'|browser slot window pins need Linux X11'
+    # Not a slot refusal, but the same kind of fixed text for every CDP pin (0.76.0).
+    r'|' + re.escape(devtools_handoff.MISSING))
 
 
 class SlotError(Exception):
@@ -179,14 +188,27 @@ def select(request: dict, profile, slots: BrowserSlots | None):
     if FIELD not in request:
         if slots is not None:
             raise slots.required()
-        return request, profile, None
+        return request, (_passed() if profile is not None and serves_another_user() else profile), None
     name = request[FIELD]
     rest = {k: v for k, v in request.items() if k != FIELD}
     if slots is None:
         if not valid_name(name):
             raise SlotError('browser slot invalid: use a slot name such as slot1')
         raise SlotError('browser slot not supported: this broker has no --browser-profile-root; omit --browser-slot')
+    if serves_another_user():
+        # The CLI found and checked the slot's profile; the broker checks only the name.
+        if not valid_name(name):
+            raise SlotError('browser slot invalid: use a slot name such as slot1')
+        return rest, _passed(), name
     return rest, slots.profile(name), name
+
+
+def _passed():
+    """A broker in its own account: the connection that the CLI passed with this request takes the profile's place."""
+    passed = devtools_handoff.current()
+    if passed is None:
+        raise SlotError(devtools_handoff.MISSING)
+    return passed
 
 
 def refuse_extension(request: dict) -> None:
@@ -198,8 +220,11 @@ def refuse_extension(request: dict) -> None:
 def status(slots: BrowserSlots | None, endpoint) -> dict:
     if slots is None:
         return {}
-    return {'browser_profile_root': str(slots.root), 'browser_slots': slots.names(),
-            'browser_slots_live': slots.live(endpoint)}
+    result = {'browser_profile_root': str(slots.root), 'browser_slots': slots.names()}
+    if not serves_another_user():
+        # A broker in its own account cannot read the slots' DevToolsActivePort files.
+        result['browser_slots_live'] = slots.live(endpoint)
+    return result
 
 
 # CLI side. The slot of an agent comes from --browser-slot, else from the

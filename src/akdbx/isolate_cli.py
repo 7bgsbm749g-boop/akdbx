@@ -619,6 +619,12 @@ class Isolation:
         self.python_choice = Path(self.args.python or prior.get('python') or DEFAULT_PYTHON)
         ssh = self.args.ssh_agent
         self.ssh_agent = bool(ssh if ssh is not None else prior.get('ssh_agent', saved.get('ssh_agent')))
+        # The CDP route: the user's CLI connects to the Chrome of this profile and passes that connection to the
+        # broker, which never opens the profile itself. The extension stays the default route when setup paired it.
+        cdp = saved.get('cdp_profile')
+        self.cdp_profile = self.absolute(cdp) if isinstance(cdp, str) and cdp else None
+        browsers = saved.get('browsers')
+        self.default_route = 'extension' if self.cdp_profile is None or browsers else 'cdp'
         if self.place == 'keep':
             self.served_vault, self.served_key = self.vault, self.keyfile
         else:
@@ -799,6 +805,7 @@ class Isolation:
                 'tailscale_name': self.tailscale_name, 'tailnet_port': self.tailnet_port,
                 'tailscale_ports': self.tailscale_ports, 'relay_url': self.relay_url, 'ssh_agent': self.ssh_agent,
                 'python': str(self.python_choice),
+                'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None,
                 'user_unit': self.user_unit, 'trust_before': self.trust_before,
                 'restart_pending': self.restart_pending, 'completed': self.completed, 'granted': self.granted,
                 'snapshots': self.snapshots, 'vault_before': self.vault_before}
@@ -1091,8 +1098,12 @@ class Isolation:
             argv += ['--unlock-origin', self.origin]
         # Pending unlock subscriptions must outlive a restart; the runtime folder does not.
         argv += ['serve', str(self.served_vault), '--client-uid', str(self.user.pw_uid), '--no-print-unlock-link',
-                 '--default-fill-route', 'extension', '--notification-state',
+                 '--default-fill-route', self.default_route, '--notification-state',
                  str(self.home / 'unlock-notifications.json')]
+        if self.cdp_profile is not None:
+            # Only a path for the capabilities: the broker account never opens it.
+            argv += ['--password-browser-profile', str(self.cdp_profile),
+                     '--card-browser-profile', str(self.cdp_profile)]
         if self.access == 'relay':
             argv += ['--relay']
         if self.served_key is not None:
@@ -1277,10 +1288,23 @@ class Isolation:
             self.next.append(f'Your vault now lives in {self.served_vault.parent}; your old file is not used until '
                              '--undo copies the vault back. Do not edit it in KeePassXC: changes there do not reach '
                              'the broker.')
+        cdp = str(self.cdp_profile) if self.cdp_profile else None
+        if first or (self.previous or {}).get('cdp_profile') != cdp:
+            if cdp is None:
+                routes = ('Pins use the browser extension route: akdbx setup saved no CDP profile for you. To use the '
+                          'CDP route, run akdbx setup with a CDP profile, then run this command again.')
+            else:
+                routes = ((f'Pins use the CDP route by default, with the Chrome of {cdp}. '
+                           if self.default_route == 'cdp' else
+                           f'Pins use the browser extension route by default. With --route cdp they use the Chrome of '
+                           f'{cdp}. ')
+                          + 'Your akdbx CLI connects to that Chrome and passes the connection to the broker, so run '
+                            'akdbx 0.76.0 or newer as you.')
+            self.next.append(routes + ' Window pins (X11), native field pins (AT-SPI) and Android devices are not '
+                                      'available with a broker in its own account.')
         if first:
-            self.next.append('Fills use the browser extension route; CDP, X11, AT-SPI and Android routes are not yet '
-                             'available with a broker in its own account. The broker account keeps its own SMS '
-                             'sources (none at its first start), not those of your own broker: add them there.')
+            self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
+                             'your own broker: add them there.')
         for line in self.next:
             self.say('next: ' + line)
 

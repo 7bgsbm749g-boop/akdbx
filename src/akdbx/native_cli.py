@@ -5,6 +5,7 @@ import sys
 
 from .native_fields import ACCESSIBILITY_ERROR, DELIVERY, MODES, PROTOCOL, TTL
 from .target import failure
+from .devtools_handoff import NATIVE_REFUSAL
 
 COMMANDS = {'list-native-fields', 'pin-native-target'}
 TOKEN = re.compile('[a-f0-9]{64}')
@@ -25,7 +26,8 @@ def add_parsers(commands):
 
 def valid(response, command, args):
     if response.get('ok') is not True:
-        return (response.get('ok') is False and response.get('error') in {failure()['error'], 'vault locked', ACCESSIBILITY_ERROR}
+        return (response.get('ok') is False and response.get('error') in {failure()['error'], 'vault locked', ACCESSIBILITY_ERROR,
+                                                                    NATIVE_REFUSAL}
                 and set(response) <= {'ok', 'error', 'delivery', 'unlock_url', 'unlock_blocked'}
                 and response.get('delivery', 'not-started') == 'not-started')
     if command == 'pin-native-target':

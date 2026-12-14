@@ -35,6 +35,16 @@ a non-default user-data root; explicitly naming Chrome's default data directory
 is unsupported. A profile named `Default` within a custom root is a separate
 concept. The broker never launches
 or changes a browser, discovers profiles, or accepts an endpoint in an RPC.
+One exception (Linux, 0.76.0): a broker in its own account (`serve --client-uid`)
+cannot open your profile. For each CDP pin request, your `akdbx` CLI reads
+`DevToolsActivePort` of the profile that the broker names (or of your slot),
+applies the checks below as you, connects, and passes the connected socket
+with the request. The request then names only the `/devtools/browser/...`
+path of that file. The CLI writes nothing on the socket and closes its copy at
+once; the broker checks the socket (TCP, both ends `127.0.0.1`, server side
+of your UID) and does the handshake itself. Use the normal commands: the CLI
+does this when the broker UID (from the trust file or `--broker-uid`) is not
+yours. A broker of your own user refuses any request that names a DevTools path.
 The profile must be owned by the broker UID, mode 0700, with no symlink components.
 Its bounded regular `DevToolsActivePort` must be owned by that UID and not writable
 by group/others (launch Chrome with `umask 077`). The broker connects only to the
@@ -53,7 +63,8 @@ On a host with several agent desktops, the operator starts the broker with
 one profile. Each slot `ROOT/slotN` is the Chrome user data directory of one
 desktop, with the same launch rules as above. `status` shows
 `browser_profile_root`, `browser_slots` and `browser_slots_live` (slots whose
-Chrome publishes a valid `DevToolsActivePort`).
+Chrome publishes a valid `DevToolsActivePort`). A broker in its own account
+omits `browser_slots_live`: it cannot read the slot folders.
 
 Every CDP pin then names the slot of the desktop you work in:
 `--browser-slot SLOT` on `pin-password-target` (including `--mode read`),
