@@ -405,11 +405,11 @@ your user then cannot read its memory or its files, change its code or settings,
   Serve socket also accepts root, which tailscaled uses. The session-lock watch follows that user's session.
 - The administrator writes `/etc/akdbx/client-UID.json` for the desktop user, as root, mode `0644`:
   `{"version": 1, "broker_uid": BROKER_UID, "socket": "/run/akdbx-USER/akdbx.sock", "unlock_origin": "https://..."}`.
-  The file and its folders must belong to root and be writable by root only. The CLI, the browser extension host
-  and the authenticator capture host of that user then use that socket (the capture host: the unlock socket
-  beside it, unless its registration names another socket in that folder), require that broker UID on each
-  connection, and trust that unlock origin. `akdbx-browser-import install-host` then needs no `--origin` or
-  `--socket`. Only an explicit `--socket`, `--broker-uid` or `--unlock-origin`
+  The file and its folders must belong to root and be writable by root only. The CLI and the browser extension host
+  of that user then use that socket, require that broker UID on each connection, and trust that unlock origin.
+  The authenticator capture host uses `capture_socket` (optional; by default the unlock socket beside `socket`,
+  for example when the broker runs with `--unlock-socket` elsewhere) and that origin, whatever its registration
+  names. `akdbx-browser-import install-host` then needs no `--origin` or `--socket`, and refuses other values. Only an explicit `--socket`, `--broker-uid` or `--unlock-origin`
   changes them; `AKDBX_BROKER_UID` and `AKDBX_UNLOCK_ORIGIN` do not. Without the file, the CLI works as before.
 - Install akdbx for the broker account in a folder that only root can change, keep the broker's state (TLS key,
   relay, broker identity, SMS sources) in that account's home, and give that account read and write access to
@@ -783,6 +783,9 @@ a restart. Every akdbx command uses the relay origin by itself; an explicit
 `AKDBX_UNLOCK_ORIGIN` (not before `--unlock-origin`); the relay settings then
 belong to the broker's account, `akdbx relay status` shows only the running
 broker's relay state, and the other `akdbx relay` commands run as that account.
+After `akdbx relay rotate` or another origin change, the administrator writes
+the new origin into `unlock_origin` of the trust file; `akdbx status` of the
+desktop user then shows the new unlock link again.
 
 On a public route (3, 4 or 5), anyone on the internet can reach the page: the
 secret link and the three-attempt block are the only protections.

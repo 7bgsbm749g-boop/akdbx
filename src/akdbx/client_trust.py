@@ -8,6 +8,9 @@ desktop user with that UID:
     {"version": 1, "broker_uid": 990, "socket": "/run/akdbx-alice/akdbx.sock",
      "unlock_origin": "https://box.example.ts.net"}
 
+``capture_socket`` (optional) names the socket of the authenticator capture
+host; by default it is the unlock socket beside ``socket``.
+
 The file and every folder above it must belong to root and be writable by
 root only, so no program of the desktop user can point the CLI at another
 broker. When the file is there, it decides the broker UID, the socket and the
@@ -93,14 +96,20 @@ def load(uid: int | None = None) -> dict | None:
         value = json.loads(data.decode('utf-8'))
     except (UnicodeError, ValueError):
         raise TrustError(f'{path} is not valid JSON') from None
-    if (not isinstance(value, dict) or set(value) - {'version', 'broker_uid', 'socket', 'unlock_origin'}
+    if (not isinstance(value, dict)
+            or set(value) - {'version', 'broker_uid', 'socket', 'capture_socket', 'unlock_origin'}
             or value.get('version') != VERSION):
-        raise TrustError(f'{path} needs version {VERSION} and only broker_uid, socket and unlock_origin')
+        raise TrustError(f'{path} needs version {VERSION} and only broker_uid, socket, capture_socket and '
+                         'unlock_origin')
     broker_uid, socket_path, origin = value.get('broker_uid'), value.get('socket'), value.get('unlock_origin')
     if type(broker_uid) is not int or broker_uid <= 0 or broker_uid == uid:
         raise TrustError(f'{path}: broker_uid must be the UID of another, non-root account')
-    if not isinstance(socket_path, str) or not socket_path.startswith('/') or '\0' in socket_path:
-        raise TrustError(f'{path}: socket must be an absolute path')
+    from .cli import default_unlock_socket
+    capture = value.get('capture_socket', None)
+    for name, item in (('socket', socket_path), ('capture_socket', capture)):
+        if (item is not None or name == 'socket') and (
+                not isinstance(item, str) or not item.startswith('/') or '\0' in item):
+            raise TrustError(f'{path}: {name} must be an absolute path')
     if origin is not None:
         # The same rule as the CLI's check of each unlock link.
         from .cli import _validate_unlock_url
@@ -109,4 +118,5 @@ def load(uid: int | None = None) -> dict | None:
         except Exception:
             raise TrustError(f'{path}: unlock_origin must be an https origin without path, query or '
                              'credentials') from None
-    return {'broker_uid': broker_uid, 'socket': Path(socket_path), 'unlock_origin': origin}
+    return {'broker_uid': broker_uid, 'socket': Path(socket_path), 'unlock_origin': origin,
+            'capture_socket': Path(capture) if capture else default_unlock_socket(Path(socket_path))}

@@ -88,23 +88,21 @@ def _trusted_endpoint():
     trusted = client_trust.load()
     if trusted is None:
         return None, None
-    from .cli import default_unlock_socket
-    return trusted['unlock_origin'], default_unlock_socket(trusted['socket'])
+    return trusted['unlock_origin'], trusted['capture_socket']
 
 
 def _endpoint(config):
-    """The origin and capture socket to use. An isolated setup's trust file wins over a
-    registration made for another broker; a capture socket beside the trusted socket stays."""
+    """The origin and capture socket to use. With an isolated setup's trust file, the administrator's
+    capture socket (and origin, if the file names one); a registration's own socket does not count."""
     origin, socket_path = _trusted_endpoint()
-    registered = Path(config['socket'])
-    if socket_path is None or registered.parent == socket_path.parent:
-        socket_path = registered
+    if socket_path is None:
+        return config['origin'], Path(config['socket'])
     return origin or config['origin'], socket_path
 
 
 def _same_registration(existing, config):
     """True when a saved capture configuration already serves this registration: the same one,
-    or, after an isolated setup, one made before it that reaches the same broker."""
+    or, with a trust file, one for the same extension that reaches the same broker and origin."""
     if existing == config:
         return True
     return (existing['extension_id'] == config['extension_id'] and _trusted_endpoint() != (None, None)
@@ -304,11 +302,15 @@ def registration_matches(browser, executable, origin, socket_path, extension_id=
 def install_host(args):
     """Register the invoked console script without selecting another PATH install."""
     import fcntl
-    from .cli import _validate_unlock_url
+    from .cli import _same_origin, _validate_unlock_url
     from .runtime import prepare_private_runtime_directory, prepare_registration_directory
     extension_id, allowed = host_identity(args)
     trusted_origin, trusted_socket = _trusted_endpoint()
-    # An isolated setup (Linux): the administrator's broker is the default.
+    # An isolated setup (Linux): the trust file decides the capture socket and, if it names one, the origin.
+    if trusted_socket is not None and args.socket is not None and Path(os.path.abspath(args.socket)) != trusted_socket:
+        raise ValueError(f'the isolated setup uses the capture socket {trusted_socket}: omit --socket')
+    if trusted_origin and args.origin and not _same_origin(args.origin, trusted_origin):
+        raise ValueError(f'the isolated setup uses the origin {trusted_origin}: omit --origin')
     args.origin = args.origin or trusted_origin
     args.socket = args.socket or trusted_socket
     if args.origin is None or args.socket is None:
