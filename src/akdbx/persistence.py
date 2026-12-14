@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import base64
+import errno
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import logging
 import os
 import secrets
 import stat
+import struct
 import sys
 import time
 import threading
@@ -31,6 +33,73 @@ def _check_acl(fd):
     if sys.platform == 'darwin':
         from .macos import require_private_acl
         require_private_acl(fd)
+
+
+# A broker in its own account (Linux, `serve --client-uid`) may keep using the vault in the
+# desktop user's folder: that user may own the vault and its folders, and a POSIX ACL may give
+# the broker account (and that user) write access to the vault folder.
+_ACL_ACCESS = 'system.posix_acl_access'
+_ACL_VERSION = 2
+_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+_ACL_NO_ID = 0xFFFFFFFF
+
+
+def _vault_owners():
+    """UIDs that may own the vault and its folders: this account, and the desktop user it serves."""
+    from .runtime import client_uid
+    return {os.getuid(), client_uid()}
+
+
+def _acl_entries(fd):
+    """The POSIX access ACL of an open file as (tag, perm, id), or None when it has none (Linux)."""
+    try:
+        raw = os.getxattr(fd, _ACL_ACCESS)
+    except OSError as exc:
+        if exc.errno in {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}:
+            return None
+        raise
+    if len(raw) < 4 or (len(raw) - 4) % 8 or struct.unpack_from('<I', raw)[0] != _ACL_VERSION:
+        raise SaveError('unreadable vault folder ACL')
+    return [struct.unpack_from('<HHI', raw, offset) for offset in range(4, len(raw), 8)]
+
+
+def _writable_by_others(fd, info):
+    """True when a group, or a user other than the vault owners, can change this folder.
+
+    Mode bits decide, as before, unless this broker serves another user and the folder has a
+    POSIX ACL: its group bits are then the ACL mask, so the ACL entries decide.
+    """
+    if not info.st_mode & 0o022:
+        return False
+    from .runtime import serves_another_user
+    if sys.platform != 'linux' or not serves_another_user():
+        return True
+    entries = _acl_entries(fd)
+    if entries is None:
+        return True
+    owners = _vault_owners()
+    mask = next((perm for tag, perm, _ in entries if tag == _ACL_MASK), 0o7)
+    for tag, perm, ident in entries:
+        if tag == _ACL_OTHER and perm & 0o2:
+            return True
+        if tag in {_ACL_GROUP_OBJ, _ACL_GROUP} and perm & mask & 0o2:
+            return True
+        if tag == _ACL_USER and perm & mask & 0o2 and ident not in owners:
+            return True
+    return False
+
+
+def _share_with_client(fd):
+    """Let the desktop user read and write a vault that this broker saves in that user's folder."""
+    from .runtime import client_uid
+    acl = struct.pack('<I', _ACL_VERSION) + b''.join(struct.pack('<HHI', *entry) for entry in (
+        (_ACL_USER_OBJ, 0o6, _ACL_NO_ID), (_ACL_USER, 0o6, client_uid()), (_ACL_GROUP_OBJ, 0, _ACL_NO_ID),
+        (_ACL_MASK, 0o6, _ACL_NO_ID), (_ACL_OTHER, 0, _ACL_NO_ID)))
+    try:
+        os.setxattr(fd, _ACL_ACCESS, acl)
+    except OSError:
+        raise SaveError('the vault folder keeps no file ACL, so the desktop user could not open the saved '
+                        'vault; update not saved') from None
 
 
 def _file_identity(info):
@@ -263,8 +332,8 @@ class VaultStore:
                 current = child
                 info = os.fstat(current)
                 _check_acl(current)
-                if writing and (info.st_uid not in {0, os.getuid()} or (
-                    info.st_mode & 0o022
+                if writing and (info.st_uid not in {0, *_vault_owners()} or (
+                    _writable_by_others(current, info)
                     and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX)
                 )):
                     raise SaveError("unsafe vault directory; use trusted ancestry")
@@ -280,7 +349,7 @@ class VaultStore:
 
     @staticmethod
     def _checked_info(info, *, writing=True):
-        if not stat.S_ISREG(info.st_mode) or (writing and (info.st_uid != os.getuid() or info.st_nlink != 1)):
+        if not stat.S_ISREG(info.st_mode) or (writing and (info.st_uid not in _vault_owners() or info.st_nlink != 1)):
             raise SaveError('unsafe vault file')
         return info
 
@@ -604,7 +673,7 @@ class VaultStore:
             self._write_file(directory, backup, previous)
             os.fsync(directory)
             staging = self._write_name('write', secrets.token_hex(WRITE_TOKEN_BYTES))
-            self._write_file(directory, staging, encrypted)
+            self._write_file(directory, staging, encrypted, shared=self.shared_folder(directory))
             if self._read(directory)[1] != snapshot:
                 raise SaveError("vault changed on disk; restart and unlock")
             self._check_keyfile()
@@ -646,9 +715,18 @@ class VaultStore:
             os.close(directory)
 
     @staticmethod
-    def _write_file(directory, name, data):
+    def shared_folder(directory):
+        """True when this broker serves another user and saves the vault in a folder it does not own
+        (the desktop user's): the saved vault then gets an ACL for that user."""
+        from .runtime import serves_another_user
+        return serves_another_user() and os.fstat(directory).st_uid != os.getuid()
+
+    @staticmethod
+    def _write_file(directory, name, data, *, shared=False):
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
         with os.fdopen(fd, 'wb') as stream:
+            if shared:
+                _share_with_client(stream.fileno())
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())

@@ -1,0 +1,196 @@
+"""Linux: a broker in its own account saves the vault in the desktop user's folder.
+
+The end-to-end test runs the save as a second system account and needs
+passwordless sudo (CI sets AKDBX_TEST_ISOLATED=1). The other tests run as one
+user and use POSIX ACLs on their own folders.
+"""
+import errno
+import os
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+if not sys.platform.startswith('linux'):
+    pytest.skip('a broker in its own account is a Linux setup', allow_module_level=True)
+
+from akdbx import persistence, runtime  # noqa: E402
+from akdbx.persistence import SaveError, VaultStore  # noqa: E402
+
+OTHER = os.getuid() + 1000
+NO_ID = 0xFFFFFFFF
+ACL = 'system.posix_acl_access'
+
+
+def _acl(*named_users, other=0o5, group=0o5):
+    """An access ACL: owner rwx, the named users rwx, group and other as given."""
+    entries = [(0x01, 0o7, NO_ID), *[(0x02, 0o7, uid) for uid in named_users], (0x04, group, NO_ID)]
+    if named_users:
+        entries.append((0x10, 0o7, NO_ID))
+    entries.append((0x20, other, NO_ID))
+    return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
+
+
+def _set_acl(path, data):
+    try:
+        os.setxattr(path, ACL, data)
+    except OSError as exc:
+        if exc.errno in {errno.ENOTSUP, errno.EOPNOTSUPP}:
+            pytest.skip('this file system keeps no POSIX ACL')
+        raise
+
+
+@pytest.fixture
+def serving_other(monkeypatch):
+    monkeypatch.setattr(runtime, '_client_uid', None)
+    runtime.set_client_uid(OTHER)
+    yield
+    runtime.set_client_uid(None)
+
+
+def _folder_check(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return persistence._writable_by_others(fd, os.fstat(fd))
+    finally:
+        os.close(fd)
+
+
+def test_an_acl_for_the_served_user_does_not_make_the_vault_folder_unsafe(tmp_path, serving_other):
+    folder = tmp_path / 'vault'
+    folder.mkdir(mode=0o700)
+    # The broker account and the desktop user may write; the mask shows as group write.
+    _set_acl(folder, _acl(OTHER, group=0))
+    assert stat.S_IMODE(folder.stat().st_mode) & 0o020
+    assert not _folder_check(folder)
+    # A third user with write access, or a group with write, still makes it unsafe.
+    _set_acl(folder, _acl(OTHER, OTHER + 1, group=0))
+    assert _folder_check(folder)
+    _set_acl(folder, _acl(OTHER, group=0o7))
+    assert _folder_check(folder)
+
+
+def test_without_a_client_uid_the_mode_bits_decide_as_before(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, '_client_uid', None)
+    folder = tmp_path / 'vault'
+    folder.mkdir(mode=0o700)
+    _set_acl(folder, _acl(OTHER, group=0))
+    assert _folder_check(folder)
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert not VaultStore.shared_folder(fd)
+    finally:
+        os.close(fd)
+
+
+def test_the_served_user_may_own_the_vault_file(serving_other):
+    info = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=OTHER, st_nlink=1)
+    assert VaultStore._checked_info(info) is info
+    with pytest.raises(SaveError):
+        VaultStore._checked_info(SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=OTHER + 1, st_nlink=1))
+    runtime.set_client_uid(None)
+    with pytest.raises(SaveError):
+        VaultStore._checked_info(info)
+
+
+def test_a_vault_saved_in_the_served_users_folder_stays_open_to_that_user(tmp_path, serving_other):
+    folder = tmp_path / 'vault'
+    folder.mkdir(mode=0o700)
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            VaultStore._write_file(fd, 'staged', b'encrypted', shared=True)
+        except SaveError:
+            pytest.skip('this file system keeps no POSIX ACL')
+    finally:
+        os.close(fd)
+    raw = os.getxattr(folder / 'staged', ACL)
+    entries = {struct.unpack_from('<HHI', raw, offset) for offset in range(4, len(raw), 8)}
+    assert (0x02, 0o6, OTHER) in entries and (0x20, 0, NO_ID) in entries and (0x04, 0, NO_ID) in entries
+    assert stat.S_IMODE((folder / 'staged').stat().st_mode) == 0o660
+    assert (folder / 'staged').read_bytes() == b'encrypted'
+
+
+# A real save by a second account ---------------------------------------------------------------
+
+
+def _sudo(*argv, **kwargs):
+    return subprocess.run(['sudo', '-n', *argv], check=True, capture_output=True, text=True, timeout=60, **kwargs)
+
+
+SAVE = '''
+import sys
+from pathlib import Path
+from akdbx import runtime
+from akdbx.persistence import SaveError, VaultStore
+if sys.argv[2] != 'none':
+    runtime.set_client_uid(int(sys.argv[2]))
+store = VaultStore(Path(sys.argv[1]))
+vault = store.open('synthetic-master-password')
+try:
+    store.commit(vault, lambda c: c.add_entry(c.root_group, 'Saved by the broker', 'synthetic', 'synthetic-value'))
+except SaveError as exc:
+    print('REFUSED', exc)
+else:
+    print('SAVED')
+'''
+
+
+@pytest.fixture
+def broker_account():
+    if os.environ.get('AKDBX_TEST_ISOLATED') != '1':
+        pytest.skip('needs passwordless sudo to add a system account (CI: AKDBX_TEST_ISOLATED=1)')
+    import pwd
+    account = 'akdbx-v-' + os.urandom(4).hex()
+    work = Path(tempfile.mkdtemp(prefix='akdbx-keep-src-'))
+    _sudo('useradd', '--system', '--no-create-home', '--shell', '/usr/sbin/nologin', account)
+    try:
+        os.chmod(work, 0o755)
+        shutil.copytree(Path(__file__).resolve().parents[1] / 'src', work / 'src')
+        subprocess.run(['chmod', '-R', 'a+rX', str(work / 'src')], check=True)
+        yield SimpleNamespace(name=account, uid=pwd.getpwnam(account).pw_uid, src=work / 'src')
+    finally:
+        subprocess.run(['sudo', '-n', 'pkill', '-KILL', '-u', account], capture_output=True)
+        subprocess.run(['sudo', '-n', 'rm', '-rf', '--one-file-system', str(work)], capture_output=True)
+        subprocess.run(['sudo', '-n', 'userdel', account], capture_output=True)
+
+
+def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_account, tmp_path):
+    from pykeepass import PyKeePass, create_database
+    # The desktop user's vault folder: the broker account may pass through and write there (ACL).
+    folder = Path(tempfile.mkdtemp(prefix='akdbx-keep-'))
+    try:
+        vault = folder / 'vault.kdbx'
+        create_database(str(vault), password='synthetic-master-password')
+        vault.chmod(0o600)
+        _set_acl(folder, _acl(broker_account.uid, other=0, group=0))
+        _set_acl(vault, struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in (
+            (0x01, 0o6, NO_ID), (0x02, 0o6, broker_account.uid), (0x04, 0, NO_ID), (0x10, 0o6, NO_ID),
+            (0x20, 0, NO_ID))))
+
+        def save(client):
+            return subprocess.run(['sudo', '-n', '-u', broker_account.name, 'env', '-i',
+                                   f'PYTHONPATH={broker_account.src}', 'HOME=/nonexistent', sys.executable, '-I', '-c',
+                                   'import sys; sys.path.insert(0, sys.argv[3]); exec(sys.argv[4])',
+                                   str(vault), client, str(broker_account.src), SAVE],
+                                  capture_output=True, text=True, timeout=120)
+
+        # Without --client-uid the broker account refuses a vault folder of another user, as before.
+        result = save('none')
+        assert result.stdout.startswith('REFUSED'), result.stdout + result.stderr
+        result = save(str(os.getuid()))
+        assert result.stdout.strip() == 'SAVED', result.stdout + result.stderr
+        # The broker account now owns the vault file, and the desktop user can still read and write it.
+        assert vault.stat().st_uid == broker_account.uid
+        reopened = PyKeePass(str(vault), password='synthetic-master-password')
+        assert reopened.find_entries(title='Saved by the broker', first=True).password == 'synthetic-value'
+        with open(vault, 'r+b'):
+            pass
+    finally:
+        subprocess.run(['sudo', '-n', 'rm', '-rf', '--one-file-system', str(folder)], capture_output=True)

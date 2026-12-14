@@ -223,7 +223,7 @@ jobs:
       - name: Broker in its own account
         env:
           AKDBX_TEST_ISOLATED: '1'
-        run: python -m pytest -q -rs tests/test_isolated_broker.py --basetemp="${{ runner.temp }}/akdbx-isolated"
+        run: python -m pytest -q -rs tests/test_isolated_broker.py tests/test_isolated_vault.py --basetemp="${{ runner.temp }}/akdbx-isolated"
       - run: node --test tests/test_fill_extension.js tests/test_npm_package.js
       # The bundled Android helper dex must be the build of its Java source.
       - name: Android helper build is reproducible
