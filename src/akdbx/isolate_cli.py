@@ -62,6 +62,7 @@ EXTENSION_PAIRING = ('The browser extension trusts one broker key. To pair it wi
                      'broker trust... and then Reset and pair again when the address stays the same, or Forget this '
                      'broker... and then Forget and confirm again when the address changes (see "Reset" and "Forget" '
                      'in docs/private-pages.md).')
+DEFAULT_PYTHON = '/usr/bin/python3'
 NO_UNIT = {'present': False, 'enabled': False, 'runtime': False, 'active': False}
 
 
@@ -92,8 +93,8 @@ def add_parser(commands):
     command.add_argument('--ssh-agent', action='store_true', default=None, help='the broker also serves its SSH agent')
     command.add_argument('--no-ssh-agent', action='store_false', dest='ssh_agent')
     command.add_argument('--wheel', type=Path, help='install this akdbx wheel instead of the release wheel')
-    command.add_argument('--python', type=Path, default=Path('/usr/bin/python3'),
-                         help='root-owned Python for the install (default /usr/bin/python3)')
+    command.add_argument('--python', type=Path,
+                         help='root-owned Python for the install (default: the last run\'s, else /usr/bin/python3)')
     command.add_argument('--undo', action='store_true',
                          help=("stop the broker account's unit, put the trust file back as it was, give the vault "
                                "back (its ownership and ACL entries, or the moved copy) and start the user's own "
@@ -198,16 +199,19 @@ def chown_tree(directory, name, uid, gid, changed):
 
 
 def vault_state(fd, info):
-    """The mode and access ACL entries (None: no ACL) of an open vault file, for :func:`put_vault_state`."""
+    """The group, mode and access ACL entries (None: no ACL) of an open vault file, for :func:`put_vault_state`."""
     try:
         acl = posix_acl.read(fd)
     except posix_acl.AclError:
         acl = None
-    return {'mode': stat.S_IMODE(info.st_mode), 'acl': [list(entry) for entry in acl] if acl else None}
+    return {'gid': info.st_gid, 'mode': stat.S_IMODE(info.st_mode),
+            'acl': [list(entry) for entry in acl] if acl else None}
 
 
 def put_vault_state(fd, state):
-    """Give an open vault file the mode and access ACL that :func:`vault_state` saw."""
+    """Give an open vault file the group, mode and access ACL that :func:`vault_state` saw."""
+    if state.get('gid') is not None:
+        os.fchown(fd, -1, state['gid'])
     try:
         if state.get('acl'):
             os.setxattr(fd, posix_acl.ACCESS, posix_acl.pack([tuple(entry) for entry in state['acl']]))
@@ -228,7 +232,7 @@ def _exists(name, folder):
     return True
 
 
-def copy_file(source, folder, name, uid, gid, mode=0o600):
+def copy_file(source, folder, name, uid, gid, mode=0o600, *, state=None):
     """Copy the open regular file ``source`` to ``name`` in the open ``folder``: the whole file or nothing.
 
     The bytes go to a new private file beside the target; a rename then puts
@@ -246,6 +250,8 @@ def copy_file(source, folder, name, uid, gid, mode=0o600):
                     stream.write(chunk)
             os.fchown(out, uid, gid)
             os.fchmod(out, mode)
+            if state is not None:
+                put_vault_state(out, state)  # the group, mode and ACL of the file that it replaces
             os.fsync(out)
         finally:
             os.close(out)
@@ -294,6 +300,13 @@ def _digest(fd):
     while chunk := os.read(fd, COPY_CHUNK):
         digest.update(chunk)
     return digest.digest()
+
+
+def aside_name(vault, stamp):
+    """``NAME.before-akdbx-undo-STAMP.kdbx`` for a vault kept aside; a long NAME is cut to fit 255 bytes."""
+    tail = f'.before-akdbx-undo-{stamp}{vault.suffix}'
+    room = 255 - len(tail.encode())
+    return vault.stem.encode()[:room].decode(errors='ignore') + tail
 
 
 def _stamp():
@@ -570,8 +583,11 @@ class Isolation:
             if not vault:
                 raise Refusal('name the vault with --vault (akdbx setup saved none for this user)')
             self.vault = self.absolute(vault)
-            keyfile = None if self.args.no_keyfile else (asked_key or saved.get('keyfile'))
-            self.keyfile = self.absolute(keyfile) if keyfile else None
+            # The saved key file goes with the saved vault only (as on a later run with a new --vault).
+            saved_key = saved.get('keyfile') if saved.get('vault') and self.absolute(saved['vault']) == self.vault \
+                else None
+            self.keyfile = None if self.args.no_keyfile else asked_key or (self.absolute(saved_key) if saved_key
+                                                                            else None)
             self.place = self.args.vault_place or 'keep'
         access = self.args.access or prior.get('access') or saved.get('access') or 'local'
         if access not in ACCESS:
@@ -599,6 +615,8 @@ class Isolation:
         # The record keeps the last relay URL that worked; a new one is saved after its registration works.
         self.relay_url = prior.get('relay_url')
         self.asked_relay = self.args.relay_url or self.relay_url
+        # A later run without --python keeps the Python of the last run (the default one can be too old).
+        self.python_choice = Path(self.args.python or prior.get('python') or DEFAULT_PYTHON)
         ssh = self.args.ssh_agent
         self.ssh_agent = bool(ssh if ssh is not None else prior.get('ssh_agent', saved.get('ssh_agent')))
         if self.place == 'keep':
@@ -688,7 +706,7 @@ class Isolation:
                 raise Refusal(f'{self.unit_path} exists and was not written by akdbx isolate')
 
     def check_python(self):
-        python = Path(os.path.realpath(self.args.python))
+        python = Path(os.path.realpath(self.python_choice))
         for folder in [*reversed(python.parents), python]:
             info = os.stat(folder)
             if info.st_uid != 0 or info.st_mode & 0o022:
@@ -780,6 +798,7 @@ class Isolation:
                 else None, 'moved': self.moved, 'access': self.access, 'origin': self.origin,
                 'tailscale_name': self.tailscale_name, 'tailnet_port': self.tailnet_port,
                 'tailscale_ports': self.tailscale_ports, 'relay_url': self.relay_url, 'ssh_agent': self.ssh_agent,
+                'python': str(self.python_choice),
                 'user_unit': self.user_unit, 'trust_before': self.trust_before,
                 'restart_pending': self.restart_pending, 'completed': self.completed, 'granted': self.granted,
                 'snapshots': self.snapshots, 'vault_before': self.vault_before}
@@ -941,7 +960,7 @@ class Isolation:
             path, fd, info = chain.leaf
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid not in {self.user.pw_uid, uid}:
                 raise Refusal(f'{self.vault} must be a regular file of {self.user.pw_name} with one link')
-            if self.vault_before is None:
+            if self.vault_before is None and info.st_uid == self.user.pw_uid:
                 # --undo puts back the whole ACL: a save by the broker replaces the file and its ACL.
                 self.vault_before = vault_state(fd, info)
                 self.save_record()
@@ -1336,9 +1355,9 @@ class Isolation:
             own = saved.get('tailnet_port') or DEFAULT_TAILNET_PORT
         for port in ports:
             if port == own:
-                self.next.append(f'If sudo tailscale serve status still shows port {own} with '
-                                 f'"unix:{self.socket.with_name("akdbx-unlock.sock")}", point it back at your own '
-                                 f'broker: sudo tailscale serve --bg --https={own} '
+                self.next.append(f'If sudo tailscale serve status shows port {own} with '
+                                 f'"unix:{self.socket.with_name("akdbx-unlock.sock")}", or does not show port {own} '
+                                 f'at all, point it back at your own broker: sudo tailscale serve --bg --https={own} '
                                  f'https://127.0.0.1:{saved["local_port"]}')
             else:
                 self.next.append(f'If sudo tailscale serve status still shows port {port} with '
@@ -1426,16 +1445,18 @@ class Isolation:
                     current = os.open(vault.name, O_FILE, dir_fd=folder)
                 except FileNotFoundError:
                     current = None
-                mode, same = 0o600, False
+                mode, same, state = 0o600, False, None
                 try:
                     if current is not None:
                         info = os.fstat(current)
                         if not stat.S_ISREG(info.st_mode):
                             raise Refusal(f'{vault} is not a regular file; nothing was copied back')
                         mode = stat.S_IMODE(info.st_mode) & 0o666 or 0o600
+                        # The returned vault keeps the group, mode and ACL of your file, as a save does.
+                        state = {**vault_state(current, info), 'mode': mode}
                         same = _digest(current) == _digest(source)
                         if not same:
-                            backup = f'{vault.stem}.before-akdbx-undo-{_stamp()}{vault.suffix}'
+                            backup = aside_name(vault, _stamp())
                             copy_file(current, folder, backup, uid, gid, mode)
                             self.note(f"your earlier {vault.name} differed from the broker's vault; it is kept as "
                                       f'{vault.parent / backup}')
@@ -1449,7 +1470,7 @@ class Isolation:
                 for name in sorted(filter(backup_files(served.name), names)):
                     copy_tree(source_folder, name, folder, uid, gid)
                 if not same:
-                    copy_file(source, folder, vault.name, uid, gid, mode)
+                    copy_file(source, folder, vault.name, uid, gid, mode, state=state)
             finally:
                 os.close(source)
 

@@ -224,6 +224,7 @@ jobs:
       - name: Broker in its own account
         env:
           AKDBX_TEST_ISOLATED: '1'
+          AKDBX_REQUIRE_ISOLATED: '1'  # the real isolate and undo test must not skip
         run: |
           python -m pip wheel . --no-deps -w "${{ runner.temp }}/akdbx-wheel"
           export AKDBX_TEST_WHEEL="$(ls "${{ runner.temp }}"/akdbx-wheel/akdbx-*.whl)"

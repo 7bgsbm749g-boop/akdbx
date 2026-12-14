@@ -427,8 +427,9 @@ your user then cannot read its memory or its files, change its code or settings,
   before it stops your broker, and it refuses while your user runs
   `akdbx serve` outside its login service (stop that broker first). It keeps a record
   (`/etc/akdbx/isolated-UID.json`) and writes each change to it before it makes the change, so `--undo` also
-  reverses a run that stopped part way; a broker that cannot open the vault stops the run. Run it again to update
-  the install or any setting. A new vault, key file or vault place first stops the broker account's unit and gives
+  reverses a run that stopped part way; a broker that cannot open the vault stops the run. Run it again to change
+  any setting or to repair the install; each `akdbx` installs its own version, so to update the broker, run the
+  newer `akdbx` as root (or pass `--wheel` with a newer wheel). A later run keeps the last `--python`. A new vault, key file or vault place first stops the broker account's unit and gives
   the old placement back, as `--undo` does. `--undo` stops and removes the unit, puts the trust file back as it
   was (or removes it), gives the vault back (ownership, the vault file's mode and ACL as they were before the
   first run, the other ACL entries as they were, the last change first, or a copy of the moved vault), and enables and starts your own broker again if it was enabled and running
@@ -459,8 +460,8 @@ your user then cannot read its memory or its files, change its code or settings,
     and after `--undo`: in its popup, **Reset broker trust…** when the address stays the same, or **Forget this
     broker…** when it changes (see [private pages](docs/private-pages.md)). An extension launcher that you
     installed with `--socket` needs `akdbx --socket /run/akdbx-USER/akdbx.sock extension refresh`.
-  - sudo runs the `akdbx` that you name as root. After the first run, use the root-owned install:
-    `sudo /opt/akdbx/USER/venv/bin/akdbx isolate`.
+  - sudo runs the `akdbx` that you name as root. After the first run, use the root-owned install for a change of
+    settings: `sudo /opt/akdbx/USER/venv/bin/akdbx isolate`.
 - The vault can stay in your folder (0.74.0). Stop your own broker first. Then, with POSIX ACLs, give the broker
   account read and search access to each folder above the vault folder, read, write and search access to the
   vault folder, and read and write access to the vault (and read access to a key file); and give it the vault's

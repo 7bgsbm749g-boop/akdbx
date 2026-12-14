@@ -176,7 +176,7 @@ def test_giving_the_vault_back_puts_its_mode_and_acl_back_after_a_broker_save(tm
         before = isolate_cli.vault_state(fd, os.fstat(fd))
     finally:
         os.close(fd)
-    assert before == {'mode': mode, 'acl': [list(entry) for entry in acl] if acl else None}
+    assert before == {'gid': os.getgid(), 'mode': mode, 'acl': [list(entry) for entry in acl] if acl else None}
     # A save by the broker account replaces the file: a new ACL with only a named entry for the desktop user.
     saved = folder / '.vault.kdbx.tmp'
     saved.write_bytes(b'the broker saved this')
@@ -499,7 +499,8 @@ def test_tailscale_keep_writes_the_unit_and_trust_file_and_gives_the_vault_in_pl
     assert record['vault_place'] == 'keep' and record['served_vault'] == vault
     assert record['user_unit'] == UNIT_BEFORE and record['restart_pending'] is False
     assert [sync, 'access', None, False, None] in record['granted']
-    assert record['vault_before'] == {'mode': 0o600, 'acl': None} and record['completed'] is True
+    assert record['vault_before'] == {'gid': os.getgid(), 'mode': 0o600, 'acl': None}
+    assert record['completed'] is True and record['python'] == sys.executable
     assert stat.S_IMODE(system.record.stat().st_mode) == 0o600
     route = next(i for i, line in enumerate(result['next'])
                  if 'tailscale serve --bg --https=9443' in line and 'akdbx-unlock.sock' in line)
@@ -542,14 +543,16 @@ def test_a_vault_that_the_broker_saved_gets_no_new_entry_and_no_restart(system):
 
 
 def test_relay_access_takes_the_new_registration_of_the_broker_account(system):
-    result = system.make(vault=system.vault, access='relay', relay_url='https://relay.test').execute()
+    result = system.make(vault=system.vault, access='relay', relay_url='https://relay.example.test').execute()
     assert result['origin'] == 'https://abcdefghijkl.relay.test'
     enable = next(call for call in system.runner.calls if 'enable' in call and 'relay' in call)
     assert enable[:4] == ['/usr/bin/runuser', '-u', 'akdbx-alice', '--']
     assert f'HOME={system.paths.homes / "alice"}' in enable
     # The real CLI parser takes the command.
     parsed = cli.parser().parse_args(enable[enable.index('akdbx.cli') + 1:])
-    assert parsed.relay_command == 'enable' and parsed.relay_url == 'https://relay.test'
+    assert parsed.relay_command == 'enable' and parsed.relay_url == 'https://relay.example.test'
+    from akdbx.relay import Endpoint
+    assert Endpoint.parse(parsed.relay_url).host == 'relay.example.test'  # the relay takes this URL
     unit = (system.paths.units / 'akdbx-alice.service').read_text()
     assert '"--relay"' in unit and '--unlock-origin' not in unit
     trust = json.loads((system.paths.etc / f'client-{os.getuid()}.json').read_text())
@@ -835,8 +838,9 @@ def test_undo_gives_the_broker_back_to_the_user(system, monkeypatch):
     assert '/usr/bin/systemctl --user -M alice@ enable akdbx.service' in calls
     assert '/usr/bin/systemctl --user -M alice@ start akdbx.service' in calls
     point_back = next(line for line in result['next'] if 'https://127.0.0.1:9444' in line)
-    # Only a port that still shows the broker account's socket is pointed back (another service may use it now).
-    assert point_back.startswith('If sudo tailscale serve status still shows port 9443 with "unix:')
+    # Only a port that shows the broker account's socket, or no route, is pointed back (another service may use it).
+    assert point_back.startswith('If sudo tailscale serve status shows port 9443 with "unix:')
+    assert 'or does not show port 9443 at all' in point_back
     assert 'sudo tailscale serve --bg --https=9443 https://127.0.0.1:9444' in point_back
     assert any('Reset broker trust' in line and 'your own broker' in line for line in result['next'])
 
@@ -901,17 +905,20 @@ def test_a_new_tailnet_port_or_access_names_the_old_route_to_remove(system, monk
     assert json.loads(system.record.read_text())['tailscale_ports'] == [9443, 8443]
     monkeypatch.setattr(isolate_cli.posix_acl, 'restore', lambda *args, **kwargs: True)
     result = _undo(system)
-    # The setup's own port points back at the user's broker; the other port is removed.
-    assert any('tailscale serve --bg --https=9443 https://127.0.0.1:9444' in line for line in result['next'])
+    # The setup's own port points back at the user's broker, also when its route was removed; the other port is
+    # removed.
+    point_back = next(line for line in result['next'] if 'https://127.0.0.1:9444' in line)
+    assert 'or does not show port 9443 at all' in point_back
+    assert 'sudo tailscale serve --bg --https=9443 https://127.0.0.1:9444' in point_back
     assert any('tailscale serve --https=8443 off' in line for line in result['next'])
 
 
 def test_a_later_run_keeps_the_relay_control_url(system):
-    system.make(vault=system.vault, access='relay', relay_url='https://relay.test').execute()
+    system.make(vault=system.vault, access='relay', relay_url='https://relay.example.test').execute()
     system.runner.calls.clear()
     system.make().execute()
     enable = next(call for call in system.runner.calls if 'enable' in call and 'relay' in call)
-    assert enable[-2:] == ['--relay', 'https://relay.test']
+    assert enable[-2:] == ['--relay', 'https://relay.example.test']
 
 
 def test_a_broker_outside_the_login_service_is_refused_before_any_change(system):
@@ -986,11 +993,11 @@ def test_an_install_made_with_another_python_is_made_again(system):
 
 
 def test_a_refused_relay_url_is_not_kept_for_the_next_run(system):
-    system.make(vault=system.vault, access='relay', relay_url='https://relay.test').execute()
-    system.runner.relay = {'ok': False, 'error': 'this broker is registered with https://relay.test'}
+    system.make(vault=system.vault, access='relay', relay_url='https://relay.example.test').execute()
+    system.runner.relay = {'ok': False, 'error': 'this broker is registered with https://relay.example.test'}
     with pytest.raises(Refusal, match='registered with'):
-        system.make(relay_url='https://other.test').execute()
-    assert json.loads(system.record.read_text())['relay_url'] == 'https://relay.test'
+        system.make(relay_url='https://other.example.test').execute()
+    assert json.loads(system.record.read_text())['relay_url'] == 'https://relay.example.test'
 
 
 def test_a_relay_broker_that_moves_to_a_new_port_at_its_start_is_followed(system):
@@ -1111,6 +1118,56 @@ def test_a_dry_run_checks_that_a_named_wheel_exists(system, tmp_path):
         _tailscale(system, dry_run=True, wheel=tmp_path / 'missing.whl').execute()
 
 
+def test_undo_of_a_move_keeps_the_acl_and_mode_of_your_vault_file(system, monkeypatch):
+    _acl_or_skip(system.sync)
+    system.vault.chmod(0o640)
+    os.setxattr(system.vault, posix_acl.ACCESS, posix_acl.pack(MANUAL_ACL))
+    _tailscale(system, vault_place='move').execute()
+    system.copy.write_bytes(b'the broker saved this')
+    monkeypatch.setattr(isolate_cli.posix_acl, 'restore', lambda *args, **kwargs: True)
+    _undo(system)
+    assert system.vault.read_bytes() == b'the broker saved this'
+    assert stat.S_IMODE(system.vault.stat().st_mode) == 0o640
+    fd = os.open(system.vault, os.O_RDONLY)
+    try:
+        assert sorted(posix_acl.read(fd)) == sorted(MANUAL_ACL)
+    finally:
+        os.close(fd)
+
+
+def test_a_long_vault_name_is_cut_to_fit_when_it_is_kept_aside():
+    name = isolate_cli.aside_name(Path('/home/alice/' + 'v' * 250 + '.kdbx'), isolate_cli._stamp())
+    assert len(name.encode()) == 255 and name.endswith('.kdbx') and '.before-akdbx-undo-' in name
+    assert isolate_cli.aside_name(Path('/home/alice/vault.kdbx'), 'STAMP') == 'vault.before-akdbx-undo-STAMP.kdbx'
+    wide = isolate_cli.aside_name(Path('/x/' + '\u00fc' * 130 + '.kdbx'), 'S')
+    assert len(wide.encode()) <= 255 and wide.startswith('\u00fc')  # cut at a whole character
+
+
+def test_a_first_run_with_another_vault_does_not_take_the_saved_key_file(system):
+    key = system.home / 'vault.key'
+    key.write_bytes(b'synthetic key file')
+    config = system.home / '.config' / 'akdbx'
+    config.mkdir(parents=True, mode=0o700)
+    (config / 'setup.json').write_text(json.dumps({'vault': str(system.vault), 'keyfile': str(key)}))
+    (config / 'setup.json').chmod(0o600)
+    for vault, expected in ((system.sync / 'other.kdbx', None), (system.vault, key)):
+        isolation = _tailscale(system, vault=vault)
+        isolation.resolve()
+        isolation.settings()
+        assert isolation.keyfile == expected, vault
+
+
+def test_a_later_run_keeps_the_python_of_the_last_run(system):
+    newer = Path('/opt/python3.12/bin/python3')
+    _tailscale(system, python=newer).execute()
+    assert json.loads(system.record.read_text())['python'] == str(newer)
+    isolation = system.make(python=None)
+    isolation.execute()
+    assert isolation.python_choice == newer
+    assert system.make(python=Path('/usr/local/bin/python3.13')).execute()['ok']
+    assert json.loads(system.record.read_text())['python'] == '/usr/local/bin/python3.13'
+
+
 def test_names_for_copies_aside_are_new_each_time():
     assert isolate_cli._stamp() != isolate_cli._stamp()
 
@@ -1147,11 +1204,12 @@ def _existing(user, uid):
                  config / 'systemd' / 'user' / 'akdbx.service'):
         if os.path.lexists(path):
             found.append(str(path))
-    # The user's service manager can know the unit from another folder than this environment names.
+    # As the command does: a service manager that answers can know the unit from another folder than this
+    # environment names; without an answer, the unit files above decide.
     result = subprocess.run(['systemctl', '--user', '-M', user + '@', 'show', 'akdbx.service', '--property=LoadState',
                              '--value'], capture_output=True, text=True, timeout=30)
-    if result.returncode != 0 or result.stdout.strip() != 'not-found':
-        found.append(f"the unit akdbx.service of {user}'s service manager ({result.stdout.strip() or 'no answer'})")
+    if result.returncode == 0 and result.stdout.strip() not in {'', 'not-found'}:
+        found.append(f"the unit akdbx.service of {user}'s service manager ({result.stdout.strip()})")
     return found
 
 
@@ -1194,7 +1252,10 @@ def test_isolate_and_undo_on_a_real_system():
     account = 'akdbx-' + user
     existing = _existing(user, uid)
     if existing:
-        pytest.skip('this computer has ' + ', '.join(existing) + ' already; the test changes only what it creates')
+        message = 'this computer has ' + ', '.join(existing) + ' already; the test changes only what it creates'
+        if os.environ.get('AKDBX_REQUIRE_ISOLATED') == '1':
+            pytest.fail(message)
+        pytest.skip(message)
     install_root = not os.path.lexists('/opt/akdbx')
     python = f'/opt/akdbx/{user}/venv/bin/python'
     src = Path(__file__).resolve().parents[1] / 'src'
