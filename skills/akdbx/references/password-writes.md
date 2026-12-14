@@ -194,9 +194,12 @@ no options. The page is called "New Credential" and shows the title, the vault
 group (it starts at the top level, so the user need not pick one), the username,
 the password (typed once) and the site URL. Saving is the confirmation: the page
 has no checkbox. The site URL is optional: `x.com`
-becomes `https://x.com/`, and a page may save with no site at all. An entry with
-no site cannot be filled until it has one: stage `add-url --cross-site` for
-it (below), and the user approves the first site on a private page. The page's
+becomes `https://x.com/`, and a page may save with no site at all. The typed
+path, query and fragment are kept, and a name with non-English letters is saved
+in its ASCII (punycode) form, which fills need. An entry with no site cannot be
+filled until it has one: stage `add-url --cross-site` for it (below), and the
+user approves the first site on a private page (a name or an IP address). Its
+password can be updated before that. The page's
 password box asks the phone's password manager to fill a saved login
 (`autocomplete=username` and `current-password`); the page works for 15
 minutes by default (the page does not say so). `--valid-minutes N` (1 to 30, at
@@ -535,7 +538,9 @@ Rules:
   HTTPS main URL.
 - The origin must be on another site: a same-site origin refuses (use plain
   `add-url`). Its host must be a DNS name with a registrable domain, never an
-  IP address (also not a short form such as `127.1`) or a public suffix.
+  IP address (also not a short form such as `127.1`) or a public suffix. The one
+  exception: the first site of an entry saved without one may be a full IP
+  address, as the new-entry page also accepts.
 - The page names the entry by its title, username, URL and group, so a
   request refuses while another entry has the same four values.
 - The page is single use and has the private save page lifetime:

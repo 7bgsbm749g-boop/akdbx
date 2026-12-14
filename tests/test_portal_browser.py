@@ -555,8 +555,8 @@ def test_save_page_keeps_a_correctable_form_and_shows_a_final_error(synthetic_ch
 
 
 def tap(cdp, session, x, y):
-    for kind in ('mousePressed', 'mouseReleased'):
-        cdp.call('Input.dispatchMouseEvent', {'type': kind, 'x': x, 'y': y, 'button': 'left', 'clickCount': 1}, session)
+    cdp.call('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x, 'y': y}]}, session)
+    cdp.call('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []}, session)
 
 
 def test_new_entry_page_takes_a_tap_anywhere_in_a_box_and_saves_a_typed_site(synthetic_chromium, password_page):
@@ -564,7 +564,12 @@ def test_new_entry_page_takes_a_tap_anywhere_in_a_box_and_saves_a_typed_site(syn
     broker, _, base = password_page
     prepared = broker.dispatch(dict(action='create-entry'))
     cdp.call('Emulation.setDeviceMetricsOverride', {'width': 390, 'height': 1200, 'deviceScaleFactor': 2, 'mobile': True}, session)
+    cdp.call('Emulation.setTouchEmulationEnabled', {'enabled': True, 'maxTouchPoints': 1}, session)
     open_save_page(cdp, session, base, prepared, 'New Credential')
+    # A touch screen gets no backdrop blur and no drifting light.
+    assert cdp.evaluate("matchMedia('(hover: none) and (pointer: coarse)').matches", session)
+    assert cdp.evaluate("[...document.querySelectorAll('*')].filter(e => getComputedStyle(e).backdropFilter !== 'none').length", session) == 0
+    assert cdp.evaluate("[...document.querySelectorAll('.light')].map(e => getComputedStyle(e).animationName)", session) == ['none', 'none']
     # The boxes slide in; wait until they rest.
     wait_for(cdp, session, "document.getAnimations().filter(a => a.effect.getComputedTiming().iterations !== Infinity "
                            "&& a.playState === 'running').length === 0")

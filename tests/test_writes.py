@@ -18,6 +18,8 @@ import pytest
 from pykeepass import PyKeePass, create_database
 
 from akdbx import cli
+from akdbx.totp import https_origin
+from akdbx.writes import allowed_origins
 from akdbx.broker import Broker, open_vault_with_password
 from akdbx.persistence import VaultStore
 from akdbx.web_unlock import start_unlock_server
@@ -195,7 +197,7 @@ def test_blank_entry_cli_and_private_save(deployed, capsys, caplog, group):
     status = dict(action='write-status', write_handle=prepared['write_handle'])
     for invalid in (dict(confirmed='no'), dict(confirmation='mismatch'), dict(username=''),
                     dict(url='https://user:pass@new.test'), dict(url='https://new .test/login'), dict(url='javascript:alert(1)'),
-                    dict(url='ftp://new.test'), dict(url='127.1'), dict(url='0x7f.1'), dict(url='https://10.1/'), dict(group='missing'),
+                    dict(url='ftp://new.test'), dict(url='javascript:1'), dict(url='DATA:8080'), dict(url='127.1'), dict(url='0x7f.1'), dict(url='https://10.1/'), dict(group='missing'),
                     dict(username='synthetic-account', url='https://example.test/other')):
         code, _, body = blank_entry_post(socket, prepared, **invalid)
         assert code == 409 and b'data-save-result="rejected"' in body
@@ -243,8 +245,10 @@ def test_blank_entry_refuses_the_configured_recycle_bin_and_its_children(deploye
 
 @pytest.mark.parametrize('typed,saved', [
     ('x.com', 'https://x.com/'), ('X.COM', 'https://x.com/'), ('www.x.com/login', 'https://www.x.com/login'),
-    ('  https://X.com  ', 'https://x.com/'), ('https://x.com?ref=1#top', 'https://x.com/'),
-    ('x.com:8443/a', 'https://x.com:8443/a'), ('//x.com', 'https://x.com/'), ('', '')])
+    ('  https://X.com  ', 'https://x.com/'), ('https://x.com?ref=1#top', 'https://x.com/?ref=1#top'),
+    ('merchant.test/#/checkout', 'https://merchant.test/#/checkout'),
+    ('Bücher.de/café?q=ß#é', 'https://xn--bcher-kva.de/caf%C3%A9?q=%C3%9F#%C3%A9'), ('faß.test', 'https://xn--fa-hia.test/'),
+    ('x.com/a%20b', 'https://x.com/a%20b'), ('x.com:8443/a', 'https://x.com:8443/a'), ('//x.com', 'https://x.com/'), ('', '')])
 def test_blank_entry_site_is_optional_and_typed_sites_become_exact_urls(deployed, typed, saved):
     broker, _, path, socket = deployed
     prepared = broker.dispatch(dict(action='create-entry'))
@@ -256,6 +260,9 @@ def test_blank_entry_site_is_optional_and_typed_sites_become_exact_urls(deployed
     # An entry without a site is saved and found, and nothing can fill it until a site is added.
     found = broker.dispatch({'action': 'search', 'query': 'My X'})
     assert found['ok'] and [e['url'] for e in found['entries']] == [saved]
+    if saved:
+        # Whatever was saved is a spelling that a fill accepts.
+        assert allowed_origins(entry) == {https_origin(saved)}
 
 
 def test_blank_entry_without_a_site_refuses_a_second_entry_with_the_same_title_and_account(deployed):
@@ -1408,3 +1415,18 @@ def test_generated_password_checks_asserted_url_against_android_pin(deployed, tm
         if expected:
             assert result['target_delivery'] == 'android-accessibility-set-text-v1'
     assert len(fill_requests()) == 1
+
+
+def test_a_login_saved_without_a_site_can_have_its_password_updated(deployed):
+    broker, _, path, socket = deployed
+    prepared = broker.dispatch(dict(action='create-entry'))
+    assert blank_entry_post(socket, prepared, title='No site', username='me', url='')[0] == 200
+    found = broker.dispatch({'action': 'search', 'query': 'No site'})['entries'][0]
+    values = {key: found[key] for key in ('title', 'username', 'url', 'group')}
+    update = broker.dispatch(dict(action='update-password', handle=found['handle'], metadata=values))
+    assert update['ok'], update
+    assert private_post(socket, update, password='synthetic-second', confirmation='synthetic-second')[0] == 200
+    entry = reopened(path).find_entries(title='No site', first=True)
+    assert entry.password == 'synthetic-second' and not entry.url
+    # A new entry from the command line still needs a site.
+    assert not broker.dispatch(dict(action='create-entry', metadata=dict(values, title='Other', username='other')))['ok']
