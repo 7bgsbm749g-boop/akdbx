@@ -382,6 +382,14 @@ limits are in [Android devices](skills/akdbx/references/android.md).
     setup makes: a terminal, or the `akdbx.exe` script, that starts
     `akdbx serve` keeps a handle to the broker or its launcher, and a program
     of your user can copy that handle.
+- The broker keeps a log of every fill that it makes for a CLI request (0.72.0): the time, the entry
+  title and site, the kind of fill, the route and whether it was filled; never a secret. The log is only
+  in the broker's memory, which the memory block above protects; no request can change or delete a line,
+  and a restart starts a new, empty log with a new ID. An agent opens a fill session at the start of a
+  task (`akdbx fill-session start`), names it on its fills (`AKDBX_FILL_SESSION`), and at the end
+  (`akdbx fill-session end`) checks the session's fills and the fills that named no session. It tells you
+  about any fill that it did not ask for. This finds the misuse of fills by another program of your user
+  after the fact; it does not stop it. Fills that you start in the extension popup are not in the log.
 
 This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** fully protect against a malicious process running as your OS user: the memory block above stops it from reading the unlocked vault out of a running broker, but it can still read the encrypted vault file, record the master password when you type it on that computer, show a fake unlock page, or change the files that start the broker and wait for the next start. It also does not protect against a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
 
