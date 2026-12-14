@@ -115,13 +115,16 @@ def connect_broker(socket_path=None):
         connection.settimeout(5)
         return connection
     from .cli import _peer_credentials, _validate_socket_path
+    from .client_trust import native_host_broker_uid
     from .runtime import anchored_socket_path
-    path, directory = _validate_socket_path(path, os.getuid())
+    # The broker of an isolated setup runs in its own account (client_trust).
+    broker_uid = native_host_broker_uid()
+    path, directory = _validate_socket_path(path, broker_uid)
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         client.settimeout(5)
         client.connect(anchored_socket_path(directory, path.name))
-        if _peer_credentials(client)[1] != os.getuid():
+        if _peer_credentials(client)[1] != broker_uid:
             raise PermissionError('broker peer UID mismatch')
         return client
     except BaseException:

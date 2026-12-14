@@ -82,6 +82,37 @@ def load_config(path):
 IO_TIMEOUT = 10
 
 
+class InstallError(ValueError):
+    """A registration option that conflicts or is missing: its message is safe to print."""
+
+
+def _trusted_endpoint():
+    """Linux isolated setup: the administrator's unlock origin and capture socket, else (None, None)."""
+    from . import client_trust
+    trusted = client_trust.load()
+    if trusted is None:
+        return None, None
+    return trusted['unlock_origin'], trusted['capture_socket']
+
+
+def _endpoint(config):
+    """The origin and capture socket to use. With an isolated setup's trust file, the administrator's
+    capture socket (and origin, if the file names one); a registration's own socket does not count."""
+    origin, socket_path = _trusted_endpoint()
+    if socket_path is None:
+        return config['origin'], Path(config['socket'])
+    return origin or config['origin'], socket_path
+
+
+def _same_registration(existing, config):
+    """True when a saved capture configuration already serves this registration: the same one,
+    or, with a trust file, one for the same extension that reaches the same broker and origin."""
+    if existing == config:
+        return True
+    return (existing['extension_id'] == config['extension_id'] and _trusted_endpoint() != (None, None)
+            and _endpoint(existing) == _endpoint(config))
+
+
 def capture(message, config):
     """Only the native host calls this. Do not add an agent-facing equivalent."""
     from .cli import _validate_unlock_url
@@ -89,24 +120,28 @@ def capture(message, config):
     if not isinstance(message, dict) or set(message) != {'private_url', 'source_url', 'payloads'}:
         raise ValueError
     private_url = message['private_url']
-    _validate_unlock_url(private_url, config['origin'])
+    origin, socket_path = _endpoint(config)
+    _validate_unlock_url(private_url, origin)
     parsed = urlsplit(private_url)
     if parsed.path != '/totp' or len(private_url) > 4096:
         raise ValueError
     if os.name == 'nt':
         return _capture_windows(message, config, parsed)
     from .cli import _validate_socket_path, _peer_credentials
+    from .client_trust import native_host_broker_uid
     from .runtime import anchored_socket_path
     # HTTP is strictly over the configured UDS, never a URL chosen by a webpage.
     body = json.dumps({'source_url': message['source_url'], 'payloads': message['payloads']}, separators=(',', ':')).encode()
     if len(body) > MAX_NATIVE_MESSAGE:
         raise ValueError
-    path, directory = _validate_socket_path(Path(config['socket']), os.getuid())
+    # The broker of an isolated setup runs in its own account (client_trust).
+    broker_uid = native_host_broker_uid()
+    path, directory = _validate_socket_path(socket_path, broker_uid)
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         client.settimeout(IO_TIMEOUT)
         client.connect(anchored_socket_path(directory, path.name))
-        if _peer_credentials(client)[1] != os.getuid():
+        if _peer_credentials(client)[1] != broker_uid:
             raise ValueError
         connection = http.client.HTTPConnection('localhost', timeout=IO_TIMEOUT)
         connection.sock = client
@@ -271,9 +306,19 @@ def registration_matches(browser, executable, origin, socket_path, extension_id=
 def install_host(args):
     """Register the invoked console script without selecting another PATH install."""
     import fcntl
-    from .cli import _validate_unlock_url
+    from .cli import _same_origin, _validate_unlock_url
     from .runtime import prepare_private_runtime_directory, prepare_registration_directory
     extension_id, allowed = host_identity(args)
+    trusted_origin, trusted_socket = _trusted_endpoint()
+    # An isolated setup (Linux): the trust file decides the capture socket and, if it names one, the origin.
+    if trusted_socket is not None and args.socket is not None and Path(os.path.abspath(args.socket)) != trusted_socket:
+        raise InstallError(f'the isolated setup uses the capture socket {trusted_socket}: omit --socket')
+    if trusted_origin and args.origin and not _same_origin(args.origin, trusted_origin):
+        raise InstallError(f'the isolated setup uses the origin {trusted_origin}: omit --origin')
+    args.origin = args.origin or trusted_origin
+    args.socket = args.socket or trusted_socket
+    if args.origin is None or args.socket is None:
+        raise InstallError('--origin and --socket are required')
     _validate_unlock_url(args.origin.rstrip('/') + '/totp?token=configuration-check', args.origin)
     executable = Path(sys.argv[0]).absolute()
     if (executable.name != 'akdbx-browser-import' or not executable.is_file()
@@ -308,7 +353,7 @@ def install_host(args):
                 created = os.fstat(stream.fileno())
                 json.dump(config, stream)
         else:
-            if existing != config:
+            if not _same_registration(existing, config):
                 raise ValueError('a different private import configuration exists')
         host = executable
         script = _macos_launcher(executable, path)
@@ -457,14 +502,15 @@ def main(argv=None):
     build.add_argument('--browser', choices=BROWSERS, default='chrome')
     install = commands.add_parser('install-host')
     install.add_argument('--extension-id', help='required for Chromium browsers')
-    install.add_argument('--origin', required=True)
+    # Linux: an isolated setup's trust file gives the default origin and socket.
+    install.add_argument('--origin', required=os.name == 'nt')
     if os.name == 'nt':
         install.add_argument('--browser', required=True, choices=BROWSERS)
         install.add_argument('--socket', help='broker capture pipe; default: this user\'s broker pipe plus -capture')
         uninstall = commands.add_parser('uninstall-host')
         uninstall.add_argument('--browser', required=True, choices=BROWSERS)
     else:
-        install.add_argument('--socket', required=True, type=Path)
+        install.add_argument('--socket', type=Path)
         install.add_argument('--browser', choices=BROWSERS, default='chrome')
         install.add_argument('--manifest-dir', type=Path)
     args = parser.parse_args(argv)
@@ -477,6 +523,9 @@ def main(argv=None):
             install_host_windows(args)
         else:
             install_host(args)
+    except InstallError as exc:
+        print(f'Installation not completed: {exc}. No file was written.', file=sys.stderr)
+        return 2
     except Exception:
         print('Installation not completed; check paths, permissions, and existing files. Existing files are never overwritten.', file=sys.stderr)
         return 1

@@ -393,6 +393,33 @@ limits are in [Android devices](skills/akdbx/references/android.md).
 
 This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** fully protect against a malicious process running as your OS user: the memory block above stops it from reading the unlocked vault out of a running broker, but it can still read the encrypted vault file, record the master password when you type it on that computer, show a fake unlock page, or change the files that start the broker and wait for the next start. It also does not protect against a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
 
+### Broker in its own account (Linux, 0.73.0)
+
+A program that runs as your OS user can stop a broker of that user, change the files that start it, and start
+a fake broker that shows a fake unlock page. To stop this, run the broker in its own system account. Programs of
+your user then cannot read its memory or its files, change its code or settings, or take its socket.
+
+- `akdbx serve --client-uid UID` (env `AKDBX_CLIENT_UID`) runs the broker for the desktop user with that UID. Its
+  socket folder gets mode `0711` (other users can pass through it, but cannot list or change it) and its sockets
+  mode `0666`. Each socket reads no byte from a peer other than that user and the broker account; the Tailscale
+  Serve socket also accepts root, which tailscaled uses. The session-lock watch follows that user's session.
+- The administrator writes `/etc/akdbx/client-UID.json` for the desktop user, as root, mode `0644`:
+  `{"version": 1, "broker_uid": BROKER_UID, "socket": "/run/akdbx-USER/akdbx.sock", "unlock_origin": "https://..."}`.
+  The file and its folders must belong to root and be writable by root only. The CLI and the browser extension host
+  of that user then use that socket, require that broker UID on each connection, and trust that unlock origin.
+  The authenticator capture host uses `capture_socket` (optional; by default the unlock socket beside `socket`,
+  for example when the broker runs with `--unlock-socket` elsewhere) and that origin, whatever its registration
+  names. `akdbx-browser-import install-host` then needs no `--origin` or `--socket`, and refuses other values.
+  An extension launcher that was installed with an explicit `--socket` keeps that socket: update it with
+  `akdbx --socket TRUSTED_SOCKET extension refresh`. Only an explicit `--socket`, `--broker-uid` or `--unlock-origin`
+  changes them; `AKDBX_BROKER_UID` and `AKDBX_UNLOCK_ORIGIN` do not. Without the file, the CLI works as before.
+- Install akdbx for the broker account in a folder that only root can change, keep the broker's state (TLS key,
+  relay, broker identity, SMS sources) in that account's home, and give that account read and write access to
+  the vault. `akdbx setup` does not do these steps yet.
+- In this version, the routes that reach your desktop directly (CDP debugging-port pins, X11 and AT-SPI fills,
+  Android) need files of your user and refuse with a broker in its own account. Use the browser extension route
+  (`--route extension`), which goes through the socket.
+
 ### Visibility checks: what they stop
 
 The broker checks the exact HTTPS origin before a fill or a read. The page at
@@ -678,9 +705,10 @@ The CLI independently trusts that HTTPS origin; it rejects broker responses
 containing an HTTP, malformed, credential-bearing, or different-origin unlock
 link. Every deployment must configure the client with the intended origin
 using global `--unlock-origin HTTPS_ORIGIN` (or `AKDBX_UNLOCK_ORIGIN`) before the
-subcommand. With neither, the CLI uses the origin of an enabled akdbx relay
-(0.26.0+), then `https://localhost:9443`. The same setting configures the broker's private-page origin at startup; the built-in default is `https://localhost:9443` on every platform (before 0.23.0, Linux used a non-routable example). Existing deployments must set their current trusted origin before updating the CLI or restarting the broker. Keep real hostnames and deployment paths in private configuration, outside Git. A broker running under a separately configured account likewise
-requires global `--broker-uid UID` (or `AKDBX_BROKER_UID`).
+subcommand. On Linux, the `unlock_origin` of an isolated setup's trust file comes
+before `AKDBX_UNLOCK_ORIGIN` (not for `serve`). With none of these, the CLI uses the origin of an enabled akdbx relay
+(0.26.0+), then `https://localhost:9443`. The same setting configures the broker's private-page origin at startup; the built-in default is `https://localhost:9443` on every platform (before 0.23.0, Linux used a non-routable example). Existing deployments must set their current trusted origin before updating the CLI or restarting the broker. Keep real hostnames and deployment paths in private configuration, outside Git. For a broker that runs in its own
+account, see [Broker in its own account](#broker-in-its-own-account-linux-0730).
 
 The master password travels inside the HTTPS connection directly to the local broker. It is never returned to the CLI or agent. Run `akdbx lock` to lock immediately and keep the broker available for a fresh private unlock.
 By default the broker locks after one hour of vault inactivity. Set `serve --lock-timeout SECONDS`
@@ -753,7 +781,13 @@ connection to the relay, renews the certificate, and loads the new one without
 a restart. Every akdbx command uses the relay origin by itself; an explicit
 `--unlock-origin` or `AKDBX_UNLOCK_ORIGIN` still wins, except for
 `serve --relay`, which ignores `AKDBX_UNLOCK_ORIGIN` and refuses another
-`--unlock-origin`.
+`--unlock-origin`. On Linux, an isolated setup's trust file comes before
+`AKDBX_UNLOCK_ORIGIN` (not before `--unlock-origin`); the relay settings then
+belong to the broker's account, `akdbx relay status` shows only the running
+broker's relay state, and the other `akdbx relay` commands run as that account.
+After `akdbx relay rotate` or another origin change, the administrator writes
+the new origin into `unlock_origin` of the trust file; `akdbx status` of the
+desktop user then shows the new unlock link again.
 
 On a public route (3, 4 or 5), anyone on the internet can reach the page: the
 secret link and the three-attempt block are the only protections.

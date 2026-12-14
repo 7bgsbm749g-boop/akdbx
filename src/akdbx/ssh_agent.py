@@ -127,8 +127,8 @@ def _peer_uid(connection: socket.socket) -> int:
     if sys.platform == 'darwin':
         from .macos import peer_credentials
         return peer_credentials(connection)[1]
-    return struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
-                                                     struct.calcsize('3i')))[1]
+    from .runtime import linux_peer_uid
+    return linux_peer_uid(connection)
 
 
 class AgentServer:
@@ -195,10 +195,10 @@ class AgentServer:
         accept_connections(name, pending, self._dispatch, self.stop_event)
 
     def _run_unix(self) -> None:
-        from .runtime import (acquire_lifecycle_lock, anchored_socket_path, prepare_private_runtime_directory,
-                              remove_stale_socket, unlink_socket_if_same)
+        from .runtime import (acquire_lifecycle_lock, anchored_socket_path, listener_mode, peer_allowed,
+                              prepare_private_runtime_directory, remove_stale_socket, unlink_socket_if_same)
         path = Path(os.path.abspath(os.fspath(self.endpoint)))
-        runtime_path, runtime_fd = prepare_private_runtime_directory(path.parent)
+        runtime_path, runtime_fd = prepare_private_runtime_directory(path.parent, listeners=True)
         name = path.name
         lock = server = identity = None
         try:
@@ -207,7 +207,7 @@ class AgentServer:
             remove_stale_socket(runtime_path / name, runtime_fd, name)
             server.bind(anchored_socket_path(runtime_fd, name))
             server.listen(8)
-            os.chmod(name, 0o600, dir_fd=runtime_fd)
+            os.chmod(name, listener_mode(), dir_fd=runtime_fd)
             info = os.stat(name, dir_fd=runtime_fd, follow_symlinks=False)
             identity = (info.st_dev, info.st_ino)
             server.settimeout(0.2)
@@ -220,7 +220,7 @@ class AgentServer:
                 except OSError:
                     continue
                 try:
-                    if _peer_uid(connection) != os.getuid():
+                    if not peer_allowed(_peer_uid(connection)):
                         connection.close()
                         continue
                 except OSError:

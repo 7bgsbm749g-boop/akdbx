@@ -66,8 +66,12 @@ from . import fill_log
 from .runtime import (
     acquire_lifecycle_lock,
     anchored_socket_path,
+    linux_peer_uid,
+    listener_mode,
+    peer_allowed,
     prepare_private_runtime_directory,
     remove_stale_socket,
+    serves_another_user,
     unlink_socket_if_same,
 )
 
@@ -1123,6 +1127,11 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
                 from .macos import peer_credentials
                 if peer_credentials(connection)[1] != os.getuid():
                     return
+            elif serves_another_user():
+                # Any local user can reach the socket of a broker in its own account; only the
+                # desktop user it serves (and the broker account) gets a byte read.
+                if not peer_allowed(_linux_peer_uid(connection)):
+                    return
             request = receive_message(
                 connection,
                 deadline=time.monotonic() + CONNECTION_TIMEOUT,
@@ -1151,6 +1160,10 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
             pass
 
 
+def _linux_peer_uid(connection: socket.socket) -> int:
+    return linux_peer_uid(connection)
+
+
 def _connection_is_alive(connection: socket.socket) -> bool:
     """Check that a one-request RPC has neither EOF nor trailing input pending."""
     try:
@@ -1170,7 +1183,7 @@ def serve(socket_path: Path, broker: Broker, stop: Event | None = None) -> None:
         from .windows_rpc import serve as windows_serve
         return windows_serve(socket_path, broker, stop)
     socket_path = Path(os.path.abspath(os.fspath(socket_path)))
-    runtime_path, runtime_fd = prepare_private_runtime_directory(socket_path.parent)
+    runtime_path, runtime_fd = prepare_private_runtime_directory(socket_path.parent, listeners=True)
     socket_path = runtime_path / socket_path.name
     lifecycle_lock: int | None = None
     server: socket.socket | None = None
@@ -1183,7 +1196,7 @@ def serve(socket_path: Path, broker: Broker, stop: Event | None = None) -> None:
         remove_stale_socket(socket_path, runtime_fd, socket_path.name)
         server.bind(anchored_socket_path(runtime_fd, socket_path.name))
         server.listen(8)
-        os.chmod(socket_path.name, 0o600, dir_fd=runtime_fd)
+        os.chmod(socket_path.name, listener_mode(), dir_fd=runtime_fd)
         socket_info = os.stat(socket_path.name, dir_fd=runtime_fd, follow_symlinks=False)
         socket_identity = (socket_info.st_dev, socket_info.st_ino)
         server.settimeout(0.2 if stop else None)
