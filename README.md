@@ -414,7 +414,29 @@ your user then cannot read its memory or its files, change its code or settings,
   `akdbx --socket TRUSTED_SOCKET extension refresh`. Only an explicit `--socket`, `--broker-uid` or `--unlock-origin`
   changes them; `AKDBX_BROKER_UID` and `AKDBX_UNLOCK_ORIGIN` do not. Without the file, the CLI works as before.
 - Install akdbx for the broker account in a folder that only root can change, and keep the broker's state (TLS
-  key, relay, broker identity, SMS sources) in that account's home. `akdbx setup` does not do these steps yet.
+  key, relay, broker identity, SMS sources) in that account's home.
+- `sudo "$(command -v akdbx)" isolate` (0.75.0) does all of these steps for the user who runs sudo (or `--user
+  NAME`). It stops your own broker, creates the system account `akdbx-USER` (home `/var/lib/akdbx/USER`, mode
+  `0700`), installs akdbx for it in `/opt/akdbx/venv` from the release wheel (checked against the release's
+  `SHA256SUMS`; `--wheel FILE` installs another build), gives that account the vault, writes and starts the
+  system unit `akdbx-USER.service`, and writes the trust file. It takes the vault, key file and access from the
+  answers that `akdbx setup` saved, or from `--vault`, `--keyfile` and `--access`. `--dry-run` shows each change
+  and makes none. Run it again to update the install or the settings. `--undo` stops and removes the unit, removes
+  the trust file, gives the vault files back (ownership and ACL entries) and starts your own broker again; the
+  account, its home and the install stay.
+  - `--access tailscale`: the page opens at `https://NAME:PORT` through Tailscale Serve to the broker's Unix socket
+    `/run/akdbx-USER/akdbx-unlock.sock`, which only root can reach. Isolate prints the `tailscale serve` command.
+  - `--access relay`: the broker account gets its own relay registration, so the page gets a new address. The old
+    address is no longer used.
+  - Local access is refused: when the broker is stopped, a program of your user can serve a fake page on its
+    loopback port, with a certificate from your own mkcert authority.
+  - `--vault-place keep` (default) makes the ACL and ownership changes of the next item, without following
+    symbolic links. `--vault-place move` copies the vault (and key file) into `/var/lib/akdbx/USER/vault/`; the
+    broker then uses only that copy, so do not edit your old file.
+  - The broker account starts with its own state: a new broker identity key (the browser extension asks you once to
+    confirm the broker) and no SMS sources (add them again).
+  - sudo runs the `akdbx` that you name as root. After the first run, use the root-owned install:
+    `sudo /opt/akdbx/venv/bin/akdbx isolate`.
 - The vault can stay in your folder (0.74.0). Stop your own broker first. Then, with POSIX ACLs, give the broker
   account read and search access to each folder above the vault folder, read, write and search access to the
   vault folder, and read and write access to the vault (and read access to a key file); and give it the vault's
