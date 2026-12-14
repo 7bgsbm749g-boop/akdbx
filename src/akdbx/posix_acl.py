@@ -76,14 +76,21 @@ def with_user(entries, uid, perms):
 def grant(fd, uid, perms, *, default=False):
     """Give user ``uid`` the ``perms`` on an open file (``default``: on new files in an open folder).
 
-    A folder without a default ACL starts one from its mode bits, as setfacl
-    does. Return True when the ACL changed.
+    A folder without a default ACL starts one from its base entries, as
+    setfacl does: those of its access ACL (whose owning group entry the mode's
+    group bits no longer show once a mask exists), or else its mode bits.
+    Return True when the ACL changed.
     """
     name = DEFAULT if default else ACCESS
     if default and not stat.S_ISDIR(os.fstat(fd).st_mode):
         raise AclError(errno.ENOTDIR, 'a default ACL needs a folder')
     current = read(fd, name)
-    entries = with_user(current if current is not None else from_mode(os.fstat(fd).st_mode), uid, perms)
+    base = current
+    if base is None:
+        access = read(fd, ACCESS) if default else None
+        base = ([entry for entry in access if entry[0] in (USER_OBJ, GROUP_OBJ, OTHER)] if access is not None
+                else from_mode(os.fstat(fd).st_mode))
+    entries = with_user(base, uid, perms)
     if current is not None and sorted(entries) == sorted(current):
         return False
     try:
@@ -103,6 +110,12 @@ def entry(fd, uid, *, default=False):
     return True, next((perm for tag, perm, ident in current if tag == USER and ident == uid), None)
 
 
+def mask(fd, *, default=False):
+    """The mask of an ACL of an open file, or None when it has none."""
+    current = read(fd, DEFAULT if default else ACCESS) or []
+    return next((perm for tag, perm, _ in current if tag == MASK), None)
+
+
 def _mask(entries):
     mask = 0
     for tag, perm, _ in entries:
@@ -111,12 +124,13 @@ def _mask(entries):
     return mask
 
 
-def restore(fd, uid, perms, *, existed, default=False):
+def restore(fd, uid, perms, *, existed, mask=None, default=False):
     """Put the named entry for ``uid`` back as :func:`entry` saw it; return True when the ACL changed.
 
-    ``perms`` None removes the entry. Other named entries stay, and the mask
-    becomes the union of the group class again. A default ACL that did not
-    exist before (``existed`` False) is removed when no named entry is left.
+    ``perms`` None removes the entry. Other named entries stay; the mask
+    becomes ``mask`` (the earlier one) or else the union of the group class.
+    A default ACL that did not exist before (``existed`` False) is removed
+    when no named entry is left. Undo several grants in reverse order.
     """
     name = DEFAULT if default else ACCESS
     current = read(fd, name)
@@ -126,7 +140,7 @@ def restore(fd, uid, perms, *, existed, default=False):
     if perms is not None:
         rest.append((USER, perms, uid))
     if any(tag in (USER, GROUP) for tag, _, _ in rest):
-        rest.append((MASK, _mask(rest), NO_ID))
+        rest.append((MASK, _mask(rest) if mask is None else mask, NO_ID))
     elif default and not existed:
         os.removexattr(fd, name)
         return True

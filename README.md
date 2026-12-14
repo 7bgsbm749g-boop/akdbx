@@ -417,35 +417,42 @@ your user then cannot read its memory or its files, change its code or settings,
   key, relay, broker identity, SMS sources) in that account's home.
 - `sudo "$(command -v akdbx)" isolate` (0.75.0) does all of these steps for the user who runs sudo (or `--user
   NAME`). It stops your own broker, creates the system account `akdbx-USER` (home `/var/lib/akdbx/USER`, mode
-  `0700`), installs akdbx for it in `/opt/akdbx/venv` from the release wheel (checked against the release's
-  `SHA256SUMS`; `--wheel FILE` installs another build), gives that account the vault, writes and starts the
-  system unit `akdbx-USER.service`, and writes the trust file. It takes the vault, key file and access from
-  `--vault`, `--keyfile` and `--access`, then from its last run, then from the answers that `akdbx setup` saved
-  (it asks your service manager for your `XDG_CONFIG_HOME`). `--dry-run` shows each change and makes none. It
-  checks the paths, the unit, the Python and the wheel before it stops your broker, and it writes a record
-  (`/etc/akdbx/isolated-UID.json`) before its first change, so `--undo` also reverses a run that stopped part
-  way. Run it again to update the install, the access or the SSH agent; the vault, its key file and the vault
-  place stay until `--undo`. `--undo` stops and removes the unit, removes the trust file, gives the vault back
-  (ownership and the ACL entries as they were, or a copy of the moved vault), and enables and starts your own
-  broker again if it was enabled and running before; the account, its home and the install stay. It prints the
-  `tailscale serve` command that points the page back at your own broker.
+  `0700`), installs akdbx for it in `/opt/akdbx/USER/venv` (one install for each user, so an update for one user
+  does not change the broker of another) from the release wheel (checked against the release's `SHA256SUMS`;
+  `--wheel FILE` installs another build), gives that account the vault, writes and starts the system unit
+  `akdbx-USER.service`, and writes the trust file. It takes the vault, key file and access from `--vault`,
+  `--keyfile` and `--access`, then from its last run, then from the answers that `akdbx setup` saved (it asks
+  your service manager for your `XDG_CONFIG_HOME`). `--dry-run` shows each change and makes none. It checks the
+  paths, the unit, the Python and the wheel before it stops your broker, and it refuses while your user runs
+  `akdbx serve` outside its login service (stop that broker first). It keeps a record
+  (`/etc/akdbx/isolated-UID.json`) and writes each change to it before it makes the change, so `--undo` also
+  reverses a run that stopped part way; a broker that cannot open the vault stops the run. Run it again to update
+  the install or any setting. A new vault, key file or vault place first stops the broker account's unit and gives
+  the old placement back, as `--undo` does. `--undo` stops and removes the unit, puts the trust file back as it
+  was (or removes it), gives the vault back (ownership and the ACL entries as they were, the last change first,
+  or a copy of the moved vault), and enables and starts your own broker again if it was enabled and running
+  before; it then checks that your broker keeps running, and keeps its record until it does. The account, its
+  home and the install stay. It prints the `tailscale serve` commands that remove the broker account's routes or
+  point the page back at your own broker.
   - `--access tailscale`: the page opens at `https://NAME:PORT` through Tailscale Serve to the broker's Unix socket
-    `/run/akdbx-USER/akdbx-unlock.sock`, which only root can reach. Isolate prints the `tailscale serve` command.
+    `/run/akdbx-USER/akdbx-unlock.sock`, which only root can reach. Isolate prints the `tailscale serve` command,
+    and the command that removes the old route when the port or the access changes.
   - `--access relay`: the broker account gets its own relay registration, so the page gets a new address. The old
-    address is no longer used.
+    address is no longer used. Later runs keep the `--relay-url` of the first.
   - Local access is refused: when the broker is stopped, a program of your user can serve a fake page on its
     loopback port, with a certificate from your own mkcert authority.
   - `--vault-place keep` (default) makes the ACL and ownership changes of the next item, without following
-    symbolic links. `--vault-place move` copies the vault, its key file and its merge records into
-    `/var/lib/akdbx/USER/vault/`; the broker then uses only that copy, so do not edit your old file. `--undo`
-    copies the broker's vault and merge records back; if your old file differs, it stays beside the vault as
-    `NAME.before-akdbx-undo-TIME.kdbx`. A new move after `--undo` keeps an earlier copy as `vault.previous-TIME`.
+    symbolic links. `--vault-place move` copies the vault and its merge records into `/var/lib/akdbx/USER/vault/`
+    and its key file into `/var/lib/akdbx/USER/key/`; the broker then uses only that copy, so do not edit your
+    old file. `--undo` copies the broker's vault, merge records and backups back; if your old file differs, it
+    stays beside the vault as `NAME.before-akdbx-undo-TIME.kdbx`. A new move keeps an earlier copy as
+    `vault.previous-TIME` (and `key.previous-TIME`).
   - Pending unlock notifications are kept in the account's home, so they outlive a restart of the broker.
   - The broker account starts with its own state: a new broker identity key (the browser extension asks you once to
     confirm the broker) and no SMS sources (add them again). An extension launcher that you installed with
     `--socket` needs `akdbx --socket /run/akdbx-USER/akdbx.sock extension refresh`.
   - sudo runs the `akdbx` that you name as root. After the first run, use the root-owned install:
-    `sudo /opt/akdbx/venv/bin/akdbx isolate`.
+    `sudo /opt/akdbx/USER/venv/bin/akdbx isolate`.
 - The vault can stay in your folder (0.74.0). Stop your own broker first. Then, with POSIX ACLs, give the broker
   account read and search access to each folder above the vault folder, read, write and search access to the
   vault folder, and read and write access to the vault (and read access to a key file); and give it the vault's

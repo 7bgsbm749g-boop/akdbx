@@ -11,9 +11,9 @@ broker back to the user.
 
 The command runs as root and works on the user's files only through file
 descriptors that it opened without following symbolic links. It checks what
-it can before the first change, and it writes a root-owned record before the
-first change and after the last, so that `--undo` can reverse an interrupted
-run too.
+it can before the first change, and it keeps a root-owned record of each
+change (written before the change), so that `--undo` can reverse an
+interrupted run too.
 """
 from __future__ import annotations
 
@@ -46,16 +46,16 @@ SUMS_LIMIT = 64 * 1024
 STATE_LIMIT = 64 * 1024
 RECORD_VERSION = 1
 START_TIMEOUT = 30
+USER_START_CHECKS = 6  # half-second checks that the user's own broker keeps running after --undo starts it
 PLACES = ('keep', 'move')
 ACCESS = ('tailscale', 'relay')
 TAILNET_NAME = re.compile(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+')
+DEFAULT_TAILNET_PORT = 9443
 LOCAL_REFUSAL = (
     'local access cannot be isolated: when the broker is stopped, a program of your user can serve a fake page '
     'on its loopback port, with a certificate from your own mkcert authority. Use --access tailscale (Tailscale '
     'Serve to the broker\'s Unix socket, which only root can reach) or --access relay.')
-FIXED = ('the vault, its key file and the vault place stay as they are while the broker runs in its own account: '
-         'run akdbx isolate --undo first, then isolate again with the new values')
-NO_NAME = {'present': False, 'enabled': False, 'active': False}
+NO_UNIT = {'present': False, 'enabled': False, 'runtime': False, 'active': False}
 
 
 def add_parser(commands):
@@ -63,12 +63,12 @@ def add_parser(commands):
         COMMAND, help='Linux, as root: run a desktop user\'s broker in its own system account',
         description=(
             'Run as root (for example sudo "$(command -v akdbx)" isolate). Creates the system account '
-            'akdbx-USER, installs akdbx for it in /opt/akdbx/venv from the release wheel (checked against the '
-            "release's SHA256SUMS) or --wheel, stops the user's own broker, gives the account the vault, writes "
-            'and starts the system unit akdbx-USER.service, and writes /etc/akdbx/client-UID.json so that the '
-            "user's CLI and browser extension host use that broker. Run it again to update the install, the access "
-            'or the SSH agent. Values come from the flags, then from the last run, then from the answers that '
-            'akdbx setup saved for the user.'))
+            'akdbx-USER, installs akdbx for it in /opt/akdbx/USER/venv from the release wheel (checked against '
+            "the release's SHA256SUMS) or --wheel, stops the user's own broker, gives the account the vault, "
+            'writes and starts the system unit akdbx-USER.service, and writes /etc/akdbx/client-UID.json so that '
+            "the user's CLI and browser extension host use that broker. Run it again to update the install or the "
+            'settings. Values come from the flags, then from the last run, then from the answers that akdbx setup '
+            'saved for the user.'))
     command.add_argument('--user', help='desktop user to serve (default: the user who ran sudo)')
     command.add_argument('--vault', type=Path, help='the vault (default: the one akdbx setup saved)')
     command.add_argument('--keyfile', type=Path, help='key file of the vault (default: the one akdbx setup saved)')
@@ -81,16 +81,16 @@ def add_parser(commands):
                          help='how the unlock page is reached (default: the one akdbx setup saved; local is refused)')
     command.add_argument('--tailscale-name', help="this computer's MagicDNS name, for example node.tailnet.ts.net")
     command.add_argument('--tailnet-port', type=int, help='tailnet HTTPS port of the page (default 9443)')
-    command.add_argument('--relay-url', help='relay control URL for a new relay registration of the broker account')
+    command.add_argument('--relay-url', help='relay control URL for the relay registration of the broker account')
     command.add_argument('--ssh-agent', action='store_true', default=None, help='the broker also serves its SSH agent')
     command.add_argument('--no-ssh-agent', action='store_false', dest='ssh_agent')
     command.add_argument('--wheel', type=Path, help='install this akdbx wheel instead of the release wheel')
     command.add_argument('--python', type=Path, default=Path('/usr/bin/python3'),
                          help='root-owned Python for the install (default /usr/bin/python3)')
     command.add_argument('--undo', action='store_true',
-                         help=("stop the broker account's unit, remove the trust file, give the vault back (its "
-                               "ownership and ACL entries, or the moved copy) and start the user's own broker "
-                               'again if it ran before; the account, its home and the install stay'))
+                         help=("stop the broker account's unit, put the trust file back as it was, give the vault "
+                               "back (its ownership and ACL entries, or the moved copy) and start the user's own "
+                               'broker again if it ran before; the account, its home and the install stay'))
     command.add_argument('--dry-run', action='store_true', help='show the planned changes; change nothing')
     command.add_argument('--json', action='store_true', help='print a machine-readable summary on stdout')
 
@@ -109,6 +109,7 @@ class Paths:
         self.homes = root / 'var' / 'lib' / 'akdbx'
         self.install = root / 'opt' / 'akdbx'
         self.run = root / 'run'
+        self.proc = root / 'proc'
 
     def trust(self, uid):
         return self.etc / f'client-{uid}.json'
@@ -266,13 +267,49 @@ def _digest(fd):
 
 
 def _stamp():
-    return time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+    """A time and a random part for a new name that no earlier run used."""
+    return time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(3)
 
 
 def recovery_files(vault_name):
     """A test for the names of a vault's merge records and snapshot locator, which go with a copy of the vault."""
     return lambda name: (name.startswith('.' + vault_name + '.akdbx-merge-')
                          or name == '.' + vault_name + '.akdbx-admission.json')
+
+
+def backup_files(vault_name):
+    """A test for the names of the encrypted backups that a save writes beside a vault."""
+    return lambda name: name.startswith('.' + vault_name + '.akdbx-backup-')
+
+
+def systemd_value(text):
+    """A value as `systemctl show-environment` prints it: plain, "quoted", or $'quoted with escapes'."""
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        return re.sub(r'\\(.)', r'\1', text[1:-1])
+    if not (len(text) >= 3 and text.startswith("$'") and text.endswith("'")):
+        return text
+    simple = {'a': 7, 'b': 8, 'e': 27, 'f': 12, 'n': 10, 'r': 13, 't': 9, 'v': 11, '\\': 92, "'": 39, '"': 34}
+    body, out, index = text[2:-1], bytearray(), 0
+    while index < len(body):
+        char = body[index]
+        code = body[index + 1] if char == '\\' and index + 1 < len(body) else None
+        if code is None:
+            out += char.encode('utf-8', 'surrogateescape')
+            index += 1
+        elif code in simple:
+            out.append(simple[code])
+            index += 2
+        elif code == 'x' and re.fullmatch(r'[0-9a-fA-F]{2}', body[index + 2:index + 4]):
+            out.append(int(body[index + 2:index + 4], 16))
+            index += 4
+        elif code in '01234567':
+            digits = re.match(r'[0-7]{1,3}', body[index + 1:]).group()
+            out.append(int(digits, 8) & 0xFF)
+            index += 1 + len(digits)
+        else:
+            out += ('\\' + code).encode('utf-8', 'surrogateescape')
+            index += 2
+    return out.decode('utf-8', 'surrogateescape')
 
 
 def read_private_json(path, uid):
@@ -304,6 +341,10 @@ def write_root_file(path, text, mode=0o644):
         os.fchmod(stream.fileno(), mode)
         os.fsync(stream.fileno())
     os.replace(temporary, path)
+
+
+def _properties(text):
+    return dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
 
 
 def unit_text(account, home, runtime, argv):
@@ -352,11 +393,13 @@ class Isolation:
         self.fetch = fetch or self._fetch
         self.dry = bool(args.dry_run)
         self.changes, self.notes, self.next = [], [], []
-        self.installed = self.install_needed = self.relay_changed = self.touched = self.moved = False
+        self.installed = self.install_needed = self.moved = self.transition = self.restart_pending = False
         self.recorded = False  # a record of this run exists: --undo can reverse it
-        self.granted, self.snapshots = [], []
+        self.granted, self.snapshots, self.tailscale_ports = [], [], []
         self.previous = None
-        self.unit_state = self.user_unit = NO_NAME
+        self.unit_state = self.user_unit = dict(NO_UNIT)
+        self.unit_pid = 0
+        self.trust_before = None
         self.wheel_path = self.workdir = self.base_python = None
         self._config_home = None
         self.ssh_socket = None
@@ -428,7 +471,8 @@ class Isolation:
         self.home = self.paths.homes / self.user.pw_name
         self.runtime = 'akdbx-' + self.user.pw_name
         self.socket = self.paths.run / self.runtime / 'akdbx.sock'
-        self.venv = self.paths.install / 'venv'
+        # Each broker account has its own install: an update for one user never changes another user's broker.
+        self.venv = self.paths.install / self.user.pw_name / 'venv'
         self.python = self.venv / 'bin' / 'python'
         self.unit_name = f'akdbx-{self.user.pw_name}.service'
         self.unit_path = self.paths.units / self.unit_name
@@ -446,7 +490,7 @@ class Isolation:
             result = self.run(self.user_systemctl('show-environment'), timeout=30)
             base = ''
             if result.returncode == 0:
-                base = next((line.split('=', 1)[1] for line in result.stdout.splitlines()
+                base = next((systemd_value(line.split('=', 1)[1]) for line in result.stdout.splitlines()
                              if line.startswith('XDG_CONFIG_HOME=')), '')
             self._config_home = Path(base) if os.path.isabs(base) else Path(self.user.pw_dir) / '.config'
         return self._config_home
@@ -462,19 +506,25 @@ class Isolation:
 
     def settings(self):
         record = self.previous = self.load_record()
+        self.recorded = record is not None
         prior = record or {}
         saved = self.saved_answers()
         asked_key = None if self.args.no_keyfile else (self.absolute(self.args.keyfile) if self.args.keyfile else None)
         if record is not None:
-            # The vault, key file and place of the last run stay: the broker account may hold the only current copy.
-            self.vault = Path(record['vault'])
-            self.keyfile = Path(record['keyfile']) if record.get('keyfile') else None
-            self.place = record['vault_place']
-            if ((self.args.vault is not None and self.absolute(self.args.vault) != self.vault)
-                    or (self.args.no_keyfile and self.keyfile is not None)
-                    or (asked_key is not None and asked_key != self.keyfile)
-                    or (self.args.vault_place is not None and self.args.vault_place != self.place)):
-                raise Refusal(FIXED)
+            old_vault = Path(record['vault'])
+            old_key = Path(record['keyfile']) if record.get('keyfile') else None
+            self.vault = self.absolute(self.args.vault) if self.args.vault is not None else old_vault
+            if self.args.no_keyfile or asked_key is not None:
+                self.keyfile = asked_key
+            elif self.vault == old_vault:
+                self.keyfile = old_key
+            else:
+                saved_key = saved.get('keyfile') if saved.get('vault') and self.absolute(saved['vault']) == self.vault \
+                    else None
+                self.keyfile = self.absolute(saved_key) if saved_key else None
+            self.place = self.args.vault_place or record['vault_place']
+            # A new vault, key file or place: the last run's placement is given back first.
+            self.transition = (self.vault, self.keyfile, self.place) != (old_vault, old_key, record['vault_place'])
         else:
             vault = self.args.vault or saved.get('vault')
             if not vault:
@@ -492,7 +542,7 @@ class Isolation:
         if access == 'tailscale':
             name = self.args.tailscale_name or prior.get('tailscale_name') or saved.get('tailscale_name')
             port = next((value for value in (self.args.tailnet_port, prior.get('tailnet_port'),
-                                             saved.get('tailnet_port')) if value is not None), 9443)
+                                             saved.get('tailnet_port')) if value is not None), DEFAULT_TAILNET_PORT)
             try:
                 port = int(port)
             except (TypeError, ValueError):
@@ -504,6 +554,7 @@ class Isolation:
             self.origin = f'https://{name}' + ('' if port == 443 else f':{port}')
         else:
             self.origin = None  # the relay registration of the broker account decides it
+        self.relay_url = self.args.relay_url or prior.get('relay_url')
         ssh = self.args.ssh_agent
         self.ssh_agent = bool(ssh if ssh is not None else prior.get('ssh_agent', saved.get('ssh_agent')))
         if self.place == 'keep':
@@ -514,13 +565,16 @@ class Isolation:
     # -- checks before the first change
     def user_unit_state(self):
         """Whether the user's own broker service exists, is enabled and runs, from their service manager."""
-        result = self.run(self.user_systemctl('show', USER_UNIT, '--property=LoadState,UnitFileState,ActiveState'),
-                          timeout=30)
+        result = self.run(self.user_systemctl(
+            'show', USER_UNIT, '--property=LoadState,UnitFileState,ActiveState,MainPID'), timeout=30)
         if result.returncode == 0:
-            values = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+            values = _properties(result.stdout)
             if values.get('LoadState', 'not-found') == 'not-found':
-                return dict(NO_NAME)
-            return {'present': True, 'enabled': values.get('UnitFileState') == 'enabled',
+                return dict(NO_UNIT)
+            self.unit_pid = int(values.get('MainPID') or 0) if (values.get('MainPID') or '0').isdigit() else 0
+            enabled = values.get('UnitFileState')
+            return {'present': True, 'enabled': enabled in {'enabled', 'enabled-runtime'},
+                    'runtime': enabled == 'enabled-runtime',
                     'active': values.get('ActiveState') in {'active', 'activating', 'reloading'}}
         for path in {self.config_home() / 'systemd' / 'user' / USER_UNIT,
                      Path(self.user.pw_dir) / '.config' / 'systemd' / 'user' / USER_UNIT}:
@@ -528,7 +582,34 @@ class Isolation:
                 raise Refusal(f"{path} exists, but {self.user.pw_name}'s service manager does not answer, so their "
                               f'own broker cannot be stopped or started: log in as {self.user.pw_name} (or run '
                               f'loginctl enable-linger {self.user.pw_name}) and run this again')
-        return dict(NO_NAME)
+        return dict(NO_UNIT)
+
+    def broker_processes(self):
+        """The user's processes that run an akdbx broker (`akdbx serve`), other than their login service's."""
+        found = []
+        try:
+            names = os.listdir(self.paths.proc)
+        except OSError:
+            return found
+        for name in names:
+            if not name.isdigit() or int(name) == self.unit_pid:
+                continue
+            folder = self.paths.proc / name
+            try:
+                # The real user id: a broker's /proc folder belongs to root (it is not dumpable).
+                status = (folder / 'status').read_text(encoding='utf-8', errors='replace')
+                uid = next(line.split()[1] for line in status.splitlines() if line.startswith('Uid:'))
+                if int(uid) != self.user.pw_uid:
+                    continue
+                with open(folder / 'cmdline', 'rb') as stream:
+                    words = [word.decode('utf-8', 'replace') for word in stream.read(65536).split(b'\0') if word]
+            except (OSError, ValueError, StopIteration, IndexError):
+                continue
+            if 'serve' in words:
+                head = words[:words.index('serve')]
+                if any(word == 'akdbx.cli' or os.path.basename(word) == 'akdbx' for word in head):
+                    found.append(int(name))
+        return sorted(found)
 
     def account_uid(self):
         try:
@@ -538,7 +619,7 @@ class Isolation:
 
     def check_files(self):
         """The vault, key file and snapshot folder must be reachable without links before anything changes."""
-        if self.place == 'move' and (self.previous or {}).get('moved'):
+        if self.place == 'move' and not self.transition and (self.previous or {}).get('moved'):
             return  # the broker account has its copy; the user's old file is not needed
         with Chain(self.vault) as chain:
             _, _, info = chain.leaf
@@ -618,6 +699,10 @@ class Isolation:
         self.check_files()
         self.plan_install()
         self.unit_state = self.user_unit_state()
+        others = self.broker_processes()
+        if others:
+            raise Refusal(f'{self.user.pw_name} runs a broker outside its login service (process '
+                          f'{", ".join(map(str, others))}): stop it first (Ctrl-C locks it), then run this again')
 
     def cleanup(self):
         if self.workdir is not None:
@@ -631,22 +716,41 @@ class Isolation:
                 'keyfile': str(self.keyfile) if self.keyfile else None, 'vault_place': self.place,
                 'served_vault': str(self.served_vault), 'served_keyfile': str(self.served_key) if self.served_key
                 else None, 'moved': self.moved, 'access': self.access, 'origin': self.origin,
-                'tailscale_name': self.tailscale_name, 'tailnet_port': self.tailnet_port, 'ssh_agent': self.ssh_agent,
-                'user_unit': self.user_unit, 'granted': self.granted, 'snapshots': self.snapshots}
+                'tailscale_name': self.tailscale_name, 'tailnet_port': self.tailnet_port,
+                'tailscale_ports': self.tailscale_ports, 'relay_url': self.relay_url, 'ssh_agent': self.ssh_agent,
+                'user_unit': self.user_unit, 'trust_before': self.trust_before,
+                'restart_pending': self.restart_pending, 'granted': self.granted, 'snapshots': self.snapshots}
 
     def save_record(self):
         if not self.dry:
             write_root_file(self.paths.record(self.user.pw_uid), json.dumps(self.record(), indent=2) + '\n', 0o600)
             self.recorded = True
 
+    def read_trust(self):
+        """The trust file that exists before the first run (an administrator's own setup), or None."""
+        path = self.paths.trust(self.user.pw_uid)
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_size > STATE_LIMIT:
+            raise Refusal(f'{path} is not a small regular file')
+        return path.read_text(encoding='utf-8')
+
     def begin_record(self):
         """Take over what earlier runs changed, and write the record before the first change."""
         previous = self.previous or {}
-        # The state of the user's own broker before the first run is what --undo gives back.
+        # The state of the user's own broker and trust file before the first run is what --undo gives back.
         self.user_unit = previous.get('user_unit') or self.unit_state
-        self.granted = [list(item) for item in previous.get('granted', [])]
-        self.snapshots = list(dict.fromkeys([*previous.get('snapshots', []), *self.snapshots]))
-        self.moved = bool(previous.get('moved')) and self.place == 'move'
+        self.trust_before = previous['trust_before'] if 'trust_before' in previous else self.read_trust()
+        self.tailscale_ports = list(previous.get('tailscale_ports', []))
+        if self.access == 'tailscale' and self.tailnet_port not in self.tailscale_ports:
+            self.tailscale_ports.append(self.tailnet_port)
+        self.restart_pending = bool(previous.get('restart_pending'))
+        if not self.transition:
+            self.granted = [list(item) for item in previous.get('granted', [])]
+            self.snapshots = list(dict.fromkeys([*previous.get('snapshots', []), *self.snapshots]))
+            self.moved = bool(previous.get('moved')) and self.place == 'move'
         self.save_record()
 
     def load_record(self):
@@ -671,8 +775,9 @@ class Isolation:
         state = self.unit_state
         if not state['present'] or not (state['enabled'] or state['active']):
             return
+        argv = ['disable', '--now', *(['--runtime'] if state.get('runtime') else []), USER_UNIT]
         self.change(f"stop and disable {self.user.pw_name}'s own broker ({USER_UNIT})",
-                    lambda: self.checked(self.user_systemctl('disable', '--now', USER_UNIT), timeout=60))
+                    lambda: self.checked(self.user_systemctl(*argv), timeout=60))
 
     def ensure_account(self):
         try:
@@ -721,27 +826,38 @@ class Isolation:
         source = str(self.wheel_path) if self.args.wheel else f'the {__version__} release wheel (checked against SHA256SUMS)'
 
         def install():
-            self.paths.install.mkdir(parents=True, exist_ok=True, mode=0o755)
-            if not self.python.exists():
-                self.checked([self.base_python, '-m', 'venv', self.venv], umask=0o022, timeout=300)
+            self.venv.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+            # An earlier run that stopped while it made the environment can leave Python there without pip.
+            if not self.python.exists() or self.run([self.python, '-I', '-m', 'pip', '--version'],
+                                                    timeout=60).returncode != 0:
+                self.checked([self.base_python, '-m', 'venv', '--clear', self.venv], umask=0o022, timeout=300)
             pip = [self.python, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input']
             self.checked([*pip, '--upgrade', self.wheel_path], umask=0o022, timeout=900)
             # The same version from another build (an explicit --wheel) replaces the installed files.
             self.checked([*pip, '--force-reinstall', '--no-deps', self.wheel_path], umask=0o022, timeout=300)
+        self.restart_pending = True
         self.change(f'install akdbx in {self.venv} from {source}', install)
         self.installed = True
 
     # -- the vault
     def grant(self, path, fd, uid, perms, kind):
-        """Give ``uid`` the ``perms`` (``kind``: access, default or default-user); record what it was before."""
+        """Give ``uid`` the ``perms`` (``kind``: access, default or default-user); record what it was before.
+
+        The record gets the earlier entry before the change, so that --undo can
+        put it back even when this run stops right after the change.
+        """
         default = kind != 'access'
-        known = any(item[:2] == [str(path), kind] for item in self.granted)
-        existed, before = posix_acl.entry(fd, uid, default=default)
-        if not posix_acl.grant(fd, uid, perms, default=default):
-            return False
-        if not known:
-            self.granted.append([str(path), kind, before, existed])
-        return True
+        item = None
+        if not any(entry[:2] == [str(path), kind] for entry in self.granted):
+            existed, before = posix_acl.entry(fd, uid, default=default)
+            item = [str(path), kind, before, existed, posix_acl.mask(fd, default=default)]
+            self.granted.append(item)
+            self.save_record()
+        if posix_acl.grant(fd, uid, perms, default=default):
+            return True
+        if item is not None:
+            self.granted.remove(item)
+        return False
 
     def grant_folders(self, items, uid):
         # Only folders of the desktop user get an entry; the broker needs read and search on each.
@@ -766,7 +882,7 @@ class Isolation:
             # A vault that the broker saved belongs to the account already. An entry would only change the file's
             # ctime, which the running broker reads as a change on disk.
             if info.st_uid != uid and self.grant(path, fd, uid, rw, 'access'):
-                self.touched = True
+                self.restart_pending = True
             prefix = '.' + self.vault.name + '.akdbx'
             for name in os.listdir(folder):
                 if name.startswith(prefix):
@@ -775,7 +891,7 @@ class Isolation:
             with Chain(self.keyfile) as chain:
                 self.grant_folders(chain.folders[1:], uid)
                 if self.grant(chain.leaf[0], chain.leaf[1], uid, posix_acl.READ, 'access'):
-                    self.touched = True
+                    self.restart_pending = True
         return changed
 
     def give_snapshots(self, uid, gid):
@@ -805,47 +921,54 @@ class Isolation:
         return Path(value)
 
     def moved_paths(self):
-        folder = self.home / 'vault'
-        return folder / self.vault.name, (folder / ('key-' + self.keyfile.name) if self.keyfile is not None else None)
+        # The key file has its own folder: no name of the vault's folder can be the same.
+        return (self.home / 'vault' / self.vault.name,
+                self.home / 'key' / self.keyfile.name if self.keyfile is not None else None)
 
     def move_vault(self, uid, gid):
         """Copy the vault, its key file and its merge records into the broker account's home.
 
         The user's files stay as they are. A copy from an earlier run is used
         only when the record says that this run's vault made it; any other
-        folder there is kept under a new name.
+        copy there is kept under a new name.
         """
         target, key_target = self.moved_paths()
         if self.moved:
             return
+        names = ('vault', 'key') if self.keyfile is not None else ('vault',)
         with Chain(self.home, directory=True) as home:
             home_fd = home.leaf[1]
-            if _exists('vault', home_fd):
-                aside = f'vault.previous-{_stamp()}'
-                os.rename('vault', aside, src_dir_fd=home_fd, dst_dir_fd=home_fd)
-                self.note(f'the earlier copy in {target.parent} is kept as {self.home / aside}')
-            os.mkdir('vault', 0o700, dir_fd=home_fd)
-            folder = os.open('vault', O_DIR, dir_fd=home_fd)
+            stamp = _stamp()
+            for name in ('vault', 'key'):
+                if _exists(name, home_fd):
+                    aside = f'{name}.previous-{stamp}'
+                    os.rename(name, aside, src_dir_fd=home_fd, dst_dir_fd=home_fd)
+                    self.note(f'the earlier copy in {self.home / name} is kept as {self.home / aside}')
+            folders = {}
             try:
-                os.fchown(folder, uid, gid)
+                for name in names:
+                    os.mkdir(name, 0o700, dir_fd=home_fd)
+                    folders[name] = os.open(name, O_DIR, dir_fd=home_fd)
+                    os.fchown(folders[name], uid, gid)
                 with Chain(self.vault) as source:
                     source_folder = source.folders[-1][1]
                     for name in sorted(filter(recovery_files(self.vault.name), os.listdir(source_folder))):
-                        copy_tree(source_folder, name, folder, uid, gid)
+                        copy_tree(source_folder, name, folders['vault'], uid, gid)
                     if self.keyfile is not None:
                         with Chain(self.keyfile) as key:
-                            copy_file(key.leaf[1], folder, key_target.name, uid, gid)
+                            copy_file(key.leaf[1], folders['key'], key_target.name, uid, gid)
                     # The vault comes last: its copy marks a complete move.
-                    copy_file(source.leaf[1], folder, target.name, uid, gid)
+                    copy_file(source.leaf[1], folders['vault'], target.name, uid, gid)
             finally:
-                os.close(folder)
+                for fd in folders.values():
+                    os.close(fd)
         self.moved = True
 
     # -- access, unit and trust
     def relay_origin(self):
         argv = [self.python, '-I', '-m', 'akdbx.cli', '--socket', self.socket, 'relay', 'enable']
-        if self.args.relay_url:
-            argv += ['--relay', self.args.relay_url]
+        if self.relay_url:
+            argv += ['--relay', self.relay_url]
         result = self.run(self.as_account(*argv), timeout=600)
         try:
             value = json.loads(result.stdout)
@@ -854,7 +977,8 @@ class Isolation:
         if result.returncode != 0 or not value.get('ok') or not str(value.get('origin', '')).startswith('https://'):
             raise Refusal('the broker account could not enable its relay: '
                           + (value.get('error') or (result.stderr or '').strip()[-300:] or 'no answer'))
-        self.relay_changed = bool(value.get('changed', True))
+        if value.get('changed', True):
+            self.restart_pending = True
         return value['origin']
 
     def serve_argv(self):
@@ -878,6 +1002,7 @@ class Isolation:
         current = self.unit_path.read_text(encoding='utf-8') if self.unit_path.is_file() else None
         if current == text:
             return False
+        self.restart_pending = True
         self.change(f'write the system unit {self.unit_path}', lambda: write_root_file(self.unit_path, text))
         return True
 
@@ -944,11 +1069,20 @@ class Isolation:
                           f'after this run, use {self.venv / "bin" / "akdbx"}')
                 return
 
+    def release(self, record):
+        """Stop the broker account's unit and give the last run's vault placement back, before a new one."""
+        if os.path.lexists(self.unit_path):
+            self.checked([self.tool('systemctl'), 'stop', self.unit_name], timeout=60)
+        self.release_vault(record)
+
     def execute(self):
         self.resolve()
         self.own_code_note()
         self.settings()
         self.preflight()
+        if self.transition:
+            self.change(f'stop {self.unit_name} and give {self.previous["vault"]} back as it was (the vault, key '
+                        'file or vault place changes)', lambda: self.release(self.previous))
         self.begin_record()
         try:
             self.stop_own_broker()
@@ -970,19 +1104,19 @@ class Isolation:
                     self.origin = 'https://NEW-NAME.<relay>'
                 else:
                     self.origin = self.change(f'enable the relay registration of {self.account}', self.relay_origin)
-            unit_changed = self.write_unit(unit_text(self.account, self.home, self.runtime, self.serve_argv()))
+            self.write_unit(unit_text(self.account, self.home, self.runtime, self.serve_argv()))
             if not self.dry:
                 problem = self.location_problem()
                 if problem and problem[0] == 'open':
-                    self.note(f'the broker account cannot open the vault or its key file: {problem[1]}')
-                elif problem:
+                    raise Refusal(f'the broker account cannot open the vault or its key file: {problem[1]}')
+                if problem:
                     self.note(f'the broker can open the vault but not save it: {problem[1]}')
             self.write_if_changed(self.paths.trust(self.user.pw_uid), self.trust_text(uid), 'the trust file')
         finally:
             self.save_record()
-        # A changed unit, install, relay registration or vault file needs a restart (the vault is then locked again).
-        restart = unit_changed or self.installed or self.touched or self.access == 'relay' and self.relay_changed
-        verb = 'restart' if restart else 'start'
+        # A changed unit, install, relay registration or vault file needs a restart (the vault is then locked
+        # again); so does one that an earlier run planned but did not finish.
+        verb = 'restart' if self.restart_pending else 'start'
         systemctl = self.tool('systemctl')
 
         def start():
@@ -990,7 +1124,11 @@ class Isolation:
             self.checked([systemctl, 'enable', self.unit_name], timeout=60)
             self.checked([systemctl, verb, self.unit_name], timeout=60)
         self.change(f'enable and {verb} {self.unit_name}', start)
-        status = None if self.dry else self.wait_and_check()
+        status = None
+        if not self.dry:
+            status = self.wait_and_check()
+            self.restart_pending = False
+            self.save_record()
         self.next_steps()
         return {'ok': True, 'dry_run': self.dry, 'user': self.user.pw_name, 'account': self.account,
                 'unit': self.unit_name, 'socket': str(self.socket), 'vault': str(self.served_vault),
@@ -1004,7 +1142,11 @@ class Isolation:
                              f'that port): sudo tailscale serve --bg --https={self.tailnet_port} '
                              f'"unix:{self.socket.with_name("akdbx-unlock.sock")}"')
         else:
-            self.next.append(f'The page now opens at {self.origin}. Forget the old relay address: it is no longer used.')
+            self.next.append(f'The page now opens at {self.origin}. Forget the old address: it is no longer used.')
+        old = (self.previous or {}).get('tailnet_port') if (self.previous or {}).get('access') == 'tailscale' else None
+        if old and not (self.access == 'tailscale' and old == self.tailnet_port):
+            self.next.append(f'Remove the earlier Tailscale Serve route of the broker: '
+                             f'sudo tailscale serve --https={old} off')
         self.next.append('The browser extension asks you once to confirm the new broker (it has a new identity key). '
                          f'If you installed its launcher with --socket, run as {self.user.pw_name}: '
                          f'akdbx --socket {self.socket} extension refresh')
@@ -1037,38 +1179,54 @@ class Isolation:
                 self.checked([systemctl, 'daemon-reload'], timeout=60)
             self.change(f'stop, disable and remove {self.unit_name}', stop)
         trust = self.paths.trust(self.user.pw_uid)
-        if os.path.lexists(trust):
+        if record.get('trust_before') is not None:
+            self.write_if_changed(trust, record['trust_before'], 'the earlier trust file')
+        elif os.path.lexists(trust):
             self.change(f'remove the trust file {trust}', trust.unlink)
         if record.get('vault_place') == 'keep':
-            self.change(f'give {record["vault"]} and its akdbx files back to {self.user.pw_name}, and put the ACL '
-                        'entries back as they were', lambda: self.give_back(record))
+            what = f'give {record["vault"]} and its akdbx files back to {self.user.pw_name}'
         elif record.get('moved'):
-            self.change(f'copy the broker account\'s vault {record["served_vault"]} and its merge records back to '
-                        f'{record["vault"]}', lambda: self.copy_back(record))
-        if record.get('snapshots'):
-            self.change(f'give the snapshot folder {", ".join(record["snapshots"])} back to {self.user.pw_name}',
-                        lambda: self.snapshots_back(record))
-        state = record.get('user_unit') or NO_NAME
+            what = (f"copy the broker account's vault {record['served_vault']}, its merge records and backups back "
+                    f'to {record["vault"]}')
+        else:
+            what = f'give back what the interrupted run changed for {record["vault"]}'
+        self.change(what + ', and put the ACL entries back as they were', lambda: self.release_vault(record))
+        state = record.get('user_unit') or NO_UNIT
+        runtime = ['--runtime'] if state.get('runtime') else []
         if state.get('enabled'):
             self.change(f"enable {self.user.pw_name}'s own broker ({USER_UNIT})",
-                        lambda: self.checked(self.user_systemctl('enable', USER_UNIT), timeout=60))
+                        lambda: self.checked(self.user_systemctl('enable', *runtime, USER_UNIT), timeout=60))
         if state.get('active'):
-            self.change(f"start {self.user.pw_name}'s own broker ({USER_UNIT})",
-                        lambda: self.checked(self.user_systemctl('start', USER_UNIT), timeout=60))
+            def start():
+                self.checked(self.user_systemctl('start', USER_UNIT), timeout=60)
+                if not self.user_broker_runs():
+                    raise Refusal(f"{self.user.pw_name}'s own broker did not keep running after its start; as "
+                                  f'{self.user.pw_name}, see journalctl --user -u {USER_UNIT}, fix it, and run --undo '
+                                  'again')
+            self.change(f"start {self.user.pw_name}'s own broker ({USER_UNIT})", start)
         self.change(f'remove the record {path}', path.unlink)
         self.undo_steps(record)
         return {'ok': True, 'dry_run': self.dry, 'undone': True, 'user': self.user.pw_name, 'changes': self.changes,
                 'notes': self.notes, 'next': self.next}
 
+    def user_broker_runs(self):
+        """The user's own broker service still runs a moment after its start (a simple service can fail late)."""
+        for _ in range(USER_START_CHECKS):
+            self.sleep(0.5)
+            result = self.run(self.user_systemctl('show', USER_UNIT, '--property=ActiveState,SubState'), timeout=30)
+            values = _properties(result.stdout) if result.returncode == 0 else {}
+            if (values.get('ActiveState'), values.get('SubState')) != ('active', 'running'):
+                return False
+        return True
+
     def undo_steps(self, record):
-        if record.get('access') == 'tailscale' and record.get('tailnet_port'):
-            port = record['tailnet_port']
-            saved = self.saved_answers()
-            if saved.get('access') == 'tailscale' and saved.get('local_port'):
-                own = saved.get('tailnet_port') or port
-                if own != port:
-                    self.next.append(f'Remove the Tailscale Serve route of the broker account: '
-                                     f'sudo tailscale serve --https={port} off')
+        ports = record.get('tailscale_ports') or []
+        saved = self.saved_answers()
+        own = None
+        if saved.get('access') == 'tailscale' and saved.get('local_port'):
+            own = saved.get('tailnet_port') or DEFAULT_TAILNET_PORT
+        for port in ports:
+            if port == own:
                 self.next.append('Point Tailscale Serve back at your own broker: sudo tailscale serve --bg '
                                  f'--https={own} https://127.0.0.1:{saved["local_port"]}')
             else:
@@ -1078,24 +1236,38 @@ class Isolation:
                          "YOUR_BROKER_SOCKET extension refresh again.")
         if record.get('vault_place') == 'move' and not record.get('moved'):
             self.next.append(f'The vault was not moved: {record["vault"]} is still your current vault.')
-        self.next.append(f'The account {self.account}, its home {self.home} and {self.venv} stay. To remove them: '
-                         f'sudo userdel {self.account} && sudo rm -rf {self.home}')
+        self.next.append(f'The account {self.account}, its home {self.home} and {self.venv.parent} stay. To remove '
+                         f'them: sudo userdel {self.account} && sudo rm -rf {self.home} {self.venv.parent}')
         for line in self.next:
             self.say('next: ' + line)
 
-    def give_back(self, record):
-        uid, gid = self.user.pw_uid, self.user.pw_gid
+    def release_vault(self, record):
+        """Give back the vault placement of a record: files, ACL entries and the snapshot folder."""
+        if record.get('vault_place') == 'keep':
+            self.give_back(record)
+        elif record.get('moved'):
+            self.copy_back(record)
+        self.restore_acls(record)
+        self.snapshots_back(record)
+
+    def restore_acls(self, record):
+        """Put each ACL entry back as it was before the run, the last change first."""
         account = self.account_uid()
-        for path_text, kind, before, existed in record.get('granted', []):
+        for path_text, kind, before, existed, *rest in reversed(record.get('granted', [])):
+            mask = rest[0] if rest else None
             try:
                 chain = Chain(Path(path_text), directory=kind != 'access' or os.path.isdir(path_text))
             except (FileNotFoundError, Refusal) as exc:
                 self.note(f'the ACL of {path_text} is left as it is ({exc})')
                 continue
             with chain:
-                who = uid if kind == 'default-user' else account
+                who = self.user.pw_uid if kind == 'default-user' else account
                 if who is not None:
-                    posix_acl.restore(chain.leaf[1], who, before, existed=existed, default=kind != 'access')
+                    posix_acl.restore(chain.leaf[1], who, before, existed=existed, mask=mask,
+                                      default=kind != 'access')
+
+    def give_back(self, record):
+        uid, gid = self.user.pw_uid, self.user.pw_gid
         vault = Path(record['vault'])
         changed = []
         try:
@@ -1112,7 +1284,7 @@ class Isolation:
         return changed
 
     def copy_back(self, record):
-        """Put the broker account's current vault (and new merge records) back in the user's place.
+        """Put the broker account's current vault, merge records and new backups back in the user's place.
 
         A user's file that differs from it is kept beside it under a new name first.
         """
@@ -1143,9 +1315,12 @@ class Isolation:
                 finally:
                     if current is not None:
                         os.close(current)
-                # The merge records of the broker account are the current ones.
-                for name in sorted(filter(recovery_files(served.name), os.listdir(source_folder))):
+                names = os.listdir(source_folder)
+                # The merge records of the broker account are the current ones; its backups have unique names.
+                for name in sorted(filter(recovery_files(served.name), names)):
                     copy_tree(source_folder, name, folder, uid, gid, replace=True)
+                for name in sorted(filter(backup_files(served.name), names)):
+                    copy_tree(source_folder, name, folder, uid, gid)
                 if not same:
                     copy_file(source, folder, vault.name, uid, gid, mode)
             finally:

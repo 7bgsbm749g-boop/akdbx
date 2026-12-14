@@ -104,6 +104,40 @@ def test_restore_puts_an_earlier_entry_and_default_acl_back(tmp_path):
         os.close(fd)
 
 
+def test_undo_puts_each_acl_back_exactly_the_last_grant_first(tmp_path):
+    """The folder's ACLs after the grants of a keep run, then after their undo, as the kernel keeps them."""
+    folder = tmp_path / 'Sync'
+    folder.mkdir(mode=0o770)
+    _acl_or_skip(folder)
+    other = ACCOUNT_UID + 1
+    # Before: an administrator gave another user r-x, with a mask (r--) narrower than the group class (rwx).
+    before = [(posix_acl.USER_OBJ, 7, posix_acl.NO_ID), (posix_acl.USER, 5, other),
+              (posix_acl.GROUP_OBJ, 7, posix_acl.NO_ID), (posix_acl.MASK, 4, posix_acl.NO_ID),
+              (posix_acl.OTHER, 0, posix_acl.NO_ID)]
+    os.setxattr(folder, posix_acl.ACCESS, posix_acl.pack(before))
+    mode = stat.S_IMODE(folder.stat().st_mode)
+    assert mode == 0o740  # the group bits show the mask
+    isolation = Isolation(_args(dry_run=True), runner=None, paths=Paths(tmp_path / 'root'), users=None,
+                          euid=lambda: 0, platform='linux', out=io.StringIO())
+    isolation.user = SimpleNamespace(pw_uid=os.getuid(), pw_name='alice')
+    isolation.account_uid = lambda: ACCOUNT_UID
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert isolation.grant(folder, fd, ACCOUNT_UID, 7, 'access')
+        assert isolation.grant(folder, fd, ACCOUNT_UID, 6, 'default')
+        assert isolation.grant(folder, fd, os.getuid(), 6, 'default-user')
+        # A new default ACL starts from the access ACL's own entries, not from the mode bits (which show the mask).
+        default = posix_acl.read(fd, posix_acl.DEFAULT)
+        assert (posix_acl.GROUP_OBJ, 7, posix_acl.NO_ID) in default
+        assert (posix_acl.USER, 5, other) not in default
+        isolation.restore_acls({'granted': isolation.granted})
+        assert sorted(posix_acl.read(fd)) == sorted(before)  # the mask is r-- again, not the union
+        assert posix_acl.read(fd, posix_acl.DEFAULT) is None  # no default ACL with base entries only
+        assert stat.S_IMODE(os.fstat(fd).st_mode) == mode
+    finally:
+        os.close(fd)
+
+
 def test_with_user_recomputes_the_mask_from_the_group_class():
     entries = posix_acl.from_mode(0o750) + [(posix_acl.USER, 4, 7), (posix_acl.MASK, 4, posix_acl.NO_ID)]
     result = posix_acl.with_user(entries, 9, posix_acl.WRITE)
@@ -161,7 +195,9 @@ class Runner:
     def __init__(self, users, paths):
         self.users, self.paths, self.calls = users, paths, []
         self.relay = {'ok': True, 'enabled': True, 'changed': True, 'origin': 'https://abcdefghijkl.relay.test'}
-        self.user_unit = {'LoadState': 'loaded', 'UnitFileState': 'enabled', 'ActiveState': 'active'}
+        self.user_unit = {'LoadState': 'loaded', 'UnitFileState': 'enabled', 'ActiveState': 'active',
+                          'SubState': 'running', 'MainPID': '4242'}
+        self.started = ('active', 'running')  # the state of the user's own broker after its start
         self.environment = 'HOME=/home/alice\nLANG=C.UTF-8\n'
         self.manager = True  # the user's service manager answers
         self.fail = set()  # commands that contain one of these texts fail
@@ -183,17 +219,17 @@ class Runner:
                 out = self.environment
             elif verb[0] == 'show':
                 out = '\n'.join(f'{key}={value}' for key, value in self.user_unit.items()) + '\n'
-            elif verb == ['disable', '--now', 'akdbx.service']:
-                self.user_unit.update(UnitFileState='disabled', ActiveState='inactive')
-            elif verb == ['enable', 'akdbx.service']:
-                self.user_unit['UnitFileState'] = 'enabled'
+            elif verb[0] == 'disable' and '--now' in verb:
+                self.user_unit.update(UnitFileState='disabled', ActiveState='inactive', SubState='dead', MainPID='0')
+            elif verb[0] == 'enable':
+                self.user_unit['UnitFileState'] = 'enabled-runtime' if '--runtime' in verb else 'enabled'
             elif verb == ['start', 'akdbx.service']:
-                self.user_unit['ActiveState'] = 'active'
+                self.user_unit.update(ActiveState=self.started[0], SubState=self.started[1], MainPID='4343')
         elif 'useradd' in argv[0]:
             self.users.account = True
-        elif argv[-3:-1] == ['-m', 'venv']:
+        elif argv[-4:-1] == ['-m', 'venv', '--clear']:
             python = Path(argv[-1]) / 'bin' / 'python'
-            python.parent.mkdir(parents=True)
+            python.parent.mkdir(parents=True, exist_ok=True)
             python.write_text('')
         elif 'relay' in argv and 'enable' in argv:
             out = json.dumps(self.relay)
@@ -252,6 +288,7 @@ def system(tmp_path, monkeypatch):
                         lambda fd, uid, perms, default=False: grants.append(
                             (os.readlink(f'/proc/self/fd/{fd}'), uid, perms, default)) or True)
     monkeypatch.setattr(isolate_cli.posix_acl, 'entry', lambda fd, uid, default=False: (False, None))
+    monkeypatch.setattr(isolate_cli.posix_acl, 'mask', lambda fd, default=False: None)
     # Only the changes inside the user's folders (by an open folder) are recorded; nothing changes owner.
     monkeypatch.setattr(isolate_cli.os, 'chown', lambda name, uid, gid, dir_fd=None, follow_symlinks=True: (
         dir_fd is not None and chowns.append((name, uid, gid, follow_symlinks))))
@@ -268,7 +305,11 @@ def system(tmp_path, monkeypatch):
         return isolation
     return SimpleNamespace(home=home, sync=sync, vault=vault, paths=paths, users=users, runner=runner, make=make,
                            grants=grants, chowns=chowns, record=paths.record(os.getuid()),
-                           copy=paths.homes / 'alice' / 'vault' / 'vault.kdbx')
+                           copy=paths.homes / 'alice' / 'vault' / 'vault.kdbx',
+                           trust=paths.etc / f'client-{os.getuid()}.json')
+
+
+UNIT_BEFORE = {'present': True, 'enabled': True, 'runtime': False, 'active': True}
 
 
 def _tailscale(system, **values):
@@ -338,7 +379,7 @@ def test_tailscale_keep_writes_the_unit_and_trust_file_and_gives_the_vault_in_pl
                  'NoNewPrivileges=yes', 'Environment="HOME=' + str(system.paths.homes / 'alice') + '"'):
         assert line in unit.splitlines(), line
     execstart = next(line for line in unit.splitlines() if line.startswith('ExecStart='))
-    python = str(system.paths.install / 'venv' / 'bin' / 'python')
+    python = str(system.paths.install / 'alice' / 'venv' / 'bin' / 'python')  # each user's own install
     socket = str(system.paths.run / 'akdbx-alice' / 'akdbx.sock')
     state = str(system.paths.homes / 'alice' / 'unlock-notifications.json')
     for word in (python, '-I', '--socket', socket, '--unlock-origin', 'https://node.tailnet.ts.net:9443', 'serve',
@@ -370,8 +411,8 @@ def test_tailscale_keep_writes_the_unit_and_trust_file_and_gives_the_vault_in_pl
     assert all(uid == ACCOUNT_UID and gid == ACCOUNT_GID and not follow for _, uid, gid, follow in system.chowns)
     record = json.loads(system.record.read_text())
     assert record['vault_place'] == 'keep' and record['served_vault'] == vault
-    assert record['user_unit'] == {'present': True, 'enabled': True, 'active': True}
-    assert [sync, 'access', None, False] in record['granted']
+    assert record['user_unit'] == UNIT_BEFORE and record['restart_pending'] is False
+    assert [sync, 'access', None, False, None] in record['granted']
     assert stat.S_IMODE(system.record.stat().st_mode) == 0o600
     assert any('tailscale serve --bg --https=9443' in line and 'akdbx-unlock.sock' in line for line in result['next'])
     assert any(f'akdbx --socket {socket} extension refresh' in line for line in result['next'])
@@ -393,7 +434,7 @@ def test_a_second_run_keeps_the_record_and_restarts_nothing(system, monkeypatch)
     second = json.loads(system.record.read_text())
     assert second['granted'] == first['granted']
     # The state of the user's own broker before the first run stays the one that --undo gives back.
-    assert second['user_unit'] == {'present': True, 'enabled': True, 'active': True}
+    assert second['user_unit'] == UNIT_BEFORE
 
 
 def test_a_vault_that_the_broker_saved_gets_no_new_entry_and_no_restart(system):
@@ -436,7 +477,8 @@ def test_move_copies_the_vault_and_its_merge_records_and_keeps_that_copy(system)
     copy = system.copy
     assert result['vault'] == str(copy) and copy.read_bytes() == b'synthetic encrypted vault'
     assert stat.S_IMODE(copy.stat().st_mode) == 0o600
-    assert (copy.parent / 'key-vault.key').read_bytes() == b'synthetic key file'
+    key_copy = copy.parent.parent / 'key' / 'vault.key'  # its own folder: no name in the vault folder is the same
+    assert key_copy.read_bytes() == b'synthetic key file'
     assert (copy.parent / '.vault.kdbx.akdbx-merge-0123' / 'receipt.json').read_text() == '{"state": "saved"}'
     assert (copy.parent / '.vault.kdbx.akdbx-admission.json').exists()
     # The bound snapshot folder goes to the account as with keep.
@@ -447,7 +489,7 @@ def test_move_copies_the_vault_and_its_merge_records_and_keeps_that_copy(system)
     assert all(path in {str(system.home), str(snapshots)} or not path.startswith(str(system.home))
                for path, *_ in system.grants)  # no ACL on the vault or its folder: only on the snapshot's folders
     execstart = (system.paths.units / 'akdbx-alice.service').read_text()
-    assert f'"{copy}"' in execstart and f'"{copy.parent / "key-vault.key"}"' in execstart
+    assert f'"{copy}"' in execstart and f'"{key_copy}"' in execstart
     # The broker saves its copy; a second run without the flags keeps the move and the copy.
     copy.write_bytes(b'the broker saved this')
     result = system.make().execute()
@@ -456,13 +498,46 @@ def test_move_copies_the_vault_and_its_merge_records_and_keeps_that_copy(system)
     assert not any(change.startswith('copy ') for change in result['changes'])
 
 
-def test_the_vault_and_its_place_stay_until_undo(system):
+def test_a_new_place_gives_the_moved_copy_back_first(system):
     _tailscale(system, vault_place='move').execute()
-    other = system.sync / 'other.kdbx'
-    for values in (dict(vault=other), dict(vault_place='keep'), dict(keyfile=system.home / 'key')):
-        with pytest.raises(Refusal, match='--undo first'):
-            system.make(**values).execute()
-    assert not (system.copy.parent / 'other.kdbx').exists()
+    system.copy.write_bytes(b'the broker saved this')
+    system.runner.calls.clear()
+    result = system.make(vault_place='keep').execute()
+    # The broker stopped, its newer copy went back to the user's place, and then the vault was given in place.
+    calls = system.runner.lines()
+    assert calls.index('/usr/bin/systemctl stop akdbx-alice.service') < calls.index(
+        '/usr/bin/systemctl restart akdbx-alice.service')
+    assert system.vault.read_bytes() == b'the broker saved this'
+    assert len(list(system.sync.glob('vault.before-akdbx-undo-*.kdbx'))) == 1
+    assert result['vault'] == str(system.vault) and result['vault_place'] == 'keep'
+    assert (str(system.vault), ACCOUNT_UID, 6, False) in system.grants
+    record = json.loads(system.record.read_text())
+    assert record['vault_place'] == 'keep' and not record['moved']
+    assert record['user_unit'] == UNIT_BEFORE  # still the state before the first run
+
+
+def test_a_new_vault_gives_the_old_one_back_first(system, monkeypatch):
+    _tailscale(system).execute()
+    restored, given = [], []
+    monkeypatch.setattr(isolate_cli.posix_acl, 'restore', lambda fd, uid, perms, existed, mask=None, default=False:
+                        restored.append((os.readlink(f'/proc/self/fd/{fd}'), uid, default)) or True)
+    monkeypatch.setattr(isolate_cli.Isolation, 'give_back', lambda self, record: given.append(record['vault']))
+    other = system.home / 'Other'
+    other.mkdir(mode=0o700)
+    (other / 'new.kdbx').write_bytes(b'another synthetic vault')
+    system.grants.clear()
+    result = system.make(vault=other / 'new.kdbx').execute()
+    assert given == [str(system.vault)] and (str(system.vault), ACCOUNT_UID, False) in restored
+    assert (str(other), ACCOUNT_UID, 7, False) in system.grants
+    record = json.loads(system.record.read_text())
+    assert record['vault'] == str(other / 'new.kdbx') and result['vault'] == str(other / 'new.kdbx')
+    # The entries of the old placement were put back; the record holds only the new ones.
+    assert not {str(system.sync), str(system.vault)} & {path for path, *_ in record['granted']}
+    # A key file change is a new placement as well; the vault's earlier key file goes with the vault.
+    key = system.home / 'new.key'
+    key.write_bytes(b'synthetic key')
+    assert system.make(keyfile=key).execute()['ok']
+    assert json.loads(system.record.read_text())['keyfile'] == str(key)
 
 
 def test_a_new_move_keeps_a_copy_of_an_earlier_isolation_aside(system):
@@ -509,7 +584,7 @@ def test_a_failure_after_the_stop_leaves_a_record_that_undo_reverses(system):
                            platform='linux')
     assert code == 2
     record = json.loads(system.record.read_text())
-    assert record['user_unit'] == {'present': True, 'enabled': True, 'active': True}
+    assert record['user_unit'] == UNIT_BEFORE
     system.runner.fail = set()
     system.runner.calls.clear()
     result = _undo(system)
@@ -537,6 +612,26 @@ def test_undo_keeps_its_record_until_the_users_broker_runs_again(system, monkeyp
     assert _undo(system)['undone'] and not system.record.exists()
 
 
+def test_undo_waits_until_the_users_own_broker_keeps_running(system, monkeypatch):
+    _tailscale(system).execute()
+    monkeypatch.setattr(isolate_cli.posix_acl, 'restore', lambda *args, **kwargs: True)
+    system.runner.started = ('failed', 'failed')  # a simple service starts, then exits
+    with pytest.raises(Refusal, match='did not keep running'):
+        _undo(system)
+    assert system.record.exists()
+    system.runner.started = ('active', 'running')
+    assert _undo(system)['undone'] and not system.record.exists()
+
+
+def test_a_runtime_enabled_broker_is_stopped_and_given_back_as_it_was(system, monkeypatch):
+    system.runner.user_unit['UnitFileState'] = 'enabled-runtime'
+    _tailscale(system).execute()
+    assert '/usr/bin/systemctl --user -M alice@ disable --now --runtime akdbx.service' in system.runner.lines()
+    monkeypatch.setattr(isolate_cli.posix_acl, 'restore', lambda *args, **kwargs: True)
+    _undo(system)
+    assert '/usr/bin/systemctl --user -M alice@ enable --runtime akdbx.service' in system.runner.lines()
+
+
 def test_undo_gives_back_only_the_states_that_the_users_broker_had(system, monkeypatch):
     system.runner.user_unit = {'LoadState': 'loaded', 'UnitFileState': 'disabled', 'ActiveState': 'active'}
     _tailscale(system).execute()
@@ -548,14 +643,22 @@ def test_undo_gives_back_only_the_states_that_the_users_broker_had(system, monke
     assert not any('alice@ enable' in call for call in calls)
 
 
+def test_systemd_quoted_values_are_decoded():
+    assert isolate_cli.systemd_value('/home/alice/.config') == '/home/alice/.config'
+    assert isolate_cli.systemd_value('"/home/alice/my config"') == '/home/alice/my config'
+    assert isolate_cli.systemd_value("$'/home/alice/caf\\303\\251 cfg'") == '/home/alice/caf\u00e9 cfg'
+    assert isolate_cli.systemd_value("$'/home/al\\x69ce/it\\'s'") == "/home/alice/it's"
+
+
 def test_the_users_service_manager_finds_the_setup_files(system):
-    config = system.home / 'cfg'
+    config = system.home / 'my cfg'
     (config / 'akdbx').mkdir(parents=True, mode=0o700)
     (config / 'akdbx' / 'setup.json').write_text(json.dumps({
         'vault': str(system.vault), 'access': 'tailscale', 'tailscale_name': 'saved.tailnet.ts.net',
         'tailnet_port': 8443}))
     (config / 'akdbx' / 'setup.json').chmod(0o600)
-    system.runner.environment = f'HOME={system.home}\nXDG_CONFIG_HOME={config}\n'
+    # systemctl show-environment quotes a value with a space (systemd 248 and later).
+    system.runner.environment = f"HOME={system.home}\nXDG_CONFIG_HOME=$'{config}'\n"
     result = system.make().execute()
     assert result['origin'] == 'https://saved.tailnet.ts.net:8443' and result['vault'] == str(system.vault)
     assert any('alice@ disable --now akdbx.service' in call for call in system.runner.lines())
@@ -580,8 +683,10 @@ def test_the_check_waits_for_a_broker_that_answers(system):
 
 def test_the_location_check_tells_open_from_save_problems(system):
     system.runner.location = (1, '', 'PermissionError: [Errno 13] Permission denied')
-    result = _tailscale(system).execute()
-    assert any('cannot open the vault or its key file: PermissionError' in note for note in result['notes'])
+    with pytest.raises(Refusal, match='cannot open the vault or its key file: PermissionError'):
+        _tailscale(system).execute()
+    assert not any(call[:2] == ['/usr/bin/systemctl', 'restart'] for call in system.runner.calls)
+    assert system.record.exists()  # --undo can give it back
     system.runner.location = (0, 'the vault folder is not writable\n', '')
     result = system.make().execute()
     assert any('can open the vault but not save it: the vault folder is not writable' in note
@@ -615,7 +720,7 @@ def test_undo_gives_the_broker_back_to_the_user(system, monkeypatch):
     _tailscale(system).execute()
     restored = []
     monkeypatch.setattr(isolate_cli.posix_acl, 'restore',
-                        lambda fd, uid, perms, existed, default=False: restored.append(
+                        lambda fd, uid, perms, existed, mask=None, default=False: restored.append(
                             (os.readlink(f'/proc/self/fd/{fd}'), uid, perms, existed, default)) or True)
     given = []
     monkeypatch.setattr(isolate_cli, 'chown_tree', lambda directory, name, uid, gid, changed: given.append((name, uid)))
@@ -627,7 +732,9 @@ def test_undo_gives_the_broker_back_to_the_user(system, monkeypatch):
     assert not system.record.exists()
     # The ACL entries are put back as they were, and the vault and its akdbx files belong to the user again.
     assert (str(system.sync), ACCOUNT_UID, None, False, False) in restored
-    assert (str(system.sync), os.getuid(), None, False, True) in restored
+    # The last grant first: the user's default entry goes before the account's, which made the default ACL.
+    assert restored.index((str(system.sync), os.getuid(), None, False, True)) < restored.index(
+        (str(system.sync), ACCOUNT_UID, None, False, True))
     assert {name for name, _ in given} == {'vault.kdbx', '.vault.kdbx.akdbx.lock', '.vault.kdbx.akdbx-merge-0123',
                                            '.vault.kdbx.akdbx-link'}
     assert all(uid == os.getuid() for _, uid in given)
@@ -638,9 +745,27 @@ def test_undo_gives_the_broker_back_to_the_user(system, monkeypatch):
     assert any('sudo tailscale serve --bg --https=9443 https://127.0.0.1:9444' in line for line in result['next'])
 
 
-def test_undo_copies_the_moved_vault_back_and_keeps_the_users_old_file(system):
+def test_undo_puts_back_a_trust_file_that_was_there_before(system, monkeypatch):
+    system.paths.etc.mkdir(parents=True)
+    system.trust.write_text('{"version": 1, "an": "administrator setup"}\n')
+    _tailscale(system).execute()
+    assert json.loads(system.trust.read_text())['broker_uid'] == ACCOUNT_UID
+    monkeypatch.setattr(isolate_cli.posix_acl, 'restore', lambda *args, **kwargs: True)
+    _undo(system)
+    assert system.trust.read_text() == '{"version": 1, "an": "administrator setup"}\n'
+
+
+def test_undo_copies_the_moved_vault_back_and_keeps_the_users_old_file(system, monkeypatch):
+    snapshots = system.home / 'snapshots'
+    snapshots.mkdir(mode=0o700)
+    (system.sync / '.vault.kdbx.akdbx-admission.json').write_text(json.dumps({'snapshot_directory': str(snapshots)}))
     _tailscale(system, vault_place='move').execute()
     system.copy.write_bytes(b'the broker saved this')
+    (system.copy.parent / '.vault.kdbx.akdbx-backup-20261214T101010Z').write_bytes(b'an encrypted backup')
+    restored = []
+    real_restore = posix_acl.restore
+    monkeypatch.setattr(isolate_cli.posix_acl, 'restore', lambda fd, uid, *args, **kwargs: restored.append(
+        os.readlink(f'/proc/self/fd/{fd}')) or True)
     bundle = system.copy.parent / '.vault.kdbx.akdbx-merge-4567'
     bundle.mkdir()
     (bundle / 'receipt.json').write_text('{"state": "saved"}')
@@ -652,13 +777,104 @@ def test_undo_copies_the_moved_vault_back_and_keeps_the_users_old_file(system):
     assert len(backups) == 1 and backups[0].read_bytes() == b'synthetic encrypted vault'
     assert (system.sync / '.vault.kdbx.akdbx-merge-4567' / 'receipt.json').exists()
     assert (system.sync / '.vault.kdbx.akdbx-merge-0123' / 'receipt.json').read_text() == '{"state": "checked"}'
+    # The backups that the broker's saves wrote come back too.
+    assert (system.sync / '.vault.kdbx.akdbx-backup-20261214T101010Z').read_bytes() == b'an encrypted backup'
     assert any('kept as' in note for note in result['notes'])
+    # The entries on the snapshot folder's parents are put back as with keep.
+    assert str(system.home) in restored
+    monkeypatch.setattr(isolate_cli.posix_acl, 'restore', real_restore)
     assert '/usr/bin/systemctl --user -M alice@ start akdbx.service' in system.runner.lines()
     # A second undo has nothing to do; an unchanged copy makes no backup.
     assert not system.record.exists()
     _tailscale(system, vault_place='move').execute()
     _undo(system)
     assert len(list(system.sync.glob('vault.before-akdbx-undo-*.kdbx'))) == 1
+
+
+def test_a_new_tailnet_port_or_access_names_the_old_route_to_remove(system, monkeypatch):
+    config = system.home / '.config' / 'akdbx'
+    config.mkdir(parents=True, mode=0o700)
+    (config / 'setup.json').write_text(json.dumps({'access': 'tailscale', 'tailnet_port': 9443, 'local_port': 9444}))
+    (config / 'setup.json').chmod(0o600)
+    _tailscale(system).execute()
+    result = system.make(tailnet_port=8443).execute()
+    assert any('tailscale serve --https=9443 off' in line for line in result['next'])
+    assert any('--https=8443 "unix:' in line for line in result['next'])
+    result = system.make(access='relay').execute()
+    assert any('tailscale serve --https=8443 off' in line for line in result['next'])
+    assert json.loads(system.record.read_text())['tailscale_ports'] == [9443, 8443]
+    monkeypatch.setattr(isolate_cli.posix_acl, 'restore', lambda *args, **kwargs: True)
+    result = _undo(system)
+    # The setup's own port points back at the user's broker; the other port is removed.
+    assert any('tailscale serve --bg --https=9443 https://127.0.0.1:9444' in line for line in result['next'])
+    assert any('tailscale serve --https=8443 off' in line for line in result['next'])
+
+
+def test_a_later_run_keeps_the_relay_control_url(system):
+    system.make(vault=system.vault, access='relay', relay_url='https://relay.test').execute()
+    system.runner.calls.clear()
+    system.make().execute()
+    enable = next(call for call in system.runner.calls if 'enable' in call and 'relay' in call)
+    assert enable[-2:] == ['--relay', 'https://relay.test']
+
+
+def test_a_broker_outside_the_login_service_is_refused_before_any_change(system):
+    def process(pid, uid, *argv):
+        folder = system.paths.proc / str(pid)
+        folder.mkdir(parents=True)
+        (folder / 'status').write_text(f'Name:\tpython3\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
+        (folder / 'cmdline').write_bytes(b'\0'.join(arg.encode() for arg in argv) + b'\0')
+    process(4242, os.getuid(), '/usr/bin/python3', '-m', 'akdbx.cli', 'serve', str(system.vault))  # login service
+    process(5000, os.getuid(), '/usr/bin/python3', '-m', 'akdbx.cli', 'status')
+    process(5001, os.getuid() + 1, '/home/bob/.local/bin/akdbx', 'serve', '/home/bob/vault.kdbx')
+    assert _tailscale(system, dry_run=True).execute()['ok']
+    process(5002, os.getuid(), '/home/alice/.local/bin/akdbx', '--socket', '/tmp/a.sock', 'serve', str(system.vault))
+    with pytest.raises(Refusal, match=r'outside its login service \(process 5002\)'):
+        _tailscale(system).execute()
+    assert not system.record.exists() and not any('disable' in call for call in system.runner.lines())
+
+
+def test_an_install_without_pip_is_made_again(system):
+    python = system.paths.install / 'alice' / 'venv' / 'bin' / 'python'
+    python.parent.mkdir(parents=True)
+    python.write_text('')  # an earlier run stopped while venv made the environment
+    system.runner.fail = {'-m pip --version'}
+    _tailscale(system).execute()
+    assert any(call.endswith(f'-m venv --clear {python.parent.parent}') for call in system.runner.lines())
+
+
+def test_each_entry_is_in_the_record_before_it_changes(system, monkeypatch):
+    seen = []
+
+    def grant(fd, uid, perms, default=False):
+        path = os.readlink(f'/proc/self/fd/{fd}')
+        kind = 'access' if not default else ('default-user' if uid == os.getuid() else 'default')
+        record = json.loads(system.record.read_text())
+        seen.append([path, kind] in [item[:2] for item in record['granted']])
+        return True
+    monkeypatch.setattr(isolate_cli.posix_acl, 'grant', grant)
+    _tailscale(system).execute()
+    assert seen and all(seen)
+
+
+def test_a_restart_that_did_not_happen_is_done_by_the_next_run(system, monkeypatch):
+    system.runner.fail = {'systemctl restart'}
+    with pytest.raises(Refusal, match='restart'):
+        _tailscale(system).execute()
+    assert json.loads(system.record.read_text())['restart_pending'] is True
+    system.runner.fail = set()
+    # Nothing changes in the second run: only the restart that the first run planned remains.
+    monkeypatch.setattr(isolate_cli.posix_acl, 'grant', lambda fd, uid, perms, default=False: False)
+    system.runner.calls.clear()
+    isolation = system.make(wheel=None)
+    isolation.installed_version = lambda: __version__
+    isolation.execute()
+    assert ['/usr/bin/systemctl', 'restart', 'akdbx-alice.service'] in system.runner.calls
+    assert json.loads(system.record.read_text())['restart_pending'] is False
+
+
+def test_names_for_copies_aside_are_new_each_time():
+    assert isolate_cli._stamp() != isolate_cli._stamp()
 
 
 def test_the_cli_runs_isolate_before_it_looks_for_a_broker(monkeypatch):
@@ -685,11 +901,42 @@ def _existing(user, uid):
         found.append('the account akdbx-' + user)
     except KeyError:
         pass
-    for path in ('/opt/akdbx', f'/var/lib/akdbx/{user}', f'/etc/systemd/system/akdbx-{user}.service',
-                 f'/etc/akdbx/client-{uid}.json', f'/etc/akdbx/isolated-{uid}.json'):
+    # The command stops the user's own broker: the test never runs where one is set up.
+    for path in (f'/opt/akdbx/{user}', f'/var/lib/akdbx/{user}', f'/etc/systemd/system/akdbx-{user}.service',
+                 f'/etc/akdbx/client-{uid}.json', f'/etc/akdbx/isolated-{uid}.json',
+                 Path.home() / '.config' / 'systemd' / 'user' / 'akdbx.service'):
         if os.path.lexists(path):
-            found.append(path)
+            found.append(str(path))
     return found
+
+
+def _acl_state(path):
+    """The mode bits and both ACLs of a folder, as the kernel keeps them."""
+    state = [stat.S_IMODE(os.stat(path).st_mode)]
+    for name in (posix_acl.ACCESS, posix_acl.DEFAULT):
+        try:
+            state.append(sorted(posix_acl.parse(os.getxattr(path, name))))
+        except OSError as exc:
+            if exc.errno != errno.ENODATA:
+                raise
+            state.append(None)
+    return state
+
+
+# A save by the broker account, as persistence writes it: a new file with an ACL for the desktop user, then a rename.
+SAVE = """import os, sys
+from pathlib import Path
+from akdbx import runtime
+runtime.set_client_uid(int(sys.argv[2]))
+from akdbx.persistence import VaultStore
+vault = Path(sys.argv[1])
+folder = os.open(vault.parent, os.O_RDONLY | os.O_DIRECTORY)
+assert VaultStore.shared_folder(folder)
+VaultStore._write_file(folder, '.akdbx-test-save', vault.read_bytes(), shared=True)
+os.replace('.akdbx-test-save', vault.name, src_dir_fd=folder, dst_dir_fd=folder)
+os.fsync(folder)
+print('OK')
+"""
 
 
 def test_isolate_and_undo_on_a_real_system():
@@ -703,6 +950,8 @@ def test_isolate_and_undo_on_a_real_system():
     existing = _existing(user, uid)
     if existing:
         pytest.skip('this computer has ' + ', '.join(existing) + ' already; the test changes only what it creates')
+    install_root = not os.path.lexists('/opt/akdbx')
+    python = f'/opt/akdbx/{user}/venv/bin/python'
     src = Path(__file__).resolve().parents[1] / 'src'
     work = Path(tempfile.mkdtemp(prefix='akdbx-isolate-'))
     folder = work / 'Sync'
@@ -710,6 +959,7 @@ def test_isolate_and_undo_on_a_real_system():
     vault = folder / 'vault.kdbx'
     create_database(str(vault), password='synthetic-master-password')
     vault.chmod(0o600)
+    acls = {path: _acl_state(path) for path in (work, folder)}
     isolate = [sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); from akdbx.cli import main; '
                'sys.exit(main(sys.argv[2:]))', src, 'isolate', '--user', user, '--json']
     tailscale = ['--access', 'tailscale', '--tailscale-name', 'ci.tailnet.ts.net']
@@ -732,46 +982,37 @@ def test_isolate_and_undo_on_a_real_system():
                              capture_output=True, text=True, timeout=60)
         value = json.loads(own.stdout)
         assert value['ok'] and value['locked'] and value['version'] == __version__, own.stdout + own.stderr
-        # The broker account could save the vault in place.
-        check = _sudo('runuser', '-u', account, '--', '/opt/akdbx/venv/bin/python', '-I', '-c',
-                      'import sys; from pathlib import Path; from akdbx import runtime; '
-                      'runtime.set_client_uid(int(sys.argv[2])); from akdbx.persistence import VaultStore; '
-                      'print(VaultStore(Path(sys.argv[1])).check_location() or "OK")', vault, uid)
+        # The broker account saves the vault in place, as a real save does; the file then belongs to the account.
+        check = _sudo('runuser', '-u', account, '--', python, '-I', '-c', SAVE, vault, uid)
         assert check.stdout.strip() == 'OK', check.stdout + check.stderr
-        # After a save the vault belongs to the broker account. A second run (its values from the record) must not
-        # change the file: the running broker reads a new ctime as a change on disk.
-        _sudo('chown', f'{account}:{account}', vault)
+        assert os.stat(vault).st_uid == broker.pw_uid and vault.read_bytes()  # the user can still read it
+        # A second run (its values from the record) must not change the file: the running broker reads a new
+        # ctime as a change on disk.
         before = os.stat(vault).st_ctime_ns
         again = isolated()
         assert again['vault_place'] == 'keep' and again['vault'] == str(vault)
         assert not any('write' in change or 'restart' in change for change in again['changes']), again
         assert os.stat(vault).st_ctime_ns == before
-        undo = isolated('--undo')
-        assert undo['undone'] and not Path(f'/etc/akdbx/client-{uid}.json').exists()
-        assert not Path(f'/etc/systemd/system/akdbx-{user}.service').exists()
-        assert os.stat(vault).st_uid == uid
-        # The user's own broker can save there again: no ACL entry lets another account write the folder.
-        assert not stat.S_IMODE(os.stat(folder).st_mode) & 0o020
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            assert posix_acl.entry(fd, broker.pw_uid)[1] is None
-            assert posix_acl.entry(fd, broker.pw_uid, default=True)[1] is None
-        finally:
-            os.close(fd)
-        # Move: the broker account gets its own copy; undo copies its newer vault back and keeps the old file.
+        # A new place without --undo: the vault and both folders are the user's again, as before the first run,
+        # and the broker account serves its own copy.
         copy = f'/var/lib/akdbx/{user}/vault/vault.kdbx'
-        moved = isolated('--vault', vault, '--no-keyfile', '--vault-place', 'move', *tailscale)
+        moved = isolated('--vault-place', 'move')
         assert moved['vault'] == copy and moved['status']['ok']
+        assert os.stat(vault).st_uid == uid
+        assert {path: _acl_state(path) for path in acls} == acls
         newer = work / 'newer.kdbx'
         create_database(str(newer), password='synthetic-master-password')
         _sudo('install', '-o', account, '-g', account, '-m', '600', newer, copy)
         again = isolated()
         assert again['vault_place'] == 'move' and again['vault'] == copy
         original = vault.read_bytes()
-        assert isolated('--undo')['undone']
+        undo = isolated('--undo')
+        assert undo['undone'] and not Path(f'/etc/akdbx/client-{uid}.json').exists()
+        assert not Path(f'/etc/systemd/system/akdbx-{user}.service').exists()
         assert vault.read_bytes() == newer.read_bytes() and os.stat(vault).st_uid == uid
         backups = list(folder.glob('vault.before-akdbx-undo-*.kdbx'))
         assert len(backups) == 1 and backups[0].read_bytes() == original
+        assert {path: _acl_state(path) for path in acls} == acls
     finally:
         # Nothing of this existed before the test (see _existing).
         _sudo('systemctl', 'disable', '--now', f'akdbx-{user}.service', check=False)
@@ -779,4 +1020,7 @@ def test_isolate_and_undo_on_a_real_system():
               f'/etc/akdbx/isolated-{uid}.json', check=False)
         _sudo('systemctl', 'daemon-reload', check=False)
         _sudo('userdel', account, check=False)
-        _sudo('rm', '-rf', '--one-file-system', f'/var/lib/akdbx/{user}', '/opt/akdbx', str(work), check=False)
+        _sudo('rm', '-rf', '--one-file-system', f'/var/lib/akdbx/{user}', f'/opt/akdbx/{user}', str(work),
+              check=False)
+        if install_root:
+            _sudo('rmdir', '/opt/akdbx', check=False)
