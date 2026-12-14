@@ -69,14 +69,23 @@ def test_a_broker_in_its_own_account_restarts_with_its_notification_state_beside
                                                                                          serving_other):
     socket_path = tmp_path / 'run' / 'akdbx.sock'
     state = socket_path.with_name('notifications.json')
+    key = None
     for _ in range(2):
-        broker = Broker(SimpleNamespace(entries=[]), RecordingTyper(), notification_state_path=state)
+        # A locked broker: the unlock subscription waits and is never sent.
+        broker = Broker(None, RecordingTyper(), notification_state_path=state)
+        if key is None:
+            key = broker.unlock_notifications.subscribe(
+                {'notification_protocol': 1, 'webhook_url': 'https://callback.example/private-test-token'},
+                unlocked=False)['subscription_id']
+        else:
+            # The restarted broker restored the subscription from the 0711 folder.
+            assert broker.unlock_notifications.status(key)['state'] == 'subscribed'
         stop, thread = _running(socket_path, broker)
         stop.set()
         thread.join(5)
         assert not thread.is_alive()
-        # The broker saved its (empty) subscriptions on the way out.
-        assert json.loads(state.read_text()) == []
+        # The broker saved its subscription on the way out.
+        assert [row['id'] for row in json.loads(state.read_text())] == [key]
     assert stat.S_IMODE(socket_path.parent.stat().st_mode) == 0o711
 
 
@@ -217,7 +226,7 @@ def test_install_host_takes_the_trusted_endpoint_and_refuses_another_before_any_
     monkeypatch.setattr(browser_import, 'config_path', lambda browser='chrome': tmp_path / 'config' / 'c.json')
     args = SimpleNamespace(extension_id='a' * 32, browser='chrome', origin=None, socket=Path('/run/other/akdbx-unlock.sock'),
                            manifest_dir=tmp_path / 'manifests')
-    with pytest.raises(ValueError, match='omit --socket'):
+    with pytest.raises(browser_import.InstallError, match='omit --socket'):
         browser_import.install_host(args)
     args = SimpleNamespace(extension_id='a' * 32, browser='chrome', origin='https://other.example.test', socket=None,
                            manifest_dir=tmp_path / 'manifests')
@@ -288,6 +297,7 @@ def test_a_trust_file_must_belong_to_root(tmp_path, monkeypatch):
      'credentials'),
     ({'version': 1, 'broker_uid': OTHER, 'socket': '/run/a/akdbx.sock', 'extra': 1}, 'only'),
     ({'version': 1, 'broker_uid': OTHER, 'socket': '/run/a/akdbx.sock', 'capture_socket': 'c.sock'}, 'capture_socket'),
+    ({'version': 1, 'broker_uid': OTHER, 'socket': '/'}, 'socket'),
 ])
 def test_trust_file_contents(tmp_path, monkeypatch, content, error):
     path = tmp_path / 'client.json'
@@ -330,8 +340,7 @@ def _start_broker(account, work, run, home):
     # wait until this broker answers a ping.
     while not _answers(socket_path):
         if process.poll() is not None or time.monotonic() > deadline:
-            process.kill()
-            pytest.fail('broker did not start: ' + (process.stdout.read() or '')[-2000:])
+            pytest.fail('broker did not start: ' + _stop_broker(account, process)[-2000:])
         time.sleep(0.1)
     return process
 
@@ -348,14 +357,17 @@ def _answers(socket_path):
 
 
 def _stop_broker(account, process):
-    """Stop the broker and return what it printed."""
+    """Stop the broker and return what it printed (bounded: a stuck broker is killed)."""
     subprocess.run(['sudo', '-n', 'pkill', '-u', account, '-f', 'akdbx.cli'], capture_output=True)
     try:
-        process.wait(15)
+        return process.communicate(timeout=15)[0] or ''
     except subprocess.TimeoutExpired:
         subprocess.run(['sudo', '-n', 'pkill', '-KILL', '-u', account], capture_output=True)
-        process.wait(15)
-    return process.stdout.read() or ''
+        process.kill()
+        try:
+            return process.communicate(timeout=15)[0] or ''
+        except subprocess.TimeoutExpired:
+            return ''
 
 
 @pytest.fixture

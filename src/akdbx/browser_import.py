@@ -82,6 +82,10 @@ def load_config(path):
 IO_TIMEOUT = 10
 
 
+class InstallError(ValueError):
+    """A registration option that conflicts or is missing: its message is safe to print."""
+
+
 def _trusted_endpoint():
     """Linux isolated setup: the administrator's unlock origin and capture socket, else (None, None)."""
     from . import client_trust
@@ -308,13 +312,13 @@ def install_host(args):
     trusted_origin, trusted_socket = _trusted_endpoint()
     # An isolated setup (Linux): the trust file decides the capture socket and, if it names one, the origin.
     if trusted_socket is not None and args.socket is not None and Path(os.path.abspath(args.socket)) != trusted_socket:
-        raise ValueError(f'the isolated setup uses the capture socket {trusted_socket}: omit --socket')
+        raise InstallError(f'the isolated setup uses the capture socket {trusted_socket}: omit --socket')
     if trusted_origin and args.origin and not _same_origin(args.origin, trusted_origin):
-        raise ValueError(f'the isolated setup uses the origin {trusted_origin}: omit --origin')
+        raise InstallError(f'the isolated setup uses the origin {trusted_origin}: omit --origin')
     args.origin = args.origin or trusted_origin
     args.socket = args.socket or trusted_socket
     if args.origin is None or args.socket is None:
-        raise ValueError('--origin and --socket are required')
+        raise InstallError('--origin and --socket are required')
     _validate_unlock_url(args.origin.rstrip('/') + '/totp?token=configuration-check', args.origin)
     executable = Path(sys.argv[0]).absolute()
     if (executable.name != 'akdbx-browser-import' or not executable.is_file()
@@ -519,6 +523,9 @@ def main(argv=None):
             install_host_windows(args)
         else:
             install_host(args)
+    except InstallError as exc:
+        print(f'Installation not completed: {exc}. No file was written.', file=sys.stderr)
+        return 2
     except Exception:
         print('Installation not completed; check paths, permissions, and existing files. Existing files are never overwritten.', file=sys.stderr)
         return 1

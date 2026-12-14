@@ -409,7 +409,9 @@ your user then cannot read its memory or its files, change its code or settings,
   of that user then use that socket, require that broker UID on each connection, and trust that unlock origin.
   The authenticator capture host uses `capture_socket` (optional; by default the unlock socket beside `socket`,
   for example when the broker runs with `--unlock-socket` elsewhere) and that origin, whatever its registration
-  names. `akdbx-browser-import install-host` then needs no `--origin` or `--socket`, and refuses other values. Only an explicit `--socket`, `--broker-uid` or `--unlock-origin`
+  names. `akdbx-browser-import install-host` then needs no `--origin` or `--socket`, and refuses other values.
+  An extension launcher that was installed with an explicit `--socket` keeps that socket: update it with
+  `akdbx --socket TRUSTED_SOCKET extension refresh`. Only an explicit `--socket`, `--broker-uid` or `--unlock-origin`
   changes them; `AKDBX_BROKER_UID` and `AKDBX_UNLOCK_ORIGIN` do not. Without the file, the CLI works as before.
 - Install akdbx for the broker account in a folder that only root can change, keep the broker's state (TLS key,
   relay, broker identity, SMS sources) in that account's home, and give that account read and write access to
