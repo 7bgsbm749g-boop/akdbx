@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from time import monotonic, sleep
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import idna
 
@@ -393,6 +393,15 @@ def _site_host(host):
     return registrable_domain(host) is not None
 
 
+def _ip_literal(host):
+    """True for a full IPv4 or IPv6 address (not a short form such as 127.1)."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def _unique_metadata(vault, values):
     """The approval page names the entry by its four fields; they must pick one entry."""
     if sum(metadata(e) == values for e in active_entries(vault)) != 1:
@@ -405,10 +414,11 @@ def _check_url_change(selected, origin, *, adding, cross_site=False):
     main = _optional_origin(selected.url or '')
     if main is None:
         if adding and cross_site and not (selected.url or '').strip():
-            # An entry saved without a site: the user's approval sets its first one.
-            if not _site_host(origin[1]):
-                raise WriteError('the site must have a DNS host on a registrable domain, '
-                                 'not an IP address or a public suffix')
+            # An entry saved without a site: the user's approval sets its first one. That may be
+            # an address (a router, a firewall page), as the new-entry page also accepts.
+            if not (_site_host(origin[1]) or _ip_literal(origin[1])):
+                raise WriteError('the site must be an IP address or a DNS host on a registrable domain, '
+                                 'not a public suffix')
             return []
         raise WriteError('entry needs an HTTPS site URL before additional URLs can be changed')
     present = [key for key, value in _additional_fields(selected) if _optional_origin(value) == origin]
@@ -506,20 +516,29 @@ def site_origin(url):
     return parsed.scheme, host, port
 
 
+NON_WEB_SCHEMES = frozenset('about blob chrome data file ftp javascript magnet mailto sftp sms ssh tel vbscript'.split())
+URL_SAFE = string.punctuation.replace('\\', '')
+
+
 def normalize_site_url(text):
     """The saved site URL for what a person typed on the new-entry page.
 
-    ``x.com``, ``www.x.com/login`` and ``https://X.com`` all become an exact
-    ``https://`` URL with a lower-case host and a path; a query and a fragment
-    are dropped. Empty stays empty (the site URL is optional there). Anything
-    that is not a plain web address still refuses: ``javascript:``, a user name
-    or password in the address, a number that browsers read as an IP address
-    but that is not a full dotted address (``127.1``).
+    ``x.com``, ``www.x.com/login``, ``https://X.com`` and ``http://x.com`` all
+    become an exact ``https://`` URL (fills need HTTPS) with a lower-case host
+    and a path; the path, query and fragment stay as typed. The result is ASCII, the spelling that a fill accepts: a
+    host such as ``bücher.de`` becomes punycode. Empty stays empty (the site
+    URL is optional there). Anything that is not a plain web address still
+    refuses: ``javascript:``, a user name or password in the address, a number
+    that browsers read as an IP address but that is not a full dotted address
+    (``127.1``).
     """
     value = text.strip()
     if not value:
         return ''
-    if '://' not in value:
+    if not re.match(r'[a-z][a-z0-9+.-]*://', value, re.IGNORECASE):  # not '://' inside a query
+        # ``javascript:1`` would otherwise read as the host "javascript" with port 1.
+        if value.partition(':')[0].lower() in NON_WEB_SCHEMES and ':' in value:
+            raise WriteError('invalid site URL')
         value = 'https:' + value if value.startswith('//') else 'https://' + value
     try:
         parts = urlsplit(value)
@@ -529,15 +548,29 @@ def normalize_site_url(text):
         raise WriteError('invalid site URL') from None
     if scheme not in {'http', 'https'} or not host or parts.username is not None or parts.password is not None:
         raise WriteError('invalid site URL')
+    if scheme == 'http' and port == 80:
+        port = None
     try:
         ipaddress.ip_address(host)
     except ValueError:
+        if '%' in host:  # a browser decodes it into another spelling
+            raise WriteError('invalid site URL') from None
+        if not host.isascii():
+            try:
+                host = site_origin('https://' + host)[1]
+            except ValueError:
+                raise WriteError('invalid site URL') from None
         # Browsers read a host whose last label is a number (127.1, 0x7f.1) as an IPv4 address, but the
         # saved text would not match it: only a name or a full dotted address is a site.
         if re.fullmatch(r'(?:0x[0-9a-f]*|[0-9]+)', host.rsplit('.', 1)[-1]):
             raise WriteError('invalid site URL') from None
     authority = '[' + host + ']' if ':' in host else host
-    return f'{scheme}://{authority}{"" if port is None else ":" + str(port)}{parts.path or "/"}'
+    # Percent-encode anything outside ASCII, as a browser does; existing escapes stay.
+    # Cut from the typed text: the split parts would lose an empty '?' or '#'.
+    rest = value[value.index('://') + 3 + len(parts.netloc):]
+    if not rest.startswith('/'):
+        rest = '/' + rest
+    return f'https://{authority}{"" if port is None else ":" + str(port)}{quote(rest, safe=URL_SAFE)}'
 
 
 def validate_metadata(values, *, optional_url=False):
@@ -1686,7 +1719,8 @@ class WriteManager:
             values = request.get('metadata')
             if not isinstance(values, dict):
                 raise WriteError('invalid destination metadata')
-            validate_metadata(values)
+            # A login saved without a site can still have its password updated.
+            validate_metadata(values, optional_url=request['action'] == 'update-password')
         if entry is not None:
             if metadata(entry) != values or sum(metadata(e) == values for e in active_entries(self.broker.vault)) != 1 or not any(e.uuid == entry.uuid for e in active_entries(self.broker.vault)):
                 raise WriteError('entry metadata mismatch; search again')

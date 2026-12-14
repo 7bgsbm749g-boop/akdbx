@@ -433,9 +433,20 @@ def test_a_login_saved_without_a_site_gets_its_first_site_only_after_the_users_a
     assert typer.events == []
 
 
+@pytest.mark.parametrize('address', ['https://192.168.1.1/', 'https://[2001:db8::1]:8443/'])
+def test_the_first_site_may_be_an_ip_address(deployed, address):
+    broker, _, path, socket = deployed
+    no_site_entry(broker)
+    result = stage(broker, url=address, handle=selected(broker, 'Saved without a site')['handle'])
+    assert result['ok'], result
+    assert approve(socket, result)[0] == 200
+    entry = reopened(path).find_entries(title='Saved without a site', first=True)
+    assert entry.url == address and len(allowed_origins(entry)) == 1
+
+
 @pytest.mark.parametrize('url,error', [
-    ('https://203.0.113.9/', 'registrable domain'),
-    ('https://co.uk/', 'registrable domain'),
+    ('https://127.1/', 'IP address or a DNS host'),
+    ('https://co.uk/', 'IP address or a DNS host'),
     ('http://x.com/', 'HTTPS origin'),
 ])
 def test_the_first_site_follows_the_cross_site_rules(deployed, url, error):
