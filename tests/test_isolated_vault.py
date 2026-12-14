@@ -56,6 +56,13 @@ def _file_acl(*named_users):
     return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
 
 
+def _default_acl(*named_users):
+    """A default ACL as `setfacl -m d:u:UID:rw` makes it on a folder whose group and other have nothing."""
+    entries = [(0x01, 0o7, NO_ID), *[(0x02, 0o6, uid) for uid in sorted(named_users)], (0x04, 0, NO_ID),
+               (0x10, 0o6, NO_ID), (0x20, 0, NO_ID)]
+    return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
+
+
 @pytest.fixture
 def serving_other(monkeypatch):
     monkeypatch.setattr(runtime, '_client_uid', None)
@@ -104,6 +111,9 @@ def test_the_served_user_may_own_the_vault_file(serving_other):
     assert VaultStore._checked_info(info) is info
     with pytest.raises(SaveError):
         VaultStore._checked_info(SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=OTHER + 1, st_nlink=1))
+    # A second hard link still stops saves, also for a vault of the served user.
+    with pytest.raises(SaveError):
+        VaultStore._checked_info(SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=OTHER, st_nlink=2))
     runtime.set_client_uid(None)
     with pytest.raises(SaveError):
         VaultStore._checked_info(info)
@@ -229,7 +239,7 @@ if sys.argv[2] != 'none':
 store = VaultStore(Path(sys.argv[1]))
 try:
     vault = store.open('synthetic-master-password')
-    store.commit(vault, lambda c: c.add_entry(c.root_group, 'Saved by the broker', 'synthetic', 'synthetic-value'))
+    store.commit(vault, lambda c: c.add_entry(c.root_group, sys.argv[5], 'synthetic', 'synthetic-value'))
 except (SaveError, OSError) as exc:
     print('REFUSED', type(exc).__name__, exc)
 else:
@@ -285,24 +295,26 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_acc
         _set_acl(home, _acl(broker_account.uid, other=0, group=0).replace(
             struct.pack('<HHI', 0x02, 0o7, broker_account.uid), struct.pack('<HHI', 0x02, 0o5, broker_account.uid)))
         _set_acl(folder, _acl(broker_account.uid, other=0, group=0))
+        os.setxattr(folder, 'system.posix_acl_default', _default_acl(broker_account.uid, os.getuid()))
         _set_acl(vault, _file_acl(broker_account.uid))
         _sudo('find', str(folder), '-maxdepth', '1', '-name', '.vault.kdbx.akdbx*',
               '-exec', 'chown', '-R', broker_account.name, '{}', '+')
 
-        def save(client):
+        def save(client, title='Saved by the broker'):
             return subprocess.run(['sudo', '-n', '-u', broker_account.name, 'env', '-i',
                                    f'PYTHONPATH={broker_account.src}', 'HOME=/nonexistent', sys.executable, '-I', '-c',
                                    'import sys; sys.path.insert(0, sys.argv[3]); exec(sys.argv[4])',
-                                   str(vault), client, str(broker_account.src), SAVE],
+                                   str(vault), client, str(broker_account.src), SAVE, title],
                                   capture_output=True, text=True, timeout=120)
 
-        # Without --client-uid the broker account refuses a vault folder of another user, as before.
-        result = save('none')
-        assert result.stdout.startswith('REFUSED'), result.stdout + result.stderr
         # The bound snapshot folder still belongs to the desktop user: the broker refuses.
         result = save(str(os.getuid()))
         assert result.stdout.startswith('REFUSED'), result.stdout + result.stderr
         _sudo('chown', '-R', broker_account.name, str(snapshots))
+        # Without --client-uid the broker account refuses a vault folder of another user, as before.
+        result = save('none')
+        assert result.stdout.startswith('REFUSED') and 'unsafe vault directory' in result.stdout, \
+            result.stdout + result.stderr
         result = save(str(os.getuid()))
         assert result.stdout.strip() == 'SAVED', result.stdout + result.stderr
         # The broker account now owns the vault file, and the desktop user can still read and write it.
@@ -312,5 +324,20 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder(broker_acc
         with open(vault, 'r+b'):
             pass
         assert reopened.find_entries(title='Saved by the desktop user', first=True).password == 'synthetic-old'
+        # A desktop editor saves a new file and renames it over the vault. The default entries give the
+        # broker account access to that file, so the broker can open and save it again.
+        reopened.add_entry(reopened.root_group, 'Saved by the editor', 'synthetic', 'synthetic-editor')
+        replacement = home / 'replacement.kdbx'
+        reopened.save(str(replacement))
+        staged = folder / 'vault.kdbx.editor-tmp'
+        with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), 'wb') as stream:
+            stream.write(replacement.read_bytes())
+        os.replace(staged, vault)
+        assert vault.stat().st_uid == os.getuid()
+        result = save(str(os.getuid()), 'Saved by the broker again')
+        assert result.stdout.strip() == 'SAVED', result.stdout + result.stderr
+        final = PyKeePass(str(vault), password='synthetic-master-password')
+        assert final.find_entries(title='Saved by the editor', first=True).password == 'synthetic-editor'
+        assert final.find_entries(title='Saved by the broker again', first=True) is not None
     finally:
         subprocess.run(['sudo', '-n', 'rm', '-rf', '--one-file-system', str(home)], capture_output=True)
