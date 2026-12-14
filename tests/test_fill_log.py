@@ -178,10 +178,15 @@ def test_card_and_identity_fills_through_the_broker_name_their_entry_without_the
     handle = broker.dispatch({'action': 'search-cards', 'card_protocol': 1})['entries'][0]['handle']
     assert broker.dispatch({'action': 'fill-card', 'card_protocol': 1, 'field': 'cc-number', 'target': 'target',
                             'handle': handle, 'fill_session': session})['ok'] is True
-    fills = review(broker.dispatch, session)['fills']
-    assert [(line['action'], line['mode'], line['route'], line['entry']) for line in fills] == [
-        ('fill-card', 'cc-number', 'cdp-card-element-v1', {'title': 'Example', 'site': 'https://example.com'})]
-    assert CARD['number'] not in json.dumps(fills) and CARD['csc'] not in json.dumps(fills)
+    [line] = review(broker.dispatch, session)['fills']
+    # The whole line, field by field: no field can hold card data. (A short value such as the CSC can
+    # occur by chance in the random session ID or the time, so the test does not search the text for it.)
+    assert set(line) == {'time', 'id', 'session', 'action', 'outcome', 'mode', 'route', 'entry', 'target_site'}
+    assert line['session'] == session and isinstance(line['time'], float) and type(line['id']) is int
+    assert {key: line[key] for key in ('action', 'outcome', 'mode', 'route', 'entry', 'target_site')} == {
+        'action': 'fill-card', 'outcome': 'filled', 'mode': 'cc-number', 'route': 'cdp-card-element-v1',
+        'entry': {'title': 'Example', 'site': 'https://example.com'}, 'target_site': None}
+    assert CARD['number'] not in json.dumps(line)
     broker = Broker(Vault([PhoneIdentity(uuid='phone', title=LABEL, path=('Web', LABEL))]), RecordingTyper())
     broker.identity_targets = RecordingTargets()
     handle = search(broker)['entries'][0]['handle']
