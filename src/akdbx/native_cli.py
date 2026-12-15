@@ -5,6 +5,7 @@ import sys
 
 from .native_fields import ACCESSIBILITY_ERROR, DELIVERY, MODES, PROTOCOL, TTL
 from .target import failure
+from .devtools_handoff import NATIVE_REFUSAL, own_account
 
 COMMANDS = {'list-native-fields', 'pin-native-target'}
 TOKEN = re.compile('[a-f0-9]{64}')
@@ -25,7 +26,8 @@ def add_parsers(commands):
 
 def valid(response, command, args):
     if response.get('ok') is not True:
-        return (response.get('ok') is False and response.get('error') in {failure()['error'], 'vault locked', ACCESSIBILITY_ERROR}
+        return (response.get('ok') is False and response.get('error') in {failure()['error'], 'vault locked', ACCESSIBILITY_ERROR,
+                                                                    NATIVE_REFUSAL}
                 and set(response) <= {'ok', 'error', 'delivery', 'unlock_url', 'unlock_blocked'}
                 and response.get('delivery', 'not-started') == 'not-started')
     if command == 'pin-native-target':
@@ -59,7 +61,9 @@ def run(args, request):
         if (caps.get('ok') is not True or type(caps.get('native_field_protocol')) is not int
                 or caps['native_field_protocol'] != PROTOCOL or caps.get('native_field_supported') is not True
                 or caps.get('native_field_delivery') != DELIVERY):
-            print(json.dumps(dict(ok=False, error='broker lacks native field protocol 1; request not sent')))
+            # A broker in its own account offers no native field route: say so, not "upgrade".
+            error = NATIVE_REFUSAL if own_account(caps) else 'broker lacks native field protocol 1; request not sent'
+            print(json.dumps(dict(ok=False, error=error, **({'delivery': 'not-started'} if own_account(caps) else {}))))
             return 1
         payload = dict(action=args.command, native_protocol=PROTOCOL)
         if args.command == 'list-native-fields':

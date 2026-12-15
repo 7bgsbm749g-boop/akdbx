@@ -118,7 +118,12 @@ Web fills reach the page through one of two routes. Both use the same search,
 pin, fill and receipt model. Agents choose with `--route extension|cdp`, and
 `status` reports `fill_routes` and `default_fill_route`. Native apps use native
 field pins or window pins, and Android devices use `akdbx android`; the
-[support matrix](docs/support-matrix.md) compares all five routes.
+[support matrix](docs/support-matrix.md) compares all five routes. A
+[broker in its own account](#broker-in-its-own-account-linux-0730) (Linux)
+has the extension route and, from 0.77.0, the CDP route: your CLI connects to
+Chrome and passes the connection to the broker. It refuses window pins, native
+field pins and Android devices over adb (not the Android credential provider,
+which pairs over HTTPS).
 
 | | Extension route (0.21.0+) | CDP route |
 | --- | --- | --- |
@@ -503,9 +508,31 @@ your user then cannot read its memory or its files, change its code or settings,
   from another folder) takes the broker's access away until you run `setfacl -m u:BROKER:rw VAULT` again; the
   default entries (`d:`) cover a new file that a program creates in the vault folder. On a file system without
   POSIX ACLs the broker refuses each save: the vault stays unchanged, and a backup copy beside it may remain.
-- In this version, the routes that reach your desktop directly (CDP debugging-port pins, X11 and AT-SPI fills,
-  Android) need files of your user and refuse with a broker in its own account. Use the browser extension route
-  (`--route extension`), which goes through the socket.
+- CDP pins work with a broker in its own account (0.77.0). The broker account cannot open your Chrome profile, so
+  for each CDP pin request your `akdbx` CLI does the first step as you. It reads `DevToolsActivePort` of the
+  profile that the broker names (or of the slot that you chose), applies the profile checks of the CDP route,
+  connects to Chrome's loopback port, and checks with the kernel that the server side of that connection belongs
+  to you. Then it passes the connected socket with the request (`SCM_RIGHTS` on the broker socket) and closes its
+  own copy at once. The CLI writes nothing on that socket and never receives a value: the broker does the
+  WebSocket handshake itself, writes each value to Chrome directly and keeps every check of the CDP route. The pin
+  keeps that connection until its fill. This works for `pin-password-target`, `list-password-frames`,
+  `pin-card-target`, `pin-identity-target`, `pin-code-target` and `capture-page-shape`, with one profile or with
+  slots. `isolate` gives the broker the CDP profile that `akdbx setup` saved; the broker only names it. The
+  profile checks run as you, so the profile and its `DevToolsActivePort` must be yours, not the broker account's.
+  A folder above the profile may give the broker account write access with its ACL entry (`isolate` gives it the
+  vault folder); a folder that any other user or a group can write still refuses.
+- The broker takes a passed socket only from you, only with one of those requests on the CDP route, and only one
+  for each request. Before its first byte, it checks that the socket is a connected TCP socket between two
+  loopback ends, and that the kernel names you as the owner of the other end. It closes a socket that no pin
+  takes. A broker that runs as your own user takes no socket: the kernel closes a passed socket, and a request
+  that names a DevTools path is refused. The CDP route stays a privileged local interface: the broker cannot tell
+  a fake DevTools server of your user from your Chrome, as with a broker of your own user.
+- Window pins (X11 and XWayland), native field pins (AT-SPI) and Android devices over adb (`akdbx android`) need
+  your display, your session bus or your adb server. This does not cover the
+  [Android credential provider](docs/android-provider.md): it pairs with the broker over HTTPS, not adb. A broker in its own account does not offer them in `akdbx status` (for example
+  `native_field_supported` is false), and refuses them with a clear message before any vault access, also when it
+  is locked.
+  Use the browser extension route (`--route extension`) or the CDP route for these sites.
 
 ### Visibility checks: what they stop
 
@@ -689,7 +716,7 @@ Keep the broker process running. Open its private unlock page (on this computer 
 .venv/bin/akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
 ```
 
-Before enabling remote debugging, verify that only trusted clients can reach the browser’s loopback TCP port. Use an isolated host or VM if other local users can access that port. Then choose the private Chrome user data directory shown above (or set `AKDBX_PASSWORD_BROWSER_PROFILE`). Configure that browser's startup with `--user-data-dir=/absolute/path/to/chrome-user-data --remote-debugging-port=0` so Chrome writes its selected port and browser endpoint to `DevToolsActivePort`. [Chrome 136 and later require a non-default user data directory](https://developer.chrome.com/blog/remote-debugging-port); explicitly naming Chrome's default directory with `--user-data-dir` does not enable remote debugging there. This concerns the user-data root, not a profile name such as `Default`. A fixed debugging port does not provide `DevToolsActivePort` for this transport. The broker does not start or change Chrome. The profile must be owned, mode 0700, without symlink components; launch Chrome with `umask 077` so `DevToolsActivePort` is not writable by other users. On Linux and macOS the kernel must identify the broker UID on the reciprocal established connection. macOS also refuses extended allow ACLs on profile paths and the port file. On Windows the owner PID must belong to the same user, desktop session and integrity level. These checks precede the WebSocket handshake. An unavailable or ambiguous ownership check refuses; redirects and reconnection are forbidden. No profile means password fills refuse. Treat CDP as a privileged local interface.
+Before enabling remote debugging, verify that only trusted clients can reach the browser’s loopback TCP port. Use an isolated host or VM if other local users can access that port. Then choose the private Chrome user data directory shown above (or set `AKDBX_PASSWORD_BROWSER_PROFILE`). Configure that browser's startup with `--user-data-dir=/absolute/path/to/chrome-user-data --remote-debugging-port=0` so Chrome writes its selected port and browser endpoint to `DevToolsActivePort`. [Chrome 136 and later require a non-default user data directory](https://developer.chrome.com/blog/remote-debugging-port); explicitly naming Chrome's default directory with `--user-data-dir` does not enable remote debugging there. This concerns the user-data root, not a profile name such as `Default`. A fixed debugging port does not provide `DevToolsActivePort` for this transport. The broker does not start or change Chrome. The profile must be owned, mode 0700, without symlink components; launch Chrome with `umask 077` so `DevToolsActivePort` is not writable by other users. On Linux and macOS the kernel must identify the broker UID on the reciprocal established connection (a broker in its own account checks the UID of the user that it serves; see [Broker in its own account](#broker-in-its-own-account-linux-0730)). macOS also refuses extended allow ACLs on profile paths and the port file. On Windows the owner PID must belong to the same user, desktop session and integrity level. These checks precede the WebSocket handshake. An unavailable or ambiguous ownership check refuses; redirects and reconnection are forbidden. No profile means password fills refuse. Treat CDP as a privileged local interface.
 
 ### Several agent desktops: one Chrome per slot
 
@@ -711,7 +738,7 @@ A window pin of a slot's Chrome (`pin-target`, for username, TOTP and SMS code f
   --top-url VERIFIED_EXACT_HTTPS_URL --selector '#password' --mode password
 ```
 
-The broker takes only the slot name, never a path, and applies every profile check above to that exact directory `ROOT/SLOT`. It refuses an invalid name (including any path), an unknown slot, a slot request when no root is configured, and a pin with no slot when a root is configured; that refusal names the slots that exist. A pin keeps the browser connection it was made with, so a pin made in one slot never fills another slot's Chrome. The extension route takes no slot. `akdbx status` shows `browser_profile_root`, `browser_slots` (slot folders) and `browser_slots_live` (slots with a valid `DevToolsActivePort`; status does not connect, so a Chrome that stopped and left its file still shows here, and a pin then refuses).
+The broker takes only the slot name, never a path, and applies every profile check above to that exact directory `ROOT/SLOT`. It refuses an invalid name (including any path), an unknown slot, a slot request when no root is configured, and a pin with no slot when a root is configured; that refusal names the slots that exist. A pin keeps the browser connection it was made with, so a pin made in one slot never fills another slot's Chrome. The extension route takes no slot. `akdbx status` shows `browser_profile_root`, `browser_slots` (slot folders) and `browser_slots_live` (slots with a valid `DevToolsActivePort`; status does not connect, so a Chrome that stopped and left its file still shows here, and a pin then refuses). A broker in its own account cannot read the slot folders: your `akdbx status` lists them and checks each `DevToolsActivePort` as you, and your CLI reads the slot's `DevToolsActivePort` at each pin.
 
 `--top-url` is the exact observed URL, query and fragment included. When that URL contains a private token (a reset or activation code), give it with `--top-url-file FILE` instead: a mode-0600 file that holds only the URL. The CLI reads it, sends the URL unchanged and never prints it. `list-password-frames`, `pin-identity-target` and `pin-card-target` accept the same file form, plus `--frame-url-file` where `--frame-url` applies. See [exact URL with a private token](skills/akdbx/references/target-fill.md#exact-url-with-a-private-token).
 

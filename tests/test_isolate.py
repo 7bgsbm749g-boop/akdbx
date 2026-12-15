@@ -759,6 +759,96 @@ def test_the_users_service_manager_finds_the_setup_files(system):
     assert any('alice@ disable --now akdbx.service' in call for call in system.runner.lines())
 
 
+def _saved_setup(system, **answers):
+    config = system.home / 'cfg'
+    (config / 'akdbx').mkdir(parents=True, mode=0o700, exist_ok=True)
+    (config / 'akdbx' / 'setup.json').write_text(json.dumps(answers))
+    (config / 'akdbx' / 'setup.json').chmod(0o600)
+    system.runner.environment = f"HOME={system.home}\nXDG_CONFIG_HOME={config}\n"
+
+
+def _execstart(system):
+    unit = (system.paths.units / 'akdbx-alice.service').read_text()
+    return next(line for line in unit.splitlines() if line.startswith('ExecStart='))
+
+
+@pytest.mark.parametrize('browsers, route', [([], 'cdp'), (['chrome'], 'extension')])
+def test_the_cdp_profile_that_setup_saved_goes_to_the_broker(system, browsers, route):
+    profile = system.home / 'chrome-cdp'
+    _saved_setup(system, cdp_profile=str(profile), browsers=browsers)
+    result = _tailscale(system).execute()
+    assert result['ok']
+    execstart = _execstart(system)
+    for pair in (('--password-browser-profile', str(profile)), ('--card-browser-profile', str(profile)),
+                 ('--default-fill-route', route)):
+        assert '"{}" "{}"'.format(*pair) in execstart, pair
+    assert json.loads(system.record.read_text())['cdp_profile'] == str(profile)
+    note = next(line for line in result['next'] if 'Window pins (X11)' in line)
+    assert str(profile) in note and 'passes the connection to the broker' in note
+    assert ('by default, with the Chrome of' in note) == (route == 'cdp')
+    assert any(line.startswith('The broker account keeps its own SMS sources') for line in result['next'])
+
+
+def test_without_a_saved_cdp_profile_the_broker_names_none(system):
+    _saved_setup(system, cdp_profile=None, browsers=['chrome'])
+    result = _tailscale(system).execute()
+    execstart = _execstart(system)
+    assert '"--default-fill-route" "extension"' in execstart and 'browser-profile' not in execstart
+    assert json.loads(system.record.read_text())['cdp_profile'] is None
+    note = next(line for line in result['next'] if 'Window pins (X11)' in line)
+    assert 'saved no CDP profile' in note
+
+
+def test_a_setup_file_that_cannot_be_read_keeps_the_last_cdp_route(system):
+    profile = system.home / 'chrome-cdp'
+    _saved_setup(system, cdp_profile=str(profile), browsers=[])
+    assert _tailscale(system).execute()['ok']
+    # A repair while the setup file is not used keeps the CDP profile and route of the last run.
+    (system.home / 'cfg' / 'akdbx' / 'setup.json').write_text('not json')
+    result = _tailscale(system).execute()
+    execstart = _execstart(system)
+    assert '"--password-browser-profile" "{}"'.format(profile) in execstart
+    assert '"--default-fill-route" "cdp"' in execstart
+    record = json.loads(system.record.read_text())
+    assert record['cdp_profile'] == str(profile) and record['default_route'] == 'cdp'
+    assert not any('Window pins (X11)' in line for line in result['next'])  # Nothing changed.
+    # A setup that declines the CDP profile removes it.
+    _saved_setup(system, cdp_profile=None, browsers=['chrome'])
+    result = _tailscale(system).execute()
+    assert 'browser-profile' not in _execstart(system)
+    assert json.loads(system.record.read_text())['cdp_profile'] is None
+    assert any('saved no CDP profile' in line for line in result['next'])
+
+
+def test_a_new_default_route_is_reported_with_the_same_profile(system):
+    profile = system.home / 'chrome-cdp'
+    _saved_setup(system, cdp_profile=str(profile), browsers=[])
+    _tailscale(system).execute()
+    _saved_setup(system, cdp_profile=str(profile), browsers=['chrome'])
+    result = _tailscale(system).execute()
+    assert '"--default-fill-route" "extension"' in _execstart(system)
+    assert json.loads(system.record.read_text())['default_route'] == 'extension'
+    note = next(line for line in result['next'] if 'Window pins (X11)' in line)
+    assert 'Pins use the browser extension route by default' in note and str(profile) in note
+
+
+def test_a_route_change_is_reported_after_a_failed_restart(system):
+    profile = system.home / 'chrome-cdp'
+    _saved_setup(system, cdp_profile=str(profile), browsers=[])
+    _tailscale(system).execute()
+    _saved_setup(system, cdp_profile=str(profile), browsers=['chrome'])
+    system.runner.fail = {'systemctl restart'}
+    with pytest.raises(Refusal, match='restart'):
+        _tailscale(system).execute()
+    assert json.loads(system.record.read_text())['default_route'] == 'extension'
+    system.runner.fail = set()
+    # The repair reaches the broker with the new route: the note compares with the last working broker.
+    result = _tailscale(system).execute()
+    note = next(line for line in result['next'] if 'Window pins (X11)' in line)
+    assert 'Pins use the browser extension route by default' in note
+    assert json.loads(system.record.read_text())['applied_routes'] == [str(profile), 'extension']
+
+
 def test_a_login_service_without_a_service_manager_is_refused(system, tmp_path):
     system.runner.manager = False
     with pytest.raises(Refusal, match='service manager does not answer'):

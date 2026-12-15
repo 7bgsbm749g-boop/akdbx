@@ -60,6 +60,37 @@ def test_real_connected_peer_uid_before_accept():
         verify_peer(client)
 
 
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='a named owner is a Linux check')
+def test_a_named_owner_must_own_the_server_side():
+    """A broker in its own account checks the desktop user's listener (devtools_handoff)."""
+    from akdbx.cdp_peer import PeerError, verify_peer as check
+    with socket.socket() as listener, socket.socket() as client:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        client.settimeout(2)
+        client.connect(listener.getsockname())
+        check(client, uid=os.getuid())
+        # Another user, and root unless the test runs as root (then root owns the listener).
+        for uid in {os.getuid() + 1000, 0} - {os.getuid()}:
+            with pytest.raises(PeerError):
+                check(client, uid=uid)
+        for uid in (-1, True, str(os.getuid()), float(os.getuid())):
+            with pytest.raises(PeerError):
+                check(client, uid=uid)
+
+
+@pytest.mark.skipif(sys.platform.startswith('linux'), reason='Linux takes a named owner')
+def test_a_named_owner_is_refused_outside_linux():
+    from akdbx.cdp_peer import PeerError, verify_peer as check
+    with socket.socket() as listener, socket.socket() as client:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        client.settimeout(2)
+        client.connect(listener.getsockname())
+        with pytest.raises(PeerError):
+            check(client, uid=1000)
+
+
 @pytest.mark.parametrize('position', ['first', 'after-25000', 'exact-byte-budget'])
 def test_peer_in_large_kernel_table_is_verified_without_row_order_assumption(monkeypatch, position):
     import io

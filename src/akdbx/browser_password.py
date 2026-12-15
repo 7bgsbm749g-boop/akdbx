@@ -31,6 +31,7 @@ from .totp import https_origin
 from . import password_frames
 from . import cdp_peer
 from . import browser_slots
+from .runtime import writable_only_by
 
 DELIVERY = 'chromium-password-dom-v1'
 PROTOCOL = 1
@@ -62,7 +63,9 @@ def frame_url(frame):
     return url + fragment
 
 
-def endpoint(profile):
+def endpoint(profile, *, writers=()):
+    """``writers`` (Linux): users that an ACL entry may let write a folder above
+    the profile, such as a broker in its own account that serves a vault there."""
     if profile is None:
         raise TargetError()
     # An Android device's Chrome: the Android route forwards its DevTools socket.
@@ -78,12 +81,12 @@ def endpoint(profile):
     path = Path(os.path.abspath(os.fspath(profile)))
     if sys.platform == 'darwin':
         from .runtime import open_private_runtime_directory
-        _, directory = open_private_runtime_directory(path)
+        _, directory = open_private_runtime_directory(path, writers=writers)
     else:
         # Do not follow a substituted profile or ancestor symlink.
         for item in [*reversed(path.parents), path]:
             info = item.lstat()
-            if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX):
+            if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX) and not (item != path and writable_only_by(str(item), writers)):
                 raise TargetError()
         info = path.lstat()
         if info.st_uid != os.getuid() or info.st_mode & 0o077:

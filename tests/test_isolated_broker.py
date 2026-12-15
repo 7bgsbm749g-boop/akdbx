@@ -328,14 +328,14 @@ def _sudo(*argv, **kwargs):
     return subprocess.run(['sudo', '-n', *argv], check=True, capture_output=True, text=True, timeout=60, **kwargs)
 
 
-def _start_broker(account, work, run, home):
+def _start_broker(account, work, run, home, *options):
     """Start the broker as ``account``, with its notification state at the default place beside the socket."""
     process = subprocess.Popen(
         ['sudo', '-n', '-u', account, 'env', '-i', f'PYTHONPATH={work / "src"}', f'HOME={home}',
          'LC_ALL=C.UTF-8',
          sys.executable, '-m', 'akdbx.cli', '--socket', str(run / 'akdbx.sock'),
          '--unlock-origin', 'https://box.example.test', 'serve', str(home / 'vault.kdbx'),
-         '--client-uid', str(os.getuid()), '--no-print-unlock-link'],
+         '--client-uid', str(os.getuid()), '--no-print-unlock-link', *options],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     socket_path = run / 'akdbx.sock'
     deadline = time.monotonic() + 30
@@ -461,3 +461,86 @@ def test_a_broker_in_its_own_account_serves_only_the_desktop_user(second_account
     second_account.wrote_trust = True
     assert cli.main(['status']) == 0
     assert json.loads(capsys.readouterr().out)['ok'] is True
+
+
+def _restart_with_profile(second_account, profile):
+    """The broker again, now naming the desktop user's Chrome profile (which its account cannot open)."""
+    _stop_broker(second_account.account, second_account.process)
+    second_account.process = None
+    second_account.process = _start_broker(second_account.account, second_account.work, second_account.run,
+                                            second_account.home, '--password-browser-profile', str(profile),
+                                            '--card-browser-profile', str(profile))
+
+
+def test_a_broker_in_its_own_account_lists_frames_over_the_connection_that_the_cli_passes(
+        second_account, tmp_path, capsys):
+    from fake_devtools import PAGE, DevTools
+    for path in [tmp_path, tmp_path.parent]:
+        if path.stat().st_uid == os.getuid():
+            path.chmod(0o700)
+    profile = tmp_path / 'chrome'
+    profile.mkdir(mode=0o700)
+    chrome = DevTools()
+    try:
+        chrome.publish(profile)
+        _restart_with_profile(second_account, profile)
+        socket_path = second_account.run / 'akdbx.sock'
+        options = ['--socket', str(socket_path), '--unlock-origin', 'https://box.example.test',
+                   '--broker-uid', str(second_account.uid)]
+        assert cli.main([*options, 'status']) == 0
+        status = json.loads(capsys.readouterr().out)
+        assert status['cdp_handoff_protocol'] == 1
+        assert status['cdp_handoff_profiles']['list-password-frames'] == str(profile)
+        assert cli.main([*options, 'list-password-frames', '--top-url', 'https://example.com/login']) == 0
+        listing = json.loads(capsys.readouterr().out)
+        assert listing['ok'] and listing['page_id'] == PAGE, listing
+        # The CLI's one connection, and the broker's handshake on it.
+        assert chrome.accepted == 1 and chrome.before_handshake[0].startswith(b'GET /devtools/browser/')
+    finally:
+        chrome.close()
+
+
+_FOREIGN_LISTENER = '''import socket
+with socket.socket() as listener:
+    listener.bind(('127.0.0.1', 0))
+    listener.listen(1)
+    listener.settimeout(20)
+    print(listener.getsockname()[1], flush=True)
+    connection, _ = listener.accept()
+    data = b''
+    with connection:
+        connection.settimeout(10)
+        try:
+            while True:
+                chunk = connection.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        except OSError:
+            pass
+    print(len(data), flush=True)
+'''
+
+
+def test_a_broker_in_its_own_account_sends_no_byte_to_a_port_of_another_user(second_account, tmp_path):
+    """A raw request passes a connection to a listener of `nobody`: the broker's own check refuses it."""
+    _restart_with_profile(second_account, tmp_path / 'chrome')
+    listener = subprocess.Popen(['sudo', '-n', '-u', 'nobody', '/usr/bin/python3', '-c', _FOREIGN_LISTENER],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        port = int(listener.stdout.readline().strip())
+        connection = socket.create_connection(('127.0.0.1', port), timeout=5)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(15)
+            client.connect(str(second_account.run / 'akdbx.sock'))
+            send_message(client, {'action': 'list-password-frames', 'password_protocol': 1, 'frame_protocol': 1,
+                                  'top_url': 'https://example.com/login', 'route': 'cdp',
+                                  'devtools_path': '/devtools/browser/synthetic-foreign'},
+                         fds=(connection.fileno(),))
+            connection.close()
+            reply = receive_message(client)
+        assert reply == {'ok': False,
+                         'error': 'frame list unavailable: page missing, ambiguous, changed or unsupported'}
+        assert listener.stdout.readline().strip() == '0'
+    finally:
+        listener.wait(timeout=30)

@@ -20,14 +20,14 @@ from .protocol import ProtocolError, receive_message, send_message
 from .target import X11Typer, DELIVERY
 from .browser_password import DELIVERY as PASSWORD_DELIVERY
 from .totp_capture import OLD_BROKER as QR_CAPTURE_REFUSAL
-from .runtime import anchored_socket_path, open_private_runtime_directory
+from .runtime import anchored_socket_path, open_private_runtime_directory, serves_another_user
 from .merge import ID_PATTERN
 from .web_unlock import start_unlock_server
 from .local_https import is_loopback_origin, reload_certificate, start_local_unlock_server
 from .notifications import validate_webhook_url
 from .writes import BLANK_ENTRY_MINUTES_DEFAULT, BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
 from . import capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
-from . import android_cli, android_route, browser_slots, page_lifetime, page_url, setup_cli, native_cli, write_cli
+from . import android_cli, android_route, browser_slots, devtools_handoff, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import isolate_cli, site_access_cli
 from . import client_trust, memory_guard
 from . import ssh_agent, ssh_cli
@@ -337,31 +337,50 @@ def request(
     expected_unlock_origin: str = DEFAULT_UNLOCK_ORIGIN,
     before_send=None,
     timeout: int | None = None,
+    handoff: socket.socket | None = None,
 ) -> dict:
-    timeout = _request_timeout(payload) if timeout is None else timeout
-    payload = fill_log_cli.session_for(payload)
-    if os.name == 'nt':
-        from .windows_rpc import connect
-        if broker_uid is not None:
-            raise ValueError('--broker-uid is a Linux option; Windows requires the same user/session')
-        with connect(socket_path) as client:
-            client.settimeout(timeout)
-            send_message(client, payload, before_send=before_send)
-            return _validate_response(receive_message(client), expected_unlock_origin)
-    broker_uid = os.getuid() if broker_uid is None else broker_uid
-    socket_path, runtime_fd = _validate_socket_path(socket_path, broker_uid)
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    client.settimeout(timeout)
+    """Send one request and return the checked response.
+
+    ``handoff`` (Linux, a broker in its own account): the connected Chrome socket of
+    a CDP pin request (devtools_handoff). It goes with the request, and this process
+    closes its copy right after the send, before any reply: it never reads from or
+    writes to that socket. It is closed on every path.
+    """
     try:
-        client.connect(anchored_socket_path(runtime_fd, socket_path.name))
-        _, peer_uid, _ = _peer_credentials(client)
-        if peer_uid != broker_uid:
-            raise PermissionError("broker peer UID does not match the configured broker UID")
-        send_message(client, payload, before_send=before_send)
-        return _validate_response(receive_message(client), expected_unlock_origin)
+        timeout = _request_timeout(payload) if timeout is None else timeout
+        payload = fill_log_cli.session_for(payload)
+        if os.name == 'nt':
+            from .windows_rpc import connect
+            if broker_uid is not None:
+                raise ValueError('--broker-uid is a Linux option; Windows requires the same user/session')
+            if handoff is not None:
+                raise ValueError('a browser connection goes only to a Linux broker in its own account')
+            with connect(socket_path) as client:
+                client.settimeout(timeout)
+                send_message(client, payload, before_send=before_send)
+                return _validate_response(receive_message(client), expected_unlock_origin)
+        broker_uid = os.getuid() if broker_uid is None else broker_uid
+        if handoff is not None and (not sys.platform.startswith('linux') or broker_uid == os.getuid()):
+            raise ValueError('a browser connection goes only to a Linux broker in its own account')
+        socket_path, runtime_fd = _validate_socket_path(socket_path, broker_uid)
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(timeout)
+        try:
+            client.connect(anchored_socket_path(runtime_fd, socket_path.name))
+            _, peer_uid, _ = _peer_credentials(client)
+            if peer_uid != broker_uid:
+                raise PermissionError("broker peer UID does not match the configured broker UID")
+            send_message(client, payload, before_send=before_send,
+                         fds=() if handoff is None else (handoff.fileno(),))
+            if handoff is not None:
+                handoff.close()  # The broker has its own copy now.
+            return _validate_response(receive_message(client), expected_unlock_origin)
+        finally:
+            client.close()
+            os.close(runtime_fd)
     finally:
-        client.close()
-        os.close(runtime_fd)
+        if handoff is not None:
+            handoff.close()
 
 
 def _read_webhook_url(path: Path) -> str:
@@ -1178,7 +1197,8 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
                                                else default_unlock_block_state(args.socket)),
                             secret_sinks_path=args.secret_sinks, default_fill_route=args.default_fill_route,
                             sms_sources_path=default_sms_sources(args),
-                            android_devices_path=args.android_devices)
+                            # A broker in its own account has no adb server of the user's devices.
+                            android_devices_path=None if serves_another_user() else args.android_devices)
         except SinkError as exc:
             print('secret sink configuration refused: ' + str(exc), file=sys.stderr)
             return 2
@@ -1547,7 +1567,9 @@ def _command(args, *, blank_entry: bool) -> int:
                           _read_route(args, capabilities) if args.command == 'pin-password-target' and args.mode == 'read'
                           else args.route or capabilities.get('default_fill_route') or 'cdp')
             slot, refusal = browser_slots.request_field(args, capabilities, slot_route)
-            if refusal is None and slot and args.command == 'pin-target' and (
+            if refusal is None and slot and args.command == 'pin-target' and devtools_handoff.own_account(capabilities):
+                refusal = devtools_handoff.WINDOW_REFUSAL  # A broker in its own account offers no window pins.
+            elif refusal is None and slot and args.command == 'pin-target' and (
                     type(capabilities.get('target_slot_protocol')) is not int or capabilities['target_slot_protocol'] != 1):
                 refusal = 'broker lacks slot window pins (target_slot_protocol 1); require broker 0.35.3 or newer; request not sent'
             if refusal is not None:
@@ -1717,10 +1739,26 @@ def _command(args, *, blank_entry: bool) -> int:
             if args.preserve_conflicts and (capabilities.get('merge_preserve_conflicts_supported') is not True or capabilities.get('merge_preservation_policy') != 'capsule-v1' or capabilities.get('merge_active_verification') != 'semantic-v1'):
                 print(json.dumps({'ok': False, 'error': 'broker does not support --preserve-conflicts capsule-v1/semantic-v1; require broker 0.6.0 or newer; merge not sent'}))
                 return 1
+        handoff = {}
+        if args.command in devtools_handoff.ACTIONS and devtools_handoff.other_account(args.broker_uid):
+            # A broker in its own account: this CLI connects to Chrome and passes the connection.
+            if args.command == 'capture-page-shape':
+                capabilities, chosen_route = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
+                                                     expected_unlock_origin=args.unlock_origin), 'cdp'
+            elif args.command == 'pin-password-target' and args.mode == 'read':
+                chosen_route = _read_route(args, capabilities)
+            else:
+                chosen_route = args.route or ('extension' if capabilities.get('default_fill_route') == 'extension'
+                                              else 'cdp')
+            try:
+                handoff = devtools_handoff.client_handoff(args.broker_uid, capabilities, payload, chosen_route)
+            except devtools_handoff.Unavailable as exc:
+                print(json.dumps({'ok': False, 'error': str(exc)}))
+                return 1
         response = request(
             args.socket, payload, broker_uid=args.broker_uid,
             expected_unlock_origin=args.unlock_origin,
-            **({'before_send': mark_send} if track_send else {}), **reply,
+            **({'before_send': mark_send} if track_send else {}), **reply, **handoff,
         )
     except (FileNotFoundError, ConnectionRefusedError):
         print("broker is not running", file=sys.stderr)
@@ -1923,6 +1961,9 @@ def _command(args, *, blank_entry: bool) -> int:
             or response.get('state') not in ({'checked'} if args.check else {'saved', 'unchanged'})):
         print('admission outcome unconfirmed: result policy rejected; use merge-status ' + payload['operation_id'], file=sys.stderr)
         return 2
+    if args.command == 'status' and response.get('ok') is True:
+        # A broker in its own account cannot read the slot folders of this user: this CLI lists them.
+        response.update(browser_slots.client_status(response, args.broker_uid))
     print(json.dumps(response, indent=2))
     return 0 if response.get("ok") else 1
 

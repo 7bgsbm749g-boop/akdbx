@@ -45,7 +45,7 @@ from .card_notifications import CardSaveNotifications, capabilities as card_noti
 from .write_notifications import WriteNotifications, capabilities as write_notification_capabilities
 from .pairing_notifications import PairingNotifications, capabilities as pairing_notification_capabilities
 from .sms_notifications import SmsNotifications, capabilities as sms_notification_capabilities
-from .protocol import ProtocolError, receive_message, send_message
+from .protocol import ProtocolError, close_fds, receive_message, receive_message_with_fds, send_message
 from .cards import CardManager, card_edit_capabilities, is_card
 from .browser_card import BrowserCards
 from .browser_identity import BrowserIdentities
@@ -62,7 +62,7 @@ from .passkeys import PasskeyManager, configured as passkey_configured, pending 
 from .passkey_window import PasskeyWindow
 from .ssh_keys import SshKeys, capabilities as ssh_key_capabilities
 from .ssh_agent import capabilities as ssh_agent_capabilities
-from . import fill_log
+from . import devtools_handoff, fill_log
 from .runtime import (
     acquire_lifecycle_lock,
     anchored_socket_path,
@@ -433,6 +433,9 @@ class Broker:
                 raise ValueError("unsafe credential text")
 
     def dispatch(self, request: dict, *, delivery_ready=None) -> dict:
+        if devtools_handoff.FIELD in request:
+            # Only _serve_connection takes this field, with a passed socket, and removes it.
+            return dict(CONNECTION_ERROR)
         action = request.get("action")
         if action in fill_log.COMMANDS:
             return self.fill_log.dispatch(request)
@@ -452,6 +455,9 @@ class Broker:
 
     def _dispatch_request(self, request: dict, *, delivery_ready=None) -> dict:
         action = request.get("action")
+        refused = devtools_handoff.refusal(action)
+        if refused is not None:
+            return refused
         if action == 'subscribe-card-save':
             with self._vault_lock:
                 handle = request.get('write_handle')
@@ -627,7 +633,7 @@ class Broker:
                     **({"relay": self.relay.status()} if self.relay is not None else {}),
                     **({"active_origin": origin} if isinstance(origin, str) else {})}
         if action == "ping":
-            return {"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **fill_log.capabilities(), **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})}
+            return devtools_handoff.restrict({"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **devtools_handoff.capabilities(self), **fill_log.capabilities(), **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})})
         if action == 'capture-page-shape':
             # Read-only: the structure of one field for a test fixture; no vault access, value or pin.
             from . import page_shape
@@ -1125,9 +1131,11 @@ def open_vault_with_password(database: Path, password: str, keyfile: Path | None
 
 def _serve_connection(connection: socket.socket, broker: Broker) -> None:
     """Handle one bounded RPC without allowing its failure to stop the listener."""
+    passed: list[int] = []  # descriptors that came with the request (devtools_handoff)
     with connection:
         connection.settimeout(CONNECTION_TIMEOUT)
         try:
+            handoff = False
             if sys.platform == 'darwin':
                 from .macos import peer_credentials
                 if peer_credentials(connection)[1] != os.getuid():
@@ -1135,25 +1143,37 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
             elif serves_another_user():
                 # Any local user can reach the socket of a broker in its own account; only the
                 # desktop user it serves (and the broker account) gets a byte read.
-                if not peer_allowed(_linux_peer_uid(connection)):
+                peer = _linux_peer_uid(connection)
+                if not peer_allowed(peer):
                     return
-            request = receive_message(
-                connection,
-                deadline=time.monotonic() + CONNECTION_TIMEOUT,
-            )
+                # Only that user may pass a browser connection with a CDP pin request.
+                handoff = devtools_handoff.accepts_from(peer)
+            deadline = time.monotonic() + CONNECTION_TIMEOUT
+            if handoff:
+                request, received = receive_message_with_fds(connection, deadline=deadline)
+                passed.extend(received)
+            else:
+                # Elsewhere a plain read: the kernel closes any descriptor passed with it.
+                request = receive_message(connection, deadline=deadline)
+            request, devtools = devtools_handoff.accept(request, passed, broker.extension.default_route)
+            close_fds(passed)
             if request.get('action') == 'extension-attach':
                 # A paired browser extension's native host: one long-lived,
                 # bidirectional channel instead of one request.
                 broker.extension.attach(connection, request)
                 return
-            response = broker.dispatch(
-                request,
-                delivery_ready=lambda: _connection_is_alive(connection),
-            )
-        except (ProtocolError, TimeoutError, OSError):
+            with devtools_handoff.offered(devtools):
+                response = broker.dispatch(
+                    request,
+                    delivery_ready=lambda: _connection_is_alive(connection),
+                )
+        except (ProtocolError, TimeoutError, OSError, devtools_handoff.HandoffRefused):
             response = CONNECTION_ERROR
         except Exception:
             response = CONNECTION_ERROR
+        finally:
+            # A descriptor that no pin took never outlives its request.
+            close_fds(passed)
         try:
             send_message(connection, response)
         except ProtocolError:

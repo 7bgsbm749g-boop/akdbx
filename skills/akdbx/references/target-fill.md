@@ -35,11 +35,26 @@ a non-default user-data root; explicitly naming Chrome's default data directory
 is unsupported. A profile named `Default` within a custom root is a separate
 concept. The broker never launches
 or changes a browser, discovers profiles, or accepts an endpoint in an RPC.
-The profile must be owned by the broker UID, mode 0700, with no symlink components.
+One exception (Linux, 0.77.0): a broker in its own account (`serve --client-uid`)
+cannot open your profile. For each CDP pin request, your `akdbx` CLI reads
+`DevToolsActivePort` of the profile that the broker names (or of your slot),
+applies the checks below as you, connects, and passes the connected socket
+with the request. The request then names only the `/devtools/browser/...`
+path of that file. The CLI writes nothing on the socket and closes its copy at
+once; the broker checks the socket (TCP, both ends `127.0.0.1`, server side
+of your UID) and does the handshake itself. Use the normal commands: the CLI
+does this when the broker UID (from the trust file or `--broker-uid`) is not
+yours. A broker of your own user refuses any request that names a DevTools path.
+Below, "the profile user" is the broker UID, or your UID with a broker in its
+own account (your CLI makes these checks).
+The profile must be owned by the profile user, mode 0700, with no symlink components.
 Its bounded regular `DevToolsActivePort` must be owned by that UID and not writable
-by group/others (launch Chrome with `umask 077`). The broker connects only to the
-loopback browser websocket described by that file. Before its handshake, Linux and macOS kernel metadata must identify the broker
-UID on the reciprocal established connection. macOS refuses extended allow
+by group/others (launch Chrome with `umask 077`). With a broker in its own account,
+a folder above the profile may also be writable by the broker account through its
+POSIX ACL entry (`isolate` gives it the vault folder); a folder that any other
+user or a group can write still refuses. The broker connects only to the
+loopback browser websocket described by that file. Before its handshake, Linux and macOS kernel metadata must identify the profile
+user on the reciprocal established connection. macOS refuses extended allow
 ACLs on profile paths and the port file. Windows verifies private DACLs and
 requires the connected peer to share the broker user, desktop session and integrity level;
 unverifiable ownership and redirects refuse. Protect this privileged CDP
@@ -53,7 +68,9 @@ On a host with several agent desktops, the operator starts the broker with
 one profile. Each slot `ROOT/slotN` is the Chrome user data directory of one
 desktop, with the same launch rules as above. `status` shows
 `browser_profile_root`, `browser_slots` and `browser_slots_live` (slots whose
-Chrome publishes a valid `DevToolsActivePort`).
+Chrome publishes a valid `DevToolsActivePort`). A broker in its own account
+cannot read the slot folders: your `akdbx status` lists them and checks each
+`DevToolsActivePort` as you.
 
 Every CDP pin then names the slot of the desktop you work in:
 `--browser-slot SLOT` on `pin-password-target` (including `--mode read`),

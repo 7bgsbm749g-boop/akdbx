@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import browser_slots, page_url
+from . import browser_slots, devtools_handoff, page_url
 from .browser_card import TTL, failure
 from .browser_code import DELIVERY, FIELDS
 from .extension_route import (DELIVERY as EXTENSION_DELIVERY, EXTENSION_VERSION_FORMAT, ROUTES,
@@ -328,7 +328,16 @@ def run(args, request):
             if args.target_url is not None:
                 payload['target_url'] = args.target_url
         from .android_route import fill_reply
-        response = request(payload, **(fill_reply(caps) if args.command == 'fill-sms-code' else {}))
+        handoff = {}
+        if args.command == 'pin-code-target':
+            try:
+                # A broker in its own account: this CLI connects to Chrome and passes the connection.
+                handoff = devtools_handoff.client_handoff(getattr(args, 'broker_uid', None), caps, payload,
+                                                          args.resolved_route)
+            except devtools_handoff.Unavailable as exc:
+                print(json.dumps(dict(ok=False, error=str(exc))))
+                return 1
+        response = request(payload, **(fill_reply(caps) if args.command == 'fill-sms-code' else {}), **handoff)
         if not valid_receipt(args, response):
             raise ValueError
     except Exception:

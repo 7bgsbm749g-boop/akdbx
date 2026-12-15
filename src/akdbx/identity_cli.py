@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from .browser_card import NOTIFY_PAGE_REFUSED, TTL, failure
 from .browser_identity import DELIVERY
-from . import browser_slots, page_lifetime, page_url, reasons
+from . import browser_slots, devtools_handoff, page_lifetime, page_url, reasons
 from .identities import (COMMANDS, FAILED, FIELD_PURPOSE_PROTOCOL, FIELDS, FIELDS_PROTOCOL, FILL_FIELDS,
                          PHONE_DIGIT_BOXES, PHONE_DIGIT_PROTOCOL, REFUSED, TEL_FORMATS, UPDATE_PROTOCOL, label_matches)
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES
@@ -254,7 +254,16 @@ def run(args, request):
                 payload['format'] = args.format
             if args.calling_code is not None:
                 payload['calling_code'] = args.calling_code
-        response = request(payload, **(fill_reply(caps) if args.command == 'fill-identity' else {}))
+        handoff = {}
+        if args.command == 'pin-identity-target':
+            try:
+                # A broker in its own account: this CLI connects to Chrome and passes the connection.
+                handoff = devtools_handoff.client_handoff(getattr(args, 'broker_uid', None), caps, payload,
+                                                          args.resolved_route)
+            except devtools_handoff.Unavailable as exc:
+                print(json.dumps(dict(ok=False, error=str(exc))))
+                return 1
+        response = request(payload, **(fill_reply(caps) if args.command == 'fill-identity' else {}), **handoff)
         if not valid_receipt(args, response):
             raise ValueError
     except Exception:

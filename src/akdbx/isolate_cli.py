@@ -445,6 +445,7 @@ class Isolation:
         self.fresh = False  # an interrupted --undo gave the last placement back: start a new one
         self.completed = False  # a run of this record reached a working broker
         self.vault_before = None  # the vault's mode and access ACL before the first placement
+        self.applied_routes = None  # [CDP profile, default route] of the last run that reached a working broker
         self.recorded = False  # a record of this run exists: --undo can reverse it
         self.granted, self.snapshots, self.tailscale_ports = [], [], []
         self.previous = None
@@ -619,6 +620,19 @@ class Isolation:
         self.python_choice = Path(self.args.python or prior.get('python') or DEFAULT_PYTHON)
         ssh = self.args.ssh_agent
         self.ssh_agent = bool(ssh if ssh is not None else prior.get('ssh_agent', saved.get('ssh_agent')))
+        # The CDP route: the user's CLI connects to the Chrome of this profile and passes that connection to the
+        # broker, which never opens the profile itself. The extension stays the default route when setup paired it.
+        if 'cdp_profile' in saved or 'browsers' in saved:
+            cdp = saved.get('cdp_profile')  # setup saves None when the user declines a CDP profile
+            self.cdp_profile = self.absolute(cdp) if isinstance(cdp, str) and cdp else None
+            self.default_route = 'extension' if self.cdp_profile is None or saved.get('browsers') else 'cdp'
+        else:
+            # No setup answers to use (none, or a file that is not used): keep the routes of the last run.
+            cdp = prior.get('cdp_profile')
+            self.cdp_profile = Path(cdp) if isinstance(cdp, str) and os.path.isabs(cdp) else None
+            route = prior.get('default_route')
+            self.default_route = route if route in {'cdp', 'extension'} and self.cdp_profile is not None else \
+                'extension' if self.cdp_profile is None else 'cdp'
         if self.place == 'keep':
             self.served_vault, self.served_key = self.vault, self.keyfile
         else:
@@ -799,7 +813,8 @@ class Isolation:
                 'tailscale_name': self.tailscale_name, 'tailnet_port': self.tailnet_port,
                 'tailscale_ports': self.tailscale_ports, 'relay_url': self.relay_url, 'ssh_agent': self.ssh_agent,
                 'python': str(self.python_choice),
-                'user_unit': self.user_unit, 'trust_before': self.trust_before,
+                'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None,
+                'default_route': self.default_route, 'applied_routes': self.applied_routes, 'user_unit': self.user_unit, 'trust_before': self.trust_before,
                 'restart_pending': self.restart_pending, 'completed': self.completed, 'granted': self.granted,
                 'snapshots': self.snapshots, 'vault_before': self.vault_before}
 
@@ -829,6 +844,7 @@ class Isolation:
         if self.access == 'tailscale' and self.tailnet_port not in self.tailscale_ports:
             self.tailscale_ports.append(self.tailnet_port)
         self.restart_pending = bool(previous.get('restart_pending'))
+        self.applied_routes = previous.get('applied_routes')
         # After an interrupted --undo the vault is back with the user: the next placement starts from their file.
         if not self.fresh:
             self.completed = bool(previous.get('completed'))
@@ -1091,8 +1107,12 @@ class Isolation:
             argv += ['--unlock-origin', self.origin]
         # Pending unlock subscriptions must outlive a restart; the runtime folder does not.
         argv += ['serve', str(self.served_vault), '--client-uid', str(self.user.pw_uid), '--no-print-unlock-link',
-                 '--default-fill-route', 'extension', '--notification-state',
+                 '--default-fill-route', self.default_route, '--notification-state',
                  str(self.home / 'unlock-notifications.json')]
+        if self.cdp_profile is not None:
+            # Only a path for the capabilities: the broker account never opens it.
+            argv += ['--password-browser-profile', str(self.cdp_profile),
+                     '--card-browser-profile', str(self.cdp_profile)]
         if self.access == 'relay':
             argv += ['--relay']
         if self.served_key is not None:
@@ -1237,16 +1257,21 @@ class Isolation:
             self.restart_pending = False
             first = not self.completed
             self.completed = True
+            # The route note compares with the routes of the last broker that answered, not with a failed run's.
+            routes_changed, self.applied_routes = self.applied_routes != self.routes(), self.routes()
             self.save_record()
         else:
-            first = not self.completed
-        self.next_steps(first)
+            first, routes_changed = not self.completed, self.applied_routes != self.routes()
+        self.next_steps(first, routes_changed)
         return {'ok': True, 'dry_run': self.dry, 'user': self.user.pw_name, 'account': self.account,
                 'unit': self.unit_name, 'socket': str(self.socket), 'vault': str(self.served_vault),
                 'vault_place': self.place, 'access': self.access, 'origin': self.origin,
                 'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
 
-    def next_steps(self, first):
+    def routes(self):
+        return [str(self.cdp_profile) if self.cdp_profile else None, self.default_route]
+
+    def next_steps(self, first, routes_changed=False):
         """What the administrator and the user do next; ``first``: no earlier run of this record reached a broker."""
         unlock = self.socket.with_name('akdbx-unlock.sock')
         if self.access == 'tailscale':
@@ -1277,10 +1302,24 @@ class Isolation:
             self.next.append(f'Your vault now lives in {self.served_vault.parent}; your old file is not used until '
                              '--undo copies the vault back. Do not edit it in KeePassXC: changes there do not reach '
                              'the broker.')
+        cdp = str(self.cdp_profile) if self.cdp_profile else None
+        if first or routes_changed:
+            if cdp is None:
+                routes = ('Pins use the browser extension route: akdbx setup saved no CDP profile for you. To use the '
+                          'CDP route, run akdbx setup with a CDP profile, then run this command again.')
+            else:
+                routes = ((f'Pins use the CDP route by default, with the Chrome of {cdp}. '
+                           if self.default_route == 'cdp' else
+                           f'Pins use the browser extension route by default. With --route cdp they use the Chrome of '
+                           f'{cdp}. ')
+                          + 'Your akdbx CLI connects to that Chrome and passes the connection to the broker, so run '
+                            'akdbx 0.77.0 or newer as you.')
+            self.next.append(routes + ' Window pins (X11), native field pins (AT-SPI) and Android devices over adb '
+                                      'are not available with a broker in its own account (the Android credential '
+                                      'provider pairs over HTTPS and is not part of this refusal).')
         if first:
-            self.next.append('Fills use the browser extension route; CDP, X11, AT-SPI and Android routes are not yet '
-                             'available with a broker in its own account. The broker account keeps its own SMS '
-                             'sources (none at its first start), not those of your own broker: add them there.')
+            self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
+                             'your own broker: add them there.')
         for line in self.next:
             self.say('next: ' + line)
 

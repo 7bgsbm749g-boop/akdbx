@@ -7,6 +7,10 @@ child of the root, and the existing profile checks (owner, mode, no symlink
 component, DevToolsActivePort, TCP peer UID) then apply to that exact
 directory. A pin keeps the browser connection it was created with, so a pin
 made in one slot can never deliver into another.
+
+A broker in its own account (devtools_handoff) cannot read the slot folders:
+the desktop user's CLI connects to the slot's Chrome and passes the connection.
+The broker then checks only the slot name, and the CLI applies the profile checks.
 """
 from __future__ import annotations
 
@@ -15,11 +19,15 @@ from pathlib import Path
 import re
 import stat
 
+from . import devtools_handoff
+from .runtime import serves_another_user
+
 PROTOCOL = 1
 FIELD = 'browser_slot'
 NAME = re.compile(r'slot[1-9][0-9]?')
 MAX_SLOTS = 99
-_LIST = r'(?:slot[1-9][0-9]?(?:, slot[1-9][0-9]?)*|none)'
+# A broker in its own account that cannot read the slot root sends its user to `akdbx status`.
+_LIST = r'(?:slot[1-9][0-9]?(?:, slot[1-9][0-9]?)*|none|run akdbx status to list them)'
 # Every slot refusal is one of these exact messages, so the CLI can accept
 # them without passing through any other broker text.
 MESSAGES = re.compile(
@@ -30,7 +38,9 @@ MESSAGES = re.compile(
     r'|browser slot not supported: this broker has no --browser-profile-root; omit --browser-slot'
     r'|browser slot applies only to the cdp route; omit --browser-slot with --route extension'
     r'|browser slot not running: slot[1-9][0-9]? has no verified Chrome on a local X display; start the slot and pin again'
-    r'|browser slot window pins need Linux X11')
+    r'|browser slot window pins need Linux X11'
+    # Not a slot refusal, but the same kind of fixed text for every CDP pin (0.77.0).
+    r'|' + re.escape(devtools_handoff.MISSING))
 
 
 class SlotError(Exception):
@@ -85,7 +95,11 @@ class BrowserSlots:
         return result
 
     def _listing(self) -> str:
-        return ', '.join(self.names()) or 'none'
+        names = ', '.join(self.names())
+        if not names and serves_another_user():
+            # The slot folders belong to the desktop user: its `akdbx status` lists them.
+            return 'run akdbx status to list them'
+        return names or 'none'
 
     def profile(self, name) -> Path:
         if not valid_name(name):
@@ -179,14 +193,27 @@ def select(request: dict, profile, slots: BrowserSlots | None):
     if FIELD not in request:
         if slots is not None:
             raise slots.required()
-        return request, profile, None
+        return request, (_passed() if profile is not None and serves_another_user() else profile), None
     name = request[FIELD]
     rest = {k: v for k, v in request.items() if k != FIELD}
     if slots is None:
         if not valid_name(name):
             raise SlotError('browser slot invalid: use a slot name such as slot1')
         raise SlotError('browser slot not supported: this broker has no --browser-profile-root; omit --browser-slot')
+    if serves_another_user():
+        # The CLI found and checked the slot's profile; the broker checks only the name.
+        if not valid_name(name):
+            raise SlotError('browser slot invalid: use a slot name such as slot1')
+        return rest, _passed(), name
     return rest, slots.profile(name), name
+
+
+def _passed():
+    """A broker in its own account: the connection that the CLI passed with this request takes the profile's place."""
+    passed = devtools_handoff.current()
+    if passed is None:
+        raise SlotError(devtools_handoff.MISSING)
+    return passed
 
 
 def refuse_extension(request: dict) -> None:
@@ -198,8 +225,27 @@ def refuse_extension(request: dict) -> None:
 def status(slots: BrowserSlots | None, endpoint) -> dict:
     if slots is None:
         return {}
-    return {'browser_profile_root': str(slots.root), 'browser_slots': slots.names(),
-            'browser_slots_live': slots.live(endpoint)}
+    result = {'browser_profile_root': str(slots.root), 'browser_slots': slots.names()}
+    if not serves_another_user():
+        # A broker in its own account cannot read the slots' DevToolsActivePort files.
+        result['browser_slots_live'] = slots.live(endpoint)
+    return result
+
+
+def client_status(caps: dict, broker_uid) -> dict:
+    """CLI side, for `akdbx status` of a broker in its own account: the slots as this user sees them.
+
+    Such a broker cannot read the desktop user's slot folders, so its own list is
+    empty. This CLI lists the root that the broker names, and checks each slot's
+    DevToolsActivePort as a pin would (no connection).
+    """
+    root = caps.get('browser_profile_root')
+    if not devtools_handoff.own_account(caps) or not isinstance(root, str) or not os.path.isabs(root):
+        return {}
+    from .browser_password import endpoint
+    slots = BrowserSlots(root)
+    writers = () if broker_uid is None else (broker_uid,)
+    return {'browser_slots': slots.names(), 'browser_slots_live': slots.live(lambda path: endpoint(path, writers=writers))}
 
 
 # CLI side. The slot of an agent comes from --browser-slot, else from the

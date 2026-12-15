@@ -128,6 +128,7 @@ connection before the WebSocket handshake.
 | Refuses a click-through cover over a card, address or code field (AG) | ◼ removed in 0.61.4 (AG) | ◼ removed in 0.61.4 (AG) | ◼ removed in 0.61.4 (AG) |
 | Popup human click | — | — | — |
 | Agent desktop slots (`--browser-slot`) | ✅ 0.30.0 · `card-safety` | ✅ 0.30.0 · no CI | ✅ 0.50.1 · `macos-broker` |
+| Broker in its own account (`serve --client-uid`): the CLI passes the Chrome connection (AM) | ✅ 0.77.0 · `linux` | — | — |
 
 ## Extension route, Chromium family
 
@@ -507,3 +508,11 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   host name (relay, Tailscale name or `localhost`), not an IP address. CI has
   no physical key: Chromium's virtual authenticator gives a real PRF answer.
   See [Unlock with a security key or passkey](private-pages.md#unlock-with-a-security-key-or-passkey).
+- **AM** A broker in its own account cannot open the desktop user's Chrome
+  profile. For each CDP pin request, the user's CLI connects to Chrome and
+  passes the connected socket with the request; the broker checks the socket
+  and does the handshake itself. CI runs a real broker in a second system
+  account with a fake DevTools server. Window pins, native field pins and
+  Android devices over adb refuse with such a broker (the Android credential
+  provider pairs over HTTPS and is not part of that refusal). See
+  [Broker in its own account](../README.md#broker-in-its-own-account-linux-0730).

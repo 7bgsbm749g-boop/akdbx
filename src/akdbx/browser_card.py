@@ -100,7 +100,7 @@ def relation_reason(kind, relation):
     return 'frame-not-processor' if kind == 'card' else 'frame-cross-site'
 
 
-def browser_endpoint(profile):
+def browser_endpoint(profile, *, writers=()):
     # Reuse the broker's anchored, owned, private-directory policy. The profile
     # is local deployment configuration, never supplied by a fill RPC.
     if os.name == 'nt':
@@ -109,7 +109,8 @@ def browser_endpoint(profile):
             return windows_browser.endpoint(profile)
         except Exception:
             raise CardTargetError() from None
-    _, directory = open_private_runtime_directory(Path(profile))
+    # writers: a broker in its own account may write a folder above the profile (an ACL entry).
+    _, directory = open_private_runtime_directory(Path(profile), writers=writers)
     try:
         fd = os.open('DevToolsActivePort', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(fd, 'r', encoding='ascii') as source:
@@ -140,13 +141,18 @@ def verify_peer(connection):
 class CDP:
     def __init__(self, profile):
         import websocket
-        url = browser_endpoint(profile)
-        raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # A browser connection that the desktop user's CLI passed to a broker in its own
+        # account (devtools_handoff) checks itself and gives its socket once.
+        devtools = getattr(profile, 'devtools_endpoint', None)
+        url = devtools() if devtools is not None else browser_endpoint(profile)
+        open_verified = getattr(profile, 'open_verified_socket', None)
+        raw = open_verified() if open_verified else socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         connection = None
         try:
             raw.settimeout(2)
-            raw.connect(('127.0.0.1', urlsplit(url).port))
-            verify_peer(raw)
+            if open_verified is None:
+                raw.connect(('127.0.0.1', urlsplit(url).port))
+                verify_peer(raw)
             connection = websocket.create_connection(url, socket=raw, redirect_limit=0, timeout=2,
                                                       suppress_origin=True, http_no_proxy=['127.0.0.1'])
             if connection.sock is not raw or connection.getstatus() != 101:
