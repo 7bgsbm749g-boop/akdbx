@@ -431,7 +431,54 @@ your user then cannot read its memory or its files, change its code or settings,
   `akdbx --socket TRUSTED_SOCKET extension refresh`. Only an explicit `--socket`, `--broker-uid` or `--unlock-origin`
   changes them; `AKDBX_BROKER_UID` and `AKDBX_UNLOCK_ORIGIN` do not. Without the file, the CLI works as before.
 - Install akdbx for the broker account in a folder that only root can change, and keep the broker's state (TLS
-  key, relay, broker identity, SMS sources) in that account's home. `akdbx setup` does not do these steps yet.
+  key, relay, broker identity, SMS sources) in that account's home.
+- `sudo "$(command -v akdbx)" isolate` (0.75.0) does all of these steps for the user who runs sudo (or `--user
+  NAME`). It stops your own broker, creates the system account `akdbx-USER` (home `/var/lib/akdbx/USER`, mode
+  `0700`), installs akdbx for it in `/opt/akdbx/USER/venv` (one install for each user, so an update for one user
+  does not change the broker of another) from the release wheel (checked against the release's `SHA256SUMS`;
+  `--wheel FILE` installs another build), gives that account the vault, writes and starts the system unit
+  `akdbx-USER.service`, and writes the trust file. It takes the vault, key file and access from `--vault`,
+  `--keyfile` and `--access`, then from its last run, then from the answers that `akdbx setup` saved (it asks
+  your service manager for your `XDG_CONFIG_HOME`). `--dry-run` shows each change and makes none. It checks the
+  paths, the unit, the Python (3.11 or newer; an install made with another Python is made again) and the wheel
+  before it stops your broker, and it refuses while your user runs
+  `akdbx serve` outside its login service (stop that broker first). It keeps a record
+  (`/etc/akdbx/isolated-UID.json`) and writes each change to it before it makes the change, so `--undo` also
+  reverses a run that stopped part way; a broker that cannot open the vault stops the run. Run it again to change
+  any setting or to repair the install; each `akdbx` installs its own version, so to update the broker, run the
+  newer `akdbx` as root (or pass `--wheel` with a newer wheel). A later run keeps the last `--python`. A new vault, key file or vault place first stops the broker account's unit and gives
+  the old placement back, as `--undo` does. `--undo` stops and removes the unit, puts the trust file back as it
+  was (or removes it), gives the vault back (ownership, the vault file's mode and ACL as they were before the
+  first run, the other ACL entries as they were, the last change first, or a copy of the moved vault), and enables and starts your own broker again if it was enabled and running
+  before; it then checks that your broker keeps running, and keeps its record until it does. The account, its
+  home and the install stay. It prints the `tailscale serve` commands that remove the broker account's routes or
+  point the page back at your own broker (check `tailscale serve status` first). A run after an `--undo` that
+  stopped part way starts a new placement from your vault file.
+  - `--access tailscale`: the page opens at `https://NAME:PORT` through Tailscale Serve to the broker's Unix socket
+    `/run/akdbx-USER/akdbx-unlock.sock`, which only root can reach. Isolate prints the `tailscale serve` command,
+    and the command that removes the old route when the port or the access changes. Check `tailscale serve status`
+    first: if the port serves another user's broker or another service, choose another `--tailnet-port`.
+  - `--access relay`: the broker account gets its own relay registration, so the page gets a new address. The old
+    address is no longer used. Later runs keep the last `--relay-url` that worked; another relay host is refused,
+    as for any broker (`akdbx relay disable --forget` as the broker account first). When the broker moves to the
+    relay's new port at a start while isolate waits, isolate writes the new origin to the trust file. If it moves
+    at a later start (a reboot), the unlock link fails until you run isolate again, which writes the new origin.
+  - Local access is refused: when the broker is stopped, a program of your user can serve a fake page on its
+    loopback port, with a certificate from your own mkcert authority.
+  - `--vault-place keep` (default) makes the ACL and ownership changes of the next item, without following
+    symbolic links. `--vault-place move` copies the vault and its merge records into `/var/lib/akdbx/USER/vault/`
+    and its key file into `/var/lib/akdbx/USER/key/`; the broker then uses only that copy, so do not edit your
+    old file. `--undo` copies the broker's vault, merge records and backups back; if your old file differs, it
+    stays beside the vault as `NAME.before-akdbx-undo-TIME.kdbx`. A new move keeps an earlier copy as
+    `vault.previous-TIME` (and `key.previous-TIME`).
+  - Pending unlock notifications are kept in the account's home, so they outlive a restart of the broker.
+  - The broker account has its own state: its own broker identity key and its own SMS sources (none at its first
+    start: add them again). The browser extension trusts one broker key, so pair it again after the first run
+    and after `--undo`: in its popup, **Reset broker trust…** when the address stays the same, or **Forget this
+    broker…** when it changes (see [private pages](docs/private-pages.md)). An extension launcher that you
+    installed with `--socket` needs `akdbx --socket /run/akdbx-USER/akdbx.sock extension refresh`.
+  - sudo runs the `akdbx` that you name as root. After the first run, use the root-owned install for a change of
+    settings: `sudo /opt/akdbx/USER/venv/bin/akdbx isolate`.
 - The vault can stay in your folder (0.74.0). Stop your own broker first. Then, with POSIX ACLs, give the broker
   account read and search access to each folder above the vault folder, read, write and search access to the
   vault folder, and read and write access to the vault (and read access to a key file); and give it the vault's

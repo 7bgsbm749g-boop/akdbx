@@ -28,7 +28,7 @@ from .notifications import validate_webhook_url
 from .writes import BLANK_ENTRY_MINUTES_DEFAULT, BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
 from . import capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, page_lifetime, page_url, setup_cli, native_cli, write_cli
-from . import site_access_cli
+from . import isolate_cli, site_access_cli
 from . import client_trust, memory_guard
 from . import ssh_agent, ssh_cli
 from . import processor_cli, reasons
@@ -435,6 +435,7 @@ def parser() -> argparse.ArgumentParser:
     sms_cli.add_parsers(commands)
     relay_cli.add_parser(commands)
     setup_cli.add_parser(commands)
+    isolate_cli.add_parser(commands)
     android_cli.add_parser(commands)
     site_access_cli.add_parser(commands)
     ssh_cli.add_parser(commands)
@@ -993,6 +994,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == site_access_cli.COMMAND:
         # The shared database needs no broker, vault or socket.
         return site_access_cli.run(args)
+    if args.command == isolate_cli.COMMAND:
+        # Run by root for a desktop user: it needs no broker, socket or trust file of its own.
+        return isolate_cli.run(args)
     url_error = page_url.resolve(args)
     if url_error is not None:
         print(url_error, file=sys.stderr)
