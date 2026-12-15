@@ -17,7 +17,7 @@ build-provenance attestation. Each release is also on
 [npm](https://www.npmjs.com/package/akdbx) (`npm install -g akdbx`). See
 [Releasing akdbx](docs/releasing.md) to cut a release or upgrade a broker.
 
-**Android 14 and later (0.75.0+).** [AKDBX for Android](docs/android-provider.md)
+**Android 14 and later (0.76.0+).** [AKDBX for Android](docs/android-provider.md)
 can create and use passkeys and fill saved logins and authenticator codes.
 Keep the database on a paired broker or use an encrypted KDBX on the device.
 This is a user-facing Android credential provider. The existing

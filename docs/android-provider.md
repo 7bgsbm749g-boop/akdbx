@@ -23,7 +23,7 @@ Choose where the vault lives in the AKDBX app.
 
 ## Use the broker
 
-1. Start an AKDBX 0.75.0 or newer broker with HTTPS, such as `akdbx serve --relay`.
+1. Start an AKDBX 0.76.0 or newer broker with HTTPS, such as `akdbx serve --relay`.
    Use **Connect to a broker** in the app. Enter the broker's public HTTPS
    origin, including any nonstandard port. Keep the private link on the broker side.
    Android must trust the certificate. TLS must terminate at the broker using
