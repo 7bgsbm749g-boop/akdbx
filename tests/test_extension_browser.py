@@ -1311,7 +1311,7 @@ def test_pairing_page_form_submit_pairs_the_extension_in_a_real_browser(harness,
             pass  # The page is navigating.
         time.sleep(.1)
     text = lab.evaluate('document.body.innerText')
-    assert 'paired with akdbx' in text, text
+    assert 'The extension stays paired until the browser or the broker restarts.' in text, text
     assert broker.extension.approved == [channel.digest]
 
 

@@ -1,28 +1,34 @@
 package org.akdbx.provider
 
 import android.app.Activity
-import android.graphics.Color
+import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.*
 import java.util.concurrent.Executors
 
-private val ink = Color.rgb(21, 45, 39)
-private val green = Color.rgb(17, 88, 71)
-private val muted = Color.rgb(75, 99, 90)
-private val tint = Color.rgb(221, 235, 226)
 private val tasks = Executors.newSingleThreadExecutor()
 
 abstract class Screen : Activity() {
     private lateinit var column: LinearLayout
     private var version = 0
     private val Int.dp get() = (this * resources.displayMetrics.density).toInt()
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        val mode = base.config.getInt("theme", Configuration.UI_MODE_NIGHT_UNDEFINED)
+        if (mode != Configuration.UI_MODE_NIGHT_UNDEFINED) {
+            applyOverrideConfiguration(Configuration().apply { uiMode = mode })
+        }
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -40,22 +46,24 @@ abstract class Screen : Activity() {
         setContentView(scroll)
     }
 
-    fun header(title: String, subtitle: String = "") {
+    fun header(title: String, subtitle: String = "", action: View? = null) {
         version++
         column.removeAllViews()
-        val logo = getDrawable(R.drawable.logo)!!.apply { setBounds(0, 0, 32.dp, 32.dp) }
-        label("AKDBX", 15, green, true).apply {
-            letterSpacing = 0.12f
-            gravity = Gravity.CENTER_VERTICAL
-            compoundDrawablePadding = 10.dp
-            setCompoundDrawables(logo, null, null, null)
-            setPadding(0, 0, 0, 14.dp)
-        }
-        label(title, 28, ink, true)
+        column.addView(FrameLayout(this).apply {
+            setPadding(0, 0, 0, 12.dp)
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.wordmark)
+                contentDescription = applicationInfo.loadLabel(packageManager)
+                adjustViewBounds = true
+            }, WRAP_CONTENT, WRAP_CONTENT)
+            if (action != null) addView(action, FrameLayout.LayoutParams(
+                48.dp, 48.dp, Gravity.END or Gravity.CENTER_VERTICAL))
+        })
+        label(title, 28, getColor(R.color.text_primary), true)
         if (subtitle.isNotEmpty()) label(subtitle)
     }
 
-    fun label(text: String, size: Int = 15, color: Int = muted, bold: Boolean = false): TextView =
+    fun label(text: String, size: Int = 15, color: Int = getColor(R.color.text_secondary), bold: Boolean = false): TextView =
         TextView(this).also {
             it.text = text
             it.textSize = size.toFloat()
@@ -72,10 +80,10 @@ abstract class Screen : Activity() {
             isAllCaps = false
             textSize = 16f
             setPadding(14.dp, 12.dp, 14.dp, 12.dp)
-            setTextColor(if (primary) Color.WHITE else green)
+            setTextColor(getColor(if (primary) R.color.on_accent else R.color.text_primary))
             background = GradientDrawable().apply {
                 cornerRadius = 14.dp.toFloat()
-                setColor(if (primary) green else tint)
+                setColor(getColor(if (primary) R.color.accent else R.color.button_surface))
             }
             filterTouchesWhenObscured = true
             setOnClickListener { click() }
@@ -91,8 +99,8 @@ abstract class Screen : Activity() {
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         isSaveEnabled = false
         filterTouchesWhenObscured = true
-        setTextColor(ink)
-        setHintTextColor(muted)
+        setTextColor(getColor(R.color.text_primary))
+        setHintTextColor(getColor(R.color.text_secondary))
         column.addView(this)
     }
 

@@ -236,7 +236,7 @@ def hardware_problem(exc, computer: str) -> str:
     from . import hardware_key
     tail = " This attempt did not count toward the link's limit."
     if isinstance(exc, hardware_key.NoHardwareKey):
-        return (f"AKDBX found no hardware key on {computer}. Plug the key in there, or open this page on the "
+        return (f"No hardware key was found on {computer}. Plug the key in there, or open this page on the "
                 "computer with the key, in a browser with the akdbx extension, and try again." + tail)
     if isinstance(exc, hardware_key.TouchTimeout):
         return "The hardware key was not touched in time. Try again, and touch the key when it flashes." + tail
@@ -280,7 +280,7 @@ def quick_setup_section(state, message: str = '', error: bool = False) -> str:
         # Setups for other vaults or old addresses (a renamed relay) fill the broker: clear them here.
         forget += (f'<button type="button" class="quick-forget" data-quick-forget="all"{common}>Remove all '
                    f'{stored} security keys of this broker</button>')
-    intro = ('A saved security key setup is damaged, so AKDBX changes none of them. Remove all of them to set '
+    intro = ('A saved security key setup is damaged. No setups were changed. Remove all of them to set '
              'up a key again.' if damaged else
              f'{MAX_RECORDS} security keys are set up for this vault here, the limit. Remove them to set up '
              'another.' if full else
@@ -317,7 +317,7 @@ def unlocked_page(state, message: str = '', error: bool = False, *, offer: bool 
 
     ``offer`` False leaves out the security key setup and makes no setup token.
     """
-    return _page("Vault unlocked", "<p>The AKDBX broker is ready. You may close this page.</p>"
+    return _page("Vault unlocked", "<p>The broker is ready. You may close this page.</p>"
                  + (quick_setup_section(state, message, error) if offer else ''))
 
 
@@ -915,13 +915,13 @@ class UnlockState:
 BLOCKED_TITLE = "Unlock link blocked"
 BLOCKED_BODY = (
     "<p>This unlock link is blocked after three failed master-password attempts. "
-    "It cannot unlock AKDBX any more.</p>"
+    "It can no longer unlock the vault.</p>"
     "<p>Ask your agent for a new unlock link. If you did not make these attempts, "
     "tell your agent: someone else has this link.</p>"
 )
 
 
-OPEN_FAILED = ("AKDBX could not open the vault. This attempt did not count toward the link's limit. "
+OPEN_FAILED = ("Could not open the vault. This attempt did not count toward the link's limit. "
                "Check that the database file is available, then try again.")
 
 
@@ -1087,7 +1087,7 @@ def _card_form(op, action: str, groups: list) -> str:
             described += ' card-brand'
         fields.append(field(label, key, kind=typ, maxlength=limit, required=required, inputmode=mode,
                             describedby=described, note=note))
-    label = 'Update card in AKDBX' if update else 'Save card to AKDBX'
+    label = 'Update card' if update else 'Save card'
     intro = ('<p>You are updating a saved card. Enter its current details.</p>' if update else
              '<p>Check the title and group, then enter the card details.</p>')
     inner = (f'{title}{group}{"".join(fields)}'
@@ -1158,9 +1158,9 @@ def handler_for(state: UnlockState):
             # route shows the Tailscale login too.
             computer = html.escape(computer_name())
             if getattr(self.server, 'local_origin', None) is not None:
-                return f'Unlock AKDBX on <strong>{computer}</strong>.'
+                return f'Unlock the vault on <strong>{computer}</strong>.'
             login = html.escape(self._identity())
-            return f'Unlock AKDBX on <strong>{computer}</strong> as <strong>{login}</strong>.'
+            return f'Unlock the vault on <strong>{computer}</strong> as <strong>{login}</strong>.'
 
         def _token(self) -> str:
             return parse_qs(urlsplit(self.path).query).get("token", [""])[0]
@@ -1304,13 +1304,13 @@ def handler_for(state: UnlockState):
                                     + ('' if len(op.fields) == 1 else ' A field you leave empty keeps its saved value.'))
                         inner = (f'{_identity_title(op)}<p>{hint}</p>{fields}<label><input type="checkbox" name="confirmed" '
                                  'value="yes" required>I confirm this identity and destination</label>')
-                        label = 'Update identity in AKDBX' if op.uuid is not None else 'Save identity to AKDBX'
+                        label = 'Update identity' if op.uuid is not None else 'Save identity'
                         body = (f'<dl><dt>Group</dt><dd>{html.escape(_group_label(op.values["group"]))}</dd></dl>'
                                 + _save_form(action, inner, label, 'Saving identity\u2026'))
                     elif kind == 'totp':
                         replacement = '<p>This replaces the saved authenticator key.</p>' if op.replace else ''
                         setup = field('Setup key or otpauth TOTP URI', 'setup', maxlength=4096)
-                        body = f'<dl>{destination}</dl><p>Import the setup key or otpauth URI for this account. This saves an authenticator in AKDBX; it does not change the website. Keep a separate recovery method.</p>{replacement}' + _save_form(
+                        body = f'<dl>{destination}</dl><p>Import the setup key or otpauth URI for this account. This saves the authenticator in your vault without changing the website. Keep a separate recovery method.</p>{replacement}' + _save_form(
                             action, f'{setup}<label><input type="checkbox" name="confirmed" value="yes" required>I confirm this account and authenticator key</label>',
                             'Save authenticator', 'Saving authenticator\u2026')
                         body += '<p><a href="/totp/import?token=' + html.escape(op.token, quote=True) + '">Import QR images / Google export, or review a browser capture</a></p>'
@@ -1319,19 +1319,19 @@ def handler_for(state: UnlockState):
                         if op.needs_destination:
                             groups = group_paths(state.broker.vault, exclude_recycle_bin=True)
                             body = '<p>Enter the account details and choose where to keep them.</p>' + _save_form(
-                                action, _entry_fields(groups), 'Save entry to AKDBX', 'Saving entry\u2026', autofill=True)
+                                action, _entry_fields(groups), 'Save entry', 'Saving entry\u2026', autofill=True)
                         else:
-                            body = f'<dl>{destination}</dl><p>Save only after the website has accepted this password. This changes AKDBX only.</p>' + _save_form(
+                            body = f'<dl>{destination}</dl><p>Save only after the website has accepted this password. This changes only the copy in your vault.</p>' + _save_form(
                                 action, f'{password_fields}<label><input type="checkbox" name="confirmed" value="yes" required>I confirm this destination and password update</label>',
-                                'Save to AKDBX', 'Saving password\u2026')
+                                'Save password', 'Saving password\u2026')
                     # Pages with their own lifetime say when they stop (none for a page without one).
                     # (The new-entry page keeps its lifetime but does not announce it.)
                     if not op.needs_destination:
                         body = _expiry_note(op) + body
-                    title = {'card': 'Update AKDBX card' if op.uuid else 'Save AKDBX card',
-                             'identity': 'Update AKDBX identity' if op.uuid else 'Save AKDBX identity',
-                             'totp': 'Confirm AKDBX authenticator',
-                             'password': 'New Credential' if op.needs_destination else 'Confirm AKDBX password'}[kind]
+                    title = {'card': 'Update card' if op.uuid else 'Save card',
+                             'identity': 'Update identity' if op.uuid else 'Save identity',
+                             'totp': 'Confirm authenticator',
+                             'password': 'New Credential' if op.needs_destination else 'Confirm password'}[kind]
                     self._send(HTTPStatus.OK, _page(title, body))
                     return True
             too_long = False
@@ -1484,7 +1484,7 @@ def handler_for(state: UnlockState):
             elif status == "blocked":
                 self._send_blocked()
             elif status == "unlocked":
-                self._send(HTTPStatus.OK, _page("Vault unlocked", "<p>The AKDBX broker is ready. You may close this page.</p>"))
+                self._send(HTTPStatus.OK, _page("Vault unlocked", "<p>The broker is ready. You may close this page.</p>"))
             else:
                 return False
             return True
@@ -1502,11 +1502,11 @@ def handler_for(state: UnlockState):
                     f'<form data-unlock-form method="post" action="{action}"{encoding} autocomplete="off">'
                     f'{password_field}{keys}{setup_option(state, show_setup)}'
                     '<button type="submit" class="portal-submit unlock-submit"'
-                    ' data-idle-label="Unlock AKDBX" data-busy-label="Unlocking AKDBX\u2026">'
-                    '<span class="button-label">Unlock AKDBX</span>'
-                    '<span class="portal-progress unlock-progress" role="progressbar" aria-label="Unlocking AKDBX" hidden></span></button>'
+                    ' data-idle-label="Unlock vault" data-busy-label="Unlocking\u2026">'
+                    '<span class="button-label">Unlock vault</span>'
+                    '<span class="portal-progress unlock-progress" role="progressbar" aria-label="Unlocking" hidden></span></button>'
                     '</form><p id="unlock-status" class="portal-status unlock-status" role="status" aria-live="polite"></p>')
-            return _page("Unlock AKDBX", body)
+            return _page("Unlock vault", body)
 
         def _bad_request(self) -> None:
             self._send(HTTPStatus.BAD_REQUEST, _page("Invalid request", "<p>The request was rejected.</p>"))
@@ -1566,9 +1566,9 @@ def handler_for(state: UnlockState):
                 return True
             rp, broker = state.rp_id, state.broker
             choice = action in ('hide', 'show')
-            locked = _page('Security key', '<p>AKDBX is locked, so this choice was not saved. Unlock it first, then '
+            locked = _page('Security key', '<p>The vault is locked, so this choice was not saved. Unlock it first, then '
                                            'change it on the page that unlocked it.</p>' if choice else
-                                           '<p>AKDBX is locked. Unlock it first, then set up the security key '
+                                           '<p>The vault is locked. Unlock it first, then set up the security key '
                                            'on the page that unlocked it.</p>')
             # Broker.lock takes this lock too: the vault cannot close between the check and the read.
             with state.unlock_lock:
@@ -1580,8 +1580,8 @@ def handler_for(state: UnlockState):
                 salt = state.quick.take_setup(token, rp)
                 if salt is None:
                     self._send(HTTPStatus.FORBIDDEN, _page('Security key', (
-                        '<p>This page has expired, so this choice was not saved. Unlock AKDBX again to change it.</p>'
-                        if choice else '<p>This setup link was used or has expired. Unlock AKDBX again to set up '
+                        '<p>This page has expired, so this choice was not saved. Unlock the vault again to change it.</p>'
+                        if choice else '<p>This setup link was used or has expired. Unlock the vault again to set up '
                                        'a security key.</p>')))
                     return True
                 # A failed setup answers with the unlocked page again, which has a new token.
@@ -1606,11 +1606,11 @@ def handler_for(state: UnlockState):
                     status, error, message = HTTPStatus.CONFLICT, True, str(exc)[:1].upper() + str(exc)[1:] + '.'
                 except (KeyError, ValueError):
                     status, error = HTTPStatus.BAD_REQUEST, True
-                    message = 'The security key gave an answer that AKDBX cannot use. Try again.'
+                    message = 'The security key returned an invalid response. Try again.'
                 except OSError:
                     status, error = HTTPStatus.SERVICE_UNAVAILABLE, True
-                    message = ('AKDBX could not save this choice. Try again.' if choice else
-                               'AKDBX could not save the security key setup. Try again.')
+                    message = ('Could not save this choice. Try again.' if choice else
+                               'Could not save the security key setup. Try again.')
                 self._send(status, unlocked_page(state, message, error))
             return True
 
@@ -1730,10 +1730,10 @@ def handler_for(state: UnlockState):
                         left = state.remaining()
                         self._send(HTTPStatus.UNAUTHORIZED, self._unlock_page(
                             submitted_token,
-                            ("The security key did not unlock AKDBX. " if quick else
-                             "AKDBX could not unlock the database. Check your master password, key file "
+                            ("The security key did not unlock the vault. " if quick else
+                             "Could not unlock the vault. Check your master password, key file "
                              "and hardware key, and try again. " if keys_used else
-                             "AKDBX could not unlock the database. Check your master password and try again. ")
+                             "Could not unlock the vault. Check your master password and try again. ")
                             + (f"{left} attempts left for this link." if left != 1 else
                                "1 attempt left for this link; another failure blocks it."),
                             keys_open=keys_used, browsing_key=browsing, show_setup=show_setup is not None))

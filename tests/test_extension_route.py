@@ -1071,7 +1071,7 @@ def test_pairing_store_errors_do_not_count_as_failed_attempts():
     for _ in range(4):
         page = PageHandler(path, 'POST', RIGHT_PAIRING)
         handle_pairing(page, state)
-        assert page.sent[0][0] == 503 and 'could not open the vault' in page.sent[0][1]
+        assert page.sent[0][0] == 503 and 'Could not open the vault.' in page.sent[0][1]
         assert 'synthetic' not in page.sent[0][1]
     assert len(calls) == 4 and state.remaining() == 3 and not state.blocked and broker.locked
 

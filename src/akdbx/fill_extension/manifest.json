@@ -2,12 +2,17 @@
   "manifest_version": 3,
   "name": "akdbx",
   "version": "0.30.0",
+  "icons": {"16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png"},
   "description": "Fill saved logins, cards and addresses, and answer passkey requests, from your local akdbx broker.",
   "minimum_chrome_version": "127",
   "permissions": ["nativeMessaging", "scripting", "webNavigation", "tabs", "storage", "contextMenus", "alarms"],
   "host_permissions": ["https://*/*"],
   "background": {"service_worker": "background.js"},
-  "action": {"default_popup": "popup.html", "default_title": "akdbx"},
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AKDBX",
+    "default_icon": {"16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png"}
+  },
   "commands": {
     "_execute_action": {"suggested_key": {"default": "Alt+Shift+K"}, "description": "Fill the focused field with akdbx"}
   },
@@ -19,6 +24,6 @@
      "world": "MAIN"}
   ],
   "content_security_policy": {
-    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
   }
 }

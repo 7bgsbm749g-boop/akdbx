@@ -4,6 +4,10 @@ Android 14 or later can use AKDBX as a credential provider and an autofill servi
 An Android 15 emulator works too. Set a screen lock first. Use a passkey on a
 test account before relying on it for access. Keep another way to sign in.
 
+AKDBX follows the phone's light or dark theme by default. Tap the half-filled
+circle on the **Your credentials** screen to choose **Light**, **Dark**, or
+**Use device theme**. Android controls the appearance of its system picker.
+
 Install the APK named `akdbx-android-VERSION.apk` from the
 [GitHub release](https://github.com/7bgsbm749g-boop/akdbx/releases).
 Check its file hash against the release's `SHA256SUMS`. The official signing

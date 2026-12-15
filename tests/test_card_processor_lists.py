@@ -292,7 +292,7 @@ def test_send_command_signs_only_an_origin_from_the_vault_list(deployed, monkeyp
     result = send(broker)
     assert result['ok'] and result['submission_action'] == 'add'
     code, body = call(socket, 'GET', page(result))
-    assert 'Send a payment processor to akdbx' in body and 'name="send"' not in body
+    assert 'Submit a payment processor to the built-in list' in body and 'name="send"' not in body
     assert status(broker, result)['state'] == 'pending' and 'submission' not in status(broker, result)
     assert approve(socket, result)[0] == 200
     assert status(broker, result)['submission']['origin'] == PROCESSOR

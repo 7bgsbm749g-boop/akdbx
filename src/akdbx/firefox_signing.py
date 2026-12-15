@@ -94,7 +94,7 @@ SIGNATURE_FILE = re.compile(r'META-INF/[A-Za-z0-9._-]{1,64}')
 # Mozilla signs with PKCS#7 and with COSE; a signed file holds at least one complete set.
 SIGNATURE_SETS = ({'META-INF/manifest.mf', 'META-INF/mozilla.sf', 'META-INF/mozilla.rsa'},
                   {'META-INF/cose.manifest', 'META-INF/cose.sig'})
-SOURCE_SUFFIXES = {'.py', '.js', '.json', '.html', '.css', '.txt', '.dat', '.LICENSE'}
+SOURCE_SUFFIXES = {'.py', '.js', '.json', '.html', '.css', '.png', '.txt', '.dat', '.LICENSE'}
 RESUME = 're-run the failed release jobs to resume this version'
 
 

@@ -291,8 +291,8 @@ def test_pairing_page_uses_the_unlock_button_and_a_success_title():
     form = PageHandler(path)
     handle_pairing(form, state)
     status, body = form.sent[0]
-    assert status == 200 and '<title>AKDBX: Pair the akdbx extension</title>' in body
-    assert '<h1 id="portal-title">Pair the akdbx extension</h1>' in body
+    assert status == 200 and '<title>AKDBX: Pair the browser extension</title>' in body
+    assert '<h1 id="portal-title">Pair the browser extension</h1>' in body
     # The same busy button as the unlock and save pages, driven by the same script.
     assert '<form data-unlock-form data-wait-text="Pairing the extension. Please wait."' in body
     assert ('<button type="submit" class="portal-submit" data-idle-label="Pair the extension" '
@@ -304,6 +304,6 @@ def test_pairing_page_uses_the_unlock_button_and_a_success_title():
     handle_pairing(done, state)
     status, body = done.sent[0]
     assert status == 200 and '<title>AKDBX: Successfully paired</title>' in body
-    assert '<h1 id="portal-title">Successfully paired</h1>' in body and 'Pair the akdbx extension' not in body
-    assert ('The extension is paired with akdbx until the browser or the broker restarts. '
+    assert '<h1 id="portal-title">Successfully paired</h1>' in body and 'Pair the browser extension' not in body
+    assert ('The extension stays paired until the browser or the broker restarts. '
             'You may close this page.') in body

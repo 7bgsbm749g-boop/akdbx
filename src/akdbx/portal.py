@@ -585,7 +585,7 @@ SCRIPT = r""""use strict";
   // The broker stopped the request before any work: nothing changed (page_results).
   class NothingDone extends Error {}
   const NOTHING_SAVED = "Nothing was saved: the request stopped before the save started. Try again.";
-  const NOTHING_CHANGED = "Nothing was changed: the request stopped before AKDBX acted on it. Try again.";
+  const NOTHING_CHANGED = "Nothing was changed. The request was interrupted. Try again.";
   // A whole page from the broker; a cut reply or a proxy's error page is not one.
   async function brokerPage(response) {
     if (!response.headers.get("Content-Type")?.startsWith("text/html")) throw new Error();
@@ -753,12 +753,12 @@ SCRIPT = r""""use strict";
     password.required = !(file && file.files.length || key && key.checked);
   });
   const HARDWARE_ERRORS = {
-    "no-extension": "The akdbx extension did not answer. Open this page on the computer with the hardware key, " +
+    "no-extension": "The extension did not answer. Open this page on the computer with the hardware key, " +
       "in a browser with the akdbx extension.",
     "no-key": "No hardware key was found on this computer. Plug it in and try again.",
     "timeout": "The hardware key was not touched in time. Try again, and touch the key when it flashes.",
-    "denied": "akdbx may not use the hardware key for this page. Allow it in the akdbx window to continue.",
-    "unavailable": "The akdbx extension cannot reach akdbx on this computer. Start akdbx here and try again.",
+    "denied": "Hardware key access was denied for this page. Allow it in the extension window to continue.",
+    "unavailable": "The extension cannot reach the broker on this computer. Start the broker here and try again.",
     "failed": "The hardware key did not answer. Try again."
   };
   // The akdbx extension on this computer asks the hardware key. The page sends
@@ -835,7 +835,7 @@ SCRIPT = r""""use strict";
       input.setAttribute("data-hardware-response", "");
       form.append(input);
     }
-    setStatus(status, form.getAttribute("data-wait-text") || "Unlocking AKDBX. Please wait.", "");
+    setStatus(status, form.getAttribute("data-wait-text") || "Unlocking the vault. Please wait.", "");
     return true;
   }
   // Security-key quick unlock (WebAuthn PRF): the key's secret for the saved salt unlocks the
@@ -881,7 +881,7 @@ SCRIPT = r""""use strict";
     form.querySelector("[name=quick_client]").defaultValue = answer.client;
     form.querySelector("[name=quick_auth]").defaultValue = answer.auth;
     form.querySelector("[name=quick_signature]").defaultValue = answer.signature;
-    setStatus(status, "Unlocking AKDBX. Please wait.", "");
+    setStatus(status, "Unlocking the vault. Please wait.", "");
     return true;
   }
   // The security key setup posts with its one-time token in the address too, which binds the
@@ -891,7 +891,7 @@ SCRIPT = r""""use strict";
     document.querySelector("main > .sheet").replaceWith(page.querySelector("main > .sheet"));
     document.title = page.title;
   }
-  const QUICK_UNCONFIRMED = "AKDBX did not confirm this. Unlock with the master password again to see the " +
+  const QUICK_UNCONFIRMED = "Could not confirm the setup. Unlock with the master password again to see the " +
     "security keys set up here.";
   document.addEventListener("click", async event => {
     const button = event.target.closest("[data-quick-setup], [data-quick-forget]");
@@ -964,7 +964,7 @@ SCRIPT = r""""use strict";
         return;
       }
       // No answer: the broker may have saved the choice and used the token, so the box stays as set.
-      setStatus(status, "AKDBX did not confirm this choice. The page after your next master-password unlock shows " +
+      setStatus(status, "Could not confirm this choice. The page after your next master-password unlock shows " +
         "whether it was saved.", "is-error");
     }
   });
@@ -973,7 +973,7 @@ SCRIPT = r""""use strict";
     setBusy(form, true);
     const status = document.getElementById("unlock-status");
     // The pairing page reuses this form and names its own status lines.
-    setStatus(status, form.getAttribute("data-wait-text") || "Unlocking AKDBX. Please wait.", "");
+    setStatus(status, form.getAttribute("data-wait-text") || "Unlocking the vault. Please wait.", "");
     let keep = false;
     try {
       // A hardware key or security key that gave no answer keeps the form as it is.
@@ -994,7 +994,7 @@ SCRIPT = r""""use strict";
     } catch (error) {
       // Not confirmed only when the broker itself cannot say what happened.
       setStatus(status, error instanceof NothingDone ? NOTHING_CHANGED : form.getAttribute("data-unconfirmed-text") ||
-        "AKDBX unlock result not confirmed. Check its status before trying again.", "is-error");
+        "Unlock result not confirmed. Check its status before trying again.", "is-error");
     } finally {
       form.querySelectorAll("[data-hardware-response]").forEach(input => input.remove());
       // The security key's secret never stays in the page.
