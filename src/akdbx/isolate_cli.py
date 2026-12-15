@@ -621,10 +621,17 @@ class Isolation:
         self.ssh_agent = bool(ssh if ssh is not None else prior.get('ssh_agent', saved.get('ssh_agent')))
         # The CDP route: the user's CLI connects to the Chrome of this profile and passes that connection to the
         # broker, which never opens the profile itself. The extension stays the default route when setup paired it.
-        cdp = saved.get('cdp_profile')
-        self.cdp_profile = self.absolute(cdp) if isinstance(cdp, str) and cdp else None
-        browsers = saved.get('browsers')
-        self.default_route = 'extension' if self.cdp_profile is None or browsers else 'cdp'
+        if 'cdp_profile' in saved or 'browsers' in saved:
+            cdp = saved.get('cdp_profile')  # setup saves None when the user declines a CDP profile
+            self.cdp_profile = self.absolute(cdp) if isinstance(cdp, str) and cdp else None
+            self.default_route = 'extension' if self.cdp_profile is None or saved.get('browsers') else 'cdp'
+        else:
+            # No setup answers to use (none, or a file that is not used): keep the routes of the last run.
+            cdp = prior.get('cdp_profile')
+            self.cdp_profile = Path(cdp) if isinstance(cdp, str) and os.path.isabs(cdp) else None
+            route = prior.get('default_route')
+            self.default_route = route if route in {'cdp', 'extension'} and self.cdp_profile is not None else \
+                'extension' if self.cdp_profile is None else 'cdp'
         if self.place == 'keep':
             self.served_vault, self.served_key = self.vault, self.keyfile
         else:
@@ -806,7 +813,7 @@ class Isolation:
                 'tailscale_ports': self.tailscale_ports, 'relay_url': self.relay_url, 'ssh_agent': self.ssh_agent,
                 'python': str(self.python_choice),
                 'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None,
-                'user_unit': self.user_unit, 'trust_before': self.trust_before,
+                'default_route': self.default_route, 'user_unit': self.user_unit, 'trust_before': self.trust_before,
                 'restart_pending': self.restart_pending, 'completed': self.completed, 'granted': self.granted,
                 'snapshots': self.snapshots, 'vault_before': self.vault_before}
 
@@ -1289,7 +1296,8 @@ class Isolation:
                              '--undo copies the vault back. Do not edit it in KeePassXC: changes there do not reach '
                              'the broker.')
         cdp = str(self.cdp_profile) if self.cdp_profile else None
-        if first or (self.previous or {}).get('cdp_profile') != cdp:
+        previous = self.previous or {}
+        if first or (previous.get('cdp_profile'), previous.get('default_route')) != (cdp, self.default_route):
             if cdp is None:
                 routes = ('Pins use the browser extension route: akdbx setup saved no CDP profile for you. To use the '
                           'CDP route, run akdbx setup with a CDP profile, then run this command again.')

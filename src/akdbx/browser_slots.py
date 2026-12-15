@@ -94,7 +94,11 @@ class BrowserSlots:
         return result
 
     def _listing(self) -> str:
-        return ', '.join(self.names()) or 'none'
+        names = ', '.join(self.names())
+        if not names and serves_another_user():
+            # The slot folders belong to the desktop user: its `akdbx status` lists them.
+            return 'run akdbx status to list them'
+        return names or 'none'
 
     def profile(self, name) -> Path:
         if not valid_name(name):
@@ -225,6 +229,22 @@ def status(slots: BrowserSlots | None, endpoint) -> dict:
         # A broker in its own account cannot read the slots' DevToolsActivePort files.
         result['browser_slots_live'] = slots.live(endpoint)
     return result
+
+
+def client_status(caps: dict, broker_uid) -> dict:
+    """CLI side, for `akdbx status` of a broker in its own account: the slots as this user sees them.
+
+    Such a broker cannot read the desktop user's slot folders, so its own list is
+    empty. This CLI lists the root that the broker names, and checks each slot's
+    DevToolsActivePort as a pin would (no connection).
+    """
+    root = caps.get('browser_profile_root')
+    if not devtools_handoff.own_account(caps) or not isinstance(root, str) or not os.path.isabs(root):
+        return {}
+    from .browser_password import endpoint
+    slots = BrowserSlots(root)
+    writers = () if broker_uid is None else (broker_uid,)
+    return {'browser_slots': slots.names(), 'browser_slots_live': slots.live(lambda path: endpoint(path, writers=writers))}
 
 
 # CLI side. The slot of an agent comes from --browser-slot, else from the

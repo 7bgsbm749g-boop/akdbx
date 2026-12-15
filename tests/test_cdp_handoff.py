@@ -23,7 +23,7 @@ from akdbx import browser_slots, cli, devtools_handoff, native_cli, runtime  # n
 from akdbx.broker import CONNECTION_ERROR, Broker  # noqa: E402
 from akdbx.protocol import ProtocolError, receive_message, receive_message_with_fds, send_message  # noqa: E402
 from akdbx.target import TargetError  # noqa: E402
-from fake_devtools import FRAME, PAGE, PATH, TOP, DevTools  # noqa: E402
+from fake_devtools import FRAME, PAGE, PATH, TOP, CardPage, DevTools  # noqa: E402
 from test_broker import Entry, RecordingTyper, Vault  # noqa: E402
 from test_isolated_broker import _running  # noqa: E402
 
@@ -463,9 +463,56 @@ def test_an_isolated_cdp_pin_without_a_socket_names_the_missing_connection(tmp_p
     assert browser_slots.valid_message(devtools_handoff.MISSING)  # The card, identity and code CLIs print it.
 
 
-def test_an_isolated_broker_refuses_the_routes_that_reach_the_desktop(tmp_path, isolated):
+SHAPE = dict(action='capture-page-shape', shape_protocol=1, page_id=PAGE, frame_id=FRAME, top_url=TOP, frame_url=TOP,
+             selector='#field', kind='card', field='cc-number')
+CARD_TRANSPORT = [CARD_PIN, {k: v for k, v in CARD_PIN.items() if k != 'card_protocol'} | {
+    'action': 'pin-identity-target', 'identity_protocol': 1, 'field': 'tel'},
+    {k: v for k, v in CARD_PIN.items() if k != 'card_protocol'} | {
+    'action': 'pin-code-target', 'sms_protocol': 1, 'field': 'one-time-code'}, SHAPE]
+
+
+@pytest.mark.parametrize('setup', ['profile', 'slot', 'cdp over the extension default'])
+@pytest.mark.parametrize('request_', CARD_TRANSPORT, ids=lambda request: request['action'])
+def test_an_isolated_broker_serves_each_card_transport_request_over_the_passed_socket(tmp_path, isolated, request_,
+                                                                                         setup):
+    """Card, identity and code pins and a page shape use the passed connection (browser_card.CDP)."""
+    chrome = DevTools(CardPage())
+    request = dict(request_)
+    if setup == 'slot':
+        broker = isolated_broker(tmp_path, browser_profile_root=tmp_path / 'missing-root')
+        request['browser_slot'] = 'slot2'
+    else:
+        unread = tmp_path / 'profile-of-the-desktop-user'
+        broker = isolated_broker(tmp_path, password_browser_profile=unread, card_browser_profile=unread,
+                                 **({'default_fill_route': 'extension'} if setup != 'profile' else {}))
+    if request['action'] != 'capture-page-shape':
+        request['route'] = 'cdp'  # As the CLI sends it with a passed socket.
+    socket_path = tmp_path / 'run' / 'akdbx.sock'
+    stop, thread = _running(socket_path, broker)
+    try:
+        connection = chrome.connect()
+        reply = call(socket_path, {**request, 'devtools_path': PATH}, fds=(connection.fileno(),))
+        connection.close()
+        if request['action'] == 'capture-page-shape':
+            assert reply['ok'] and reply['shape'] == CardPage.SHAPE and reply['reasons'] == [], reply
+        else:
+            assert reply['ok'] and reply['field'] == request['field'] and len(reply['target']) == 64, reply
+        # One connection, made by the CLI: the broker opened none and made the handshake on it.
+        assert chrome.accepted == 1
+        assert chrome.before_handshake[0].startswith(b'GET ' + PATH.encode() + b' HTTP/1.1\r\n')
+        assert 'Target.getTargetInfo' in chrome.methods
+    finally:
+        stop.set()
+        thread.join(5)
+        chrome.close()
+
+
+@pytest.mark.parametrize('locked', [False, True], ids=['unlocked', 'locked'])
+def test_an_isolated_broker_refuses_the_routes_that_reach_the_desktop(tmp_path, isolated, locked):
     typer = RecordingTyper()
-    broker = Broker(Vault([Entry(url=TOP)]), typer)
+    # A locked broker gives the same fixed refusal: no unlock for a route that it cannot serve.
+    broker = Broker(None if locked else Vault([Entry(url=TOP)]), typer)
+    assert broker.locked is locked
     not_started = {'ok': False, 'delivery': 'not-started'}
     assert broker.dispatch(dict(action='pin-target', target_protocol=1, pid=1, window=1)) == {
         **not_started, 'error': devtools_handoff.WINDOW_REFUSAL}
@@ -481,6 +528,63 @@ def test_an_isolated_broker_refuses_the_routes_that_reach_the_desktop(tmp_path, 
     from akdbx import android_cli
     assert android_cli.valid('pin', {'ok': False, 'error': devtools_handoff.ANDROID_REFUSAL})
     assert android_cli.valid('google-sign-in', {**not_started, 'error': devtools_handoff.ANDROID_REFUSAL})
+
+
+def test_an_isolated_broker_does_not_offer_the_routes_that_it_refuses(tmp_path, isolated, monkeypatch):
+    status = Broker(Vault([Entry(url=TOP)]), RecordingTyper()).dispatch({'action': 'ping'})
+    assert status['native_field_supported'] is False and status['native_field_modes'] == []
+    assert status['target_fill_modes'] == [] and 'target_slot_protocol' not in status
+    assert status['android_devices_configured'] is False and status['android_fill_modes'] == []
+    assert not {'native', 'window'} & set(status['sms_fill_routes'])
+    # A broker of the desktop user itself is unchanged.
+    monkeypatch.setattr(runtime, '_client_uid', None)
+    assert 'target_slot_protocol' in Broker(Vault([Entry(url=TOP)]), RecordingTyper()).dispatch({'action': 'ping'})
+
+
+def test_the_cli_names_the_isolation_for_a_native_or_slot_window_pin(monkeypatch, capsys):
+    """Not "upgrade the broker": the routes are not available with a broker in its own account."""
+    caps = dict(ok=True, cdp_handoff_protocol=1, native_field_protocol=1, native_field_supported=False,
+                native_field_delivery='x', target_fill_required=True, target_fill_protocol=1, browser_slot_protocol=1)
+    sent = []
+
+    def request(path, payload, **options):
+        sent.append(payload['action'])
+        return caps
+    monkeypatch.setattr(cli, 'request', request)
+    cli.main(['list-native-fields', '--pid', '1'])
+    assert json.loads(capsys.readouterr().out) == {'ok': False, 'error': devtools_handoff.NATIVE_REFUSAL,
+                                                   'delivery': 'not-started'}
+    cli.main(['pin-target', '--pid', '1', '--window', '2', '--browser-slot', 'slot1'])
+    assert json.loads(capsys.readouterr().out) == {'ok': False, 'error': devtools_handoff.WINDOW_REFUSAL}
+    assert sent == ['ping', 'ping']  # Nothing but the status was sent.
+
+
+def test_the_cli_lists_the_slots_that_an_isolated_broker_cannot_read(private_tmp, chrome, monkeypatch, capsys):
+    root = private_tmp / 'slots'
+    root.mkdir(mode=0o700)
+    for name in ('slot1', 'slot2'):
+        (root / name).mkdir(mode=0o700)
+    chrome.publish(root / 'slot2')
+    monkeypatch.setattr(cli, 'request', lambda path, payload, **options: dict(
+        ok=True, cdp_handoff_protocol=1, browser_profile_root=str(root), browser_slots=[]))
+    cli.main(['status'])
+    status = json.loads(capsys.readouterr().out)
+    assert status['browser_slots'] == ['slot1', 'slot2'] and status['browser_slots_live'] == ['slot2']
+    # The broker's own refusal sends the user to that status.
+    monkeypatch.setattr(runtime, '_client_uid', os.getuid())
+    assert 'run akdbx status to list them' in str(browser_slots.BrowserSlots(private_tmp / 'unread').required())
+    # A broker of this user lists its slots itself.
+    monkeypatch.setattr(cli, 'request', lambda path, payload, **options: dict(
+        ok=True, browser_profile_root=str(root), browser_slots=['slot1']))
+    cli.main(['status'])
+    assert json.loads(capsys.readouterr().out)['browser_slots'] == ['slot1']
+
+
+def test_an_isolated_broker_publishes_absolute_profiles(tmp_path, isolated, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    status = Broker(None, RecordingTyper(), password_browser_profile='relative',
+                    card_browser_profile='relative').dispatch({'action': 'ping'})
+    assert set(status['cdp_handoff_profiles'].values()) == {str(tmp_path / 'relative')}
 
 
 def test_an_isolated_broker_names_the_profile_of_each_pin_request(tmp_path, isolated):
@@ -665,3 +769,55 @@ def test_the_card_cli_passes_the_socket_for_a_cdp_card_pin(private_tmp, chrome, 
     output = capsys.readouterr().out
     assert sent == [(PATH, 'cdp', True)], output
     assert json.loads(output) == {'ok': False, 'error': devtools_handoff.MISSING}
+
+
+@pytest.mark.parametrize('action', sorted(devtools_handoff.ACTIONS))
+def test_the_cli_keeps_the_card_transport_checks(private_tmp, chrome, action):
+    """A hard-linked DevToolsActivePort fails the card transport's checks, as without isolation."""
+    profile = private_tmp / 'chrome'
+    profile.mkdir(mode=0o700)
+    chrome.publish(profile)
+    os.link(profile / 'DevToolsActivePort', private_tmp / 'second-name')
+    caps = dict(cdp_handoff_protocol=1, cdp_handoff_profiles={action: str(profile)})
+    payload = {'action': action}
+    if action in devtools_handoff.CARD_ACTIONS:
+        with pytest.raises(devtools_handoff.Unavailable) as refused:
+            devtools_handoff.client_handoff(OTHER, caps, payload, 'cdp')
+        assert str(refused.value) == devtools_handoff.PROFILE_REFUSAL and chrome.accepted == 0
+    else:
+        # The password transport takes it, as a broker of the desktop user does.
+        devtools_handoff.client_handoff(OTHER, caps, payload, 'cdp')['handoff'].close()
+        assert payload[devtools_handoff.FIELD] == PATH
+
+
+@pytest.mark.parametrize('action', ['pin-password-target', 'pin-card-target'])
+@pytest.mark.parametrize('writer', ['broker account', 'another user', 'group'])
+def test_the_broker_accounts_acl_entry_above_the_profile_is_allowed(private_tmp, chrome, action, writer):
+    """isolate gives the broker account write access to the vault folder: a profile below it still works."""
+    from akdbx import posix_acl
+    vault_folder = private_tmp / 'vault-folder'
+    vault_folder.mkdir(mode=0o700)
+    profile = vault_folder / 'chrome'
+    profile.mkdir(mode=0o700)
+    chrome.publish(profile)
+    fd = os.open(vault_folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if writer == 'group':
+            os.fchmod(fd, 0o770)
+        else:
+            try:
+                posix_acl.grant(fd, OTHER if writer == 'broker account' else OTHER + 1, 7)
+            except posix_acl.AclError:
+                pytest.skip('this file system keeps no POSIX ACL')
+    finally:
+        os.close(fd)
+    assert vault_folder.stat().st_mode & 0o070 == 0o070  # The mask makes it look group-writable.
+    caps = dict(cdp_handoff_protocol=1, cdp_handoff_profiles={action: str(profile)})
+    payload = {'action': action}
+    if writer == 'broker account':
+        devtools_handoff.client_handoff(OTHER, caps, payload, 'cdp')['handoff'].close()
+        assert payload[devtools_handoff.FIELD] == PATH and chrome.accepted == 1
+    else:
+        with pytest.raises(devtools_handoff.Unavailable) as refused:
+            devtools_handoff.client_handoff(OTHER, caps, payload, 'cdp')
+        assert str(refused.value) == devtools_handoff.PROFILE_REFUSAL and chrome.accepted == 0

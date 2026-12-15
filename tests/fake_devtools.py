@@ -13,6 +13,8 @@ import struct
 import threading
 
 import akdbx.browser_password as browser_password
+from akdbx import card_hit_test
+from akdbx.field_rules import DIAGNOSE
 
 TOP = 'https://example.com/login'
 PAGE, FRAME = 'page-one', 'frame-one'
@@ -53,6 +55,37 @@ class Page:
                 self.delivered.append(tuple(values[:3]))
                 return {'result': {'value': True}}
         return {}
+
+
+class CardPage(Page):
+    """A tab with one visible field for the card transport: card, identity and code pins, and a page shape."""
+
+    SHAPE = {'tag': 'input', 'type': 'text'}
+
+    def __call__(self, method, params, session):
+        if method == 'Runtime.evaluate' and params.get('returnByValue'):
+            # page_shape: its SCRIPT reads the field, then DIAGNOSE names no reason.
+            if params['expression'].startswith('(' + DIAGNOSE + ')'):
+                return {'result': {'type': 'object', 'value': []}}
+            return {'result': {'type': 'object', 'value': dict(self.SHAPE)}}
+        if method == 'Runtime.callFunctionOn':
+            source = params['functionDeclaration']
+            if source == card_hit_test.ANCESTORS:
+                return {'result': {'type': 'object', 'objectId': 'hosts'}}
+            if 'this.node()' in source:
+                return {'result': {'type': 'object', 'objectId': 'node-one'}}
+            if 'this.geometry()' in source:
+                return {'result': {'type': 'object', 'value': dict(x=10, y=10, rootX=10, rootY=10, width=100,
+                                                                    height=100)}}
+        if method == 'Runtime.getProperties':
+            return {'result': [{'name': 'length', 'value': {'type': 'number', 'value': 0}}]}
+        if method == 'DOM.describeNode':
+            return {'node': {'backendNodeId': 2, 'shadowRoots': []}}
+        if method == 'DOM.getNodeForLocation':
+            return {'backendNodeId': 2, 'frameId': FRAME}
+        if method in ('Runtime.releaseObject', 'Runtime.releaseObjectGroup'):
+            return {}
+        return super().__call__(method, params, session)
 
 
 def _read(connection, size):

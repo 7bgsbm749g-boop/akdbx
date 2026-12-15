@@ -100,7 +100,7 @@ def relation_reason(kind, relation):
     return 'frame-not-processor' if kind == 'card' else 'frame-cross-site'
 
 
-def browser_endpoint(profile):
+def browser_endpoint(profile, *, writers=()):
     # Reuse the broker's anchored, owned, private-directory policy. The profile
     # is local deployment configuration, never supplied by a fill RPC.
     if os.name == 'nt':
@@ -109,7 +109,8 @@ def browser_endpoint(profile):
             return windows_browser.endpoint(profile)
         except Exception:
             raise CardTargetError() from None
-    _, directory = open_private_runtime_directory(Path(profile))
+    # writers: a broker in its own account may write a folder above the profile (an ACL entry).
+    _, directory = open_private_runtime_directory(Path(profile), writers=writers)
     try:
         fd = os.open('DevToolsActivePort', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(fd, 'r', encoding='ascii') as source:

@@ -68,7 +68,36 @@ class UntrustedAncestor(RuntimeError):
         self.path = path
 
 
-def _validate_trusted_ancestor(info: os.stat_result, path: Path, owner_uid: int, fd=None) -> None:
+def writable_only_by(target, writers) -> bool:
+    """Linux: True when the POSIX ACL of this folder lets only its owner and the users ``writers`` change it.
+
+    With an ACL, the group bits of the mode are the ACL mask, so a named entry of
+    one user makes the folder look group-writable. ``target`` is a path (not
+    followed) or an open descriptor. Without writers or an ACL, False.
+    """
+    if sys.platform != 'linux' or not writers:
+        return False
+    from . import posix_acl
+    try:
+        if isinstance(target, int):
+            raw = os.getxattr(f'/proc/self/fd/{target}', posix_acl.ACCESS)  # also an O_PATH descriptor
+        else:
+            raw = os.getxattr(target, posix_acl.ACCESS, follow_symlinks=False)
+        entries = posix_acl.parse(raw)
+    except OSError:
+        return False
+    mask = next((perm for tag, perm, _ in entries if tag == posix_acl.MASK), 0o7)
+    for tag, perm, ident in entries:
+        if tag == posix_acl.OTHER and perm & posix_acl.WRITE:
+            return False
+        if tag in (posix_acl.GROUP_OBJ, posix_acl.GROUP) and perm & mask & posix_acl.WRITE:
+            return False
+        if tag == posix_acl.USER and perm & mask & posix_acl.WRITE and ident not in writers:
+            return False
+    return True
+
+
+def _validate_trusted_ancestor(info: os.stat_result, path: Path, owner_uid: int, fd=None, writers=()) -> None:
     if not stat.S_ISDIR(info.st_mode):
         raise UntrustedAncestor("runtime ancestor is not a directory", path)
     if info.st_uid not in {0, owner_uid}:
@@ -82,7 +111,8 @@ def _validate_trusted_ancestor(info: os.stat_result, path: Path, owner_uid: int,
         # Root-owned sticky directories such as /tmp prevent another UID from
         # renaming a child it does not own. Other writable ancestors can be
         # used to replace the entire private runtime directory.
-        if info.st_uid != 0 or not (info.st_mode & stat.S_ISVTX):
+        if (info.st_uid != 0 or not (info.st_mode & stat.S_ISVTX)) and not (
+                fd is not None and writable_only_by(fd, writers)):
             raise UntrustedAncestor("runtime ancestor is replaceable by another user", path)
 
 
@@ -137,23 +167,24 @@ def prepare_registration_directory(directory: Path, *, create_ancestors: bool):
 
 
 def open_private_runtime_directory(
-    directory: Path, *, owner_uid: int | None = None,
+    directory: Path, *, owner_uid: int | None = None, writers=(),
 ) -> tuple[Path, int]:
     """Open an existing private runtime leaf using the server's trust policy.
 
     The folder of a broker in another account may also have mode 0711: no other
-    user can list, add or replace its sockets.
+    user can list, add or replace its sockets. ``writers`` (Linux): users that
+    an ACL entry may let write a folder above the leaf (a broker in its own account).
     """
     foreign = owner_uid is not None and owner_uid != os.getuid()
     return _open_private_runtime_directory(
         directory, owner_uid=owner_uid, create=False,
-        leaf_modes={0o700, SHARED_LEAF_MODE} if foreign else _own_leaf_modes(),
+        leaf_modes={0o700, SHARED_LEAF_MODE} if foreign else _own_leaf_modes(), writers=writers,
     )
 
 
 def _open_private_runtime_directory(
     directory: Path, *, owner_uid: int | None, create: bool, create_ancestors=False, private_leaf=True,
-    leaf_modes=frozenset({0o700}), set_leaf_mode=None,
+    leaf_modes=frozenset({0o700}), set_leaf_mode=None, writers=(),
 ) -> tuple[Path, int]:
     owner_uid = os.getuid() if owner_uid is None else owner_uid
     directory = Path(os.path.abspath(os.fspath(directory)))
@@ -173,7 +204,7 @@ def _open_private_runtime_directory(
     current_path = Path(directory.anchor)
     current_fd = os.open(directory.anchor, flags)
     try:
-        _validate_trusted_ancestor(os.fstat(current_fd), current_path, owner_uid, current_fd)
+        _validate_trusted_ancestor(os.fstat(current_fd), current_path, owner_uid, current_fd, writers)
         parts = directory.parts[1:]
         for part in parts[:-1]:
             if create and create_ancestors:
@@ -191,7 +222,7 @@ def _open_private_runtime_directory(
             os.close(current_fd)
             current_fd = child_fd
             current_path /= part
-            _validate_trusted_ancestor(os.fstat(current_fd), current_path, owner_uid, current_fd)
+            _validate_trusted_ancestor(os.fstat(current_fd), current_path, owner_uid, current_fd, writers)
 
         leaf = parts[-1]
         if create:

@@ -60,6 +60,14 @@ PROFILE_REFUSAL = ('browser connection not made: the CDP profile or its DevTools
 PORT_REFUSAL = ('browser connection not made: the DevTools port does not answer, or it is not a port of this '
                 'user; request not sent')
 
+# Requests of the routes that a broker in its own account cannot serve, and their fixed refusal.
+REFUSED = {'pin-target': WINDOW_REFUSAL, 'list-native-fields': NATIVE_REFUSAL, 'pin-native-target': NATIVE_REFUSAL,
+           'android-devices': ANDROID_REFUSAL, 'android-inspect': ANDROID_REFUSAL, 'android-pin': ANDROID_REFUSAL,
+           'android-google-sign-in': ANDROID_REFUSAL, 'android-request-app-approval': ANDROID_REFUSAL}
+NOT_STARTED = frozenset({'pin-target', 'list-native-fields', 'pin-native-target', 'android-google-sign-in'})
+# Card transport (browser_card): its stricter profile checks apply to these requests, as without isolation.
+CARD_ACTIONS = frozenset({'pin-card-target', 'pin-identity-target', 'pin-code-target', 'capture-page-shape'})
+
 _offered: contextvars.ContextVar = contextvars.ContextVar('akdbx_devtools_handoff', default=None)
 
 
@@ -72,6 +80,33 @@ class Unavailable(Exception):
 
 
 # ----- broker side ------------------------------------------------------------------------------------
+
+
+def refusal(action):
+    """A broker in its own account: the fixed refusal of a route that it cannot serve, or None.
+
+    The broker answers it before the session: a locked broker does not ask for an unlock first.
+    """
+    if action not in REFUSED or not serves_another_user():
+        return None
+    return {'ok': False, 'error': REFUSED[action], **({'delivery': 'not-started'} if action in NOT_STARTED else {})}
+
+
+def restrict(caps: dict) -> dict:
+    """A broker in its own account does not offer the window, native field and Android routes that it refuses."""
+    if not serves_another_user():
+        return caps
+    caps = dict(caps, native_field_supported=False, native_field_modes=[], target_fill_modes=[],
+                android_fill_modes=[], android_webview_modes=[], android_devices_configured=False)
+    caps.pop('target_slot_protocol', None)
+    if isinstance(caps.get('sms_fill_routes'), list):
+        caps['sms_fill_routes'] = [route for route in caps['sms_fill_routes'] if route not in {'native', 'window'}]
+    return caps
+
+
+def own_account(caps: dict) -> bool:
+    """CLI side: the broker runs in its own account (only such a broker names the handoff protocol)."""
+    return type(caps.get('cdp_handoff_protocol')) is int
 
 
 def accepts_from(peer_uid: int) -> bool:
@@ -204,7 +239,9 @@ def capabilities(broker) -> dict:
                'pin-card-target': broker.card_targets.profile, 'capture-page-shape': broker.card_targets.profile,
                'pin-identity-target': broker.identity_targets.profile, 'pin-code-target': broker.code_targets.profile}
     return {'cdp_handoff_protocol': PROTOCOL,
-            'cdp_handoff_profiles': {action: str(path) for action, path in sources.items() if path is not None}}
+            # Absolute, as the transports read them (a relative path is the broker's working folder).
+            'cdp_handoff_profiles': {action: os.path.abspath(os.fspath(path)) for action, path in sources.items()
+                                     if path is not None}}
 
 
 # ----- CLI side ---------------------------------------------------------------------------------------
@@ -223,16 +260,22 @@ def _profile(caps: dict, payload: dict):
     return Path(path) if isinstance(path, str) and os.path.isabs(path) else None
 
 
-def connect(profile) -> tuple[socket.socket, str]:
+def connect(profile, action, broker_uid) -> tuple[socket.socket, str]:
     """Connect to the Chrome of ``profile`` as the desktop user; write and read nothing.
 
-    The profile checks of the CDP route run as this user (owner, mode, no symbolic
-    link, a private DevToolsActivePort), and the kernel must name this user as the
-    owner of the server side. Returns the connected socket and the WebSocket path.
+    The profile checks of the request's CDP transport run as this user (owner, mode,
+    no symbolic link, a private DevToolsActivePort; the card transport's stricter
+    checks for card, identity, code and page-shape requests), and the kernel must
+    name this user as the owner of the server side. A folder above the profile may
+    also be writable by the broker account through a POSIX ACL entry (isolate gives
+    it the vault folder). Returns the connected socket and the WebSocket path.
     """
-    from .browser_password import endpoint
+    if action in CARD_ACTIONS:
+        from .browser_card import browser_endpoint as endpoint
+    else:
+        from .browser_password import endpoint
     try:
-        parts = urlsplit(endpoint(profile))
+        parts = urlsplit(endpoint(profile, writers=(broker_uid,)))
         port, path = parts.port, parts.path
     except Exception:
         raise Unavailable(PROFILE_REFUSAL) from None
@@ -268,7 +311,7 @@ def client_handoff(broker_uid, caps: dict, payload: dict, chosen_route) -> dict:
     profile = _profile(caps, payload)
     if profile is None:
         return {}  # No slot or no profile: the broker refuses with its own message.
-    connection, path = connect(profile)
+    connection, path = connect(profile, action, broker_uid)
     if action != 'capture-page-shape':
         payload.setdefault('route', 'cdp')
     payload[FIELD] = path

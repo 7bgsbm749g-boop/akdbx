@@ -1565,7 +1565,9 @@ def _command(args, *, blank_entry: bool) -> int:
                           _read_route(args, capabilities) if args.command == 'pin-password-target' and args.mode == 'read'
                           else args.route or capabilities.get('default_fill_route') or 'cdp')
             slot, refusal = browser_slots.request_field(args, capabilities, slot_route)
-            if refusal is None and slot and args.command == 'pin-target' and (
+            if refusal is None and slot and args.command == 'pin-target' and devtools_handoff.own_account(capabilities):
+                refusal = devtools_handoff.WINDOW_REFUSAL  # A broker in its own account offers no window pins.
+            elif refusal is None and slot and args.command == 'pin-target' and (
                     type(capabilities.get('target_slot_protocol')) is not int or capabilities['target_slot_protocol'] != 1):
                 refusal = 'broker lacks slot window pins (target_slot_protocol 1); require broker 0.35.3 or newer; request not sent'
             if refusal is not None:
@@ -1957,6 +1959,9 @@ def _command(args, *, blank_entry: bool) -> int:
             or response.get('state') not in ({'checked'} if args.check else {'saved', 'unchanged'})):
         print('admission outcome unconfirmed: result policy rejected; use merge-status ' + payload['operation_id'], file=sys.stderr)
         return 2
+    if args.command == 'status' and response.get('ok') is True:
+        # A broker in its own account cannot read the slot folders of this user: this CLI lists them.
+        response.update(browser_slots.client_status(response, args.broker_uid))
     print(json.dumps(response, indent=2))
     return 0 if response.get("ok") else 1
 

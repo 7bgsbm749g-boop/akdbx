@@ -70,7 +70,8 @@ def test_a_named_owner_must_own_the_server_side():
         client.settimeout(2)
         client.connect(listener.getsockname())
         check(client, uid=os.getuid())
-        for uid in (os.getuid() + 1000, 0):
+        # Another user, and root unless the test runs as root (then root owns the listener).
+        for uid in {os.getuid() + 1000, 0} - {os.getuid()}:
             with pytest.raises(PeerError):
                 check(client, uid=uid)
         for uid in (-1, True, str(os.getuid()), float(os.getuid())):

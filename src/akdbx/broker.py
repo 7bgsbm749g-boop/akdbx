@@ -452,6 +452,9 @@ class Broker:
 
     def _dispatch_request(self, request: dict, *, delivery_ready=None) -> dict:
         action = request.get("action")
+        refused = devtools_handoff.refusal(action)
+        if refused is not None:
+            return refused
         if action == 'subscribe-card-save':
             with self._vault_lock:
                 handle = request.get('write_handle')
@@ -625,7 +628,7 @@ class Broker:
                     **({"relay": self.relay.status()} if self.relay is not None else {}),
                     **({"active_origin": origin} if isinstance(origin, str) else {})}
         if action == "ping":
-            return {"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **devtools_handoff.capabilities(self), **fill_log.capabilities(), **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})}
+            return devtools_handoff.restrict({"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **devtools_handoff.capabilities(self), **fill_log.capabilities(), **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})})
         if action == 'capture-page-shape':
             # Read-only: the structure of one field for a test fixture; no vault access, value or pin.
             from . import page_shape
@@ -650,8 +653,6 @@ class Broker:
             except Exception:
                 return {'ok': False, 'error': 'frame list unavailable: page missing, ambiguous, changed or unsupported'}
         if action in {'android-devices', 'android-inspect'}:
-            if serves_another_user():
-                return {'ok': False, 'error': devtools_handoff.ANDROID_REFUSAL}
             # Read-only device discovery: no vault access, credential or pin.
             try:
                 return (self.android.list_devices(request) if action == 'android-devices'
@@ -682,10 +683,6 @@ class Broker:
                 return target_refusal(exc.reason)  # A check before any secret names its reason.
             except Exception:
                 return target_failure()
-        if action in {'android-pin', 'android-google-sign-in', 'android-request-app-approval'} and serves_another_user():
-            # The broker account has no adb server of the desktop user's devices.
-            return {'ok': False, 'error': devtools_handoff.ANDROID_REFUSAL,
-                    **({'delivery': 'not-started'} if action == 'android-google-sign-in' else {})}
         if action == 'android-pin':
             try:
                 return self.android.pin(request)
@@ -696,9 +693,6 @@ class Broker:
         if action == 'android-google-sign-in':
             return self._android_google_sign_in(request, internal_dispatch, delivery_ready)
         if action in {'list-native-fields', 'pin-native-target'}:
-            if serves_another_user():
-                # AT-SPI needs the desktop user's session and accessibility bus.
-                return dict(ok=False, error=devtools_handoff.NATIVE_REFUSAL, delivery='not-started')
             try:
                 return self.native.discover(request) if action == 'list-native-fields' else self.native.pin(request)
             except AccessibilityRequired:
@@ -706,9 +700,6 @@ class Broker:
             except Exception:
                 return target_failure()
         if action == 'pin-target':
-            if serves_another_user():
-                # X11 needs the desktop user's display, its cookie and its processes.
-                return dict(ok=False, error=devtools_handoff.WINDOW_REFUSAL, delivery='not-started')
             try:
                 return self.targets.pin(request)
             except WaylandWindowError:

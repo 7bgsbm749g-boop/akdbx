@@ -510,7 +510,10 @@ your user then cannot read its memory or its files, change its code or settings,
   WebSocket handshake itself, writes each value to Chrome directly and keeps every check of the CDP route. The pin
   keeps that connection until its fill. This works for `pin-password-target`, `list-password-frames`,
   `pin-card-target`, `pin-identity-target`, `pin-code-target` and `capture-page-shape`, with one profile or with
-  slots. `isolate` gives the broker the CDP profile that `akdbx setup` saved; the broker only names it.
+  slots. `isolate` gives the broker the CDP profile that `akdbx setup` saved; the broker only names it. The
+  profile checks run as you, so the profile and its `DevToolsActivePort` must be yours, not the broker account's.
+  A folder above the profile may give the broker account write access with its ACL entry (`isolate` gives it the
+  vault folder); a folder that any other user or a group can write still refuses.
 - The broker takes a passed socket only from you, only with one of those requests on the CDP route, and only one
   for each request. Before its first byte, it checks that the socket is a connected TCP socket between two
   loopback ends, and that the kernel names you as the owner of the other end. It closes a socket that no pin
@@ -518,7 +521,9 @@ your user then cannot read its memory or its files, change its code or settings,
   that names a DevTools path is refused. The CDP route stays a privileged local interface: the broker cannot tell
   a fake DevTools server of your user from your Chrome, as with a broker of your own user.
 - Window pins (X11 and XWayland), native field pins (AT-SPI) and Android devices need your display, your session
-  bus or your adb server. A broker in its own account refuses them with a clear message, before any vault access.
+  bus or your adb server. A broker in its own account does not offer them in `akdbx status` (for example
+  `native_field_supported` is false), and refuses them with a clear message before any vault access, also when it
+  is locked.
   Use the browser extension route (`--route extension`) or the CDP route for these sites.
 
 ### Visibility checks: what they stop
@@ -725,7 +730,7 @@ A window pin of a slot's Chrome (`pin-target`, for username, TOTP and SMS code f
   --top-url VERIFIED_EXACT_HTTPS_URL --selector '#password' --mode password
 ```
 
-The broker takes only the slot name, never a path, and applies every profile check above to that exact directory `ROOT/SLOT`. It refuses an invalid name (including any path), an unknown slot, a slot request when no root is configured, and a pin with no slot when a root is configured; that refusal names the slots that exist. A pin keeps the browser connection it was made with, so a pin made in one slot never fills another slot's Chrome. The extension route takes no slot. `akdbx status` shows `browser_profile_root`, `browser_slots` (slot folders) and `browser_slots_live` (slots with a valid `DevToolsActivePort`; status does not connect, so a Chrome that stopped and left its file still shows here, and a pin then refuses). A broker in its own account cannot read the slot folders and omits `browser_slots_live`; your CLI reads the slot's `DevToolsActivePort` at each pin.
+The broker takes only the slot name, never a path, and applies every profile check above to that exact directory `ROOT/SLOT`. It refuses an invalid name (including any path), an unknown slot, a slot request when no root is configured, and a pin with no slot when a root is configured; that refusal names the slots that exist. A pin keeps the browser connection it was made with, so a pin made in one slot never fills another slot's Chrome. The extension route takes no slot. `akdbx status` shows `browser_profile_root`, `browser_slots` (slot folders) and `browser_slots_live` (slots with a valid `DevToolsActivePort`; status does not connect, so a Chrome that stopped and left its file still shows here, and a pin then refuses). A broker in its own account cannot read the slot folders: your `akdbx status` lists them and checks each `DevToolsActivePort` as you, and your CLI reads the slot's `DevToolsActivePort` at each pin.
 
 `--top-url` is the exact observed URL, query and fragment included. When that URL contains a private token (a reset or activation code), give it with `--top-url-file FILE` instead: a mode-0600 file that holds only the URL. The CLI reads it, sends the URL unchanged and never prints it. `list-password-frames`, `pin-identity-target` and `pin-card-target` accept the same file form, plus `--frame-url-file` where `--frame-url` applies. See [exact URL with a private token](skills/akdbx/references/target-fill.md#exact-url-with-a-private-token).
 

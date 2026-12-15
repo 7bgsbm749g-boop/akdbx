@@ -799,6 +799,39 @@ def test_without_a_saved_cdp_profile_the_broker_names_none(system):
     assert 'saved no CDP profile' in note
 
 
+def test_a_setup_file_that_cannot_be_read_keeps_the_last_cdp_route(system):
+    profile = system.home / 'chrome-cdp'
+    _saved_setup(system, cdp_profile=str(profile), browsers=[])
+    assert _tailscale(system).execute()['ok']
+    # A repair while the setup file is not used keeps the CDP profile and route of the last run.
+    (system.home / 'cfg' / 'akdbx' / 'setup.json').write_text('not json')
+    result = _tailscale(system).execute()
+    execstart = _execstart(system)
+    assert '"--password-browser-profile" "{}"'.format(profile) in execstart
+    assert '"--default-fill-route" "cdp"' in execstart
+    record = json.loads(system.record.read_text())
+    assert record['cdp_profile'] == str(profile) and record['default_route'] == 'cdp'
+    assert not any('Window pins (X11)' in line for line in result['next'])  # Nothing changed.
+    # A setup that declines the CDP profile removes it.
+    _saved_setup(system, cdp_profile=None, browsers=['chrome'])
+    result = _tailscale(system).execute()
+    assert 'browser-profile' not in _execstart(system)
+    assert json.loads(system.record.read_text())['cdp_profile'] is None
+    assert any('saved no CDP profile' in line for line in result['next'])
+
+
+def test_a_new_default_route_is_reported_with_the_same_profile(system):
+    profile = system.home / 'chrome-cdp'
+    _saved_setup(system, cdp_profile=str(profile), browsers=[])
+    _tailscale(system).execute()
+    _saved_setup(system, cdp_profile=str(profile), browsers=['chrome'])
+    result = _tailscale(system).execute()
+    assert '"--default-fill-route" "extension"' in _execstart(system)
+    assert json.loads(system.record.read_text())['default_route'] == 'extension'
+    note = next(line for line in result['next'] if 'Window pins (X11)' in line)
+    assert 'Pins use the browser extension route by default' in note and str(profile) in note
+
+
 def test_a_login_service_without_a_service_manager_is_refused(system, tmp_path):
     system.runner.manager = False
     with pytest.raises(Refusal, match='service manager does not answer'):
