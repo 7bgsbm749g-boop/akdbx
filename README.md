@@ -347,8 +347,10 @@ limits are in [Android devices](skills/akdbx/references/android.md).
 - After unlock, browser password fills go to a retained DOM password input, through the extension route or an explicitly configured Chromium CDP connection. Native field pins use retained masked native controls (on macOS from 0.52.0). Neither path sends password keys or Tab. Unsupported targets refuse delivery without terminal approval.
 - Errors are deliberately generic after the typing boundary.
 - Other programs of your OS user cannot read or change the broker's memory on
-  Linux and Windows (0.66.0). The broker sets this at start, before the vault
-  opens; a broker that cannot set it does not start.
+  Linux and Windows (0.66.0). The broker sets this block at start, before the
+  vault opens; a broker that cannot set it does not start. On macOS the broker
+  sets no block and checks nothing: it relies on the macOS debugging policy
+  (see below).
   - Linux: the broker is not dumpable (`PR_SET_DUMPABLE` 0). Only root can
     attach to it or read `/proc/PID/mem`, and a crash writes no core file.
   - Windows: the access lists of the broker process and of its threads give
@@ -373,8 +375,23 @@ limits are in [Android devices](skills/akdbx/references/android.md).
     line from memory (for example `Get-CimInstance Win32_Process`) gets none
     for the broker; find the launcher, whose command line stays visible.
     Stopping the launcher stops the broker.
-  - macOS: no change.
-  - Limits. The block starts when the broker starts: a program of your user
+  - macOS: no block by the broker. On macOS, a program of your user gets the
+    task port of another process (`task_for_pid`), and with it the memory,
+    only as a debugger: it needs the debugger entitlement, and macOS can ask
+    an administrator to authorize it. Exceptions: an authorization from the
+    last 10 hours can still be valid; with Developer Tools access enabled
+    (`DevToolsSecurity`), members of the admin or `_developer` group can use
+    Apple-signed debuggers without a prompt; root has other rules. A Python
+    with the hardened runtime and without the get-task-allow entitlement can
+    refuse debuggers even then; other Pythons do not. A probe on a macOS
+    15.8.3 CI runner (SIP off, Developer mode on) tested Python processes like
+    the broker: a program without the entitlement got error 5 from
+    `task_for_pid`, and `lldb` and a program with the entitlement waited 15
+    seconds while SecurityAgent ran, which fits an authorization prompt. Do
+    not approve a "Developer Tools Access" prompt that you did not start, and
+    keep Developer Tools access disabled where the broker runs unless you
+    need it.
+  - Limits (Linux and Windows). The block starts when the broker starts: a program of your user
     that was already running then can open the broker before the block and
     keep what it opened, so restart the broker after you remove such a
     program. On Windows, a new Python thread keeps the default list until its
@@ -391,7 +408,7 @@ limits are in [Android devices](skills/akdbx/references/android.md).
   about any fill that it did not ask for. This finds the misuse of fills by another program of your user
   after the fact; it does not stop it. Fills that you start in the extension popup are not in the log.
 
-This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** fully protect against a malicious process running as your OS user: the memory block above stops it from reading the unlocked vault out of a running broker, but it can still read the encrypted vault file, record the master password when you type it on that computer, show a fake unlock page, or change the files that start the broker and wait for the next start. It also does not protect against a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
+This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** fully protect against a malicious process running as your OS user: the broker's memory block on Linux and Windows stops it from reading the unlocked vault out of a running broker, and on macOS the debugging policy stops it unless a debugger is authorized (see the exceptions above); it can still read the encrypted vault file, record the master password when you type it on that computer, show a fake unlock page, or change the files that start the broker and wait for the next start. It also does not protect against a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
 
 ### Broker in its own account (Linux, 0.73.0)
 
@@ -698,7 +715,7 @@ Broker 0.16.0 adds child-frame (iframe) delivery with integer `password_frame_pr
 
 Broker 0.18.0 adds KeePassXC/KeePass2Android additional URLs (`additional_urls_protocol: 1`, `additional_urls_policy: "kp2a-exact-origin-v1"`). Custom string fields `KP2A_URL`, `KP2A_URL_1`, … each add one exact HTTPS origin where the credential may fill, besides the main URL's origin; search shows them as `additional_urls`. The field document's origin must still equal one of these origins exactly, and every frame-chain and DOM check is unchanged. The metadata-only `akdbx add-url --url https://secure.example.com/ -- HANDLE` and `akdbx remove-url --url ORIGIN -- HANDLE` change one such field through the normal verified encrypted save without reading out or changing the password; `add-url` accepts only origins on the saved URL's site (same registrable domain under the vendored Public Suffix List). See [additional URLs](skills/akdbx/references/password-writes.md#additional-urls-0180).
 
-Broker 0.62.0 adds cross-site additional URLs (`cross_site_url_protocol: 1`, `cross_site_url_approval: "private-page-master-password-v1"`). `akdbx add-url --cross-site --url https://login.example-panel.net/ [--valid-minutes N] -- HANDLE` stages one exact HTTPS origin on another site and returns a private approval page; it writes nothing. The page shows the entry title, username, saved URL, group and the new origin. Decline takes one click. Approve also needs the master password, because the agent holds the link and must never approve its own request; only then is the `KP2A_URL*` field saved, through the same verified save as `add-url`. The page is single use, has the save page lifetime (default 5 minutes, at most 30), and stops when the vault locks, another write makes it stale, or the unlock link is blocked or replaced. A same-site origin, an IP address, a public suffix, or an entry whose title, username, URL and group match another entry refuses. See [cross-site URLs](skills/akdbx/references/password-writes.md#cross-site-urls-0620).
+Broker 0.62.0 adds cross-site additional URLs (`cross_site_url_protocol: 1`, `cross_site_url_approval: "private-page-master-password-v1"`). `akdbx add-url --cross-site --url https://login.example-panel.net/ [--valid-minutes N] -- HANDLE` stages one exact HTTPS origin on another site and returns a private approval page; it writes nothing. The page shows the entry title, username, saved URL, group and the new origin. Decline takes one click. Approve also needs the master password, because the agent holds the link and must never approve its own request; only then is the `KP2A_URL*` field saved, through the same verified save as `add-url`. The page is single use, has the save page lifetime (default 5 minutes, at most 30), and stops when the vault locks, another write makes it stale, or the unlock link is blocked or replaced. A same-site origin, an IP address (allowed only as the first site of an entry saved without one), a public suffix, or an entry whose title, username, URL and group match another entry refuses. See [cross-site URLs](skills/akdbx/references/password-writes.md#cross-site-urls-0620).
 
 Broker 0.38.0 adds `akdbx move-entry` and `akdbx delete-entry` (`entry_organize_protocol: 1`). With a fresh search handle, `move-entry --to-group GROUP` moves a login entry into another existing group, and `delete-entry` moves it into the vault's existing KeePass recycle bin (never a permanent delete). Both are metadata-only: they keep the password and fields, save the previous version to history and set new modification and `LocationChanged` times, so a later `akdbx merge` keeps the newer location. On KDBX 4.1 the previous group is recorded for KeePassXC's Restore. See [move or delete an entry](skills/akdbx/references/password-writes.md#move-or-delete-an-entry-0380).
 
