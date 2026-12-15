@@ -266,7 +266,7 @@ def test_a_port_443_origin_has_no_port_and_the_page_names_the_computer(given, pr
         status, body = get(port, cert, '/?' + urlsplit(url).query, 'node.tailnet.ts.net')
         assert status == 200
         # The loopback page shows no login (and never a forged Tailscale header).
-        assert b'<p>Unlock AKDBX on <strong>box&lt;&amp;&gt;</strong>.</p>' in body
+        assert b'<p>Unlock the vault on <strong>box&lt;&amp;&gt;</strong>.</p>' in body
         assert b'local user' not in body and b'forged' not in body
     finally:
         server.shutdown()

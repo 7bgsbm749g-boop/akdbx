@@ -1,10 +1,13 @@
 package org.akdbx.provider
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.ImageButton
+import android.widget.PopupMenu
 import androidx.credentials.CredentialManager
 
 class MainActivity : Screen() {
@@ -20,7 +23,7 @@ class MainActivity : Screen() {
             localMode && local -> "On this device · Encrypted KDBX"
             remote != null -> "Paired broker · $remote"
             else -> "Use a broker to keep your vault remote, or open a KeePass vault on this device."
-        })
+        }, themeButton())
         if (message.isNotEmpty()) label(message, bold = true)
         if (ready) {
             button("Enable passkeys", true) {
@@ -59,6 +62,31 @@ class MainActivity : Screen() {
         } else {
             button("Open a KeePass file") { pick(IMPORT) }
             button("Create a device vault") { local(null, false) }
+        }
+    }
+
+    private fun themeButton() = ImageButton(this, null, android.R.attr.actionButtonStyle).apply {
+        setImageResource(R.drawable.theme_mode)
+        contentDescription = "Theme"
+        tooltipText = contentDescription
+        filterTouchesWhenObscured = true
+        setOnClickListener { anchor ->
+            val current = config.getInt("theme", Configuration.UI_MODE_NIGHT_UNDEFINED)
+            PopupMenu(this@MainActivity, anchor).apply {
+                menu.add(0, Configuration.UI_MODE_NIGHT_UNDEFINED, 0, "Use device theme")
+                menu.add(0, Configuration.UI_MODE_NIGHT_NO, 1, "Light")
+                menu.add(0, Configuration.UI_MODE_NIGHT_YES, 2, "Dark")
+                menu.setGroupCheckable(0, true, true)
+                menu.findItem(current)?.isChecked = true
+                setOnMenuItemClickListener { item ->
+                    if (item.itemId != current) {
+                        config.edit().putInt("theme", item.itemId).apply()
+                        recreate()
+                    }
+                    true
+                }
+                show()
+            }
         }
     }
 

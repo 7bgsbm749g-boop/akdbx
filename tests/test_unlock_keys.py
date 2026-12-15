@@ -318,7 +318,7 @@ def test_broker_key_problems_never_use_an_attempt(tmp_path, broker_key):
     broker, server, socket_path, path = serve(tmp_path, database)
     fields = [('password', YUBIKEY_PASSWORD), ('hardware', 'on')]
     try:
-        for error, text in [(hardware_key.NoHardwareKey(), b'found no hardware key on'),
+        for error, text in [(hardware_key.NoHardwareKey(), b'No hardware key was found on'),
                             (hardware_key.TouchTimeout(), b'was not touched in time'),
                             (hardware_key.HardwareKeyError('the hardware key has no challenge-response slot set up'),
                              b'did not answer')]:
@@ -597,7 +597,7 @@ def test_pairing_page_hardware_key_branches_count_like_the_unlock_page(broker_ke
     assert status == 409 and 'did not count' in body and state.remaining() == 3
     broker_key.error = hardware_key.NoHardwareKey()
     status, body = pair(path, state, fields)
-    assert status == 409 and 'found no hardware key' in body and state.remaining() == 3
+    assert status == 409 and 'No hardware key was found on' in body and state.remaining() == 3
     status, body = pair(path, state, fields + [('challenge', YUBIKEY_SEED.hex()), ('response', '00' * 20)])
     assert status == 401 and 'hardware key' in body and '<details class="unlock-keys" open>' in body
     assert state.remaining() == 2 and broker.locked

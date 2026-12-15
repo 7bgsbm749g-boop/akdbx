@@ -19,7 +19,7 @@ from .portal import field
 
 ROUTE = '/extension/pair'
 MAX_BODY = 4096
-FORM_TITLE = 'Pair the akdbx extension'
+FORM_TITLE = 'Pair the browser extension'
 SUCCESS_TITLE = 'Successfully paired'
 # Status lines while the shared script posts the form (the unlock page has its own).
 WAIT = 'Pairing the extension. Please wait.'
@@ -47,7 +47,7 @@ def handle_pairing(handler, state):
             body = ('<p>This Android link has expired or is invalid. Use <code>akdbx android pair</code> '
                     'with the code on the device for a new ten-minute link.</p>')
         if mobile and title == FORM_TITLE:
-            title = 'Pair AKDBX for Android'
+            title = 'Pair an Android device'
         handler._send(status, _page(title, body))
 
     identity = handler._identity()
@@ -93,7 +93,7 @@ def handle_pairing(handler, state):
                     'The Android device shows this code and I approve these permissions</label>'
                     + _submit('Pair Android', 'Pairing Android…') +
                     '</form><p id="unlock-status" class="portal-status unlock-status" role="status" aria-live="polite"></p>')
-        return (f'{message}<p>A browser extension asks to fill from akdbx. Continue only if the akdbx '
+        return (f'{message}<p>A browser extension wants to fill from your vault. Continue only if the akdbx '
                 f'extension popup on this computer shows this code:</p><p><strong>{html.escape(code)}</strong></p>'
                 f'{unlock}<form data-unlock-form data-wait-text="{WAIT}" data-unconfirmed-text="{UNCONFIRMED}" '
                 f'method="post" action="{action}"{encoding} autocomplete="off">'
@@ -209,7 +209,7 @@ def handle_pairing(handler, state):
                     send(HTTPStatus.FORBIDDEN, blocked)
                     return True
                 send(HTTPStatus.UNAUTHORIZED, form(
-                    'AKDBX could not unlock the vault. Check the master password, key file and hardware '
+                    'Could not unlock the vault. Check the master password, key file and hardware '
                     'key.' if keys_used and checked else 'The master password is not correct.',
                     keys_open=keys_used and checked, browsing_key=browsing))
                 return True
@@ -219,7 +219,7 @@ def handle_pairing(handler, state):
         if mobile:
             send(HTTPStatus.OK, '<p>Android is paired until the vault locks or the broker restarts.</p>', SUCCESS_TITLE)
             return True
-        send(HTTPStatus.OK, '<p>The extension is paired with akdbx until the browser or the broker restarts. '
+        send(HTTPStatus.OK, '<p>The extension stays paired until the browser or the broker restarts. '
                             'You may close this page.</p>', SUCCESS_TITLE)
         return True
     finally:

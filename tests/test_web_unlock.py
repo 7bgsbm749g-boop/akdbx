@@ -1082,7 +1082,7 @@ def test_vault_store_errors_do_not_count_as_failed_attempts(tmp_path, error):
     try:
         for _ in range(4):
             status, _, page = call(socket_path, "POST", route(url), urlencode({"password": RIGHT}))
-            assert status == 503 and b"could not open the vault" in page and b"synthetic" not in page
+            assert status == 503 and b"Could not open the vault." in page and b"synthetic" not in page
         assert broker.unlock_link.remaining() == 3 and not broker.unlock_blocked and broker.locked
         assert call(socket_path, "POST", route(url), urlencode({"password": RIGHT}))[0] == 200
         assert not broker.locked
@@ -1186,7 +1186,7 @@ def test_unlock_page_names_the_computer_and_the_tailscale_login(tmp_path, monkey
         path = urlsplit(url).path + "?" + urlsplit(url).query
         status, _, page = call(socket_path, "GET", path, identity="owner<x>@example.test")
         assert status == 200
-        assert (b"<p>Unlock AKDBX on <strong>box&lt;1&gt;</strong> as "
+        assert (b"<p>Unlock the vault on <strong>box&lt;1&gt;</strong> as "
                 b"<strong>owner&lt;x&gt;@example.test</strong>.</p>") in page
         assert b"Unlocking for" not in page and b"local user" not in page
         assert call(socket_path, "GET", path, identity=False)[0] == 404  # the identity check is unchanged

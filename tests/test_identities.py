@@ -53,7 +53,9 @@ def test_private_save_reopens_protected_and_stays_out_of_login_and_logs(deployed
     pending = begin(broker)
     code, headers, page = call(web, 'GET', private_path(pending))
     assert code == 200 and headers['Cache-Control'] == 'no-store'
-    assert b'Save identity to AKDBX' in page and LABEL.encode() in page
+    assert b'<h1 id="portal-title">Save identity</h1>' in page and LABEL.encode() in page
+    assert b'<span class="button-label">Save identity</span>' in page
+    assert b'AKDBX' not in page.split(b'<section', 1)[1].split(b'</section>', 1)[0]
     assert call(web, 'GET', private_path(pending), identity=False)[0] == 404
     assert post(web, pending, confirmed='no')[0] == 409
     assert post(web, pending, country='not a code')[0] == 409
@@ -386,7 +388,8 @@ def test_update_adds_or_changes_only_the_chosen_fields_and_keeps_history(deploye
     assert set(pending) == {'ok', 'state', 'write_handle', 'private_url', 'expires_in', 'expires_at'} and pending['state'] == 'pending'
     code, _, page = call(web, 'GET', private_path(pending))
     assert code == 200 and field_names(page) == {b'tel'}
-    assert b'Update AKDBX identity' in page and b'Update identity in AKDBX' in page and b'Saved values are not shown' in page
+    assert b'<h1 id="portal-title">Update identity</h1>' in page and b'Saved values are not shown' in page
+    assert b'<span class="button-label">Update identity</span>' in page
     # The page never shows a stored value; the input is empty. Only the
     # non-secret title is filled in, so the user can rename the identity.
     assert b'value="' not in page.split(b'<form', 1)[1].replace(b'value="yes"', b'').replace(

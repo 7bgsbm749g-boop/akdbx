@@ -356,7 +356,7 @@ def _live_test(kind: str, wait_url: str, count: int) -> str:
             f'data-count="{count}" hidden><span class="sms-test-dot" aria-hidden="true"></span>'
             '<p class="sms-test-text" aria-live="polite">Waiting for your test text…</p></div>'
             f'<div class="wizard-done" hidden>{DONE_MARK}<h2 class="wizard-done-title" tabindex="-1"></h2>'
-            f'<p class="wizard-done-text" data-passed="AKDBX received your test code. Your agent can now fill in '
+            f'<p class="wizard-done-text" data-passed="Your agent can now fill in '
             f'codes that are texted to {target}." data-skipped="Send a test text later. Your agent can check that '
             f'it arrived."></p><p class="wizard-done-close" hidden>You can close this page now.</p>'
             '<button type="button" class="wizard-next" data-wizard-close><span>Done</span></button></div>')
@@ -403,7 +403,7 @@ def _setup(handler, state) -> None:
     if setup.token is None:
         # A test page for a working source: only the live test, no webhook URL.
         step = TEST_STEPS.get(setup.kind, TEST_STEPS['webhook'])
-        body = ('<p data-wizard-first>Check that texts reach AKDBX. Send a test text; this page shows when the code '
+        body = ('<p data-wizard-first>Send a test text. This page shows when the code '
                 'arrives. The agent never sees the code.</p>'
                 f'<div class="wizard" data-wizard><p class="wizard-count" aria-live="polite" hidden></p>'
                 f'{_steps((step,))}{test}' + WIZARD_NAV + '</div>')
@@ -414,6 +414,6 @@ def _setup(handler, state) -> None:
     # The introduction shows on step 1 only; the URL note shows with the URL box.
     sender = {'shortcut': 'Your iPhone', 'twilio': 'Your Twilio number'}.get(setup.kind, 'Your SMS service')
     body = (f'<p data-wizard-first>{sender} will send its verification texts to AKDBX, so your agent can fill in the '
-            'codes. The agent never sees the codes, and AKDBX deletes each one after ten minutes.</p>'
+            'codes. The agent never sees the codes. Each code is deleted after ten minutes.</p>'
             + _instructions(setup.kind, url, major, test))
     handler._send(HTTPStatus.OK, _page('Set up SMS verification', body))

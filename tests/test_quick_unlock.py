@@ -277,7 +277,7 @@ def test_set_up_a_security_key_then_unlock_with_it(tmp_path):
         stale = quick_fields(page, key)
         # A touch on another page of the same host name is a failed attempt.
         status, _, page = post(socket_path, link, quick_fields(page, key, origin='https://node.example:9999'))
-        assert status == 401 and b'The security key did not unlock AKDBX' in page
+        assert status == 401 and b'The security key did not unlock the vault' in page
         assert broker.unlock_link.remaining() == 2 and broker.locked
         # So is another key's signature.
         status, _, page = post(socket_path, link, quick_fields(page, Key()))
@@ -671,7 +671,7 @@ def test_a_choice_that_cannot_be_saved_says_so(tmp_path, monkeypatch):
             raise OSError('synthetic disk failure')
         monkeypatch.setattr(broker.unlock_notifications, 'save_key_setup_hidden', refuse)
         status, _, page = choose(socket_path, page, 'hide')
-        assert status == 503 and b'AKDBX could not save this choice. Try again.' in page
+        assert status == 503 and b'Could not save this choice. Try again.' in page
         assert offer_box(page)[1] is False
     finally:
         server.shutdown()
