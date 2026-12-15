@@ -1082,7 +1082,7 @@ def test_vault_store_errors_do_not_count_as_failed_attempts(tmp_path, error):
     try:
         for _ in range(4):
             status, _, page = call(socket_path, "POST", route(url), urlencode({"password": RIGHT}))
-            assert status == 503 and b"could not open the vault" in page and b"synthetic" not in page
+            assert status == 503 and b"Could not open the vault." in page and b"synthetic" not in page
         assert broker.unlock_link.remaining() == 3 and not broker.unlock_blocked and broker.locked
         assert call(socket_path, "POST", route(url), urlencode({"password": RIGHT}))[0] == 200
         assert not broker.locked
