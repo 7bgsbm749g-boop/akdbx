@@ -130,7 +130,7 @@ def portal_lab(tmp_path):
 
 def navigate(cdp, session, address):
     cdp.call('Page.navigate', {'url': address}, session)
-    wait_for(cdp, session, "document.readyState === 'complete' && document.title === 'AKDBX: Unlock AKDBX'")
+    wait_for(cdp, session, "document.readyState === 'complete' && document.title === 'AKDBX: Unlock vault'")
 
 
 @pytest.mark.parametrize('reduced', [False, True])
@@ -143,7 +143,7 @@ def test_unlock_visibility_pending_failure_and_success(synthetic_chromium, porta
         {'name': 'prefers-reduced-motion', 'value': 'reduce' if reduced else 'no-preference'}]}, session)
     navigate(cdp, session, address)
     wait_for(cdp, session, "document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity || a.playState === 'finished')")
-    assert cdp.evaluate("document.querySelector('h1').textContent", session) == 'Unlock AKDBX'
+    assert cdp.evaluate("document.querySelector('h1').textContent", session) == 'Unlock vault'
     assert cdp.evaluate("document.querySelector('#password').type", session) == 'password'
     assert cdp.evaluate("document.querySelector('[data-password-toggle]').getAttribute('aria-label')", session) == 'Show master password'
     # Native validation must not start a pending state or a request.
@@ -190,8 +190,8 @@ def test_unlock_visibility_pending_failure_and_success(synthetic_chromium, porta
     assert pending['barVisible'] and pending['contained'] and pending['clipped'] and pending['indeterminate']
     assert pending['opacity'] == '1' and pending['radius'] == '13px'
     assert pending['outsideBusy'] and pending['duplicatePrevented'] and pending['noOverflow']
-    assert pending['label'] == 'Unlocking AKDBX…'
-    assert pending['status'] == 'Unlocking AKDBX. Please wait.'
+    assert pending['label'] == 'Unlocking…'
+    assert pending['status'] == 'Unlocking the vault. Please wait.'
     assert pending['animation'] == ('none' if reduced else 'unlock-loading')
     motion = cdp.call('Runtime.evaluate', {
         'expression': """(async () => {
@@ -218,13 +218,13 @@ def test_unlock_visibility_pending_failure_and_success(synthetic_chromium, porta
     assert cdp.evaluate("document.querySelector('#password').checkValidity()", session) is False
     assert cdp.evaluate("document.querySelector('.unlock-progress').hidden", session) is True
     assert cdp.evaluate("document.querySelector('form').getAttribute('aria-busy')", session) is None
-    assert cdp.evaluate("document.querySelector('[role=alert]').textContent", session).startswith('AKDBX could not unlock')
+    assert cdp.evaluate("document.querySelector('[role=alert]').textContent", session).startswith('Could not unlock')
     cdp.evaluate("document.querySelector('#password').focus()", session)
     cdp.call('Input.insertText', {'text': 'public-synthetic-test-only'}, session)
     cdp.evaluate("document.querySelector('.unlock-submit').click()", session)
     wait_for(cdp, session, "document.querySelector('h1').textContent === 'Vault unlocked'")
     assert not broker.locked and len(attempts) == 2
-    assert cdp.evaluate("document.querySelector('.sheet').textContent.includes('The AKDBX broker is ready.')", session)
+    assert cdp.evaluate("document.querySelector('.sheet').textContent.includes('The broker is ready.')", session)
     assert cdp.evaluate("document.querySelector('form') === null", session)
 
 
@@ -275,15 +275,15 @@ def test_a_lost_unlock_reply_shows_the_brokers_result(synthetic_chromium, portal
     cdp.evaluate("document.querySelector('.unlock-submit').click()", session)
     wait_for(cdp, session, "document.querySelector('h1').textContent === 'Vault unlocked'")
     assert not broker.locked and len(attempts) == 2
-    assert cdp.evaluate("document.querySelector('.sheet').textContent.includes('The AKDBX broker is ready.')", session)
+    assert cdp.evaluate("document.querySelector('.sheet').textContent.includes('The broker is ready.')", session)
     assert cdp.evaluate("document.querySelector('form') === null", session)
 
 
 @pytest.mark.parametrize('mode, text', [
     # The broker never got the form: it cannot say, so the page says so.
-    ('lose_request', 'AKDBX unlock result not confirmed. Check its status before trying again.'),
+    ('lose_request', 'Unlock result not confirmed. Check its status before trying again.'),
     # The broker got only part of the form and did nothing.
-    ('cut_request', 'Nothing was changed: the request stopped before AKDBX acted on it. Try again.'),
+    ('cut_request', 'Nothing was changed. The request was interrupted. Try again.'),
 ])
 def test_an_unlock_without_a_result_restores_the_controls(synthetic_chromium, portal_lab, mode, text):
     _, _, cdp, session, _, _ = synthetic_chromium
@@ -329,7 +329,7 @@ def card_lab(deployed):
 def open_card_page(cdp, session, base, prepared):
     parts = urlsplit(prepared['private_url'])
     cdp.call('Page.navigate', {'url': base + parts.path + '?' + parts.query}, session)
-    wait_for(cdp, session, "document.readyState === 'complete' && document.title === 'AKDBX: Save AKDBX card'")
+    wait_for(cdp, session, "document.readyState === 'complete' && document.title === 'AKDBX: Save card'")
 
 
 def enter(cdp, session, values):
@@ -431,7 +431,7 @@ def test_card_page_shows_broker_refusal_and_vault_change(synthetic_chromium, car
     cdp.evaluate("document.querySelector('.portal-submit').click()", session)
     wait_for(cdp, session, "document.getElementById('save-status').classList.contains('is-error')")
     refused = button(cdp, session)
-    assert not refused['disabled'] and not refused['error'] and refused['label'] == 'Save card to AKDBX'
+    assert not refused['disabled'] and not refused['error'] and refused['label'] == 'Save card'
     assert refused['status'] == 'A card with this title already exists in this group. Choose another title.'
     # Another save changes the vault; this page can no longer save.
     other = begin_card(broker, metadata=dict(title='Synthetic other card', group='Web'))
@@ -448,12 +448,12 @@ def test_card_page_shows_broker_refusal_and_vault_change(synthetic_chromium, car
 SAVES = {
     # kind: (prepare, gated broker method, page title, idle label, busy label, synthetic input)
     'identity': (lambda broker: begin_identity(broker, fields=['tel']), ('identities', 'submit'),
-                 'Save AKDBX identity', 'Save identity to AKDBX', 'Saving identity\u2026', {'tel': '+49 000 000001'}),
+                 'Save identity', 'Save identity', 'Saving identity\u2026', {'tel': '+49 000 000001'}),
     'identity-update': (lambda broker: prepare_identity_update(broker), ('identities', 'submit'),
-                        'Update AKDBX identity', 'Update identity in AKDBX', 'Saving identity\u2026', {'tel': '+49 000 000002'}),
-    'password': (begin_password, ('writes', 'submit'), 'Confirm AKDBX password', 'Save to AKDBX',
+                        'Update identity', 'Update identity', 'Saving identity\u2026', {'tel': '+49 000 000002'}),
+    'password': (begin_password, ('writes', 'submit'), 'Confirm password', 'Save password',
                  'Saving password\u2026', {'password': 'public-synthetic-pass', 'confirmation': 'public-synthetic-pass'}),
-    'totp': (prepare_totp, ('writes', 'submit_totp'), 'Confirm AKDBX authenticator', 'Save authenticator',
+    'totp': (prepare_totp, ('writes', 'submit_totp'), 'Confirm authenticator', 'Save authenticator',
              'Saving authenticator\u2026', {'setup': KEY}),
 }
 
@@ -541,7 +541,7 @@ def test_save_page_keeps_a_correctable_form_and_shows_a_final_error(synthetic_ch
     cdp.evaluate("document.querySelector('.portal-submit').click()", session)
     wait_for(cdp, session, "document.getElementById('save-status').classList.contains('is-error')")
     refused = button(cdp, session)
-    assert not refused['disabled'] and not refused['error'] and refused['label'] == 'Save to AKDBX'
+    assert not refused['disabled'] and not refused['error'] and refused['label'] == 'Save password'
     assert refused['status'] == 'confirm destination and matching safe nonempty passwords'
     # The agent cancels the page; the next save shows the dashed error state.
     broker.dispatch(dict(action='cancel-write', write_handle=prepared['write_handle']))
@@ -737,8 +737,8 @@ def test_pairing_page_shows_the_unlock_busy_state_then_successfully_paired(synth
     _, _, cdp, session, _, _ = synthetic_chromium
     broker, channel, address, entered, release = pairing_lab
     cdp.call('Page.navigate', {'url': address}, session)
-    wait_for(cdp, session, "document.readyState === 'complete' && document.title === 'AKDBX: Pair the akdbx extension'")
-    assert cdp.evaluate("document.getElementById('portal-title').textContent", session) == 'Pair the akdbx extension'
+    wait_for(cdp, session, "document.readyState === 'complete' && document.title === 'AKDBX: Pair the browser extension'")
+    assert cdp.evaluate("document.getElementById('portal-title').textContent", session) == 'Pair the browser extension'
     idle = pairing_button(cdp, session)
     assert not idle['disabled'] and not idle['pending'] and not idle['bar'] and idle['label'] == 'Pair the extension'
     # The synthetic master password of the test vault; it is never read back.
@@ -756,7 +756,7 @@ def test_pairing_page_shows_the_unlock_busy_state_then_successfully_paired(synth
     wait_for(cdp, session, "document.getElementById('portal-title').textContent === 'Successfully paired'")
     assert cdp.evaluate("document.title", session) == 'AKDBX: Successfully paired'
     assert cdp.evaluate("document.querySelector('.sheet').textContent.includes("
-                        "'The extension is paired with akdbx until the browser or the broker restarts.')", session)
+                        "'The extension stays paired until the browser or the broker restarts.')", session)
     assert cdp.evaluate("document.querySelector('form') === null", session)
     assert broker.extension.approved == [channel.digest]
 
@@ -887,7 +887,7 @@ def test_hardware_key_without_the_extension_keeps_the_form(keys_lab):
             "document.querySelector('#unlock-status').classList.contains('is-error')", session):
         time.sleep(0.1)
     assert cdp.evaluate("document.querySelector('#unlock-status').textContent", session).startswith(
-        'The akdbx extension did not answer.')
+        'The extension did not answer.')
     # Nothing was sent, and the password and the choice stay for the next try.
     assert lab.received == [] and lab.broker.locked
     assert cdp.evaluate("document.querySelector('[data-hardware-key]').checked", session) is True
@@ -1024,7 +1024,7 @@ def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromi
         cdp.evaluate("document.querySelector('[data-quick-offer]').click()", session)
         wait_for(cdp, session, "document.getElementById('quick-status').textContent !== ''")
         assert cdp.evaluate("document.getElementById('quick-status').textContent", session) == (
-            'AKDBX did not confirm this choice. The page after your next master-password unlock shows whether it was saved.')
+            'Could not confirm this choice. The page after your next master-password unlock shows whether it was saved.')
         assert cdp.evaluate("[document.querySelector('[data-quick-offer]').checked, "
                             "document.querySelector('[data-quick-offer]').disabled]", session) == [False, True]
         assert broker.unlock_notifications.load_key_setup_hidden() is True

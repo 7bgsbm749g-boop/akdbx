@@ -21,7 +21,7 @@
     for (const element of [images, camera, manual, hidden]) element.value = "";
   }
   const NOT_CONFIRMED = "Import not confirmed. Check the request status; use a complete supported export or a fresh request.";
-  const NOTHING_IMPORTED = "Nothing was imported: the request stopped before AKDBX acted on it. Try again.";
+  const NOTHING_IMPORTED = "Nothing was imported. The request was interrupted. Try again.";
   class NothingDone extends Error {}
   // A whole page from the broker; a cut reply or a proxy's error page is not one.
   async function brokerPage(response) {

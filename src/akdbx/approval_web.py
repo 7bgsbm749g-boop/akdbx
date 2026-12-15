@@ -87,13 +87,13 @@ class UrlPage:
             rows = _rows((('Entry', facts['title']), ('Username', facts['username']), ('Saved website', 'None yet'),
                           ('Group', _group(facts['group'])), ('Website', (origin,))))
             return (f'<p>An agent asks to set the website of one saved login.</p>{rows}'
-                    f'<p>If you approve, akdbx saves <strong>{html.escape(origin)}</strong> as this login\'s website '
+                    f'<p>If you approve, the broker saves <strong>{html.escape(origin)}</strong> as this login\'s website '
                     'and can fill the login there. Approve only if this website belongs to the same account. '
                     'You can change it later in KeePassXC.</p>')
         rows = _rows((('Entry', facts['title']), ('Username', facts['username']), ('Saved website', facts['url']),
                       ('Group', _group(facts['group'])), ('New website', (origin,))))
         return (f'<p>An agent asks to use one saved login on another website.</p>{rows}'
-                f'<p>If you approve, akdbx can fill this login on <strong>{html.escape(origin)}</strong> too, '
+                f'<p>If you approve, the broker can fill this login on <strong>{html.escape(origin)}</strong> too, '
                 'as it does on the saved website. Approve only if this website belongs to the same account. '
                 'You can remove it later in KeePassXC (Additional URLs).</p>')
 
@@ -101,7 +101,7 @@ class UrlPage:
         return writes.approve_cross_site_url(op)
 
     def approved(self):
-        return f'Approved. akdbx can now fill this login on {self.origin}. You may close this page.'
+        return f'Approved. The broker can now fill this login on {self.origin}. You may close this page.'
 
 
 class ProcessorPage:
@@ -115,8 +115,8 @@ class ProcessorPage:
         self.mode, self.origin = op.values['mode'], op.values['origin']
         self.shop, self.site = op.values.get('shop'), site_of(self.origin) or self.origin
         self.title = {'approve': 'Approve a payment processor',
-                      'send-add': "Send a payment processor to akdbx's built-in list",
-                      'send-remove': "Ask akdbx to remove a payment processor from its built-in list"}[self.mode]
+                      'send-add': "Submit a payment processor to the built-in list",
+                      'send-remove': "Request removal from the built-in processor list"}[self.mode]
 
     def offers_send(self, trusted):
         return self.mode == 'approve' and trusted
@@ -124,7 +124,7 @@ class ProcessorPage:
     @staticmethod
     def send_box():
         return ('<p><label><input type="checkbox" name="send" value="yes"> Also send it to akdbx\'s built-in '
-                'list</label></p><p class="hint">akdbx signs a public pull request with only this address, '
+                'list</label></p><p class="hint">The broker signs a public pull request with only this address, '
                 'the date and your signature, never the shop. Trusted users only.</p>')
 
     def body(self, trusted):
@@ -133,20 +133,20 @@ class ProcessorPage:
             rows = _rows((('Payment processor', (self.site,)), ('Exact address', self.origin),
                           ('Where the agent met it', self.shop + ' (as the agent reports)')))
             return (f'<p>An agent asks to let card details go to a payment processor\'s card form.</p>{rows}'
-                    f'<p>If you approve, akdbx may fill card fields in card frames from <strong>{origin}</strong> '
+                    f'<p>If you approve, the broker may fill card fields in card frames from <strong>{origin}</strong> '
                     '(the company <strong>' + site + '</strong>) on any shop, for every card. Each fill still goes '
                     'only to the checkout page that the agent verified. Approve only if you know that this company '
                     'takes card payments for shops. You can remove it later in KeePassXC: the entry '
                     '\u201cakdbx: approved payment processors\u201d, one line per address.</p>')
         rows = _rows((('Payment processor', (self.site,)), ('Exact address', self.origin)))
         if self.mode == 'send-add':
-            what = ('add this address to akdbx\'s built-in list, for every akdbx user. '
-                    'It ships in akdbx\'s next release')
+            what = ('add this address to akdbx\'s built-in list, for all users. '
+                    'It ships in the next release')
         else:
             what = ('remove this address from akdbx\'s built-in list. '
                     'It ships at once, in a release of its own')
         return (f'<p>An agent asks to send a signed request to akdbx\'s public repository.</p>{rows}'
-                f'<p>If you approve, akdbx signs the request with your submission key: only the address, the date '
+                f'<p>If you approve, the broker signs the request with your submission key: only the address, the date '
                 f'and your signature, never a shop or anything about a purchase. The agent then opens a public pull '
                 f'request to {what} once its checks pass.</p>')
 
@@ -155,7 +155,7 @@ class ProcessorPage:
 
     def approved(self):
         if self.mode == 'approve':
-            return (f'Approved. akdbx may now fill card fields in card frames from {self.origin}. '
+            return (f'Approved. The broker can now fill card fields in frames from {self.origin}. '
                     'You may close this page.')
         return 'Approved and signed. The agent opens the pull request now. You may close this page.'
 
@@ -177,8 +177,8 @@ class AppPage:
                       ('Group', _group(facts['group']))))
         package = html.escape(app['package'])
         return ('<p>An agent asks to let one Android app receive one saved login.</p>' + rows +
-                '<p>If you approve, akdbx can fill this login into sign-in pages that this app shows inside '
-                'itself (its web view), on the Android devices that akdbx uses. <strong>The app can read what '
+                '<p>If you approve, the broker can fill this login into sign-in pages that this app shows inside '
+                'itself (its web view), on the Android devices that use this broker. <strong>The app can read what '
                 'goes into its own web view, the same as if you typed it there.</strong> Approve only if you '
                 'trust this app with this account. You can remove it later in KeePassXC: the additional URL '
                 f'androidapp://{package} and the field akdbx.android-app-signer.{package}.</p>')
@@ -187,7 +187,7 @@ class AppPage:
         return writes.approve_app(op)
 
     def approved(self):
-        return f'Approved. akdbx can now fill this login in {self.app["label"] or self.app["package"]}. ' \
+        return f'Approved. The broker can now fill this login in {self.app["label"] or self.app["package"]}. ' \
                'You may close this page.'
 
 

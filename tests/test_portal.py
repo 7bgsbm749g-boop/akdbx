@@ -70,6 +70,7 @@ def test_private_forms_results_errors_and_branding(deployed, kind):
     code, headers, page = call(socket, 'GET', route)
     assert code == 200
     markup = check_page(headers, page)
+    assert b'AKDBX' not in page.split(b'<section', 1)[1].split(b'</section>', 1)[0]
     if kind == 'import':
         manual, = [a for t, a in markup.tags if t == 'input' and a.get('id') == 'manual']
         assert 'name' not in manual and 'required' not in manual
@@ -114,7 +115,7 @@ def test_unlock_failed_rate_limit_and_ready_pages(tmp_path):
         code, headers, page = call(socket, 'GET', route)
         assert code == 200
         check_page(headers, page)
-        assert b'<h1 id="portal-title">Unlock AKDBX</h1>' in page
+        assert b'<h1 id="portal-title">Unlock vault</h1>' in page
         assert b'role="progressbar"' in page and b'aria-valuenow' not in page
         assert b'role="status"' in page
         for left in (2, 1):
@@ -138,7 +139,7 @@ def test_unlock_failed_rate_limit_and_ready_pages(tmp_path):
             code, headers, page = call(socket, method, route, 'password=synthetic' if method == 'POST' else None)
             assert code == 200
             check_page(headers, page)
-            assert b'The AKDBX broker is ready.' in page
+            assert b'The broker is ready.' in page
     finally:
         server.shutdown()
         server.server_close()

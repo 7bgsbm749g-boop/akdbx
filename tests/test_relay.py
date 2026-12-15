@@ -1074,7 +1074,7 @@ def test_serve_moves_to_the_new_port_and_serves_the_origin_without_a_port(fake, 
         path = '/?' + urlsplit(broker.unlock_url).query
         # The browser sends Host without the default port.
         status, body, _ = phone_request(fake.public_port, name, fake.acme_ca.client_context(), path=path, host=name)
-        seen['page'] = status, b'Unlock AKDBX on <strong>' in body
+        seen['page'] = status, b'Unlock the vault on <strong>' in body
 
     monkeypatch.setattr(cli, 'X11Typer', RecordingTyper)
     monkeypatch.setattr(cli, 'serve', exercise)

@@ -364,7 +364,7 @@ def test_update_page_renames_but_keeps_the_group(deployed):
                                     metadata=dict(title=selected['title'], group='Web')))
     prepared = prepare()
     code, _, body = page(socket, prepared)
-    assert code == 200 and b'Update AKDBX card' in body and b'<select id="group" disabled' in body
+    assert code == 200 and b'<h1 id="portal-title">Update card</h1>' in body and b'<select id="group" disabled' in body
     assert b'An updated card stays in its folder.' in body and b'name="group"' not in body
     code, _, body = post(socket, prepared, group='')
     assert code == 409 and b'An updated card stays in its current group.' in body
