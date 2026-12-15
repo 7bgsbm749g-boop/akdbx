@@ -138,6 +138,31 @@ def test_native_registration_and_browser_assertion(device):
     assert rp.authenticate_complete(state, [cred], reply) == cred
 
 
+def test_webview_host_assertion_for_a_browser_passkey(device):
+    # WebView FOR_APP is an Android origin after the provider verifies Digital Asset Links.
+    d = device
+    assert d.approve(d.pair(register=True)) == 200
+    rp = Fido2Server(PublicKeyCredentialRpEntity(id=RP, name='Test'), verify_origin={APP, WEB}.__contains__)
+    opts, state = rp.register_begin(PublicKeyCredentialUserEntity(id=b'1234', name='Alice'))
+    data = pk.client_data_json('webauthn.create', opts.public_key.challenge, WEB)
+    result = d.call(kind='create', origin=WEB, options=json.dumps(dict(opts.public_key)),
+                    hash=pk.b64url(hashlib.sha256(data).digest()))
+    created = result['credential']
+    assert created['response']['clientDataJSON'] == ''
+    created['response']['clientDataJSON'] = pk.b64url(data)
+    cred = rp.register_complete(state, created).credential_data
+
+    opts, state = rp.authenticate_begin([cred])
+    request = dict(kind='get', origin=APP, app='org.example.hybrid', options=json.dumps(dict(opts.public_key)))
+    assert d.call(**request, hash=pk.b64url(bytes(32))) == mobile.DENIED
+    ref = d.call(**request)['choices'][0]['selection']
+    assert d.call(**dict(request, app='org.example.other'), selection=ref) == mobile.DENIED
+    reply = d.call(**request, selection=ref)['credential']
+    assert pk.unb64url(reply['response']['clientDataJSON']) == pk.client_data_json(
+        'webauthn.get', opts.public_key.challenge, APP)
+    assert rp.authenticate_complete(state, [cred], reply) == cred
+
+
 def test_pairing_link_only_on_configured_origin():
     from akdbx import cli
     from akdbx.protocol import ProtocolError

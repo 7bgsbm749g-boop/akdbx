@@ -99,6 +99,15 @@ internal fun otp(raw: String, time: Long): String {
     return n.toString().padStart(digits, '0').takeLast(digits)
 }
 
+// The WebAuthn limited verifier compares a byte prefix. JSONObject does not
+// guarantee member order. Keep the broker's type, challenge, origin, crossOrigin order.
+internal fun appClientData(kind: String, challenge: ByteArray, origin: String): ByteArray {
+    require(kind == "create" || kind == "get")
+    require(origin.matches(Regex("android:apk-key-hash:[A-Za-z0-9_-]{43}")))
+    return """{"type":"webauthn.$kind","challenge":"${challenge.url64()}","origin":"$origin","crossOrigin":false}"""
+        .toByteArray()
+}
+
 /** Only AKDBX's own KDBX is writable. A linked snapshot stays byte-for-byte intact. */
 internal class Local private constructor(
     private val file: File, private val db: KeePassDatabase, private val linked: KeePassDatabase?,
@@ -198,11 +207,10 @@ internal class Local private constructor(
         val kind = request.getString("kind")
         val challenge = options.getString("challenge").bytes64()
         require(challenge.size in 16..1024)
-        val client = JSONObject().put("type", "webauthn.$kind").put("origin", request.getString("origin"))
-            .put("challenge", challenge.url64()).put("crossOrigin", false).toString().toByteArray()
         val hash = request.optString("hash").takeIf { it.isNotEmpty() }?.bytes64()
+        val client = if (hash == null) appClientData(kind, challenge, request.getString("origin")) else byteArrayOf()
         val auth = rp.toByteArray().hash() + flags.toByte() + ByteArray(4)
-        val body = JSONObject().put("clientDataJSON", if (hash == null) client.url64() else "")
+        val body = JSONObject().put("clientDataJSON", client.url64())
         build(body, auth, hash ?: client.hash())
         return JSONObject().put("credential", JSONObject().put("rawId", id).put("id", id).put("type", "public-key")
             .put("response", body).put("authenticatorAttachment", "platform").put("clientExtensionResults", JSONObject()))

@@ -19,7 +19,7 @@ Choose where the vault lives in the AKDBX app.
 | Mode | What the phone keeps | New passkeys | Works offline |
 | --- | --- | --- | --- |
 | Paired broker | Broker address, TLS public key pin, device code and Android Keystore signing key | Broker vault when approved | No |
-| Device vault | A password-protected KDBX and, optionally, an encrypted snapshot of another file | Device KDBX | Yes for websites. Native app verification needs a network connection. |
+| Device vault | A password-protected KDBX and, optionally, an encrypted snapshot of another file | Device KDBX | Yes in Chrome. Native apps and WebViews need a network connection for verification. |
 
 ## Use the broker
 
@@ -111,8 +111,29 @@ site's relying party ID. New keys use ES256 and KeePassXC passkey fields.
 For native apps AKDBX checks the exact package and signer in the website's
 HTTPS `/.well-known/assetlinks.json` for `delegate_permission/common.get_login_creds`.
 For a native password request, enter the associated domain when prompted.
-If the association cannot be verified, AKDBX refuses. Embedded web views,
-other browsers and ambiguous forms are unsupported.
+If the association cannot be verified, AKDBX refuses. Other browsers and
+ambiguous forms are unsupported.
+
+### Passkeys in an Android WebView
+
+An app can use AKDBX to create and use passkeys for a website it owns.
+The host must enable [WebView authentication for the app](https://developer.android.com/identity/sign-in/credential-manager-webview)
+with `WEB_AUTHENTICATION_SUPPORT_FOR_APP`. Use an explicit passkey action.
+WebView does not support conditional mediation.
+
+Credential Manager identifies the host app. AKDBX uses the same checks as for
+a native app. For both operations the exact relying party (RP) domain must
+[authorize the package and current signing certificate](https://developer.android.com/identity/credential-manager/prerequisites)
+in its own Digital Asset Links file. It must return HTTP 200 and
+`Content-Type: application/json` over HTTPS without a redirect. The server must
+accept `android:apk-key-hash:HASH`, where `HASH` is the unpadded base64url
+encoding of the SHA-256 hash of the APK signing certificate.
+
+The WebView URL cannot grant access to a site's passkeys. If a third-party
+identity provider does not authorize the app, use a supported
+[browser sign-in flow](https://developer.android.com/identity/passkeys/architecture#webview)
+such as Auth Tab. This support covers passkeys through Credential Manager.
+It does not enable form autofill inside a WebView.
 
 ## Build and test
 
@@ -128,6 +149,24 @@ on a test device with synthetic credentials. The lab runner in the Android
 test APK is separate from the provider. It can capture the empty setup view,
 prepare a synthetic device vault, and supply that vault's test password for
 example.com requests. Never run it against a personal installation.
+
+For the provider side of WebView app mode, install the debug APKs on an
+isolated test emulator. Set `ANDROID_SERIAL` to its serial. Run the following
+commands from the repository root.
+
+```sh
+apk=android/provider/build/outputs/apk
+adb install "$apk/debug/AKDBX-debug.apk"
+adb install -t "$apk/androidTest/debug/AKDBX-debug-androidTest.apk"
+runner=org.akdbx.provider.debug.test/org.akdbx.provider.Lab
+adb shell am instrument -w -e case webview-passkeys "$runner"
+```
+
+Expect `INSTRUMENTATION_CODE: -1`. This case uses the signed debug app,
+AndroidX request bundles, synthetic Digital Asset Links and a temporary KDBX.
+It checks registration, the signed assertion and rejection of a browser origin
+claimed by the app. It leaves provider settings unchanged. Test the web page,
+system chooser and server separately.
 
 For repeat fills, use a fresh test emulator with stable Chrome. Set
 `ANDROID_SERIAL` to its serial and run these commands from the repository root.

@@ -34,26 +34,28 @@ class PolicyTest {
     @Test fun webPasskeysNeedTheRelyingPartyAndBrowserHash() {
         val caller = Caller("browser", "", "https://accounts.example.com", completeOrigin = true)
         val hash = ByteArray(32)
-        val request = caller.verified("get", "example.com", "{}", hash)
+        fun options(rp: String) = JSONObject().put("rpId", rp).toString()
+        val request = caller.verified("get", "example.com", options("example.com"), hash)
         assertEquals("https://accounts.example.com", request.getString("origin"))
         for (rp in listOf("com", "ample.com", "example.net", "EXAMPLE.com", "co.uk")) {
-            assertThrows(Exception::class.java) { caller.verified("get", rp, "{}", hash) }
+            assertThrows(Exception::class.java) { caller.verified("get", rp, options(rp), hash) }
         }
-        assertThrows(Exception::class.java) { caller.verified("get", "example.com", "{}", null) }
-        assertThrows(Exception::class.java) { caller.verified("get", "example.com", "{}", ByteArray(31)) }
+        assertThrows(Exception::class.java) { caller.verified("get", "example.com", options("example.com"), null) }
+        assertThrows(Exception::class.java) { caller.verified("get", "example.com", options("example.com"), ByteArray(31)) }
     }
 
     @Test fun linksMustAuthorizeThatAppAndSignerForLogins() {
+        val signer = "synthetic cert".toByteArray().hash().hex()
         val target = JSONObject().put("namespace", "android_app").put("package_name", "com.example.login")
-            .put("sha256_cert_fingerprints", JSONArray().put("AA:11"))
+            .put("sha256_cert_fingerprints", JSONArray().put(signer.chunked(2).joinToString(":").uppercase()))
         val item = JSONObject().put("target", target)
         val statements = JSONArray().put(item)
         item.put("relation", JSONArray().put("delegate_permission/common.handle_all_urls"))
-        assertFalse(permits(statements, "com.example.login", "aa11"))
+        assertFalse(permits(statements, "com.example.login", signer))
         item.put("relation", JSONArray().put("delegate_permission/common.get_login_creds"))
-        assertFalse(permits(statements, "com.example.other", "aa11"))
-        assertFalse(permits(statements, "com.example.login", "bb22"))
-        assertTrue(permits(statements, "com.example.login", "aa11"))
+        assertFalse(permits(statements, "com.example.other", signer))
+        assertFalse(permits(statements, "com.example.login", "ba".repeat(32)))
+        assertTrue(permits(statements, "com.example.login", signer))
     }
 
     @Test fun rfc6238() {

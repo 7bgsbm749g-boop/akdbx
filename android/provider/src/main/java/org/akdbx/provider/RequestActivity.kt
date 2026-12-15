@@ -57,7 +57,6 @@ class RequestActivity : Screen() {
                 caller = Caller.from(request.callingAppInfo)
                 options = opt.requestJson
                 hash = opt.clientDataHash
-                account = JSONObject(opt.requestJson).getJSONObject("user").getString("name")
             }
             "get", "password" -> {
                 val request = Handler.retrieveProviderGetCredentialRequest(intent)!!
@@ -70,12 +69,11 @@ class RequestActivity : Screen() {
             }
             else -> error("Unknown request")
         }
-        val json = options?.let { JSONObject(it) }
-        val domain = when (kind) {
-            "get" -> json!!.getString("rpId")
-            "create" -> json!!.getJSONObject("rp").getString("id")
-            else -> caller.web?.removePrefix("https://")
-        }
+        val domain = options?.let {
+            val json = JSONObject(it)
+            if (kind == "create") account = json.getJSONObject("user").getString("name")
+            passkeyRp(kind, json)
+        } ?: caller.web?.removePrefix("https://")
         val formHost = caller.formHost
         if (formHost != null) {
             header("Check the website", formHost)
