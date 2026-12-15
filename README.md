@@ -122,7 +122,8 @@ field pins or window pins, and Android devices use `akdbx android`; the
 [broker in its own account](#broker-in-its-own-account-linux-0730) (Linux)
 has the extension route and, from 0.77.0, the CDP route: your CLI connects to
 Chrome and passes the connection to the broker. It refuses window pins, native
-field pins and Android devices.
+field pins and Android devices over adb (not the Android credential provider,
+which pairs over HTTPS).
 
 | | Extension route (0.21.0+) | CDP route |
 | --- | --- | --- |
@@ -526,8 +527,9 @@ your user then cannot read its memory or its files, change its code or settings,
   takes. A broker that runs as your own user takes no socket: the kernel closes a passed socket, and a request
   that names a DevTools path is refused. The CDP route stays a privileged local interface: the broker cannot tell
   a fake DevTools server of your user from your Chrome, as with a broker of your own user.
-- Window pins (X11 and XWayland), native field pins (AT-SPI) and Android devices need your display, your session
-  bus or your adb server. A broker in its own account does not offer them in `akdbx status` (for example
+- Window pins (X11 and XWayland), native field pins (AT-SPI) and Android devices over adb (`akdbx android`) need
+  your display, your session bus or your adb server. This does not cover the
+  [Android credential provider](docs/android-provider.md): it pairs with the broker over HTTPS, not adb. A broker in its own account does not offer them in `akdbx status` (for example
   `native_field_supported` is false), and refuses them with a clear message before any vault access, also when it
   is locked.
   Use the browser extension route (`--route extension`) or the CDP route for these sites.

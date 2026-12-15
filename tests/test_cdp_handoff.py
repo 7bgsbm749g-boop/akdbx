@@ -535,6 +535,10 @@ def test_an_isolated_broker_does_not_offer_the_routes_that_it_refuses(tmp_path, 
     assert status['native_field_supported'] is False and status['native_field_modes'] == []
     assert status['target_fill_modes'] == [] and 'target_slot_protocol' not in status
     assert status['android_devices_configured'] is False and status['android_fill_modes'] == []
+    assert not (status['android_managed_emulators'] or status['android_generated_password']
+                or status['android_pending_totp'])
+    # The Android credential provider pairs over HTTPS, not adb: it is not refused.
+    assert devtools_handoff.refusal('android-pair') is None and devtools_handoff.refusal('android-unpair') is None
     assert not {'native', 'window'} & set(status['sms_fill_routes'])
     # A broker of the desktop user itself is unchanged.
     monkeypatch.setattr(runtime, '_client_uid', None)
@@ -570,9 +574,17 @@ def test_the_cli_lists_the_slots_that_an_isolated_broker_cannot_read(private_tmp
     cli.main(['status'])
     status = json.loads(capsys.readouterr().out)
     assert status['browser_slots'] == ['slot1', 'slot2'] and status['browser_slots_live'] == ['slot2']
-    # The broker's own refusal sends the user to that status.
+    # The broker's own refusals send the user to that status, and the card and identity CLIs accept them.
     monkeypatch.setattr(runtime, '_client_uid', os.getuid())
-    assert 'run akdbx status to list them' in str(browser_slots.BrowserSlots(private_tmp / 'unread').required())
+    from akdbx import card_cli, identity_cli
+    unread = browser_slots.BrowserSlots(private_tmp / 'unread')
+    with pytest.raises(browser_slots.SlotError) as unknown:
+        unread.profile('slot3')
+    for refusal in (str(unread.required()), str(unknown.value)):
+        assert refusal.endswith('(slots: run akdbx status to list them)'), refusal
+        response = {'ok': False, 'error': refusal}
+        assert card_cli.valid_receipt('pin-card-target', response, None)
+        assert identity_cli.valid_receipt(type('Args', (), {'command': 'pin-identity-target'})(), response)
     # A broker of this user lists its slots itself.
     monkeypatch.setattr(cli, 'request', lambda path, payload, **options: dict(
         ok=True, browser_profile_root=str(root), browser_slots=['slot1']))
@@ -791,7 +803,7 @@ def test_the_cli_keeps_the_card_transport_checks(private_tmp, chrome, action):
 
 
 @pytest.mark.parametrize('action', ['pin-password-target', 'pin-card-target'])
-@pytest.mark.parametrize('writer', ['broker account', 'another user', 'group'])
+@pytest.mark.parametrize('writer', ['broker account', 'inherited from isolate', 'another user', 'group'])
 def test_the_broker_accounts_acl_entry_above_the_profile_is_allowed(private_tmp, chrome, action, writer):
     """isolate gives the broker account write access to the vault folder: a profile below it still works."""
     from akdbx import posix_acl
@@ -804,6 +816,14 @@ def test_the_broker_accounts_acl_entry_above_the_profile_is_allowed(private_tmp,
     try:
         if writer == 'group':
             os.fchmod(fd, 0o770)
+        elif writer == 'inherited from isolate':
+            # What isolate gives the vault folder; a folder made later below it inherits both default entries.
+            try:
+                posix_acl.grant(fd, OTHER, 7)
+                posix_acl.grant(fd, OTHER, 6, default=True)
+                posix_acl.grant(fd, os.getuid(), 6, default=True)
+            except posix_acl.AclError:
+                pytest.skip('this file system keeps no POSIX ACL')
         else:
             try:
                 posix_acl.grant(fd, OTHER if writer == 'broker account' else OTHER + 1, 7)
@@ -812,9 +832,23 @@ def test_the_broker_accounts_acl_entry_above_the_profile_is_allowed(private_tmp,
     finally:
         os.close(fd)
     assert vault_folder.stat().st_mode & 0o070 == 0o070  # The mask makes it look group-writable.
+    if writer == 'inherited from isolate':
+        profiles = vault_folder / 'profiles'
+        os.mkdir(profiles, 0o777)  # as mkdir makes it
+        profile = profiles / 'chrome'
+        profile.mkdir(mode=0o700)
+        chrome.publish(profile)
+        fd = os.open(profiles, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            entries = posix_acl.read(fd)
+        finally:
+            os.close(fd)
+        assert {(posix_acl.USER, OTHER), (posix_acl.USER, os.getuid())} <= {
+            (tag, ident) for tag, perm, ident in entries if perm & posix_acl.WRITE}
+        assert profiles.stat().st_mode & 0o020
     caps = dict(cdp_handoff_protocol=1, cdp_handoff_profiles={action: str(profile)})
     payload = {'action': action}
-    if writer == 'broker account':
+    if writer in {'broker account', 'inherited from isolate'}:
         devtools_handoff.client_handoff(OTHER, caps, payload, 'cdp')['handoff'].close()
         assert payload[devtools_handoff.FIELD] == PATH and chrome.accepted == 1
     else:

@@ -26,7 +26,8 @@ PROTOCOL = 1
 FIELD = 'browser_slot'
 NAME = re.compile(r'slot[1-9][0-9]?')
 MAX_SLOTS = 99
-_LIST = r'(?:slot[1-9][0-9]?(?:, slot[1-9][0-9]?)*|none)'
+# A broker in its own account that cannot read the slot root sends its user to `akdbx status`.
+_LIST = r'(?:slot[1-9][0-9]?(?:, slot[1-9][0-9]?)*|none|run akdbx status to list them)'
 # Every slot refusal is one of these exact messages, so the CLI can accept
 # them without passing through any other broker text.
 MESSAGES = re.compile(

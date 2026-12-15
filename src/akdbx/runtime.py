@@ -72,20 +72,25 @@ def writable_only_by(target, writers) -> bool:
     """Linux: True when the POSIX ACL of this folder lets only its owner and the users ``writers`` change it.
 
     With an ACL, the group bits of the mode are the ACL mask, so a named entry of
-    one user makes the folder look group-writable. ``target`` is a path (not
-    followed) or an open descriptor. Without writers or an ACL, False.
+    one user makes the folder look group-writable. A named entry of the owner
+    counts as the owner (a folder made below the vault folder inherits isolate's
+    default entries for the broker account and the desktop user). ``target`` is a
+    path (not followed) or an open descriptor. Without writers or an ACL, False.
     """
     if sys.platform != 'linux' or not writers:
         return False
     from . import posix_acl
     try:
         if isinstance(target, int):
+            owner = os.fstat(target).st_uid
             raw = os.getxattr(f'/proc/self/fd/{target}', posix_acl.ACCESS)  # also an O_PATH descriptor
         else:
+            owner = os.lstat(target).st_uid
             raw = os.getxattr(target, posix_acl.ACCESS, follow_symlinks=False)
         entries = posix_acl.parse(raw)
     except OSError:
         return False
+    writers = {owner, *writers}
     mask = next((perm for tag, perm, _ in entries if tag == posix_acl.MASK), 0o7)
     for tag, perm, ident in entries:
         if tag == posix_acl.OTHER and perm & posix_acl.WRITE:

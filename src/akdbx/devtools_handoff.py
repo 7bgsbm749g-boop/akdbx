@@ -50,7 +50,8 @@ MISSING = ('browser connection missing: a broker in its own account gets the Chr
 # Routes that reach the desktop directly. A broker in its own account refuses them before any work.
 WINDOW_REFUSAL = 'autofill not started: window pins are not available with a broker in its own account'
 NATIVE_REFUSAL = 'autofill not started: native field pins are not available with a broker in its own account'
-ANDROID_REFUSAL = 'autofill not started: Android devices are not available with a broker in its own account'
+ANDROID_REFUSAL = ('autofill not started: Android devices over adb are not available with a broker in its own '
+                   'account')
 # CLI refusals before any request is sent.
 OLD_BROKER = ('the broker runs in its own account and lacks CDP handoff protocol 1; require broker 0.77.0 or '
               'newer; request not sent')
@@ -93,11 +94,15 @@ def refusal(action):
 
 
 def restrict(caps: dict) -> dict:
-    """A broker in its own account does not offer the window, native field and Android routes that it refuses."""
+    """A broker in its own account does not offer the window, native field and Android (adb) routes that it refuses.
+
+    The Android credential provider (`mobile`, HTTPS pairing) does not use adb and stays as it is.
+    """
     if not serves_another_user():
         return caps
     caps = dict(caps, native_field_supported=False, native_field_modes=[], target_fill_modes=[],
-                android_fill_modes=[], android_webview_modes=[], android_devices_configured=False)
+                android_fill_modes=[], android_webview_modes=[], android_devices_configured=False,
+                android_managed_emulators=False, android_generated_password=False, android_pending_totp=False)
     caps.pop('target_slot_protocol', None)
     if isinstance(caps.get('sms_fill_routes'), list):
         caps['sms_fill_routes'] = [route for route in caps['sms_fill_routes'] if route not in {'native', 'window'}]

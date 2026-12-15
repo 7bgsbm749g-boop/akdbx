@@ -513,5 +513,6 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   passes the connected socket with the request; the broker checks the socket
   and does the handshake itself. CI runs a real broker in a second system
   account with a fake DevTools server. Window pins, native field pins and
-  Android devices refuse with such a broker. See
+  Android devices over adb refuse with such a broker (the Android credential
+  provider pairs over HTTPS and is not part of that refusal). See
   [Broker in its own account](../README.md#broker-in-its-own-account-linux-0730).

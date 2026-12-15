@@ -832,6 +832,23 @@ def test_a_new_default_route_is_reported_with_the_same_profile(system):
     assert 'Pins use the browser extension route by default' in note and str(profile) in note
 
 
+def test_a_route_change_is_reported_after_a_failed_restart(system):
+    profile = system.home / 'chrome-cdp'
+    _saved_setup(system, cdp_profile=str(profile), browsers=[])
+    _tailscale(system).execute()
+    _saved_setup(system, cdp_profile=str(profile), browsers=['chrome'])
+    system.runner.fail = {'systemctl restart'}
+    with pytest.raises(Refusal, match='restart'):
+        _tailscale(system).execute()
+    assert json.loads(system.record.read_text())['default_route'] == 'extension'
+    system.runner.fail = set()
+    # The repair reaches the broker with the new route: the note compares with the last working broker.
+    result = _tailscale(system).execute()
+    note = next(line for line in result['next'] if 'Window pins (X11)' in line)
+    assert 'Pins use the browser extension route by default' in note
+    assert json.loads(system.record.read_text())['applied_routes'] == [str(profile), 'extension']
+
+
 def test_a_login_service_without_a_service_manager_is_refused(system, tmp_path):
     system.runner.manager = False
     with pytest.raises(Refusal, match='service manager does not answer'):
