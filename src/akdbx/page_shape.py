@@ -189,9 +189,10 @@ def _merchant_reason(cdp, top, session, context, request, point=True):
 
 def capture(cards, request):
     """One target's shape and the reasons a pin of ``kind``/``field`` would give; no pin, no value."""
-    from .browser_card import CardTargetError, relation_reason, secure_url
+    from .browser_card import CardTargetError, checkout_relation, relation_reason, secure_url
     request, profile, _ = browser_slots.select(request, cards.profile, cards.slots)
     allowed = {'action', 'shape_protocol', 'page_id', 'frame_id', 'top_url', 'frame_url', 'selector', 'kind', 'field'}
+    allowed |= card_processor.checkout_keys(request.get('kind'), request, ShapeError)
     if (set(request) - {'field_purpose', 'allow_autocomplete_off', 'phone_digit', 'of_last'} != allowed
             or request.get('shape_protocol') != PROTOCOL
             or type(request['shape_protocol']) is not int or request.get('kind') not in KINDS or profile is None
@@ -224,7 +225,7 @@ def capture(cards, request):
         # The frame rule of the card, identity and code pins (password frames have their own policy).
         # While the vault is locked the user's approved processor list is empty.
         if kind in ('card', 'identity', 'code'):
-            relation = card_processor.frame_kind(request['top_url'], request['frame_url'], cards.approved())
+            relation = checkout_relation(kind, request, cards.approved())
             reason = relation_reason(kind, relation)
             if reason:
                 found.append(reason)
@@ -238,6 +239,7 @@ def capture(cards, request):
             if info['url'] != request['top_url']:
                 raise _Unread('page-changed')
             top = cdp.call('Target.attachToTarget', dict(targetId=request['page_id'], flatten=True))['sessionId']
+            request = card_processor.resolve_frame(cdp, top, request, _Unread)
             session = _frame_session(cdp, top, request)
             context = cdp.call('Page.createIsolatedWorld', dict(frameId=request['frame_id'],
                                worldName='akdbx-shape-v1'), session)['executionContextId']
@@ -265,7 +267,7 @@ def capture(cards, request):
             if (kind in ('card', 'identity', 'code') and not (CHANGED | NO_FIELD) & set(diagnosed)
                     and _closed_root(cdp, session, context, request['selector'])):
                 diagnosed.append('field-shadow')
-            if kind == 'card' and relation in ('site', 'processor') and not CHANGED & set(diagnosed):
+            if relation in ('site', 'processor', 'address') and not CHANGED & set(diagnosed):
                 # The card pin's checks of the frame's owner on the merchant page, also after a reason
                 # of the field itself: a capture lists every reason.
                 owner = _merchant_reason(cdp, top, session, context, request,

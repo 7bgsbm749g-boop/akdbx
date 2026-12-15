@@ -204,6 +204,10 @@ def chrome(tmp_path, request):
                       e.target.value = e.target.value.replace('/', ' / ');
                   });
                   </script>'''
+            elif self.path == '/hosted-checkout':
+                body = frame_page('https://js.stripe.com/hosted-fields#' + 'x' * 165000)
+            elif self.path == '/hosted-fields':
+                body = b'<input id=zip autocomplete="billing postal-code"><input id=number autocomplete=cc-number>'
             elif self.path == urlsplit(STRIPE_HABANERO_FRAME).path:
                 body = HABANERO
             elif self.path in ('/habanero', urlsplit(CHECKOUT_URL).path, '/intermediate'):

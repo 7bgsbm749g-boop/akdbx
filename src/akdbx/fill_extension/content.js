@@ -182,7 +182,7 @@
     }
   }
 
-  // crossOrigin: the browser's frame chain shows a card frame of another origin
+  // crossOrigin: the browser's frame chain shows a checkout frame of another origin
   // than the top page (background.js); its merchant parent then holds the guard.
   async function pin(kind, spec, frameURL, topURL, crossOrigin = false) {
     for (const [id, item] of pins) {
@@ -214,7 +214,7 @@
         const identity = kind === "identity";
         // The broker checked the purpose; a card frame of another origin takes one too.
         const purpose = typeof spec.field_purpose === "string";
-        state = CARD_PIN(spec.selector, spec.field, frameURL, topURL, !identity && crossOrigin === true, identity,
+        state = CARD_PIN(spec.selector, spec.field, frameURL, topURL, crossOrigin === true, identity,
           purpose ? spec.field_purpose : false, purpose && spec.allow_autocomplete_off === true, shadowRootOf);
       } else if (kind === "code") {
         // An SMS code or a source's webhook URL, never a field of another kind.
@@ -257,7 +257,7 @@
       ? {index: spec.phone_digit - 1, count: spec.of_last} : false;
     let found = null;
     try {
-      found = DIAGNOSE(spec.selector, kind, spec.field, frameURL, topURL, kind === "card" && crossOrigin === true,
+      found = DIAGNOSE(spec.selector, kind, spec.field, frameURL, topURL, (kind === "card" || kind === "identity") && crossOrigin === true,
         purpose, purpose && spec.allow_autocomplete_off === true, digit, shadowRootOf);
     } catch {
       found = null;

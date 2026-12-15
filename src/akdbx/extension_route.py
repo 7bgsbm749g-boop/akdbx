@@ -128,6 +128,7 @@ CARD_PURPOSE_VERSION = (0, 18, 0)
 # binds its fields by token or field purpose, with no vendor tables. An older one is
 # never asked for one when the frame URL shows it.
 CARD_FRAME_VERSION = (0, 27, 0)
+CHECKOUT_FRAME_VERSION = (0, 30, 0)
 # The toolbar popup offers the inbox's texted codes for a focused one-time-code field.
 POPUP_SMS_VERSION = (0, 15, 0)
 MAX_POPUP_TEXTS = 8
@@ -341,6 +342,15 @@ def card_route(chain, approved=()):
     top = _secure(chain[0]['url'])
     if (len(chain) > 16 or any(_secure(hop['url']) != top for hop in chain[:-1])
             or card_processor.frame_kind(chain[0]['url'], chain[-1]['url'], approved) is None):
+        raise ExtensionError()
+
+
+def address_route(chain, approved):
+    """Only a trusted payment frame directly below same-origin ancestors."""
+    from . import card_processor
+    top = _secure(chain[0]['url'])
+    if (any(_secure(hop['url']) != top for hop in chain[:-1])
+            or not card_processor.address_allowed(chain[0]['url'], chain[-1]['url'], approved)):
         raise ExtensionError()
 
 
@@ -1546,6 +1556,8 @@ class ExtensionHub:
         protocol = kind + '_protocol'
         allowed = {'action', protocol, 'page_id', 'frame_id', 'top_url', 'selector', 'field', 'route'}
         allowed |= set(request) & {'frame_url'}
+        checkout = card_processor.checkout_keys(kind, request, ExtensionError)
+        allowed |= checkout
         fields = {'card': CARD_FIELDS, 'identity': IDENTITY_FIELDS, 'code': CODE_FIELDS}[kind]
         from .browser_card import CardTargetError, field_purpose, secure_url
         try:
@@ -1586,6 +1598,10 @@ class ExtensionHub:
             # an older one is never asked for one.
             spec.update(phone_digit=request['phone_digit'], of_last=request['of_last'])
             needs = PHONE_DIGIT_VERSION
+        if checkout:
+            # These options are also bound to the broker's sealed fill, including the full URL digest.
+            spec.update({key: request[key] for key in checkout})
+            needs = CHECKOUT_FRAME_VERSION
         channel, tab_id, pin_id, chain, created = self._pin(kind, request, spec, request.get('frame_url'), hardened=False,
                                                             needs=needs)
         try:
@@ -1593,8 +1609,10 @@ class ExtensionHub:
             try:
                 if kind == 'card':
                     card_route(chain, approved)
+                elif spec.get('address_processor'):
+                    address_route(chain, approved)
                 else:
-                    identity_route(chain)  # Identities and codes: only frames of the top origin.
+                    identity_route(chain)
             except ExtensionError:
                 reason = route_reason(kind, chain, approved)
                 raise (PageRefusal(reason) if reason else ExtensionError()) from None
@@ -1642,10 +1660,12 @@ class ExtensionHub:
         if pin.closed or pin.expires <= self.clock() or remaining <= 0 or not ready():
             return 'refused'
         max_age_ms = max(0, min(TTL * 1000, (deadline - pin.created) * 1000))
-        if pin.kind == 'card':
+        address = pin.kind == 'identity' and pin.spec.get('address_processor')
+        if pin.kind == 'card' or address:
             # The user may have withdrawn the processor since the pin: check the frame chain again.
             try:
-                card_route(pin.chain, self._approved_processors())
+                check = address_route if address else card_route
+                check(pin.chain, self._approved_processors())
             except ExtensionError:
                 return 'refused'
         try:

@@ -20,6 +20,7 @@ frame, fields bind by their standard autocomplete token or the agent's field
 purpose, the same rule as in the merchant's own page; nothing depends on a
 vendor, a frame path or an input table.
 """
+import hashlib
 import json
 import re
 from importlib import resources
@@ -216,9 +217,9 @@ def document_url(frame):
     return url + fragment
 
 
-def https_origin(url):
+def https_origin(url, *, limit=4096):
     """The exact serialized HTTPS origin of a URL (no user name, port 443 omitted), else None."""
-    if (not isinstance(url, str) or not 0 < len(url) <= 4096 or not url.isascii() or '\\' in url
+    if (not isinstance(url, str) or not 0 < len(url) <= limit or not url.isascii() or '\\' in url
             or any(ord(c) <= 32 or ord(c) == 127 for c in url)):
         return None
     try:
@@ -231,6 +232,55 @@ def https_origin(url):
             or port == 0):
         return None
     return 'https://' + (f'[{host}]' if ':' in host else host) + ('' if port in (None, 443) else f':{port}')
+
+
+def checkout_keys(kind, request, error):
+    """Validate optional checkout pin fields before contacting a browser."""
+    keys = set(request) & {'address_processor', 'frame_url_sha256'}
+    if 'address_processor' in keys and (
+            kind != 'identity' or request['address_processor'] is not True or not request.get('frame_url')
+            or 'phone_digit' in request or 'of_last' in request):
+        raise error()
+    if 'frame_url_sha256' in keys:
+        digest, origin = request['frame_url_sha256'], request.get('frame_url')
+        if (kind not in ('identity', 'card') or not isinstance(digest, str)
+                or not re.fullmatch('[0-9a-f]{64}', digest) or not origin or https_origin(origin) != origin):
+            raise error()
+    return keys
+
+
+def resolve_frame(cdp, session, request, error):
+    """Recover a long URL only from browser facts, then use the normal exact checks throughout."""
+    if 'frame_url_sha256' not in request:
+        return request
+    from .page_url import FRAME_LIMIT, LIMIT
+    pending = [cdp.call('Page.getFrameTree', session=session)['frameTree']]
+    for _ in range(256):
+        if not pending:
+            info = cdp.call('Target.getTargetInfo', {'targetId': request['frame_id']})['targetInfo']
+            if info.get('type') != 'iframe' or info.get('parentId') != request['page_id']:
+                raise error('frame-changed')
+            url = info.get('url')
+            break
+        node = pending.pop()
+        if node['frame']['id'] == request['frame_id']:
+            url = document_url(node['frame'])
+            break
+        pending.extend(node.get('childFrames', []))
+    else:
+        raise error('frame-changed')
+    if (https_origin(url, limit=FRAME_LIMIT) != request['frame_url'] or len(url) <= LIMIT
+            or hashlib.sha256(url.encode('ascii')).hexdigest() != request['frame_url_sha256']):
+        raise error('frame-changed')
+    return dict(request, frame_url=url)
+
+
+def address_allowed(top_url, frame_url, approved):
+    """A separate opt-in for an exact, trusted processor origin. No sibling-site grant."""
+    from .page_url import FRAME_LIMIT
+    origin = https_origin(frame_url, limit=FRAME_LIMIT)
+    return (origin is not None and origin != https_origin(top_url)
+            and (origin in PROCESSOR_ORIGINS or origin in approved))
 
 
 def frame_kind(top_url, frame_url, approved=()):
@@ -433,7 +483,7 @@ def merchant_guard(cdp, top_session, request, proof, error, reason=None):
 
 
 def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose=False, allow_off=False,
-        diagnose=None):
+        diagnose=None, *, identity=False):
     proof = prove(cdp, top_session, request, secure_url, error)
     # With named reasons: the frame passed its own checks, its owner on the merchant page did not.
     owner_reason = 'frame-owner' if diagnose is not None else None
@@ -450,7 +500,7 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose
     context = cdp.call('Page.createIsolatedWorld',
         {'frameId':request['frame_id'],'worldName':'akdbx-card-frame-v1'},session)['executionContextId']
     # The pin script's cross-origin mode: the merchant guard above checks the ancestors.
-    arguments = [request[k] for k in ('selector','field','frame_url','top_url')] + [True, False, purpose, allow_off]
+    arguments = [request[k] for k in ('selector','field','frame_url','top_url')] + [True, identity, purpose, allow_off]
     expression = '(' + pin_script + ')(' + ','.join(map(json.dumps, arguments)) + ')'
     result = cdp.call('Runtime.evaluate',{'expression':expression,'contextId':context,
         'silent':True,'timeout':1000},session)

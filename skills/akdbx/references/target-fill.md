@@ -10,8 +10,8 @@ See [TOTP](totp.md) for exact origin/URL checks, format limits and platform scop
 
 
 For contact and address fields, use [identity workflows](identities.md).
-Identity pins use the same-origin card DOM transport with focused identity
-fields and a separate pin and fill command.
+Identity pins require a focused field on the top origin unless you explicitly
+select a trusted checkout processor as described in that guide.
 
 Saved and generated passwords need a DOM pin (`chromium-password-dom-v1` on
 the CDP route, `extension-dom-v1` on the extension route), a native field pin
@@ -186,7 +186,8 @@ the file stays empty and akdbx refuses it.
 
 The CLI refuses, before it sends any request, a file that is missing,
 unreadable, a symlink, not a regular file, not owned by you, open to other
-users (group or other mode bits), empty, larger than 4096 bytes, or not one
+users (group or other mode bits), empty, larger than 4096 bytes (256 KiB for the
+frame URL file of a card or identity pin or its page shape from 0.78.0), or not one
 URL on one line, or not UTF-8 without a byte order mark. On Windows the file
 must be a private file of the current user, as for other akdbx private input
 files; Windows PowerShell 5.1 redirects and `-Encoding utf8` add UTF-16 or a

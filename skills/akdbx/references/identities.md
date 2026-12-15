@@ -129,7 +129,7 @@ Verify the exact HTTPS site and select the correct account or form. Inspect
 the label, field type, selector and autocomplete token without reading input
 values. For the configured password browser profile, `list-password-frames
 --top-url EXACT_HTTPS_URL` provides tab and frame IDs. See [target discovery](target-fill.md)
-for the retained browser target. The field frame must have the top page's
+for the retained browser target. By default the field frame must have the top page's
 exact HTTPS origin. Supply the exact URL of each, including its path and any
 query or fragment. The two URLs are identical for a main-frame field. If either
 URL contains personal data or a private token, do not put it on the command
@@ -137,6 +137,16 @@ line and do not ask the user: write it to a mode-0600 file without printing
 it, pass `--top-url-file FILE` or `--frame-url-file FILE` in place of the
 plain flag, and delete the file after the pin. See
 [exact URL with a private token](target-fill.md#exact-url-with-a-private-token).
+
+For a user-authorized checkout only, when the processor hosts the address or
+contact field, use `--address-processor` with the exact frame URL on
+`pin-identity-target` or `capture-page-shape --kind identity` (0.78.0+).
+Verify the shop, processor and intended recipient first. The processor must
+be on the built-in or user-approved list. All ancestors must share the top
+origin. A sibling domain alone does not qualify. Phone-digit challenges and
+verification codes cannot use this option. On the extension route use fill
+extension 0.30.0 or later. Use `--frame-url-file` for long URLs up to 256 KiB.
+Keep the entire query and fragment.
 
 Focus the intended field and use one fresh pin and search handle per field.
 
@@ -264,7 +274,7 @@ akdbx pin-identity-target --route extension --page-id PAGE_ID --frame-id FRAME_I
 - A token for another detail still refuses, for example `email` when you
   pin `tel`, and so does a sub-token such as `tel-national`. A purpose that
   differs from `--field` refuses before the request is sent.
-- Every other guard stays: exact URL, same origin, unique selector, visible
+- Every other guard stays: exact URL, permitted origin, unique selector, visible
   and uncovered field (as above), focus, compatible input type, 30-second single-use
   pin, and no value in any output. A hint that changes after the pin refuses
   the fill. Never add or rewrite page attributes to make a field eligible.

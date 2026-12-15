@@ -66,10 +66,14 @@ recommended, and one equal to the default is listed in `default_refused`.
 
 ## Read API (no account)
 
+Each site lookup requires one action from version 0.78.0. This applies to
+GET, POST and MCP `lookup_site`. Counts, recommendations and recent attempts
+cover only that action. The directory and global statistics still cover all actions.
+
 | Request | Answer |
 | --- | --- |
 | `GET /v1/sites/SITE?action=sign_up&attempts=N` | setups (verdict `works`, `refused`, `mixed` or `untried`; confirmed, counts, vendors, messages, behaviours), at most 20, and N (at most 50) recent attempts |
-| `POST /v1/lookup` `{"site", "action"?, "default_setup"?}` | the same, plus `changes_from_default`, `not_compared` (fields the default does not give) and `layers` (the setup layers it adds, in the schema order) per setup, and a `recommendation`: the working setup that needs the earliest layers (`no_devtools` before `residential_ip`), then the fewest changes, with its `sign_in` and `full_sign_in`, and `provider_session_passes`. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`), has a refused payment (`payment_refusals`), adds `residential_ip` with DevTools still open (`out_of_order`) or passed only through an existing provider session (`full_sign_in: false`) is never recommended |
+| `POST /v1/lookup` `{"site", "action", "default_setup"?}` | the same, plus `changes_from_default`, `not_compared` (fields the default does not give) and `layers` (the setup layers it adds, in the schema order) per setup, and a `recommendation`: the working setup that needs the earliest layers (`no_devtools` before `residential_ip`), then the fewest changes, with its `sign_in` and `full_sign_in`, and `provider_session_passes`. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`), has a refused payment (`payment_refusals`), adds `residential_ip` with DevTools still open (`out_of_order`) or passed only through an existing provider session (`full_sign_in: false`) is never recommended |
 | `GET /v1/sites?vendor=datadome&limit=200` | sites with counts |
 | `GET /v1/schema`, `GET /v1/stats`, `GET /healthz` | schema; record, site and install counts; health |
 | `POST /mcp` | MCP over streamable HTTP (JSON responses, no session): `lookup_site`, `list_sites`, `get_schema`, `get_stats` |

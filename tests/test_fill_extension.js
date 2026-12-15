@@ -1739,6 +1739,22 @@ test("a refused card, identity or code pin names its first failed check, as the 
   point = {x: 4, y: 4};
   holds = true;
   assert.equal((await pin({...card, document_id: "CARD"})).ok, true);
+  // The address and card paths check the full URL, but return only the origin for long frames.
+  const url = processor + "#" + "x".repeat(165000);
+  frames[1].url = url;
+  const digest = require("node:crypto").createHash("sha256").update(url).digest("hex");
+  const address = {...card, document_id: "CARD", kind: "identity", frame_url: new URL(url).origin,
+    spec: {selector: "#zip", field: "postal-code", address_processor: true, frame_url_sha256: digest}};
+  holds = false;
+  assert.deepEqual(await pin(address), {ok: false, reason: "frame-owner"});
+  holds = true;
+  const receipt = await pin(address);
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.chain[1].url, address.frame_url);
+  assert.equal((await pin({...address, kind: "card", spec: {...card.spec, frame_url_sha256: digest}})).ok, true);
+  frames[1].url = url.slice(0, -1) + "y";
+  assert.deepEqual(await pin(address), {ok: false, reason: "frame-changed"});
+  frames[1].url = processor;
   // Only a web address of another scheme is page-insecure, as on the CDP route; a frame with no host and a
   // chain deeper than the broker takes name nothing (crossfire O1).
   for (const [url, expected] of [["http://shop.example/card", {ok: false, reason: "page-insecure"}],

@@ -224,7 +224,7 @@ def test_recommendation_prefers_the_smallest_change(tmp_path, service, capsys):
     small = record(setup={'automation.devtools_port': 'closed'}, **PASSED)
     big = record(setup=NO_DEVTOOLS_RESIDENTIAL, **PASSED)
     submit(folder, url, [big, small], capsys)
-    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'default_setup': DEFAULT})
+    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'action': 'sign_up', 'default_setup': DEFAULT})
     assert status == 200
     assert answer['recommendation']['changes_from_default'] == [
         {'field': 'automation.devtools_port', 'default': 'open', 'setup': 'closed'}]
@@ -258,7 +258,7 @@ def test_no_key_or_ip_reaches_the_public_data(tmp_path, service, capsys):
     submit(folder, url, [record()], capsys)
     key = cli.load_key(folder)
     public = schema.b64(cli.public_bytes(key))
-    text = json.dumps(get(url + '/v1/sites/npmjs.com'))
+    text = json.dumps(get(url + '/v1/sites/npmjs.com?action=sign_up'))
     assert public not in text and cli.fingerprint(key) not in text and '127.0.0.1' not in text
     db = srv.RequestHandlerClass.app.store.db
     stored = json.dumps(db.execute('SELECT * FROM attempts').fetchall())
@@ -436,7 +436,7 @@ def test_a_partial_default_never_looks_equal(tmp_path, service, capsys):
     firefox = record(setup={'browser.family': 'firefox', 'browser.major_version': 161})
     submit(install(tmp_path, 'a'), url, [firefox], capsys)
     partial = {'network': {'ip_type': 'datacenter'}}
-    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'default_setup': partial})
+    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'action': 'sign_up', 'default_setup': partial})
     assert status == 200
     assert answer['recommendation']['default_refused'] == []
     assert 'browser.family' in answer['setups'][0]['not_compared']
@@ -447,7 +447,7 @@ def test_a_setup_that_lowers_browser_security_is_never_recommended(tmp_path, ser
     unsafe = record(setup={'browser.launch_flags': DEFAULT['browser']['launch_flags'] + ['no_sandbox']}, **PASSED)
     safe = record(setup=NO_DEVTOOLS_RESIDENTIAL, **PASSED)
     submit(install(tmp_path, 'a'), url, [unsafe, safe], capsys)
-    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'default_setup': DEFAULT})
+    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'action': 'sign_up', 'default_setup': DEFAULT})
     flagged = [s for s in answer['setups'] if s['lowers_security']]
     assert flagged and flagged[0]['lowers_security'] == ['no_sandbox']
     assert answer['recommendation']['setup_id'] != flagged[0]['setup_id']
@@ -501,7 +501,7 @@ def test_an_untried_challenge_is_neither_a_pass_nor_a_refusal(tmp_path, service,
     shown = record(check={'vendors': ['arkose'], 'challenge': 'puzzle', 'message': 'none', 'stage': 'form_submit'},
                    outcome={'result': 'challenge_shown', 'task_completed': 'no', 'task_blocker': 'stopped_by_task'})
     submit(install(tmp_path, 'a'), url, [shown], capsys)
-    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'default_setup': DEFAULT})
+    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'action': 'sign_up', 'default_setup': DEFAULT})
     assert answer['setups'][0]['verdict'] == 'untried'
     assert answer['recommendation']['default_refused'] == [] and answer['recommendation']['setup_id'] is None
 
@@ -518,13 +518,13 @@ def test_the_lookup_answer_stays_small_and_starts_with_the_recommendation(tmp_pa
     key = cli.load_key(tmp_path)
     for version in range(100, 160):
         app.submit(cli.sign(schema.validate_record(record(setup={'browser.major_version': version})), key), 'x')
-    answer = app.site('npmjs.com', default=DEFAULT)
+    answer = app.site('npmjs.com', 'sign_up', default=DEFAULT)
     assert list(answer)[:4] == ['site', 'action', 'notice', 'recommendation']
     assert answer['setup_count'] == 60 and len(answer['setups']) == server.MAX_SETUPS
-    assert 'attempts' not in answer and len(app.site('npmjs.com', attempts=5)['attempts']) == 5
+    assert 'attempts' not in answer and len(app.site('npmjs.com', 'sign_up', attempts=5)['attempts']) == 5
     assert len(json.dumps(answer)) < 100_000
     with pytest.raises(server.Refusal):
-        app.site('npmjs.com', attempts=500)
+        app.site('npmjs.com', 'sign_up', attempts=500)
 
 
 # --- round 3 fixes --------------------------------------------------------------
@@ -550,7 +550,7 @@ def test_behaviours_are_counted_and_capped_and_the_site_list_keeps_untried_apart
                    check={'vendors': ['arkose'], 'challenge': 'puzzle', 'message': 'none', 'stage': 'form_submit'},
                    outcome={'result': 'challenge_shown', 'task_completed': 'no', 'task_blocker': 'stopped_by_task'})
     app.submit(cli.sign(schema.validate_record(shown), key), 'x')
-    answer = app.site('npmjs.com', default=DEFAULT)
+    answer = app.site('npmjs.com', 'sign_up', default=DEFAULT)
     assert answer['setups'][0]['behaviours'] == [
         {'navigation': 'direct_url', 'slider_drag': 'not_applicable', 'result': 'challenge_passed', 'count': 60}]
     assert answer['recommendation']['setup']['network']['ip_type'] == 'residential'
@@ -568,7 +568,7 @@ def test_default_maybe_refused_is_capped_and_self_contained(tmp_path):
     import itertools
     for n, combo in enumerate(itertools.chain.from_iterable(itertools.combinations(fields, k) for k in (1, 2))):
         app.submit(cli.sign(schema.validate_record(record(setup={f: 'unknown' for f in combo})), key), 'x')
-    rec = app.site('npmjs.com', default=DEFAULT)['recommendation']
+    rec = app.site('npmjs.com', 'sign_up', default=DEFAULT)['recommendation']
     assert rec['default_maybe_refused_count'] > server.MAX_NEAR == len(rec['default_maybe_refused'])
     assert all('setup' in m and m['not_compared'] for m in rec['default_maybe_refused'])
 
@@ -669,7 +669,7 @@ def test_no_devtools_ranks_before_the_home_ip(tmp_path):
     both = record(site='example.com', setup=NO_DEVTOOLS_RESIDENTIAL, **PASSED)
     for item in (home, both, no_devtools):
         app.submit(cli.sign(schema.validate_record(item), key), 'x')
-    answer = app.site('example.com', default=DEFAULT)
+    answer = app.site('example.com', 'sign_up', default=DEFAULT)
     ids = [schema.setup_key(schema.validate_record(item)['setup']) for item in (no_devtools, home, both)]
     assert [s['setup_id'] for s in answer['setups']] == ids
     assert answer['recommendation']['setup_id'] == ids[0]
@@ -685,7 +685,7 @@ def test_the_home_ip_with_devtools_on_is_never_recommended(tmp_path):
     key = cli.load_key(tmp_path)
     home = record(site='example.com', setup={'network.ip_type': 'residential'}, **PASSED)
     app.submit(cli.sign(schema.validate_record(home), key), 'x')
-    answer = app.site('example.com', default=DEFAULT)
+    answer = app.site('example.com', 'sign_up', default=DEFAULT)
     assert answer['setups'][0]['verdict'] == 'works' and answer['setups'][0]['out_of_order'] is True
     assert answer['recommendation']['setup_id'] is None
     # With DevTools already off in the default, the home IP is the next layer.
@@ -837,7 +837,7 @@ def test_withdrawn_copies_expire_at_startup_and_on_any_request(tmp_path):
         return store.db.execute('SELECT count(*) FROM withdrawn').fetchone()[0]
     assert kept() == 1
     now[0] += 6 * 86400
-    app.site('example.com')
+    app.site('example.com', 'checkout')
     assert kept() == 1
     now[0] += 86400  # The seventh day after the withdrawal: gone before any answer.
     # A refused withdrawal does not undo the expiry, and a lookup alone is enough.
@@ -845,7 +845,7 @@ def test_withdrawn_copies_expire_at_startup_and_on_any_request(tmp_path):
         app.withdraw(cli.sign_withdrawal(['0' * 16], key, now=now[0]), 'x')
     assert kept() == 0
     store.db.execute("INSERT INTO withdrawn VALUES ('c', 'r', '{}', '2000-01-01')")
-    app.site('example.com')
+    app.site('example.com', 'checkout')
     assert kept() == 0
     store.db.execute("INSERT INTO withdrawn VALUES ('c', 'r', '{}', '2000-01-01')")
     assert server.Store(str(tmp_path / 'db.sqlite3')).db.execute('SELECT count(*) FROM withdrawn').fetchone()[0] == 0
@@ -917,21 +917,21 @@ def test_full_sign_in_tells_the_cases_apart():
 
 def test_an_old_client_record_is_still_accepted_and_shown_as_unknown(tmp_path, service):
     """akdbx before schema 2 signs schema 1 records with no sign_in: the new server stores them as sent (the
-    same record_id as before) and shows their route as unknown. Its old lookups still work."""
+    same record_id as before) and shows their route as unknown. Scoped lookups still read old records."""
     url, _ = service
     key = cli.load_key(tmp_path)
     item = schema.validate_record(old_record(**PASSED))
     status, answer = post(url + '/v1/attempts', cli.sign(item, key))
     assert status == 200 and answer['added'] is True
     assert answer['record_id'] == __import__('hashlib').sha256(schema.canonical_json(item)).hexdigest()[:16]
-    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'default_setup': DEFAULT, 'attempts': 1})
+    status, answer = post(url + '/v1/lookup', {'site': 'npmjs.com', 'action': 'sign_up', 'default_setup': DEFAULT, 'attempts': 1})
     assert status == 200
     assert answer['setups'][0]['sign_in'] == schema.UNKNOWN_SIGN_IN and answer['setups'][0]['full_sign_in'] is None
     assert answer['attempts'][0]['sign_in'] == schema.UNKNOWN_SIGN_IN and answer['attempts'][0]['full_sign_in'] is None
     # Still a working setup: nothing says it went through a provider session.
     assert answer['recommendation']['setup_id'] == answer['setups'][0]['setup_id']
     assert answer['recommendation']['full_sign_in'] is None and answer['recommendation']['provider_session_passes'] == []
-    assert get(url + '/v1/sites/npmjs.com')['setups'][0]['verdict'] == 'works'
+    assert get(url + '/v1/sites/npmjs.com?action=sign_up')['setups'][0]['verdict'] == 'works'
     assert get(url + '/v1/stats')['schema'] == 2
 
 
@@ -994,7 +994,7 @@ def test_one_setup_refused_on_two_routes_is_named_once(tmp_path):
     setup = {'network.ip_blocked_before': 'no'}
     for item in (record(setup=setup), record(setup=setup, sign_in=GITHUB_SESSION), old_record(setup=setup)):
         app.submit(cli.sign(schema.validate_record(item), key), 'x')
-    answer = app.site('npmjs.com', default=closed)
+    answer = app.site('npmjs.com', 'sign_up', default=closed)
     assert answer['setup_count'] == 3
     assert answer['recommendation']['default_refused'] == [answer['setups'][0]['setup_id']]
 
@@ -1012,3 +1012,39 @@ def test_the_template_and_schema_describe_the_sign_in_route(tmp_path, capsys):
     # submit refuses a schema 1 record before anything is sent.
     code, out = submit(folder, 'http://127.0.0.1:9', [old_record()], capsys, '--check')
     assert code == 2 and 'add sign_in' in out['error']
+
+
+def test_every_lookup_requires_one_action(service):
+    url, _ = service
+    with pytest.raises(SystemExit):
+        cli_args('lookup', 'npmjs.com')
+    with pytest.raises(SystemExit):
+        cli_args('lookup', 'npmjs.com', '--action', 'sign_in', '--action', 'checkout')
+    duplicate = b'{"site":"npmjs.com","action":"sign_in","action":"checkout"}'
+    with pytest.raises(urllib.error.HTTPError) as refusal:
+        urllib.request.urlopen(url + '/v1/lookup', data=duplicate, timeout=5)
+    assert refusal.value.code == 400
+    for suffix in ('', '?action=', '?action=sign_in&action=checkout', '?action=sign_in&action='):
+        with pytest.raises(urllib.error.HTTPError) as refusal:
+            get(url + '/v1/sites/npmjs.com' + suffix)
+        assert refusal.value.code == 400
+    tools = rpc(url, 'tools/list')[1]['result']['tools']
+    lookup = next(t for t in tools if t['name'] == 'lookup_site')
+    assert 'action' in lookup['inputSchema']['required']
+    for extra in ({}, {'action': None}, {'action': ''}, {'action': ['sign_in']}, {'action': 'all'}):
+        body = {'site': 'npmjs.com', **extra}
+        assert post(url + '/v1/lookup', body)[0] == 400
+        assert rpc(url, 'tools/call', {'name': 'lookup_site', 'arguments': body})[1]['result']['isError']
+
+
+def test_lookup_never_combines_actions_on_one_site(tmp_path, service, capsys):
+    url, _ = service
+    items = [record(action=action, **(PASSED if action == 'checkout' else {})) for action in schema.ACTIONS]
+    assert submit(install(tmp_path, 'client'), url, items, capsys)[0] == 0
+    for action in schema.ACTIONS:
+        body = dict(site='npmjs.com', action=action, attempts=5, default_setup=DEFAULT)
+        status, result = post(url + '/v1/lookup', body)
+        assert status == 200 and result['attempt_count'] == 1
+        assert [s['action'] for s in result['setups']] == [action]
+        assert [a['action'] for a in result['attempts']] == [action]
+        assert bool(result['recommendation']['setup_id']) == (action == 'checkout')

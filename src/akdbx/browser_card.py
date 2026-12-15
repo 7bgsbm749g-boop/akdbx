@@ -89,12 +89,22 @@ def secure_url(value):
     return u.hostname.lower(), port or 443
 
 
+def checkout_relation(kind, request, approved):
+    top, frame = request['top_url'], request['frame_url']
+    if kind == 'identity' and request.get('address_processor'):
+        return 'address' if card_processor.address_allowed(top, frame, approved) else None
+    from .page_url import FRAME_LIMIT
+    return card_processor.frame_kind(top, card_processor.https_origin(frame, limit=FRAME_LIMIT), approved)
+
+
 def relation_reason(kind, relation):
     """Why a ``kind`` field may not be pinned in a frame of this relation to the top page, or None.
 
     Cards may also go to another origin of the merchant's site or to a listed or
-    approved processor; identities and codes only to the top page's origin.
+    approved processor. Identities need a separate opt-in there. Codes stay on the top origin.
     """
+    if kind == 'identity' and relation == 'address':
+        return None
     if relation == 'merchant' or kind == 'card' and relation in ('site', 'processor'):
         return None
     return 'frame-not-processor' if kind == 'card' else 'frame-cross-site'
@@ -515,6 +525,7 @@ class BrowserCards:
         request, profile, slot = browser_slots.select(request, self.profile, self.slots)
         protocol = f'{self.kind}_protocol'
         allowed = {'action', protocol, 'page_id', 'frame_id', 'top_url', 'frame_url', 'selector', 'field'}
+        allowed |= card_processor.checkout_keys(self.kind, request, CardTargetError)
         purpose, allow_off = field_purpose(self.kind, request)
         allowed |= set(request) & {'field_purpose', 'allow_autocomplete_off'}
         variant_keys, pin_script, pin_extra = self._pin_variant(request)
@@ -527,10 +538,8 @@ class BrowserCards:
             raise CardTargetError()
         secure_url(request['top_url'])
         secure_url(request['frame_url'])
-        # Cards may also go to a cross-origin frame of the merchant's site or of a
-        # listed processor; identities and codes only to the top page's origin.
-        relation = card_processor.frame_kind(request['top_url'], request['frame_url'], self.approved())
-        cross_origin = relation in ('site', 'processor')
+        relation = checkout_relation(self.kind, request, self.approved())
+        cross_origin = relation in ('site', 'processor', 'address')
         refused = relation_reason(self.kind, relation)
         if refused:
             raise CardTargetError(refused)
@@ -542,9 +551,11 @@ class BrowserCards:
             if info['url'] != request['top_url']:
                 raise CardTargetError('page-changed')
             session = cdp.call('Target.attachToTarget', dict(targetId=request['page_id'], flatten=True))['sessionId']
+            request = card_processor.resolve_frame(cdp, session, request, CardTargetError)
             if cross_origin:
                 state = card_processor.pin(cdp, session, request, PIN_SCRIPT, secure_url, CardTargetError, self.clock,
-                                           purpose, allow_off, diagnose=lambda frame, world: named_refusal(
+                                           purpose, allow_off, identity=self.kind == 'identity',
+                                           diagnose=lambda frame, world: named_refusal(
                                                cdp, frame, world, request, self.kind, True, purpose, allow_off))
                 if self.clock() >= state['created'] + TTL:
                     raise CardTargetError()
@@ -600,8 +611,8 @@ class BrowserCards:
                 return self._failure()
             if pin.get('cross_origin'):
                 # The user may have removed the processor from the vault list since the pin.
-                if (card_processor.frame_kind(pin['request']['top_url'], pin['request']['frame_url'],
-                                              self.approved()) not in ('site', 'processor')
+                if (checkout_relation(self.kind, pin['request'], self.approved())
+                        not in ('site', 'processor', 'address')
                         or not card_processor.check(pin['cdp'], pin, pin['request'], secure_url, CardTargetError)):
                     return self._failure()
             else:

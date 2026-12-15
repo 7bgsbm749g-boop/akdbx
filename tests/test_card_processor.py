@@ -949,3 +949,39 @@ def test_a_processor_frame_slotted_into_a_shadow_root_is_checked_on_the_merchant
         assert child(chrome, session, "document.querySelector('#payment-numberInput').value") == CARD['number']
     else:
         assert child(chrome, session, "document.querySelector('#payment-numberInput').value") == ''
+
+
+def test_long_hosted_address_and_card_bind_the_complete_url(chrome, tmp_path):
+    import hashlib
+    from argparse import Namespace
+    from akdbx import page_url
+    url = 'https://js.stripe.com/hosted-fields#' + 'x' * 165000
+    path = tmp_path / 'url'
+    path.write_text(url)
+    path.chmod(0o600)
+    args = Namespace(command='pin-identity-target', frame_url_file=path)
+    assert page_url.resolve(args) is None
+    request, session = prepare(chrome, '#zip', merchant_path='/hosted-checkout', endpoint=url)
+    child(chrome, session, "document.querySelector('#zip').focus()")
+    request.update(frame_url=args.frame_url, frame_url_sha256=args.frame_url_sha256)
+    assert args.frame_url == 'https://js.stripe.com'
+    assert args.frame_url_sha256 == hashlib.sha256(url.encode()).hexdigest()
+    address = dict(request, selector='#zip', field='postal-code', address_processor=True)
+    manager = chrome.broker.identity_targets
+    payload = dict(address, action='pin-identity-target', identity_protocol=1, page_id=chrome.page)
+    assert not chrome.broker.dispatch({k: v for k, v in payload.items() if k != 'address_processor'})['ok']
+    wrong = hashlib.sha256((url[:-1] + 'y').encode()).hexdigest()
+    assert not chrome.broker.dispatch(dict(payload, frame_url_sha256=wrong))['ok']
+    shape = capture(chrome, kind='identity', **address)
+    assert shape['ok'] and not shape['reasons'], shape
+    assert 'xxxx' not in json.dumps(shape)
+    target = chrome.broker.dispatch(payload)
+    assert target['ok'], target
+    saved = manager.consume(target['target'])
+    assert manager.fill(saved, 'AB12 3CD', 'postal-code', lambda: True)['ok']
+    assert child(chrome, session, 'document.querySelector("#zip").value') == 'AB12 3CD'
+    target = pin(chrome, **request)
+    assert target['ok'], target
+    child(chrome, session, 'location.hash = "changed"')
+    assert not fill(chrome, target)['ok']
+    assert child(chrome, session, 'document.querySelector("#number").value') == ''

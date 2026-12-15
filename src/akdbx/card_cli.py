@@ -216,6 +216,7 @@ def run(args, request):
             payload.update({k: getattr(args, k) for k in ('page_id', 'frame_id', 'top_url', 'selector', 'field')})
             if args.frame_url:
                 payload['frame_url'] = args.frame_url
+            page_url.checkout_options(args, payload)
             if args.route is not None:
                 payload['route'] = args.route
             if args.field_purpose is not None:
