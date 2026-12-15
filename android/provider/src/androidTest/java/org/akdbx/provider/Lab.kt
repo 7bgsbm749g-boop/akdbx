@@ -42,6 +42,7 @@ class Lab : Instrumentation() {
         try {
             check(targetContext.packageName == "org.akdbx.provider.debug")
             when (command) {
+                "webview-passkeys" -> webViewPasskeyLab(targetContext)
                 "broker" -> {
                     // Only the lab CA and localhost. No real account, vault, or mobile app settings.
                     val cert = java.security.cert.CertificateFactory.getInstance("X.509")

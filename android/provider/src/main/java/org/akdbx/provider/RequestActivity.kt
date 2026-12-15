@@ -19,6 +19,7 @@ import org.json.JSONObject
 
 class RequestActivity : Screen() {
     private val cancel = CancellationSignal()
+    private val website = WebsiteCheck()
     private lateinit var kind: String
     private lateinit var caller: Caller
     private var options: String? = null
@@ -57,7 +58,6 @@ class RequestActivity : Screen() {
                 caller = Caller.from(request.callingAppInfo)
                 options = opt.requestJson
                 hash = opt.clientDataHash
-                account = JSONObject(opt.requestJson).getJSONObject("user").getString("name")
             }
             "get", "password" -> {
                 val request = Handler.retrieveProviderGetCredentialRequest(intent)!!
@@ -70,12 +70,11 @@ class RequestActivity : Screen() {
             }
             else -> error("Unknown request")
         }
-        val json = options?.let { JSONObject(it) }
-        val domain = when (kind) {
-            "get" -> json!!.getString("rpId")
-            "create" -> json!!.getJSONObject("rp").getString("id")
-            else -> caller.web?.removePrefix("https://")
-        }
+        val domain = options?.let {
+            val json = JSONObject(it)
+            if (kind == "create") account = json.getJSONObject("user").getString("name")
+            passkeyRp(kind, json)
+        } ?: caller.web?.removePrefix("https://")
         val formHost = caller.formHost
         if (formHost != null) {
             header("Check the website", formHost)
@@ -95,7 +94,7 @@ class RequestActivity : Screen() {
 
     private fun verify(domain: String, approvedHost: String? = null) {
         work("Verifying caller", "This site has not authorized the requesting app or browser.",
-            { caller.verified(kind, domain, options, hash, approvedHost) }) { request ->
+            { caller.verified(kind, domain, options, hash, approvedHost, website) }) { request ->
             val title = when (kind) {
                 "create" -> "Save a passkey"
                 "get" -> "Use a passkey"
@@ -195,6 +194,7 @@ class RequestActivity : Screen() {
 
     override fun onDestroy() {
         window.decorView.removeCallbacks(timeout)
+        website.close()
         cancel.cancel()
         super.onDestroy()
     }

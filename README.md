@@ -19,6 +19,8 @@ build-provenance attestation. Each release is also on
 
 **Android 14 and later (0.76.0+).** [AKDBX for Android](docs/android-provider.md)
 can create and use passkeys and fill saved logins and authenticator codes.
+From 0.77.1, apps that use Android Credential Manager can also use passkeys
+in an embedded WebView when the website verifies the app and signing certificate.
 Keep the database on a paired broker or use an encrypted KDBX on the device.
 This is a user-facing Android credential provider. The existing
 `akdbx android` device controls still work independently.
