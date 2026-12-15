@@ -320,7 +320,7 @@ class PasskeyWindow:
                          current.private_key_pem, current.user_handle if B64URL.fullmatch(current.user_handle) else '',
                          be=current.be, bs=current.bs)
 
-    def _save(self, request, index):
+    def _save(self, request, index, *, entry_origin=None):
         from .persistence import SaveError
         from .writes import WriteError, _append_entry, _entry_changed_at, group_for
         label, uuid, values = request.candidates[index]
@@ -338,9 +338,10 @@ class PasskeyWindow:
                 if excluded:
                     raise Refusal('the vault already holds a passkey that the site excluded', 'InvalidStateError')
         response, credential_id, pem = registration(parsed['rp_id'], request.origin, parsed['challenge'],
-                                                    attachment=parsed['attachment'], cred_props=parsed['cred_props'])
+                                                    attachment=parsed['attachment'], cred_props=parsed['cred_props'],
+                                                    backed_up=entry_origin is None)
         written = {USERNAME: parsed['username'], CREDENTIAL_ID: credential_id, PRIVATE_KEY: pem,
-                   RELYING_PARTY: parsed['rp_id'], USER_HANDLE: parsed['user_handle'], FLAG_BE: '1', FLAG_BS: '1'}
+                   RELYING_PARTY: parsed['rp_id'], USER_HANDLE: parsed['user_handle'], FLAG_BE: '1', FLAG_BS: '1' if entry_origin is None else '0'}
         pem = None
 
         def write(target):
@@ -365,7 +366,7 @@ class PasskeyWindow:
 
                 def mutate(candidate):
                     entry = _append_entry(candidate, group_for(candidate, ''),
-                                          dict(title=label['title'], username=parsed['username'], url=request.origin), '')
+                                          dict(title=label['title'], username=parsed['username'], url=entry_origin or request.origin), '')
                     write(entry)
                     created['uuid'] = entry.uuid
 

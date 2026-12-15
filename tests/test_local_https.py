@@ -34,6 +34,26 @@ def private_pair(certificates):
     return cert, key
 
 
+def test_tls_key_read_rewinds_shared_certificate_offset(private_pair, monkeypatch):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from akdbx import local_https
+
+    cert, key = private_pair
+    expected = x509.load_pem_x509_certificate(cert.read_bytes()).public_key()
+    # Darwin's /dev/fd/N duplicates the descriptor OpenSSL consumed. Model that
+    # shared offset even when the test runs against Linux's /proc/self/fd/N.
+    def duplicate_at_eof(path, mode):
+        fd = int(str(path).split('/')[-1])
+        os.lseek(fd, 0, os.SEEK_END)
+        return os.fdopen(os.dup(fd), mode)
+
+    monkeypatch.setattr(local_https, 'open', duplicate_at_eof, raising=False)
+    context = local_https.server_context(cert, key)
+    assert context.mobile_tls_key == expected.public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
 def post(port, cafile, path, form, host, origin):
     client = HTTPSConnection('127.0.0.1', port, context=ssl.create_default_context(cafile=str(cafile)), timeout=30)
     try:

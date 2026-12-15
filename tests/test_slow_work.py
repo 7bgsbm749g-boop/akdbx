@@ -353,4 +353,4 @@ def test_every_page_body_is_read_through_the_one_reader():
     assert {name: count for name, count in reads.items() if count} == {'web_unlock.py': 1}
     uses = {file.name for file in source.glob('*.py') if 'read_body(handler' in file.read_text(encoding='utf-8')
             or 'read_body(self' in file.read_text(encoding='utf-8')}
-    assert uses == {'web_unlock.py', 'approval_web.py', 'extension_web.py', 'import_web.py', 'sms_web.py'}
+    assert uses == {'web_unlock.py', 'approval_web.py', 'extension_web.py', 'import_web.py', 'mobile.py', 'sms_web.py'}

@@ -457,6 +457,11 @@ def test_every_route_of_the_page_script_keeps_its_replies(deployed, app_vault, t
     """The script posts every form to one of these routes, and each of them keeps its replies."""
     broker, _, _, socket = deployed
     routes = {form_route(socket, stage(kind, broker)[0]) for kind in KINDS}
+    # Enable the same form on this fixture. The mobile operation route itself requires TLS.
+    broker.mobile_tls = True
+    device = broker.dispatch(dict(action='android-pair', device='ab' * 16))
+    pairing_url = urlsplit(device['pairing_url'])
+    routes.add(form_route(socket, pairing_url.path + '?' + pairing_url.query))
     # Pages with their own requests (0.69.0): the security key setup and the authenticator import.
     assert 'request("/quick-unlock?token=" + encodeURIComponent(' in portal.SCRIPT
     routes.add('/quick-unlock')

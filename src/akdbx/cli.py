@@ -263,6 +263,8 @@ def _validate_response(response: dict, expected_unlock_origin: str) -> dict:
         raise ProtocolError("unsupported importer protocol")
     if "error" in response and not isinstance(response["error"], str):
         raise ProtocolError("invalid broker response")
+    if "pairing_url" in response:
+        _validate_unlock_url(response["pairing_url"], expected_unlock_origin)
     if "private_url" in response:
         _validate_unlock_url(response["private_url"], expected_unlock_origin)
     if "unlock_url" in response:
