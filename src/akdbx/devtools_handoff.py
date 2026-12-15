@@ -1,4 +1,4 @@
-"""Linux: CDP pins of a broker in its own account (0.76.0).
+"""Linux: CDP pins of a broker in its own account (0.77.0).
 
 A broker in its own account (``serve --client-uid``) cannot open the desktop
 user's Chrome profile, and Chrome's DevTools port belongs to that user. So for
@@ -46,13 +46,13 @@ ACTIONS = frozenset({'pin-password-target', 'list-password-frames', 'pin-card-ta
                      'pin-code-target', 'capture-page-shape'})
 # browser_slots.MESSAGES accepts this refusal: a CDP pin of a broker in its own account came without a socket.
 MISSING = ('browser connection missing: a broker in its own account gets the Chrome connection from the akdbx CLI '
-           '0.76.0 or newer of the desktop user; pin again with that CLI')
+           '0.77.0 or newer of the desktop user; pin again with that CLI')
 # Routes that reach the desktop directly. A broker in its own account refuses them before any work.
 WINDOW_REFUSAL = 'autofill not started: window pins are not available with a broker in its own account'
 NATIVE_REFUSAL = 'autofill not started: native field pins are not available with a broker in its own account'
 ANDROID_REFUSAL = 'autofill not started: Android devices are not available with a broker in its own account'
 # CLI refusals before any request is sent.
-OLD_BROKER = ('the broker runs in its own account and lacks CDP handoff protocol 1; require broker 0.76.0 or '
+OLD_BROKER = ('the broker runs in its own account and lacks CDP handoff protocol 1; require broker 0.77.0 or '
               'newer; request not sent')
 PROFILE_REFUSAL = ('browser connection not made: the CDP profile or its DevToolsActivePort is missing or fails the '
                    'checks of this user (start Chrome with umask 077 and --remote-debugging-port=0); '

@@ -195,6 +195,15 @@ def load_certificate(context, certificate, private_key):
         # An encrypted certificate key must fail rather than letting OpenSSL
         # start an inaccessible terminal password prompt.
         context.load_cert_chain(*paths, password=lambda: b'')
+        # The mobile pairing code binds the public key of this exact TLS context.
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+        with open(paths[0], 'rb') as source:
+            # On Darwin /dev/fd/N shares the offset left by load_cert_chain.
+            source.seek(0)
+            cert = x509.load_pem_x509_certificate(source.read())
+        context.mobile_tls_key = cert.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
 
 def server_context(certificate, private_key):
@@ -225,6 +234,7 @@ def start_local_unlock_server(broker, database, keyfile, public_base_url, certif
     state = UnlockState(broker, database, keyfile, opener, public_base=origin)
     server = LoopbackHTTPSServer(('127.0.0.1', port), handler_for(state), context, origin)
     url = state.url
+    broker.mobile_tls = True
     broker.unlock_url = url
     broker.unlock_link = state
     broker.writes.public_base = origin

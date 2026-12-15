@@ -38,7 +38,7 @@ MESSAGES = re.compile(
     r'|browser slot applies only to the cdp route; omit --browser-slot with --route extension'
     r'|browser slot not running: slot[1-9][0-9]? has no verified Chrome on a local X display; start the slot and pin again'
     r'|browser slot window pins need Linux X11'
-    # Not a slot refusal, but the same kind of fixed text for every CDP pin (0.76.0).
+    # Not a slot refusal, but the same kind of fixed text for every CDP pin (0.77.0).
     r'|' + re.escape(devtools_handoff.MISSING))
 
 

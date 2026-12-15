@@ -17,6 +17,12 @@ build-provenance attestation. Each release is also on
 [npm](https://www.npmjs.com/package/akdbx) (`npm install -g akdbx`). See
 [Releasing akdbx](docs/releasing.md) to cut a release or upgrade a broker.
 
+**Android 14 and later (0.76.0+).** [AKDBX for Android](docs/android-provider.md)
+can create and use passkeys and fill saved logins and authenticator codes.
+Keep the database on a paired broker or use an encrypted KDBX on the device.
+This is a user-facing Android credential provider. The existing
+`akdbx android` device controls still work independently.
+
 **What works where:** the [support matrix](docs/support-matrix.md) lists every
 operation for each fill route (window pin, native field, CDP, extension,
 Android) on Linux X11, Linux Wayland, Windows and macOS, with the release that
@@ -114,7 +120,7 @@ pin, fill and receipt model. Agents choose with `--route extension|cdp`, and
 field pins or window pins, and Android devices use `akdbx android`; the
 [support matrix](docs/support-matrix.md) compares all five routes. A
 [broker in its own account](#broker-in-its-own-account-linux-0730) (Linux)
-has the extension route and, from 0.76.0, the CDP route: your CLI connects to
+has the extension route and, from 0.77.0, the CDP route: your CLI connects to
 Chrome and passes the connection to the broker. It refuses window pins, native
 field pins and Android devices.
 
@@ -501,7 +507,7 @@ your user then cannot read its memory or its files, change its code or settings,
   from another folder) takes the broker's access away until you run `setfacl -m u:BROKER:rw VAULT` again; the
   default entries (`d:`) cover a new file that a program creates in the vault folder. On a file system without
   POSIX ACLs the broker refuses each save: the vault stays unchanged, and a backup copy beside it may remain.
-- CDP pins work with a broker in its own account (0.76.0). The broker account cannot open your Chrome profile, so
+- CDP pins work with a broker in its own account (0.77.0). The broker account cannot open your Chrome profile, so
   for each CDP pin request your `akdbx` CLI does the first step as you. It reads `DevToolsActivePort` of the
   profile that the broker names (or of the slot that you chose), applies the profile checks of the CDP route,
   connects to Chrome's loopback port, and checks with the kernel that the server side of that connection belongs

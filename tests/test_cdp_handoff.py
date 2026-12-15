@@ -1,4 +1,4 @@
-"""Linux: CDP pins of a broker in its own account (0.76.0).
+"""Linux: CDP pins of a broker in its own account (0.77.0).
 
 The desktop user's CLI connects to Chrome and passes the connected socket with
 the pin request (SCM_RIGHTS); the broker checks it and does the handshake. One

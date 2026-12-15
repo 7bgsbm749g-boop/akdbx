@@ -1307,7 +1307,7 @@ class Isolation:
                            f'Pins use the browser extension route by default. With --route cdp they use the Chrome of '
                            f'{cdp}. ')
                           + 'Your akdbx CLI connects to that Chrome and passes the connection to the broker, so run '
-                            'akdbx 0.76.0 or newer as you.')
+                            'akdbx 0.77.0 or newer as you.')
             self.next.append(routes + ' Window pins (X11), native field pins (AT-SPI) and Android devices are not '
                                       'available with a broker in its own account.')
         if first:

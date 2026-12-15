@@ -128,7 +128,7 @@ connection before the WebSocket handshake.
 | Refuses a click-through cover over a card, address or code field (AG) | ◼ removed in 0.61.4 (AG) | ◼ removed in 0.61.4 (AG) | ◼ removed in 0.61.4 (AG) |
 | Popup human click | — | — | — |
 | Agent desktop slots (`--browser-slot`) | ✅ 0.30.0 · `card-safety` | ✅ 0.30.0 · no CI | ✅ 0.50.1 · `macos-broker` |
-| Broker in its own account (`serve --client-uid`): the CLI passes the Chrome connection (AM) | ✅ 0.76.0 · `linux` | — | — |
+| Broker in its own account (`serve --client-uid`): the CLI passes the Chrome connection (AM) | ✅ 0.77.0 · `linux` | — | — |
 
 ## Extension route, Chromium family
 

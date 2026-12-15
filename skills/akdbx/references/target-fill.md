@@ -35,7 +35,7 @@ a non-default user-data root; explicitly naming Chrome's default data directory
 is unsupported. A profile named `Default` within a custom root is a separate
 concept. The broker never launches
 or changes a browser, discovers profiles, or accepts an endpoint in an RPC.
-One exception (Linux, 0.76.0): a broker in its own account (`serve --client-uid`)
+One exception (Linux, 0.77.0): a broker in its own account (`serve --client-uid`)
 cannot open your profile. For each CDP pin request, your `akdbx` CLI reads
 `DevToolsActivePort` of the profile that the broker names (or of your slot),
 applies the checks below as you, connects, and passes the connected socket
