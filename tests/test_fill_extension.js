@@ -1739,6 +1739,22 @@ test("a refused card, identity or code pin names its first failed check, as the 
   point = {x: 4, y: 4};
   holds = true;
   assert.equal((await pin({...card, document_id: "CARD"})).ok, true);
+  // The address and card paths check the full URL, but return only the origin for long frames.
+  const url = processor + "#" + "x".repeat(165000);
+  frames[1].url = url;
+  const digest = require("node:crypto").createHash("sha256").update(url).digest("hex");
+  const address = {...card, document_id: "CARD", kind: "identity", frame_url: new URL(url).origin,
+    spec: {selector: "#zip", field: "postal-code", address_processor: true, frame_url_sha256: digest}};
+  holds = false;
+  assert.deepEqual(await pin(address), {ok: false, reason: "frame-owner"});
+  holds = true;
+  const receipt = await pin(address);
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.chain[1].url, address.frame_url);
+  assert.equal((await pin({...address, kind: "card", spec: {...card.spec, frame_url_sha256: digest}})).ok, true);
+  frames[1].url = url.slice(0, -1) + "y";
+  assert.deepEqual(await pin(address), {ok: false, reason: "frame-changed"});
+  frames[1].url = processor;
   // Only a web address of another scheme is page-insecure, as on the CDP route; a frame with no host and a
   // chain deeper than the broker takes name nothing (crossfire O1).
   for (const [url, expected] of [["http://shop.example/card", {ok: false, reason: "page-insecure"}],
@@ -1844,4 +1860,55 @@ test("a field guessed as another detail also offers the card details it may take
   const none = popupList();
   withGlobals(globals, () => showFound(card, none.status, none.list, async () => null, probe));
   assert.ok(none.buttons(none.list).every(b => b.textContent !== "Fill a card detail instead"));
+});
+
+test("sealed checkout fills recheck long frames and their retained owners", async () => {
+  const {exports, chrome} = loadBackground();
+  const key = await crypto.subtle.generateKey({name: "AES-GCM", length: 256}, false, ["encrypt", "decrypt"]);
+  exports.setSealKey(key);
+  const top = "https://shop.example/checkout", origin = "https://pay.example.net";
+  const url = origin + "/hosted#" + "x".repeat(165000);
+  const digest = require("node:crypto").createHash("sha256").update(url).digest("hex");
+  const child = {frameId: 1, documentId: "FORM", parentFrameId: 0, parentDocumentId: "DOC", url};
+  chrome.tabs.get = async () => ({id: 7, url: top, active: true});
+  chrome.webNavigation.getAllFrames = async () => [{frameId: 0, documentId: "DOC", url: top}, child];
+  let owner = true, writes = 0, next = 0;
+  chrome.scripting.executeScript = async details => {
+    const source = String(details.func || "");
+    if (source.includes(".pin(")) return [{result: String(++next).padStart(32, "0")}];
+    if (source.includes(".guard(")) return [{result: "g".repeat(32)}];
+    if (source.includes(".geometry(")) return [{result: {x: 4, y: 4}}];
+    if (source.includes(".guardCheck(")) return [{result: owner}];
+    if (source.includes(".fill(")) {
+      writes++;
+      return [{result: "filled"}];
+    }
+    return [{result: null}];
+  };
+  for (const kind of ["card", "identity"]) {
+    const spec = kind === "card" ? {selector: "#number", field: "cc-number"} :
+      {selector: "#zip", field: "postal-code", address_processor: true, frame_url_sha256: digest};
+    const request = {tab_id: 7, document_id: "FORM", top_url: top, frame_url: kind === "card" ? null : origin, kind, spec};
+    for (const change of ["none", "fragment", "owner"]) {
+      child.url = url;
+      owner = true;
+      const receipt = await exports.pin(request);
+      assert.equal(receipt.ok, true);
+      assert.ok(JSON.stringify(receipt).length < 1024);
+      assert.equal(receipt.chain[1].url, origin);
+      if (kind === "card") assert.equal(receipt.chain[1].url_sha256, digest);
+      const facts = {tab_id: 7, document_id: "FORM", kind, spec, chain: receipt.chain,
+        pin_id: receipt.pin_id, max_age_ms: 1000};
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = await crypto.subtle.encrypt({name: "AES-GCM", iv,
+        additionalData: new TextEncoder().encode("fill:" + facts.pin_id)}, key,
+        new TextEncoder().encode(JSON.stringify({values: {value: "synthetic"}, facts})));
+      if (change === "fragment") child.url = url.slice(0, -1) + "y";
+      if (change === "owner") owner = false;
+      const b64 = bytes => Buffer.from(bytes).toString("base64url");
+      const result = await exports.fill({pin_id: facts.pin_id, sealed: {iv: b64(iv), data: b64(data)}});
+      assert.equal(result.state, change === "none" ? "filled" : "refused");
+    }
+  }
+  assert.equal(writes, 2);
 });

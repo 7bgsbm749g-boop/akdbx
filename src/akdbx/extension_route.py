@@ -128,6 +128,7 @@ CARD_PURPOSE_VERSION = (0, 18, 0)
 # binds its fields by token or field purpose, with no vendor tables. An older one is
 # never asked for one when the frame URL shows it.
 CARD_FRAME_VERSION = (0, 27, 0)
+CHECKOUT_FRAME_VERSION = (0, 30, 0)
 # The toolbar popup offers the inbox's texted codes for a focused one-time-code field.
 POPUP_SMS_VERSION = (0, 15, 0)
 MAX_POPUP_TEXTS = 8
@@ -344,6 +345,15 @@ def card_route(chain, approved=()):
         raise ExtensionError()
 
 
+def address_route(chain, approved):
+    """Only a trusted payment frame directly below same-origin ancestors."""
+    from . import card_processor
+    top = _secure(chain[0]['url'])
+    if (any(_secure(hop['url']) != top for hop in chain[:-1])
+            or not card_processor.address_allowed(chain[0]['url'], chain[-1]['url'], approved)):
+        raise ExtensionError()
+
+
 def identity_route(chain):
     top = _secure(chain[0]['url'])
     if any(_secure(hop['url']) != top for hop in chain):
@@ -366,15 +376,23 @@ def route_reason(kind, chain, approved=()):
         return None  # A chain that cannot be read has no named reason.
 
 
-def _facts(message):
+def _facts(message, *, discover_checkout=False):
     """Validate browser-reported tab/document facts that the extension sends."""
     tab_id, document_id, top_url, chain = (message.get(k) for k in ('tab_id', 'document_id', 'top_url', 'chain'))
     if (type(tab_id) is not int or not 0 <= tab_id < 2**31 or not isinstance(document_id, str)
             or not DOCUMENT_ID.fullmatch(document_id) or not _text(top_url) or not isinstance(chain, list)
             or not 0 < len(chain) <= MAX_CHAIN):
         raise ExtensionError()
-    for hop in chain:
-        if (not isinstance(hop, dict) or set(hop) != {'document_id', 'url'} or not isinstance(hop['document_id'], str)
+    for index, hop in enumerate(chain):
+        keys = {'document_id', 'url'}
+        if (discover_checkout and index > 0 and index == len(chain) - 1
+                and isinstance(hop, dict) and 'url_sha256' in hop):
+            from . import card_processor
+            if (not hop.get('url') or card_processor.https_origin(hop['url']) != hop['url']
+                    or not isinstance(hop['url_sha256'], str) or not re.fullmatch('[0-9a-f]{64}', hop['url_sha256'])):
+                raise ExtensionError()
+            keys.add('url_sha256')
+        if (not isinstance(hop, dict) or set(hop) != keys or not isinstance(hop['document_id'], str)
                 or not DOCUMENT_ID.fullmatch(hop['document_id']) or not _text(hop['url'])):
             raise ExtensionError()
     if chain[0]['url'] != top_url or chain[-1]['document_id'] != document_id:
@@ -1381,8 +1399,9 @@ class ExtensionHub:
                     or not isinstance(pin_id, str) or not PIN_ID.fullmatch(pin_id)):
                 raise ExtensionRefusal('reply')
             try:
+                discover = frame_url is None and kind in ('card', 'identity') and not spec.get('address_processor')
                 _, _, _, chain = _facts(dict(tab_id=tab_id, document_id=request['frame_id'], top_url=request['top_url'],
-                                             chain=result['chain']))
+                                             chain=result['chain']), discover_checkout=discover)
             except ExtensionError:
                 raise ExtensionRefusal('reply-chain') from None
             if frame_url is not None and chain[-1]['url'] != frame_url:
@@ -1546,6 +1565,8 @@ class ExtensionHub:
         protocol = kind + '_protocol'
         allowed = {'action', protocol, 'page_id', 'frame_id', 'top_url', 'selector', 'field', 'route'}
         allowed |= set(request) & {'frame_url'}
+        checkout = card_processor.checkout_keys(kind, request, ExtensionError)
+        allowed |= checkout
         fields = {'card': CARD_FIELDS, 'identity': IDENTITY_FIELDS, 'code': CODE_FIELDS}[kind]
         from .browser_card import CardTargetError, field_purpose, secure_url
         try:
@@ -1586,6 +1607,10 @@ class ExtensionHub:
             # an older one is never asked for one.
             spec.update(phone_digit=request['phone_digit'], of_last=request['of_last'])
             needs = PHONE_DIGIT_VERSION
+        if checkout:
+            # These options are also bound to the broker's sealed fill, including the full URL digest.
+            spec.update({key: request[key] for key in checkout})
+            needs = CHECKOUT_FRAME_VERSION
         channel, tab_id, pin_id, chain, created = self._pin(kind, request, spec, request.get('frame_url'), hardened=False,
                                                             needs=needs)
         try:
@@ -1593,8 +1618,10 @@ class ExtensionHub:
             try:
                 if kind == 'card':
                     card_route(chain, approved)
+                elif spec.get('address_processor'):
+                    address_route(chain, approved)
                 else:
-                    identity_route(chain)  # Identities and codes: only frames of the top origin.
+                    identity_route(chain)
             except ExtensionError:
                 reason = route_reason(kind, chain, approved)
                 raise (PageRefusal(reason) if reason else ExtensionError()) from None
@@ -1642,10 +1669,12 @@ class ExtensionHub:
         if pin.closed or pin.expires <= self.clock() or remaining <= 0 or not ready():
             return 'refused'
         max_age_ms = max(0, min(TTL * 1000, (deadline - pin.created) * 1000))
-        if pin.kind == 'card':
+        address = pin.kind == 'identity' and pin.spec.get('address_processor')
+        if pin.kind == 'card' or address:
             # The user may have withdrawn the processor since the pin: check the frame chain again.
             try:
-                card_route(pin.chain, self._approved_processors())
+                check = address_route if address else card_route
+                check(pin.chain, self._approved_processors())
             except ExtensionError:
                 return 'refused'
         try:

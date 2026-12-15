@@ -208,3 +208,27 @@ def test_unknown_home_directory_gets_the_fixed_missing_file_error(broker, capsys
     assert calls == []
     assert capsys.readouterr().err == ('--top-url-file: could not open it (missing, unreadable or a symlink); '
                                        'request not sent\n')
+
+
+@pytest.mark.parametrize('command', FRAME_COMMANDS)
+def test_long_checkout_frame_only_sends_origin_and_digest(command, broker, tmp_path, capsys):
+    import hashlib
+    calls = broker(command)
+    url = FRAME_URL + '#' + 'x' * 165000
+    frame = private_file(tmp_path, 'long-url', url + '\r\n')
+    argv = [command, *COMMANDS[command][1], '--top-url', 'https://forge.example.test/',
+            '--frame-url-file', str(frame)]
+    if command == 'pin-identity-target':
+        argv += ['--address-processor']
+    assert cli.main(argv) == 0
+    payload = calls[-1]
+    assert payload['frame_url'] == 'https://forge.example.test'
+    assert payload['frame_url_sha256'] == hashlib.sha256(url.encode()).hexdigest()
+    assert bool(payload.get('address_processor')) == (command == 'pin-identity-target')
+    assert TOKEN not in json.dumps(calls)
+    calls.clear()
+    for bad in ('http://example.test/' + url, url + 'x' * 100000):
+        frame.write_text(bad)
+        assert cli.main(argv) == 2
+        assert not calls
+    no_token(capsys.readouterr())

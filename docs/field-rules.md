@@ -38,7 +38,11 @@ the request against the tab first: an HTTP page (`page-insecure`), another page
 or frame (`page-changed`, `frame-changed`), and the frame rule (`frame-cross-site`
 for an identity or code field outside the top page's origin, or below a frame
 of another site; `frame-not-processor` for a card frame of another site that is
-not a listed or approved processor). A box of a split phone-digit challenge
+not a listed or approved processor). From 0.78.0, an identity pin with
+`--address-processor` and an exact frame URL may also target a listed or
+approved checkout processor below top-origin ancestors. It still needs focus
+and the owner checks. The extension route requires fill extension 0.30.0.
+A box of a split phone-digit challenge
 must be the digit's box in a group of that many boxes (`field-place`). A field
 drawn through a closed shadow root is named `field-shadow` (0.69.0): the page
 cannot see the root's wrappers, so the broker finds the root over CDP and

@@ -2541,3 +2541,54 @@ def test_a_card_identity_or_code_pin_refusal_names_the_extensions_check(kind):
     # A password pin keeps its own refusals: a code of this table from the extension is not one of them.
     extension.pin_reason = 'field-hidden'
     assert pin_password(broker, channel, 5, 'TOP', TOP) == failure()
+
+
+def test_checkout_address_opt_in_binds_processor_and_rechecks_approval(monkeypatch):
+    broker = make_broker([IdentityEntry(title='Home')])
+    custom = 'https://hosted.example.net'
+    tabs = {5: [Document('TOP', TOP), Document('PAY', HABANERO, 'TOP'),
+                Document('SIBLING', 'https://pay.example.com/form', 'TOP'),
+                Document('CUSTOM', custom + '/address', 'TOP'),
+                Document('NESTED', HABANERO, 'CUSTOM')]}
+    channel, extension = attach(broker, tabs)
+
+    def pin(frame, **options):
+        request = dict(action='pin-identity-target', identity_protocol=1, page_id=f'{channel.id}.5',
+                       frame_id=frame, top_url=TOP, selector='#given', field='given-name', route='extension')
+        return broker.dispatch(request | options)
+
+    def fill(target):
+        handle = broker.dispatch(dict(action='search-identities', identity_protocol=1, query='Home'))['entries'][0]['handle']
+        return broker.dispatch(dict(action='fill-identity', identity_protocol=1, handle=handle, target=target['target'],
+                                    field='given-name', start_deadline=broker.clock() + 4))
+
+    assert not pin('PAY', frame_url=HABANERO)['ok']
+    assert not pin('PAY', address_processor=True)['ok']
+    for frame in ('SIBLING', 'CUSTOM', 'NESTED', 'TOP'):
+        assert not pin(frame, address_processor=True, frame_url=extension.chain(5, frame)[-1]['url'])['ok']
+    assert not pin('PAY', address_processor=True, frame_url=HABANERO, field='tel', phone_digit=1, of_last=4)['ok']
+    assert fill(pin('PAY', address_processor=True, frame_url=HABANERO))['ok']
+    approved = [custom]
+    monkeypatch.setattr(broker.extension, '_approved_processors', lambda: approved)
+    target = pin('CUSTOM', address_processor=True, frame_url=custom + '/address')
+    assert target['ok']
+    approved.clear()
+    assert not fill(target)['ok']
+    assert extension.filled == [dict(value='Synthetic')]
+
+
+def test_only_discovered_checkout_frames_accept_a_digest(monkeypatch):
+    broker = make_broker([CardEntry()])
+    origin = 'https://js.stripe.com'
+    channel, extension = attach(broker, {5: [Document('TOP', TOP), Document('CARD', origin, 'TOP')]})
+    leaf = dict(document_id='CARD', url=origin, url_sha256='a' * 64)
+    chain = [dict(document_id='TOP', url=TOP), leaf]
+    monkeypatch.setattr(extension, 'chain', lambda tab, document: chain)
+    # FakeExtension checks that the broker seals the complete chain, including the digest.
+    fills_card_number(broker, channel, 'CARD')
+    assert not card_pin(broker, channel, 'CARD', frame_url=origin)['ok']
+    with pytest.raises(route.ExtensionError):
+        route._facts(dict(tab_id=5, document_id='CARD', top_url=TOP, chain=chain))
+    for bad in (dict(url_sha256='wrong'), dict(url=origin + '/path'), dict(url='http://example.com')):
+        chain[-1] = leaf | bad
+        assert not card_pin(broker, channel, 'CARD')['ok']

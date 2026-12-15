@@ -1,4 +1,4 @@
-"""Identity delivery through the card transport's same-origin DOM guards."""
+"""Identity delivery through the card transport with focused fields and explicit processor opt-in."""
 from .browser_card import BrowserCards, CardTargetError, PIN_SCRIPT
 from .identities import FILL_FIELDS, PHONE_DIGIT_BOXES
 

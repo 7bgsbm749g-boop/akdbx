@@ -179,6 +179,7 @@ class Broker:
         self.identity_targets = RoutedTargets(
             BrowserIdentities(password_browser_profile or card_browser_profile, clock=clock, slots=self.browser_slots),
             self.extension, 'identity', native=self.native, android=self.android)
+        self.identity_targets.approved = self.approved_processors
         self.identities = IdentityManager(self)
         # Phone verification texts: durable sources, codes in memory only.
         self.sms = sms_module.SmsInbox(sms_sources_path, clock=clock, wall_clock=wall_clock)

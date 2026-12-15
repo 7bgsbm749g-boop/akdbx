@@ -28,6 +28,11 @@ it.
 Before **any** sign-in, sign-up or checkout browser action on **any** website,
 and before any browser loads that site's page:
 
+Always choose the action you are about to perform. Use `sign_up` to create
+an account, `sign_in` to access an existing account, and `checkout` to pay.
+If the task changes action, look up the new action before starting it, even
+on the same site. Record each action separately if sharing is enabled.
+
 ```bash
 akdbx site-access lookup example.com --action sign_up
 ```

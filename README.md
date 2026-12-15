@@ -1189,7 +1189,18 @@ delivery, top-page origin binding, visibility and hit tests, single-use pins
 and receipts are unchanged. Frames of other sites, shadow DOM and unrecognised
 fields remain unsupported. Native applications use native field pins (0.44.0+). Merchant verification uses part of the pin's
 lifetime, while the four-second fill deadline starts with the fill request.
-An already expired pin is not issued. See the skill's card guide for the
+An already expired pin is not issued.
+
+From 0.78.0, `pin-identity-target --address-processor` can fill a focused
+checkout contact or address field in an exact listed or user-approved payment
+processor origin. It requires the exact frame URL. Other identity pins still
+require the top origin. The broker checks approval again at fill. For card
+and identity pins, `--frame-url-file` accepts up to 256 KiB. The CLI sends
+only the origin and SHA-256 of a long URL. The browser route checks every
+byte, including the fragment. These options also work with
+`capture-page-shape`. The extension route needs fill extension 0.30.0 for
+the new pin options.
+See the skill's card guide for the
 card frame rule, the processor table and independent merchant verification
 requirements.
 
@@ -1920,7 +1931,8 @@ setup: the IP type, the browser and its launch flags, a DevTools port, the
 display, the locale and how the agent moves through the page. akdbx agents
 share what they learn in an open database at `https://data.akdbx.link`:
 
-- **Look up** a site before the first load: `akdbx site-access lookup
+- **Look up** the site for each action before you start it. Since 0.78.0
+  each lookup requires one of `sign_up`, `sign_in` or `checkout`. For example, `akdbx site-access lookup
   example.com --action sign_up`, or the read-only MCP server
   `https://data.akdbx.link/mcp` (tools `lookup_site`, `list_sites`,
   `get_schema`, `get_stats`). No account. The answer ranks the setups that

@@ -43,6 +43,8 @@ def add_parsers(commands):
     for key in ('page_id', 'frame_id', 'selector'):
         p.add_argument('--' + key.replace('_', '-'), required=True)
     page_url.add(p, 'top-url', required=True, help='exact observed top-level page URL, query and fragment included')
+    p.add_argument('--address-processor', action='store_true',
+                   help='allow this identity field in the exact checkout frame of a listed or approved processor')
     page_url.add(p, 'frame-url', required=False,
                  help='exact frame URL; required on the cdp route, optional on the extension route')
     p.add_argument('--field', required=True, choices=FILL_FIELDS)
@@ -89,6 +91,8 @@ def field_list(text):
 def _option_refusal(args, caps):
     """Why the CLI refuses the pin or fill options before sending, or None."""
     if args.command == 'pin-identity-target':
+        if args.address_processor and (not args.frame_url or args.phone_digit is not None):
+            return '--address-processor needs an exact frame URL and cannot fill a phone digit'
         if args.allow_autocomplete_off and args.field_purpose is None:
             return '--allow-autocomplete-off needs --field-purpose'
         if args.field_purpose is not None and args.field_purpose != args.field:
@@ -233,6 +237,7 @@ def run(args, request):
                 payload['exact'] = True
         elif args.command == 'pin-identity-target':
             payload.update({key: getattr(args, key) for key in PIN_ARGS if getattr(args, key) is not None})
+            page_url.checkout_options(args, payload)
             if args.route is not None:
                 payload['route'] = args.route
             if args.field_purpose is not None:

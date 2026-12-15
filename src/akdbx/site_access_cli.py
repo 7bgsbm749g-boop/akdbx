@@ -12,6 +12,7 @@ Everything prints JSON. Nothing here needs the broker or the vault.
 """
 from __future__ import annotations
 
+import argparse
 import datetime
 import hashlib
 import json
@@ -209,18 +210,25 @@ def template(config):
             'setup': setup, 'client': {'akdbx': __version__}}
 
 
+class _OneAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error('give --action exactly once')
+        setattr(namespace, self.dest, values)
+
+
 def add_parser(commands):
     command = commands.add_parser(
         COMMAND, help='look up a website in the shared site-access database before a sign-in or sign-up, and '
                       'record attempts',
-        description='The shared site-access database records how automated sign-ins and sign-ups went on each '
+        description='The shared site-access database records how automated sign-ins, sign-ups and checkouts went on each '
                     'website: the bot check, the result and the exact setup. Records are anonymized and hold no '
                     'free text. See the akdbx skill, "Website checks".')
     actions = command.add_subparsers(dest='site_access_command', required=True)
 
     lookup = actions.add_parser('lookup', help='show the setups that passed and failed on a site')
     lookup.add_argument('site', help='domain or URL, for example npmjs.com')
-    lookup.add_argument('--action', choices=schema.ACTIONS)
+    lookup.add_argument('--action', choices=schema.ACTIONS, required=True, action=_OneAction)
     lookup.add_argument('--default-setup', metavar='FILE', help='rank against this setup instead of the saved one')
     lookup.add_argument('--attempts', type=int, default=0, metavar='N',
                         help='also show the N most recent attempts (at most 50)')
@@ -327,9 +335,7 @@ def _lookup(args, config):
     if args.default_setup:
         items = _read_json_file(args.default_setup)
         default = schema.validate_setup(items[0], partial=True)
-    body = {'site': schema.normalize_site(args.site)}
-    if args.action:
-        body['action'] = args.action
+    body = {'site': schema.normalize_site(args.site), 'action': args.action}
     if default:
         body['default_setup'] = default
     if args.attempts:
@@ -342,7 +348,7 @@ def _lookup(args, config):
         answer['default_setup_note'] = ('No default setup is saved, so nothing is ranked against it. Save one with '
                                         '`akdbx site-access default-setup --set FILE`.')
     if not answer.get('setups'):
-        answer['meaning'] = ('Nothing is recorded for this site yet. Start from the default setup, add layers one '
+        answer['meaning'] = ('Nothing is recorded for this site and action yet. Start from the default setup, add layers one '
                              'at a time after each refusal, and record each attempt.')
     _print(answer)
     return 0

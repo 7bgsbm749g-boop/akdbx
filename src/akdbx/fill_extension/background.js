@@ -394,6 +394,28 @@ async function chainFor(tabId, documentId) {
   return null;
 }
 
+// Only the final checkout frame can be long. Compare the complete URL here,
+// at pin and again against the sealed field spec at fill. Keep the full URL
+// for the DOM and owner guards, but only send its origin across the relay.
+async function checkoutChain(chain, kind, spec) {
+  const expected = spec?.frame_url_sha256;
+  const last = chain[chain.length - 1], url = last.url;
+  if (kind !== "card" && kind !== "identity") return chain;
+  if (chain.slice(0, -1).some(hop => hop.url.length > 4096)) return null;
+  if (url.length <= 4096) return expected === undefined ? chain : null;
+  if (chain.length < 2 || url.length > 256 * 1024 || !/^https:\/\/[!-~]+$/.test(url)) return null;
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
+  const digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+  const hop = {...last, url: new URL(url).origin};
+  if (expected === undefined) {
+    // When no URL was supplied the browser discovers it. Bind its digest in
+    // the chain the broker seals, and recompute it from the live URL at fill.
+    if (spec?.address_processor) return null;
+    hop.url_sha256 = digest;
+  } else if (digest !== expected) return null;
+  return [...chain.slice(0, -1), hop];
+}
+
 const sameChain = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // The CDP route's page-insecure rule (browser_card.secure_url): a web address of another scheme. A frame
@@ -659,7 +681,8 @@ async function pin(message) {
   if (!chain) return refuse(chain === false ? null : "frame-changed");
   if (chain[0].url !== message.top_url) return refuse("page-changed");
   const frameURL = chain[chain.length - 1].url;
-  if (message.frame_url !== null && message.frame_url !== undefined && message.frame_url !== frameURL) {
+  const wire = await checkoutChain(chain, message.kind, message.spec);
+  if (!wire || (message.frame_url != null && message.frame_url !== wire[wire.length - 1].url)) {
     return refuse("frame-changed");
   }
   if (!frameURL.startsWith("https://")) return refuse(insecure(frameURL) ? "page-insecure" : null);
@@ -672,7 +695,8 @@ async function pin(message) {
   // A card frame of another origin than the top page (the merchant's site or a
   // payment processor; the broker decides which may take cards): its parent holds
   // the merchant's iframe owner. From the browser's own chain, never the page.
-  const crossOrigin = message.kind === "card" && chain.length > 1 &&
+  const checkout = message.kind === "card" || (message.kind === "identity" && spec.address_processor === true);
+  const crossOrigin = checkout && chain.length > 1 &&
     new URL(frameURL).origin !== new URL(chain[0].url).origin;
   // The extension reads secrets only in the top document.
   if (message.kind === "read" && chain.length !== 1) return {ok: false};
@@ -738,7 +762,7 @@ async function pin(message) {
   while (pinSpecs.size >= 32) pinSpecs.delete(pinSpecs.keys().next().value);
   pinSpecs.set(pinId, pinned);
   if (owners.length) ownerGuards.set(pinId, {tabId: message.tab_id, held: owners});
-  return {ok: true, pin_id: pinId, chain};
+  return {ok: true, pin_id: pinId, chain: wire};
 }
 
 // The facts the broker sealed must equal what this browser reports now.
@@ -749,7 +773,8 @@ async function currentFacts(message, facts) {
   pinSpecs.delete(facts.pin_id);
   if (facts.pin_id !== message.pin_id || pinned !== canonical({kind: facts.kind, spec: facts.spec}) ||
       !Number.isFinite(facts.max_age_ms) || !Array.isArray(facts.chain) || !facts.chain.length || !tab ||
-      tab.url !== facts.chain[0].url || !chain || !sameChain(chain, facts.chain)) return null;
+      tab.url !== facts.chain[0].url || !chain ||
+      !sameChain(await checkoutChain(chain, facts.kind, facts.spec), facts.chain)) return null;
   const owners = ownerGuards.get(facts.pin_id);
   if (facts.chain.length > 1 && (facts.kind === "password" || facts.kind === "read") &&
       (!owners || owners.tabId !== facts.tab_id || !(await ownersHold(facts.tab_id, owners.held)))) return null;
@@ -813,9 +838,11 @@ async function fill(message) {
     }
     const guardId = frameGuards.get(facts.pin_id);
     let result = "refused";
-    // A card frame of another origin: the retained merchant <iframe> must still hold it at its point.
-    const held = facts.kind !== "card" || !guardId ||
-      await frameGuardCheck(facts.tab_id, chain, facts.pin_id, guardId).catch(() => false);
+    // Cross-origin checkout requires the retained owner, even if a guard was lost.
+    const cross = (facts.kind === "card" || facts.spec?.address_processor === true) &&
+      new URL(chain[chain.length - 1].url).origin !== new URL(chain[0].url).origin;
+    const held = !cross || (guardId &&
+      await frameGuardCheck(facts.tab_id, chain, facts.pin_id, guardId).catch(() => false));
     if (held) {
       try {
         // Before this call nothing reached the field; an error after it is uncertain.

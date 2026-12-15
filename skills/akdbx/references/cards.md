@@ -126,6 +126,11 @@ printing it, pass `--top-url-file FILE` or `--frame-url-file FILE` in place of
 the plain flag, and delete the file after the pin. See
 [exact URL with a private token](target-fill.md#exact-url-with-a-private-token).
 
+From 0.78.0 a checkout `--frame-url-file` may hold up to 256 KiB (fill
+extension 0.30.0+ on the extension route). Preserve the full URL, including
+its fragment. For a processor-hosted address field, follow the
+[identity pin instructions](identities.md#fill).
+
 ### Field without an autocomplete hint (0.54.0)
 
 Some merchants build the card form themselves, in the main frame, with no

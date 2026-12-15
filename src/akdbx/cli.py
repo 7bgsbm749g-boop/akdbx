@@ -556,6 +556,8 @@ def parser() -> argparse.ArgumentParser:
     shape.add_argument('--page-id', required=True)
     shape.add_argument('--frame-id', required=True)
     page_url.add(shape, 'top-url', required=True, help='exact verified top-level page URL')
+    shape.add_argument('--address-processor', action='store_true',
+                   help='allow this identity field in the exact checkout frame of a listed or approved processor')
     page_url.add(shape, 'frame-url', required=True, help='exact URL of the frame that holds the field')
     shape.add_argument('--selector', required=True)
     shape.add_argument('--kind', required=True, choices=('username', 'password', 'card', 'identity', 'code'))
@@ -1364,6 +1366,7 @@ def _command(args, *, blank_entry: bool) -> int:
     elif args.command == 'capture-page-shape':
         payload.update(shape_protocol=1, page_id=args.page_id, frame_id=args.frame_id, top_url=args.top_url,
                        frame_url=args.frame_url, selector=args.selector, kind=args.kind, field=args.field)
+        page_url.checkout_options(args, payload)
         if args.field_purpose is not None:
             payload['field_purpose'] = args.field_purpose
         if args.allow_autocomplete_off:
