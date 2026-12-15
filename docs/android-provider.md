@@ -1,0 +1,112 @@
+# AKDBX for Android
+
+Android 14 or later can use AKDBX as a credential provider and an autofill service.
+An Android 15 emulator works too. Set a screen lock first. Use a passkey on a
+test account before relying on it for access. Keep another way to sign in.
+
+Choose where the vault lives in the AKDBX app.
+
+| Mode | What the phone keeps | New passkeys | Works offline |
+| --- | --- | --- | --- |
+| Paired broker | Broker address, TLS public key pin, device code and Android Keystore signing key | Broker vault when approved | No |
+| Device vault | A password-protected KDBX and, optionally, an encrypted snapshot of another file | Device KDBX | Yes for websites. Native app verification needs a network connection. |
+
+## Use the broker
+
+1. Start an AKDBX 0.75.0 or newer broker with HTTPS, such as `akdbx serve --relay`.
+   Use **Connect to a broker** in the app. Enter the broker's public HTTPS
+   origin, including any nonstandard port. Keep the private link on the broker side.
+   Android must trust the certificate.
+2. On the broker computer run `akdbx android pair DEVICE_CODE` with the 32
+   hexadecimal digits from the phone. This permits passkey sign-in. Add
+   `--register` to create passkeys and `--passwords` to receive passwords and
+   current authenticator codes. Registration requires a writable broker vault.
+3. Open the returned private link yourself within ten minutes. Check the broker,
+   code and permissions. Enter the master password and any required key on the
+   private page. This also unlocks a locked broker. Select **Check approval**
+   in the app. Use **Show device code** to pair again after a lock or restart.
+4. On the broker, run `akdbx android unpair DEVICE_CODE` to revoke a phone.
+   **Forget this broker** removes the device key on the phone. After a change of
+   broker address or TLS public key, forget the old connection and pair again.
+
+**Approve only a device and app you trust with every matching account.** The
+app verifies callers and asks for a biometric or the device credential. The
+broker trusts that decision. A malicious paired client could request signatures
+for any site and, with the optional permissions, obtain passwords and codes
+or register new passkeys. Pairing proves possession of the device key, not the
+integrity of the app. Android may keep a password in a filled field after you
+revoke the device.
+
+The private page and the phone bind the device code to both the broker's TLS
+public key and the phone's public signing key. The broker checks each signed
+operation with a one-use challenge. It checks the selected account again before
+use. The app receives an assertion, registration response, or selected field
+value. The vault file, private passkey and authenticator seed stay at the broker.
+The existing relay carries the HTTPS connection. No new relay account or file
+service is needed. This provider does not use the desktop browser extension.
+
+## Use a device vault
+
+Choose **Create a device vault** for a new KDBX, or **Open a KeePass file** for
+a trusted password-only KDBX up to 16 MiB. Enter the master password on the
+phone. Imports with a key file, hardware key or excessive key derivation costs
+are unsupported. Only import files you trust. The app may need substantial
+memory to decrypt and expand a database with attachments.
+
+The imported file stays read-only. New passkeys go into a separate encrypted
+device vault with the same password. Choose **Refresh encrypted copy** and
+select the updated source to replace the snapshot. Its root group and password
+must still match. Refresh is manual and one-way. Pick the latest version since
+a stale source could restore an old password. There is no background sync or
+automatic merge.
+
+Use **Export device KDBX** to save a backup of device-created passkeys to a
+new file. Use the desktop merge tools if you want them in another database.
+Keep the original imported vault too. Android backup is disabled. Uninstalling
+or clearing app storage removes the device vault and snapshot.
+
+## Enable and use
+
+1. Choose **Enable passkeys** and make AKDBX your preferred service under
+   Android's passwords, passkeys and accounts settings. Enable **form
+   autofill** too. For Chrome form fields, open Chrome settings, select
+   **Autofill and passwords → Autofill settings → Autofill using another
+   service**, and restart Chrome when prompted.
+2. Create or use a passkey from the site or app. Choose AKDBX in Android's
+   chooser. If needed, use **Save another way** or **Sign-in options**.
+   Check the displayed site and account. Unlock the device vault with its
+   password or approve access to the paired broker. For sign-in, select the
+   account. The provider offers a generic choice before unlock so the chooser
+   cannot reveal account names. Some sites may have no matching account.
+3. For a login or one-time code, focus the field and choose **AKDBX login** or
+   **AKDBX code**. AKDBX fills saved entries only. It does not save a typed
+   password or fill payment cards.
+
+The browser allowlist covers Google-signed stable Chrome. Passkeys use the
+site's relying party ID. New keys use ES256 and KeePassXC passkey fields.
+For native apps AKDBX checks the exact package and signer in the website's
+HTTPS `/.well-known/assetlinks.json` for `delegate_permission/common.get_login_creds`.
+For a native password request, enter the associated domain when prompted.
+If the association cannot be verified, AKDBX refuses. Embedded web views,
+other browsers and ambiguous forms are unsupported.
+
+## Build and test
+
+Use JDK 17, Gradle 8.11.1 and Android SDK 35. From the repository root run
+
+```sh
+gradle -p android/provider --no-daemon testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest assembleRelease
+python -m pytest -q tests/test_mobile.py
+```
+
+The debug APK has a separate application ID and data directory. Use it only
+on a test device with synthetic credentials. The lab runner in the Android
+test APK is separate from the provider. It can capture the empty setup view,
+prepare a synthetic device vault, and supply that vault's test password for
+example.com requests. Never run it against a personal installation.
+
+To run the Android Keystore integration test, install both debug APKs on a fresh
+test emulator. Set `AKDBX_PROVIDER_LAB_ADB` to an executable that runs adb with
+that emulator's serial. Run `python -m pytest -q tests/test_mobile.py` again.
+The fixture connects the app to a temporary TLS listener with its own test
+certificate and KDBX. No phone-wide trust settings change.

@@ -170,6 +170,8 @@ class Broker:
         self.cards = CardManager(self)
         # The extension route sits next to CDP; the operator picks the default.
         self.extension = ExtensionHub(self, default_route=default_fill_route)
+        from .mobile import Mobile
+        self.mobile = Mobile(self)
         self.android = AndroidTargets(android_devices_path, clock=clock)
         self.card_targets = RoutedTargets(BrowserCards(card_browser_profile, clock=clock, slots=self.browser_slots),
                                           self.extension, 'card', native=self.native, android=self.android)
@@ -355,6 +357,7 @@ class Broker:
                     self.identity_targets.close()
                     self.code_targets.close()
                     self.extension.clear_targets()
+                    self.mobile.revoke_pairings(all_devices=True)
                     self.ssh.clear()
                     self.passkey_window.clear()
                     with self.sms.condition:
@@ -475,6 +478,8 @@ class Broker:
         if action in {'write-subscription-status', 'unsubscribe-write'}:
             return self.write_notifications.status(
                 request.get('subscription_id'), cancel=action == 'unsubscribe-write')
+        if action in {'android-pair', 'android-unpair'}:
+            return self.mobile.control(request)
         if action == 'subscribe-pairing':
             return self.extension.subscribe_paired(request)
         if action in {'pairing-subscription-status', 'unsubscribe-pairing'}:

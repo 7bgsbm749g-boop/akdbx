@@ -40,6 +40,11 @@ def add_parser(commands):
                      'it is never an argument, typed key, clipboard content or output.'))
     sub = android.add_subparsers(dest='android_command', required=True)
     android_setup.add_parsers(sub)
+    pair = sub.add_parser('pair', help='approve an Android credential provider on a private page')
+    pair.add_argument('code', help='public device code displayed by the Android app')
+    pair.add_argument('--register', action='store_true', help='allow new passkeys')
+    pair.add_argument('--passwords', action='store_true', help='allow passwords and authenticator codes')
+    sub.add_parser('unpair', help='revoke Android provider access').add_argument('code')
     sub.add_parser('devices', help='list configured devices and whether each is reachable')
     inspect = sub.add_parser('inspect', help='read-only: the focused app, its verified site and its text fields')
     inspect.add_argument('--device', required=True, help='device name from android devices')
@@ -138,6 +143,22 @@ def _approval_receipt(response):
 def run(args, request):
     command = args.android_command
     try:
+        if command in ('pair', 'unpair'):
+            code = args.code.lower().replace(' ', '').replace('-', '')
+            if not re.fullmatch('[0-9a-f]{32}', code):
+                raise AndroidError('use the 32 hexadecimal digits shown by AKDBX')
+            result = request(dict(action='android-' + command, device=code,
+                                  register=getattr(args, 'register', False), passwords=getattr(args, 'passwords', False)))
+            if (not isinstance(result, dict) or result.get('ok') is not True or result.get('device') != code or
+                    (command == 'pair' and not re.fullmatch(
+                        r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}',
+                        str(result.get('pairing_url'))))):
+                raise AndroidError('Android pairing request failed. Check the broker HTTPS listener and unlock block.')
+            reply = dict(ok=True, device=code)
+            if command == 'pair':
+                reply['pairing_url'] = result['pairing_url']
+            print(json.dumps(reply))
+            return 0
         if command == 'setup':
             print(json.dumps(android_setup.setup(args)))
             return 0

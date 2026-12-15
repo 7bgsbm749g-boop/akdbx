@@ -194,3 +194,17 @@ and browser-control lease, confirm that exactly one broker runs the new
 version, and give the user the broker's private unlock link. Record the
 deployment in the host's private evidence store. Host names, paths, vaults and
 service names belong in private deployment notes, not in this repository.
+
+## Android provider
+
+The provider takes its version from `pyproject.toml`. The release build creates
+an unsigned APK. Only the publication job receives signing secrets. Set
+`AKDBX_ANDROID_KEYSTORE` to a single-line base64 encoding of a single-key
+PKCS12 store and `AKDBX_ANDROID_PASSWORD` to its password. Use the same
+password for the store and key. Keep a protected backup. Retain the original
+signer for every update so Android preserves users' local databases.
+
+When both secrets are absent the workflow omits the APK. When configured it
+signs, verifies and includes `akdbx-android-VERSION.apk` in the checksums and
+provenance alongside the other release files. A partial or invalid signing
+configuration fails publication. Never publish an APK signed with a debug key.

@@ -259,13 +259,14 @@ def cose_es256(public_key):
     return cbor({1: 2, 3: ES256, -1: 1, -2: numbers.x.to_bytes(32, 'big'), -3: numbers.y.to_bytes(32, 'big')})
 
 
-def registration(rp_id, origin, challenge, *, attachment='platform', cred_props=False, key=None, credential_id=None):
+def registration(rp_id, origin, challenge, *, attachment='platform', cred_props=False, key=None, credential_id=None,
+                 backed_up=True):
     """A ``none`` attestation for a new ES256 credential: (page response, credential id text, private key PEM)."""
     from cryptography.hazmat.primitives import serialization
     key = key or new_key()
     credential_id = credential_id or secrets.token_bytes(32)
     data = client_data_json('webauthn.create', challenge, origin)
-    auth = (hashlib.sha256(rp_id.encode('ascii')).digest() + bytes([UP | UV | BE | BS | AT]) + bytes(4) + AAGUID
+    auth = (hashlib.sha256(rp_id.encode('ascii')).digest() + bytes([UP | UV | BE | (BS if backed_up else 0) | AT]) + bytes(4) + AAGUID
             + len(credential_id).to_bytes(2, 'big') + credential_id + cose_es256(key.public_key()))
     attestation = cbor({'fmt': 'none', 'attStmt': {}, 'authData': auth})
     spki = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -278,14 +279,16 @@ def registration(rp_id, origin, challenge, *, attachment='platform', cred_props=
     return response, text, private_key_pem(key)
 
 
-def assertion(rp_id, origin, challenge, credential_id, pem, user_handle, *, be=True, bs=True):
+def assertion(rp_id, origin, challenge, credential_id, pem, user_handle, *, be=True, bs=True, client_hash=None):
     """Sign one assertion with a stored key (EC P-256, Ed25519 or RSA, as KeePassXC writes them)."""
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
     key = serialization.load_pem_private_key(pem.encode('ascii'), password=None)
     auth = hashlib.sha256(rp_id.encode('ascii')).digest() + bytes([UP | UV | (BE if be else 0) | (BS if bs else 0)]) + bytes(4)
     data = client_data_json('webauthn.get', challenge, origin)
-    message = auth + hashlib.sha256(data).digest()
+    if client_hash is not None and (not isinstance(client_hash, bytes) or len(client_hash) != 32):
+        raise ValueError('invalid client data hash')
+    message = auth + (client_hash if client_hash is not None else hashlib.sha256(data).digest())
     if isinstance(key, ec.EllipticCurvePrivateKey) and isinstance(key.curve, ec.SECP256R1):
         signature = key.sign(message, ec.ECDSA(hashes.SHA256()))
     elif isinstance(key, ed25519.Ed25519PrivateKey):
@@ -295,7 +298,7 @@ def assertion(rp_id, origin, challenge, credential_id, pem, user_handle, *, be=T
     else:
         raise ValueError('unsupported passkey algorithm')
     return dict(id=credential_id, rawId=credential_id, type='public-key', authenticatorAttachment='platform',
-                response=dict(clientDataJSON=b64url(data), authenticatorData=b64url(auth), signature=b64url(signature),
+                response=dict(clientDataJSON=b64url(data) if client_hash is None else '', authenticatorData=b64url(auth), signature=b64url(signature),
                               userHandle=user_handle or None),
                 clientExtensionResults={})
 
