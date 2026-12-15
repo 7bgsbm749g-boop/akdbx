@@ -6,20 +6,19 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
-import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.*
 import java.util.concurrent.Executors
 
-private val ink = Color.rgb(21, 45, 39)
-private val green = Color.rgb(17, 88, 71)
-private val muted = Color.rgb(75, 99, 90)
-private val tint = Color.rgb(221, 235, 226)
+private val muted = Color.rgb(72, 82, 75)
+private val tint = Color.rgb(228, 232, 224)
 private val tasks = Executors.newSingleThreadExecutor()
 
 abstract class Screen : Activity() {
+    private val ink get() = getColor(R.color.ink)
     private lateinit var column: LinearLayout
     private var version = 0
     private val Int.dp get() = (this * resources.displayMetrics.density).toInt()
@@ -43,14 +42,12 @@ abstract class Screen : Activity() {
     fun header(title: String, subtitle: String = "") {
         version++
         column.removeAllViews()
-        val logo = getDrawable(R.drawable.logo)!!.apply { setBounds(0, 0, 32.dp, 32.dp) }
-        label("AKDBX", 15, green, true).apply {
-            letterSpacing = 0.12f
-            gravity = Gravity.CENTER_VERTICAL
-            compoundDrawablePadding = 10.dp
-            setCompoundDrawables(logo, null, null, null)
-            setPadding(0, 0, 0, 14.dp)
-        }
+        column.addView(ImageView(this).apply {
+            setImageResource(R.drawable.wordmark)
+            contentDescription = applicationInfo.loadLabel(packageManager)
+            adjustViewBounds = true
+            setPadding(0, 0, 0, 12.dp)
+        }, WRAP_CONTENT, WRAP_CONTENT)
         label(title, 28, ink, true)
         if (subtitle.isNotEmpty()) label(subtitle)
     }
@@ -72,10 +69,10 @@ abstract class Screen : Activity() {
             isAllCaps = false
             textSize = 16f
             setPadding(14.dp, 12.dp, 14.dp, 12.dp)
-            setTextColor(if (primary) Color.WHITE else green)
+            setTextColor(if (primary) getColor(R.color.volt) else ink)
             background = GradientDrawable().apply {
                 cornerRadius = 14.dp.toFloat()
-                setColor(if (primary) green else tint)
+                setColor(if (primary) ink else tint)
             }
             filterTouchesWhenObscured = true
             setOnClickListener { click() }

@@ -1,7 +1,9 @@
 <resources>
+    <color name="ink">#101210</color>
+    <color name="volt">#D1FF43</color>
     <style name="Theme" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:colorAccent">#126350</item>
-        <item name="android:windowBackground">#F6F7F2</item>
+        <item name="android:colorAccent">@color/ink</item>
+        <item name="android:windowBackground">#FAFAF6</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:fontFamily">sans</item>
