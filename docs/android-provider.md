@@ -4,6 +4,16 @@ Android 14 or later can use AKDBX as a credential provider and an autofill servi
 An Android 15 emulator works too. Set a screen lock first. Use a passkey on a
 test account before relying on it for access. Keep another way to sign in.
 
+Install the APK named `akdbx-android-VERSION.apk` from the
+[GitHub release](https://github.com/7bgsbm749g-boop/akdbx/releases).
+Check its file hash against the release's `SHA256SUMS`. The official signing
+certificate has this SHA-256 fingerprint, shown by
+`apksigner verify --print-certs FILE.apk`.
+
+```text
+3b523259efe1de5602c5849b16e9418bcad6809b63265c7bab8ca71764f70c64
+```
+
 Choose where the vault lives in the AKDBX app.
 
 | Mode | What the phone keeps | New passkeys | Works offline |
@@ -16,7 +26,9 @@ Choose where the vault lives in the AKDBX app.
 1. Start an AKDBX 0.75.0 or newer broker with HTTPS, such as `akdbx serve --relay`.
    Use **Connect to a broker** in the app. Enter the broker's public HTTPS
    origin, including any nonstandard port. Keep the private link on the broker side.
-   Android must trust the certificate.
+   Android must trust the certificate. TLS must terminate at the broker using
+   the same public key the phone sees. The AKDBX relay supports this. The
+   Tailscale Serve socket and TLS proxies with a different public key do not.
 2. On the broker computer run `akdbx android pair DEVICE_CODE` with the 32
    hexadecimal digits from the phone. This permits passkey sign-in. Add
    `--register` to create passkeys and `--passwords` to receive passwords and
@@ -58,7 +70,9 @@ device vault with the same password. Choose **Refresh encrypted copy** and
 select the updated source to replace the snapshot. Its root group and password
 must still match. Refresh is manual and one-way. Pick the latest version since
 a stale source could restore an old password. There is no background sync or
-automatic merge.
+automatic merge. If a refresh brings a device passkey back from a desktop
+merge, AKDBX shows it once. It hides conflicting keys for the same credential
+ID until you reconcile them in KeePass and refresh the copy.
 
 Use **Export device KDBX** to save a backup of device-created passkeys to a
 new file. Use the desktop merge tools if you want them in another database.
@@ -79,7 +93,15 @@ or clearing app storage removes the device vault and snapshot.
    account. The provider offers a generic choice before unlock so the chooser
    cannot reveal account names. Some sites may have no matching account.
 3. For a login or one-time code, focus the field and choose **AKDBX login** or
-   **AKDBX code**. AKDBX fills saved entries only. It does not save a typed
+   **AKDBX code**. On a Chrome form Android supplies the hostname and
+   protocol but omits the port. AKDBX asks for permission each time before
+   offering a login or code saved for the default HTTPS port (443). Approving
+   allows delivery to **any HTTPS port** on the displayed host for that fill.
+   Cancel if different services on this host are not equally trusted. This
+   limitation applies to form autofill. Credential Manager supplies the
+   browser origin for passkeys and password requests.
+
+   AKDBX fills saved entries only. It does not save a typed
    password or fill payment cards.
 
 The browser allowlist covers Google-signed stable Chrome. Passkeys use the

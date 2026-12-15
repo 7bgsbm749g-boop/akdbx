@@ -151,7 +151,8 @@ jobs:
         with:
           gradle-version: '8.11.1'
           cache-disabled: true
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - run: |
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
       - run: gradle -p android/provider --no-daemon assembleRelease
       - uses: actions/upload-artifact@v4
         with:
@@ -282,7 +283,8 @@ jobs:
         with:
           name: android-provider
           path: apk
-      - run: sdkmanager "build-tools;35.0.0"
+      - run: |
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
       - name: Sign Android provider
         env:
           STORE: ${{ secrets.AKDBX_ANDROID_KEYSTORE }}
@@ -300,7 +302,7 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s' "$STORE" | base64 --decode > "$key"
           unset STORE
-          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          signer="$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner"
           output="dist/akdbx-android-$VERSION.apk"
           "$signer" sign --ks "$key" --ks-type PKCS12 --ks-pass env:STORE_PASSWORD --v4-signing-enabled false \
             --out "$output" apk/AKDBX-release-unsigned.apk

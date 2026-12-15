@@ -11,7 +11,7 @@ import android.widget.RemoteViews
 class Forms : AutofillService() {
     override fun onFillRequest(request: FillRequest, signal: CancellationSignal, callback: FillCallback) {
         val result = runCatching {
-            if (!ready) return@runCatching null
+            if (!canFillPasswords) return@runCatching null
             val structure = request.fillContexts.last().structure
             val app = structure.activityComponent.packageName
             val root = structure.getWindowNodeAt(0).rootViewNode
@@ -40,29 +40,33 @@ class Forms : AutofillService() {
                     node.webDomain != null && webType == "password" -> "password"
                     type == (InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD) ||
                     type == (InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD) -> "password"
-                    "username" in hints || "emailAddress" in hints -> "username"
+                    "username" in hints || "emailAddress" in hints || "email" in hints -> "username"
                     else -> continue
                 }
                 if (app == "com.android.chrome") require(node.webDomain != null)
                 require(fields.put(name, node.autofillId ?: continue) == null)
             }
             require(hosts.size <= 1 && structure.windowNodeCount == 1)
-            val kind = if ("password" in fields) "password" else "totp"
-            val target = fields[kind] ?: return@runCatching null
-            val ticket = ticket("form") {
-                putExtra("package", app)
-                putExtra("domain", hosts.singleOrNull())
-                putExtra("kind", kind)
-                putExtra("target", target)
-                if (kind == "password") putExtra("username", fields["username"])
+            val response = FillResponse.Builder()
+            if ("password" !in fields && "totp" !in fields) return@runCatching null
+            for (kind in listOf("password", "totp")) {
+                val target = fields[kind] ?: continue
+                val ticket = ticket("form") {
+                    putExtra("package", app)
+                    putExtra("domain", hosts.singleOrNull())
+                    putExtra("kind", kind)
+                    putExtra("target", target)
+                    if (kind == "password") putExtra("username", fields["username"])
+                }
+                val view = RemoteViews(packageName, android.R.layout.simple_list_item_1)
+                view.setTextViewText(android.R.id.text1, if (kind == "totp") "AKDBX code" else "AKDBX login")
+                val presentation = Presentations.Builder().setMenuPresentation(view).build()
+                val locked = Dataset.Builder(presentation).setAuthentication(ticket.intentSender)
+                locked.setField(target, Field.Builder().build())
+                if (kind == "password") fields["username"]?.let { locked.setField(it, Field.Builder().build()) }
+                response.addDataset(locked.build())
             }
-            val view = RemoteViews(packageName, android.R.layout.simple_list_item_1)
-            view.setTextViewText(android.R.id.text1, if (kind == "totp") "AKDBX code" else "AKDBX login")
-            val presentation = Presentations.Builder().setMenuPresentation(view).build()
-            val locked = Dataset.Builder(presentation).setAuthentication(ticket.intentSender)
-            locked.setField(target, Field.Builder().build())
-            if (kind == "password") fields["username"]?.let { locked.setField(it, Field.Builder().build()) }
-            FillResponse.Builder().addDataset(locked.build()).build()
+            response.build()
         }.getOrNull()
         if (!signal.isCanceled) callback.onSuccess(result)
     }

@@ -86,7 +86,7 @@ class MainActivity : Screen() {
     private fun check(remote: Remote) {
         work("Checking pairing", "No active approval. Check the broker address and pair again after a lock or restart.",
             { remote.check() }) { reply ->
-            remote.save(this)
+            remote.save(this, reply)
             home(listOfNotNull("Passkey sign-in", if (reply.getBoolean("register")) "registration" else null,
                 if (reply.getBoolean("passwords")) "passwords and codes" else null).joinToString(" · "))
         }

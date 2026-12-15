@@ -76,7 +76,16 @@ class RequestActivity : Screen() {
             "create" -> json!!.getJSONObject("rp").getString("id")
             else -> caller.web?.removePrefix("https://")
         }
-        if (domain == null) {
+        val formHost = caller.formHost
+        if (formHost != null) {
+            header("Check the website", formHost)
+            val item = if (kind == "totp") "code" else "login"
+            label("Android hides the port for this Chrome form. Your $item is saved for HTTPS port 443. " +
+                "A different service on another port at $formHost could receive it.")
+            label("Continue only if you trust every HTTPS service on this host.", bold = true)
+            button("Cancel", true) { finish() }
+            button("Allow once on any HTTPS port") { verify(formHost, approvedHost = formHost) }
+        } else if (domain == null) {
             header("Verify the app", "Enter the website for ${caller.app}. The site must authorize this app to use its logins.")
             val host = edit("example.com")
             button("Verify website", true) { verify(host.text.toString().trim().lowercase()) }
@@ -84,9 +93,9 @@ class RequestActivity : Screen() {
         } else verify(domain)
     }
 
-    private fun verify(domain: String) {
+    private fun verify(domain: String, approvedHost: String? = null) {
         work("Verifying caller", "This site has not authorized the requesting app or browser.",
-            { caller.verified(kind, domain, options, hash) }) { request ->
+            { caller.verified(kind, domain, options, hash, approvedHost) }) { request ->
             val title = when (kind) {
                 "create" -> "Save a passkey"
                 "get" -> "Use a passkey"
@@ -94,7 +103,7 @@ class RequestActivity : Screen() {
                 else -> "Fill a code"
             }
             header(title, domain)
-            label(caller.web ?: caller.app)
+            label(caller.destination)
             if (kind == "create") label(account, bold = true)
             if (local) {
                 val password = edit("Device vault password", true)
@@ -135,7 +144,10 @@ class RequestActivity : Screen() {
         }) { (vault, result) ->
             if (kind == "create") return@work deliver(result)
             val choices = result.array("choices").filter { allowed.isEmpty() || it.getString("username") in allowed }
-            header("Choose an account", if (choices.isEmpty()) "No eligible credentials found." else caller.web ?: caller.app)
+            header("Choose an account", if (choices.isEmpty()) "No eligible credentials found." else caller.destination)
+            if (result.optBoolean("conflict")) {
+                label("A passkey has conflicting copies. Reconcile the keys in KeePass and refresh the snapshot.")
+            }
             window.decorView.postDelayed(timeout, 120000)
             choices.forEach { choice ->
                 val name = choice.getString("username").ifEmpty { "Unnamed account" }

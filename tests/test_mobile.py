@@ -207,3 +207,12 @@ def test_android_keystore_to_loopback_broker(device):
         pytest.fail('Android lab did not confirm the selected synthetic login')
     finally:
         run('reverse', '--remove', endpoint)
+
+
+def test_selection_invalid_after_same_metadata_revision(device):
+    d = device
+    assert d.approve(d.pair(passwords=True)) == 200
+    request = dict(kind='password', origin=WEB)
+    selection = d.call(**request)['choices'][0]['selection']
+    d.broker.writes.invalidate_revision()
+    assert d.call(**request, selection=selection) == mobile.DENIED

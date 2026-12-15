@@ -199,6 +199,8 @@ def load_certificate(context, certificate, private_key):
         from cryptography import x509
         from cryptography.hazmat.primitives import serialization
         with open(paths[0], 'rb') as source:
+            # On Darwin /dev/fd/N shares the offset left by load_cert_chain.
+            source.seek(0)
             cert = x509.load_pem_x509_certificate(source.read())
         context.mobile_tls_key = cert.public_key().public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)

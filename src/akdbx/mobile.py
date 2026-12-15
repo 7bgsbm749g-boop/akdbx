@@ -216,7 +216,7 @@ class Mobile:
                   (kind == 'totp' and not totp.configured(entry))):
                 continue
             # Recompute on selection. A changed entry, device, caller or request cannot use this reference.
-            facts = [grant.device, str(entry.uuid), str(entry.mtime), entry.title, name,
+            facts = [grant.device, self.broker.writes.revision, str(entry.uuid), str(entry.mtime), entry.title, name,
                      cred.credential_id if kind == 'get' else None]
             ref = lookup + hmac.digest(grant.key, binding + json.dumps(facts).encode(), 'sha256').hex()
             if selected is None:

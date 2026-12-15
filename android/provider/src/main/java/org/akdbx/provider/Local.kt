@@ -26,8 +26,8 @@ import javax.crypto.spec.SecretKeySpec
 
 val Context.vaultFile get() = File(noBackupFilesDir, "device.kdbx")
 private const val PREFIX = "KPEX_PASSKEY_"
-private val excluded = setOf("akdbx.card", "akdbx.identity", "akdbx.secret-record", "akdbx.version-capsules",
-    "akdbx.passwordless", "akdbx.passwordless-sso")
+private val excluded = setOf("akdbx.card", "akdbx.identity", "akdbx.secret-record", "akdbx.version-capsules")
+private val passwordless = setOf("akdbx.passwordless", "akdbx.passwordless-sso", "akdbx.auth-method")
 private fun Entry.field(name: String) = fields[name]?.content.orEmpty()
 private fun Entry.pass(name: String) = field(PREFIX + name)
 private fun Entry.credentialId() = pass("GENERATED_USER_ID").ifEmpty { pass("CREDENTIAL_ID") }
@@ -42,6 +42,42 @@ private fun protected(text: String) = EntryValue.Encrypted(EncryptedValue.fromSt
 private fun KeePassDatabase.entries() = content.group.findChildEntries(true, content.meta.recycleBinUuid) {
     it.fields.keys.none { key -> key in excluded }
 }.flatMap { it.second }
+
+internal class Candidate(val source: String, val entry: Entry) {
+    val selection = "$source/${entry.uuid}"
+}
+
+/** A desktop merge preserves UUIDs. Deduplicate by RP and credential ID, never by UUID alone. */
+internal fun candidates(device: List<Entry>, snapshot: List<Entry>, kind: String, origin: String,
+                        rp: String?, allowed: Set<String>): Pair<List<Candidate>, Boolean> {
+    val matches = (device.map { Candidate("Device", it) } + snapshot.map { Candidate("Snapshot", it) })
+        .filter { candidate ->
+            val entry = candidate.entry
+            when (kind) {
+                "get" -> entry.pass("RELYING_PARTY") == rp && entry.credentialId().isNotBlank() &&
+                    entry.pass("PRIVATE_KEY_PEM").isNotEmpty() &&
+                    (allowed.isEmpty() || entry.credentialId() in allowed)
+                "password" -> entry.fields.keys.none { it in passwordless } &&
+                    entry.field("Password").isNotBlank() && entry.matches(origin)
+                "totp" -> entry.field("otp").isNotBlank() && entry.matches(origin)
+                else -> false
+            }
+        }
+    require(matches.distinctBy { it.selection }.size == matches.size)
+    if (kind != "get") return matches to false
+    var conflict = false
+    val available = matches.groupBy { it.entry.credentialId() }.values.mapNotNull { copies ->
+        val first = copies.first().entry
+        if (copies.drop(1).any { copy ->
+                copy.entry.pass("USER_HANDLE") != first.pass("USER_HANDLE") ||
+                    copy.entry.pass("PRIVATE_KEY_PEM").trim() != first.pass("PRIVATE_KEY_PEM").trim()
+            }) {
+            conflict = true
+            null
+        } else copies.first()
+    }
+    return available to conflict
+}
 
 internal fun otp(raw: String, time: Long): String {
     require(raw.startsWith("otpauth://totp/"))
@@ -131,24 +167,19 @@ internal class Local private constructor(
         val kind = request.getString("kind")
         val origin = request.getString("origin")
         val opts = request.optString("options").takeIf { it.isNotBlank() }?.let { JSONObject(it) }
-        val entries = db.entries() + linked?.entries().orEmpty()
-        if (kind == "create") return@synchronized create(request, opts!!, entries)
+        val device = db.entries()
+        val imported = linked?.entries().orEmpty()
+        if (kind == "create") return@synchronized create(request, opts!!, device + imported)
         val choices = JSONArray()
         val allow = opts?.takeIf { it.has("allowCredentials") }?.array("allowCredentials").orEmpty()
-        for (entry in entries) {
-            if (kind == "get") {
-                if (entry.pass("RELYING_PARTY") != opts!!.getString("rpId") || entry.credentialId().isBlank() ||
-                    entry.pass("PRIVATE_KEY_PEM").isEmpty()) continue
-                if (allow.isNotEmpty() && allow.none { it.getString("id") == entry.credentialId() }) continue
-            } else {
-                if (!entry.matches(origin)) continue
-                if (entry.field(if (kind == "totp") "otp" else "Password").isBlank()) continue
-            }
-            val id = entry.uuid.toString()
+        val (matches, conflict) = candidates(device, imported, kind, origin, opts?.getString("rpId"),
+            allow.map { it.getString("id") }.toSet())
+        for (candidate in matches) {
+            val entry = candidate.entry
+            val id = candidate.selection
             val name = if (kind == "get") entry.field("KPXC_PASSKEY_USERNAME").ifEmpty { entry.pass("USERNAME") }.ifEmpty { entry.field("UserName") }
                 else entry.field("UserName")
             if (request.optString("selection") == id) {
-                require(entries.count { it.uuid == entry.uuid } == 1)
                 return@synchronized when (kind) {
                     "password" -> JSONObject().put("username", name).put("password", entry.field("Password"))
                     "totp" -> JSONObject().put("code", otp(entry.field("otp"), System.currentTimeMillis() / 1000))
@@ -156,9 +187,10 @@ internal class Local private constructor(
                     else -> error("Unsupported")
                 }
             }
-            choices.put(JSONObject().put("username", name).put("title", entry.field("Title")).put("selection", id))
+            val title = entry.field("Title") + if (linked != null) " · ${candidate.source}" else ""
+            choices.put(JSONObject().put("username", name).put("title", title).put("selection", id))
         }
-        JSONObject().put("choices", choices)
+        JSONObject().put("choices", choices).put("conflict", conflict)
     }
 
     private fun response(request: JSONObject, options: JSONObject, rp: String, id: String, flags: Int,

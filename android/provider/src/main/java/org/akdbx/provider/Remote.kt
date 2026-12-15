@@ -28,6 +28,10 @@ val Context.config get() = getSharedPreferences("provider", Context.MODE_PRIVATE
 val Context.localMode get() = config.getBoolean("local", false)
 val Context.ready get() = if (localMode) vaultFile.exists() else config.contains("pin")
 
+// Last confirmed grant controls the chooser. The broker still checks every operation.
+val Context.canFillPasswords get() = ready && (localMode || config.getBoolean("passwords", false))
+val Context.canRegister get() = ready && (localMode || config.getBoolean("register", false))
+
 private const val DEVICE = "akdbx-device-v1"
 private val domain = "akdbx-android-v1\u0000".toByteArray()
 internal val http = OkHttpClient.Builder()
@@ -83,15 +87,18 @@ internal class Remote private constructor(val origin: String, val pin: String, v
 
         fun forget(context: Context) {
             store().deleteEntry(DEVICE)
-            context.config.edit().remove("code").remove("pin").remove("origin").apply()
+            context.config.edit().remove("code").remove("pin").remove("origin")
+                .remove("register").remove("passwords").apply()
         }
     }
 
     private val client = transport.newBuilder().certificatePinner(
         CertificatePinner.Builder().add(origin.toHttpUrl().host, pin).build()).build()
 
-    fun save(context: Context) {
+    fun save(context: Context, status: JSONObject) {
         context.config.edit().putString("origin", origin).putString("pin", pin)
+            .putBoolean("register", status.getBoolean("register"))
+            .putBoolean("passwords", status.getBoolean("passwords"))
             .putString("code", code).putBoolean("local", false).apply()
     }
 

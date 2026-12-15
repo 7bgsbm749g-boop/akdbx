@@ -20,7 +20,7 @@ internal fun validDomain(domain: String): String {
     return domain
 }
 
-internal fun permits(statements: JSONArray, app: String, certs: Set<String>): Boolean {
+internal fun permits(statements: JSONArray, app: String, signer: String): Boolean {
     for (i in 0 until statements.length()) {
         val statement = statements.optJSONObject(i) ?: continue
         val target = statement.optJSONObject("target") ?: continue
@@ -28,12 +28,12 @@ internal fun permits(statements: JSONArray, app: String, certs: Set<String>): Bo
         val hashes = target.optJSONArray("sha256_cert_fingerprints") ?: continue
         if (target.optString("namespace") == "android_app" && target.optString("package_name") == app &&
             (0 until relations.length()).any { relations.optString(it) == "delegate_permission/common.get_login_creds" } &&
-            (0 until hashes.length()).any { hashes.optString(it).replace(":", "").lowercase() in certs }) return true
+            (0 until hashes.length()).any { hashes.optString(it).replace(":", "").lowercase() == signer }) return true
     }
     return false
 }
 
-internal fun verifyApp(domain: String, app: String, certs: Set<String>) {
+internal fun verifyApp(domain: String, app: String, signer: String) {
     val request = Request.Builder().url("https://${validDomain(domain)}/.well-known/assetlinks.json").build()
     val client = http.newBuilder().dns(object : okhttp3.Dns {
         override fun lookup(hostname: String) = InetAddress.getAllByName(hostname).toList().also { ips ->
@@ -44,19 +44,25 @@ internal fun verifyApp(domain: String, app: String, certs: Set<String>) {
     client.newCall(request).execute().use {
         val source = it.body!!.source()
         require(it.code == 200 && !source.request(262145))
-        require(permits(JSONArray(source.readUtf8()), app, certs))
+        require(permits(JSONArray(source.readUtf8()), app, signer))
     }
 }
 
-internal data class Caller(val app: String, val current: String, val certs: Set<String>, val web: String?) {
+internal data class Caller(
+    val app: String, val current: String, val web: String?, private val completeOrigin: Boolean = false
+) {
+    // Autofill's ViewNode exposes scheme and hostname only, even for non-default ports.
+    // In that flow web identifies the saved credential, never a verified receiving port.
+    val formHost get() = if (completeOrigin) null else web?.toHttpUrl()?.host
+    val destination get() = formHost?.let { "$it · any HTTPS port" } ?: web ?: app
+
     companion object {
         fun from(info: CallingAppInfo): Caller {
             val sig = info.signingInfo
             val current = sig.apkContentsSigners.single().toByteArray().hash()
-            val certs = sig.signingCertificateHistory.map { it.toByteArray().hash().hex() }.toSet()
             val origin = info.getOrigin(BROWSERS)
             if (origin != null) require(origin == site(origin) || origin == site(origin) + "/")
-            return Caller(info.packageName, current.url64(), certs, origin?.let(::site))
+            return Caller(info.packageName, current.url64(), origin?.let(::site), completeOrigin = true)
         }
 
         fun form(app: String, signature: android.content.pm.SigningInfo, domain: String?): Caller {
@@ -65,19 +71,21 @@ internal data class Caller(val app: String, val current: String, val certs: Set<
                 require(app == CHROME && cert.hex() == SIGNER.replace(":", "").lowercase())
                 "https://${validDomain(domain)}"
             }
-            return Caller(app, cert.url64(), signature.signingCertificateHistory.map {
-                it.toByteArray().hash().hex()
-            }.toSet(), web)
+            return Caller(app, cert.url64(), web)
         }
     }
 
-    fun verified(kind: String, rp: String, options: String?, hash: ByteArray?): JSONObject {
+    fun verified(kind: String, rp: String, options: String?, hash: ByteArray?,
+                 approvedHost: String? = null): JSONObject {
         val address = if (web == null) {
             require(hash == null)
-            verifyApp(rp, app, certs)
+            verifyApp(rp, app, current.bytes64().hex())
             if (options != null) "android:apk-key-hash:$current" else "https://$rp"
         } else {
-            if (options != null) {
+            if (!completeOrigin) {
+                require(kind in setOf("password", "totp") && options == null && hash == null)
+                require(approvedHost == rp && rp == formHost && web == "https://$rp")
+            } else if (options != null) {
                 val host = web.toHttpUrl().host
                 require(hash?.size == 32 && (host == validDomain(rp) || host.endsWith(".$rp")))
             }

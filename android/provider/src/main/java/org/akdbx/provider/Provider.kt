@@ -31,7 +31,7 @@ class Provider : CredentialProviderService() {
             when (it) {
                 is BeginGetPublicKeyCredentialOption -> PublicKeyCredentialEntry(
                     this, "Choose a passkey in AKDBX", ticket("get"), it)
-                is BeginGetPasswordOption -> PasswordCredentialEntry(
+                is BeginGetPasswordOption -> if (!canFillPasswords) null else PasswordCredentialEntry(
                     this, "Choose a password in AKDBX", ticket("password"), it)
                 else -> null
             }
@@ -43,7 +43,7 @@ class Provider : CredentialProviderService() {
         request: BeginCreateCredentialRequest, cancellationSignal: CancellationSignal,
         callback: OutcomeReceiver<BeginCreateCredentialResponse, CreateCredentialException>
     ) {
-        val destinations = if (ready && request is BeginCreatePublicKeyCredentialRequest)
+        val destinations = if (canRegister && request is BeginCreatePublicKeyCredentialRequest)
             listOf(CreateEntry.Builder(if (localMode) "On this device" else "Paired broker", ticket("create")).build())
         else emptyList()
         if (!cancellationSignal.isCanceled) callback.onResult(BeginCreateCredentialResponse(destinations))
