@@ -19,6 +19,7 @@ import org.json.JSONObject
 
 class RequestActivity : Screen() {
     private val cancel = CancellationSignal()
+    private val website = WebsiteCheck()
     private lateinit var kind: String
     private lateinit var caller: Caller
     private var options: String? = null
@@ -93,7 +94,7 @@ class RequestActivity : Screen() {
 
     private fun verify(domain: String, approvedHost: String? = null) {
         work("Verifying caller", "This site has not authorized the requesting app or browser.",
-            { caller.verified(kind, domain, options, hash, approvedHost) }) { request ->
+            { caller.verified(kind, domain, options, hash, approvedHost, website) }) { request ->
             val title = when (kind) {
                 "create" -> "Save a passkey"
                 "get" -> "Use a passkey"
@@ -193,6 +194,7 @@ class RequestActivity : Screen() {
 
     override fun onDestroy() {
         window.decorView.removeCallbacks(timeout)
+        website.close()
         cancel.cancel()
         super.onDestroy()
     }

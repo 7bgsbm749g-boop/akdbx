@@ -8,6 +8,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class WebViewTest {
     private val signer = "synthetic certificate".toByteArray().hash()
@@ -45,6 +49,39 @@ class WebViewTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(status)
                 .message("Synthetic").body(body.toResponseBody(type.toMediaType())).build()
         }.build()
+
+    @Test fun closingTheScreenCancelsItsWebsiteCheckOnly() {
+        val started = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val slow = WebsiteCheck(http.newBuilder().addInterceptor { chain ->
+            started.countDown()
+            check(resume.await(5, TimeUnit.SECONDS))
+            assertTrue(chain.call().isCanceled())
+            throw IOException("Cancelled test response")
+        }.build())
+        val worker = Executors.newSingleThreadExecutor()
+        val options = options("get").toString()
+        try {
+            val pending = worker.submit {
+                assertThrows(IOException::class.java) {
+                    caller.verified("get", rp, options, null, transport = slow)
+                }
+            }
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            slow.close()
+            val next = worker.submit<String> {
+                caller.verified("get", rp, options, null, transport = WebsiteCheck(transport())).getString("origin")
+            }
+            resume.countDown()
+            pending.get(5, TimeUnit.SECONDS)
+            assertEquals(origin, next.get(5, TimeUnit.SECONDS))
+            val late = slow.newCall(okhttp3.Request.Builder().url("https://$rp/").build())
+            assertTrue(late.isCanceled())
+        } finally {
+            resume.countDown()
+            worker.shutdownNow()
+        }
+    }
 
     @Test fun createAndGetUseTheAuthorizedHostAppAndNeverThePageOrigin() {
         for (kind in listOf("create", "get")) {

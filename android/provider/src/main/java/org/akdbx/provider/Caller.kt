@@ -56,6 +56,22 @@ private val assetLinksClient = http.newBuilder().dns(object : okhttp3.Dns {
     }
 }).build()
 
+// A screen can close while its website check waits on the single provider
+// worker. Keep cancellation local to the activity, including a late start.
+internal class WebsiteCheck(private val client: Call.Factory = assetLinksClient) : Call.Factory {
+    private var current: Call? = null
+    private var closed = false
+
+    @Synchronized override fun newCall(request: Request): Call =
+        client.newCall(request).also { if (closed) it.cancel() else current = it }
+
+    @Synchronized fun close() {
+        closed = true
+        current?.cancel()
+        current = null
+    }
+}
+
 private fun verifyApp(domain: String, app: String, signer: String, transport: Call.Factory) {
     val request = Request.Builder().url("https://${validDomain(domain)}/.well-known/assetlinks.json").build()
     transport.newCall(request).execute().use {
