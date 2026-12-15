@@ -129,12 +129,45 @@ test APK is separate from the provider. It can capture the empty setup view,
 prepare a synthetic device vault, and supply that vault's test password for
 example.com requests. Never run it against a personal installation.
 
-To check repeat fills, use a synthetic example.com entry with a 30-second
-authenticator code and a Chrome test form with a single one-time-code field.
-Start the lab runner with `-e case refill`. Approve a fill, clear the field
-without leaving the page, then select AKDBX after the code changes. The
-runner expects two approval screens. Check that the second fill uses the
-current code and that the field stays empty until you approve.
+For repeat fills, use a fresh test emulator with stable Chrome. Set
+`ANDROID_SERIAL` to its serial and run these commands from the repository root.
+Use `setup-refill` on first launch. It refuses an existing vault, enables lab
+mode and links a synthetic example.com entry with a 30-second code. A normal
+import cannot enable lab mode.
+
+```sh
+apk=android/provider/build/outputs/apk
+adb install "$apk/debug/AKDBX-debug.apk"
+adb install -t "$apk/androidTest/debug/AKDBX-debug-androidTest.apk"
+runner=org.akdbx.provider.debug.test/org.akdbx.provider.Lab
+adb shell am instrument -w -e case setup-refill "$runner"
+```
+
+Check for `INSTRUMENTATION_CODE: -1`. Enable AKDBX form autofill in Android
+and Chrome as described above. Open https://example.com in Chrome. Use the
+DevTools Elements panel for that emulator tab to replace the body locally
+with the following test form. Never submit the form.
+
+```html
+<body>
+  <form onsubmit="return false">
+    <input type="text" id="verifyotp" autocomplete="one-time-code" placeholder="Authenticator code">
+  </form>
+</body>
+```
+
+Start the check in the same shell before you focus the field.
+
+```sh
+adb shell am instrument -w -e case refill "$runner"
+```
+
+Select **AKDBX code** within 90 seconds, approve and choose the lab account.
+Clear the field without leaving the page. After the next 30-second boundary,
+select AKDBX again. Check that the field stays empty until you approve again
+and select the account. Verify the new code against the public RFC 6238
+SHA-1 test key with six digits. The runner expects two requests and reports
+`INSTRUMENTATION_CODE: -1` on success.
 
 To run the Android Keystore integration test, install both debug APKs on a fresh
 test emulator. Set `AKDBX_PROVIDER_LAB_ADB` to an executable that runs adb with

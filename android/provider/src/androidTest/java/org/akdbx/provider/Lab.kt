@@ -10,6 +10,15 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
+import app.keemobile.kotpass.database.KeePassDatabase
+import app.keemobile.kotpass.database.encode
+import app.keemobile.kotpass.database.modifiers.modifyContent
+import app.keemobile.kotpass.models.Entry
+import app.keemobile.kotpass.models.EntryFields
+import app.keemobile.kotpass.models.EntryValue
+import app.keemobile.kotpass.models.Meta
+import java.io.ByteArrayOutputStream
+import java.util.UUID
 
 /** Standalone synthetic emulator fixture. Never packaged in an installable release. */
 class Lab : Instrumentation() {
@@ -73,9 +82,10 @@ class Lab : Instrumentation() {
                         screen.finish()
                     }
                 }
-                "setup" -> {
+                "setup", "setup-refill" -> {
                     check(!targetContext.vaultFile.exists() && !targetContext.ready)
-                    Local.init(targetContext.vaultFile, synthetic)
+                    val snapshot = if (command == "setup-refill") refillSnapshot() else null
+                    Local.init(targetContext.vaultFile, synthetic, snapshot)
                     Local.open(targetContext.vaultFile, synthetic)
                     check(targetContext.config.edit().putBoolean("local", true).putBoolean("lab", true).commit())
                 }
@@ -92,6 +102,21 @@ class Lab : Instrumentation() {
             finish(Activity.RESULT_CANCELED, Bundle().apply { putString("failure",
                 e.javaClass.name + " " + e.stackTrace.take(4).joinToString()) })
         }
+    }
+
+    private fun refillSnapshot(): ByteArray {
+        // Public RFC 6238 SHA-1 test key. Use the usual six digits and 30-second period.
+        val entry = Entry(UUID.randomUUID(), fields = EntryFields(mapOf(
+            "Title" to EntryValue.Plain("Refill test"),
+            "UserName" to EntryValue.Plain("Lab"),
+            "URL" to EntryValue.Plain("https://example.com"),
+            "otp" to EntryValue.Plain("otpauth://totp/Lab?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+        )))
+        val database = KeePassDatabase.Ver4x.create("Lab", Meta(name = "Lab"), Local.credentials(synthetic))
+            .modifyContent { copy(group = group.copy(entries = listOf(entry))) }
+        val output = ByteArrayOutputStream()
+        database.encode(output, kdfProvider = VaultKdf)
+        return output.toByteArray()
     }
 
     private fun answerRequest() {
