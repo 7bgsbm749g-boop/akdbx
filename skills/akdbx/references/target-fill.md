@@ -152,8 +152,10 @@ Do not ask the user. Use the private file form, which `pin-password-target`,
    example not `echo URL > FILE`), and never repeat it in a reply or note.
 2. Pass `--top-url-file FILE` in place of `--top-url`, and
    `--frame-url-file FILE` in place of `--frame-url`. The plain flag and its
-   file form are mutually exclusive. The CLI reads the file and sends the URL
-   to the broker unchanged. No output or error from the CLI contains the URL.
+   file form are mutually exclusive. The CLI sends the URL unchanged except
+   for card and identity frame URLs over 4096 bytes. For these the CLI sends
+   the origin and SHA-256 of the full URL. The browser route verifies the
+   complete URL. No output or error from the CLI contains the URL.
 3. Delete the file after the pin (and after `list-password-frames`).
 
 For the configured password browser profile (with slots:

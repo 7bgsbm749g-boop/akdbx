@@ -2575,3 +2575,20 @@ def test_checkout_address_opt_in_binds_processor_and_rechecks_approval(monkeypat
     approved.clear()
     assert not fill(target)['ok']
     assert extension.filled == [dict(value='Synthetic')]
+
+
+def test_only_discovered_checkout_frames_accept_a_digest(monkeypatch):
+    broker = make_broker([CardEntry()])
+    origin = 'https://js.stripe.com'
+    channel, extension = attach(broker, {5: [Document('TOP', TOP), Document('CARD', origin, 'TOP')]})
+    leaf = dict(document_id='CARD', url=origin, url_sha256='a' * 64)
+    chain = [dict(document_id='TOP', url=TOP), leaf]
+    monkeypatch.setattr(extension, 'chain', lambda tab, document: chain)
+    # FakeExtension checks that the broker seals the complete chain, including the digest.
+    fills_card_number(broker, channel, 'CARD')
+    assert not card_pin(broker, channel, 'CARD', frame_url=origin)['ok']
+    with pytest.raises(route.ExtensionError):
+        route._facts(dict(tab_id=5, document_id='CARD', top_url=TOP, chain=chain))
+    for bad in (dict(url_sha256='wrong'), dict(url=origin + '/path'), dict(url='http://example.com')):
+        chain[-1] = leaf | bad
+        assert not card_pin(broker, channel, 'CARD')['ok']

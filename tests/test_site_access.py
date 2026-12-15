@@ -1048,3 +1048,11 @@ def test_lookup_never_combines_actions_on_one_site(tmp_path, service, capsys):
         assert [s['action'] for s in result['setups']] == [action]
         assert [a['action'] for a in result['attempts']] == [action]
         assert bool(result['recommendation']['setup_id']) == (action == 'checkout')
+
+
+def test_optional_blank_query_values_keep_their_defaults(service):
+    url, _ = service
+    assert get(url + '/v1/sites?vendor=&limit=') == get(url + '/v1/sites')
+    lookup = url + '/v1/sites/npmjs.com?action=checkout'
+    assert get(lookup + '&attempts=') == get(lookup)
+    assert get(lookup + '&attempts=2&attempts=') == get(lookup + '&attempts=2')

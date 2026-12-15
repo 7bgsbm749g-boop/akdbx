@@ -398,14 +398,22 @@ async function chainFor(tabId, documentId) {
 // at pin and again against the sealed field spec at fill. Keep the full URL
 // for the DOM and owner guards, but only send its origin across the relay.
 async function checkoutChain(chain, kind, spec) {
-  if (spec?.frame_url_sha256 === undefined) return chain;
+  const expected = spec?.frame_url_sha256;
   const last = chain[chain.length - 1], url = last.url;
-  if ((kind !== "card" && kind !== "identity") || chain.length < 2 ||
-      url.length <= 4096 || url.length > 256 * 1024 || !/^https:\/\/[!-~]+$/.test(url)) return null;
+  if (kind !== "card" && kind !== "identity") return chain;
+  if (chain.slice(0, -1).some(hop => hop.url.length > 4096)) return null;
+  if (url.length <= 4096) return expected === undefined ? chain : null;
+  if (chain.length < 2 || url.length > 256 * 1024 || !/^https:\/\/[!-~]+$/.test(url)) return null;
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
   const digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
-  if (digest !== spec.frame_url_sha256) return null;
-  return [...chain.slice(0, -1), {...last, url: new URL(url).origin}];
+  const hop = {...last, url: new URL(url).origin};
+  if (expected === undefined) {
+    // When no URL was supplied the browser discovers it. Bind its digest in
+    // the chain the broker seals, and recompute it from the live URL at fill.
+    if (spec?.address_processor) return null;
+    hop.url_sha256 = digest;
+  } else if (digest !== expected) return null;
+  return [...chain.slice(0, -1), hop];
 }
 
 const sameChain = (a, b) => JSON.stringify(a) === JSON.stringify(b);

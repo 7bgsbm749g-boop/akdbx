@@ -352,7 +352,9 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
 - `fill-generated` and `commit-password` work unchanged with a password-mode extension pin.
 - Cards: `pin-card-target --route extension` takes the same options. `--frame-url`
   is optional on this route: the broker uses the browser's own URL for the
-  document. Cards go only to a frame of the merchant's own site or of a listed
+  document. From fill extension 0.30.0, the browser binds long checkout URLs
+  (up to 256 KiB) by SHA-256 even when it discovers the URL itself.
+  Cards go only to a frame of the merchant's own site or of a listed
   processor origin, below frames of the top origin: the
   [card frame rule](cards.md#card-frames-one-rule-0630) (0.63.0). A frame of
   another origin needs fill extension 0.27.0 or newer; the broker never asks
@@ -371,7 +373,10 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   carry `code_delivery: "extension-dom-v1"`. The CDP code pin is the other
   page route (on macOS from 0.50.1, with a configured profile). See [SMS](sms.md).
 - Identities: `pin-identity-target --route extension`, same rules as the CDP
-  route; only frames of the top origin.
+  route. Use the top origin by default. With akdbx 0.78.0 and fill extension
+  0.30.0 or later, a focused address field at a trusted checkout processor
+  requires `--address-processor` and the exact `--frame-url` or
+  `--frame-url-file`. See [identity pins](identities.md#fill).
 - No focus (0.61.9+, fill extension 0.26.0, `extension_focus_refusal_min_version`):
   a `pin-password-target` pin in any mode (`password`, `username`, `login`,
   `totp`, `read`, `read --qr`) in a tab whose page has no focus or is hidden

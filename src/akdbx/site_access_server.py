@@ -710,7 +710,8 @@ class Handler(BaseHTTPRequestHandler):
         params = parse_qs(url.query, keep_blank_values=True)
         if len(params.get('action', [])) > 1:
             raise Refusal(HTTPStatus.BAD_REQUEST, 'give exactly one action')
-        query = {k: v[-1] for k, v in params.items()}
+        # Empty optional values historically have the same meaning as omission.
+        query = {key: value for key, values in params.items() for value in values if value}
         app = self.app
         if self.command in ('GET', 'HEAD'):
             app.limiter.check('read', self.client())

@@ -376,15 +376,23 @@ def route_reason(kind, chain, approved=()):
         return None  # A chain that cannot be read has no named reason.
 
 
-def _facts(message):
+def _facts(message, *, discover_checkout=False):
     """Validate browser-reported tab/document facts that the extension sends."""
     tab_id, document_id, top_url, chain = (message.get(k) for k in ('tab_id', 'document_id', 'top_url', 'chain'))
     if (type(tab_id) is not int or not 0 <= tab_id < 2**31 or not isinstance(document_id, str)
             or not DOCUMENT_ID.fullmatch(document_id) or not _text(top_url) or not isinstance(chain, list)
             or not 0 < len(chain) <= MAX_CHAIN):
         raise ExtensionError()
-    for hop in chain:
-        if (not isinstance(hop, dict) or set(hop) != {'document_id', 'url'} or not isinstance(hop['document_id'], str)
+    for index, hop in enumerate(chain):
+        keys = {'document_id', 'url'}
+        if (discover_checkout and index > 0 and index == len(chain) - 1
+                and isinstance(hop, dict) and 'url_sha256' in hop):
+            from . import card_processor
+            if (not hop.get('url') or card_processor.https_origin(hop['url']) != hop['url']
+                    or not isinstance(hop['url_sha256'], str) or not re.fullmatch('[0-9a-f]{64}', hop['url_sha256'])):
+                raise ExtensionError()
+            keys.add('url_sha256')
+        if (not isinstance(hop, dict) or set(hop) != keys or not isinstance(hop['document_id'], str)
                 or not DOCUMENT_ID.fullmatch(hop['document_id']) or not _text(hop['url'])):
             raise ExtensionError()
     if chain[0]['url'] != top_url or chain[-1]['document_id'] != document_id:
@@ -1391,8 +1399,9 @@ class ExtensionHub:
                     or not isinstance(pin_id, str) or not PIN_ID.fullmatch(pin_id)):
                 raise ExtensionRefusal('reply')
             try:
+                discover = frame_url is None and kind in ('card', 'identity') and not spec.get('address_processor')
                 _, _, _, chain = _facts(dict(tab_id=tab_id, document_id=request['frame_id'], top_url=request['top_url'],
-                                             chain=result['chain']))
+                                             chain=result['chain']), discover_checkout=discover)
             except ExtensionError:
                 raise ExtensionRefusal('reply-chain') from None
             if frame_url is not None and chain[-1]['url'] != frame_url:
