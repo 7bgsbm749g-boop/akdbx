@@ -79,33 +79,11 @@ class Lab : Instrumentation() {
                     Local.open(targetContext.vaultFile, synthetic)
                     check(targetContext.config.edit().putBoolean("local", true).putBoolean("lab", true).commit())
                 }
-                "request" -> {
+                "request", "refill" -> {
                     check(targetContext.localMode && targetContext.config.getBoolean("lab", false))
-                    val monitor = addMonitor(RequestActivity::class.java.name, null, false)
-                    sendStatus(1, Bundle().apply { putString("state", "waiting for Credential Manager") })
-                    val screen = checkNotNull(waitForMonitorWithTimeout(monitor, 90000))
-                    val done = java.util.concurrent.CountDownLatch(1)
-                    runOnMainSync {
-                        val view = screen.window.decorView
-                        fun answer() {
-                            val input = view.nodes().filterIsInstance<EditText>().singleOrNull()
-                            if (input?.hint == "Device vault password" &&
-                                view.nodes().filterIsInstance<TextView>().any { it.text == "example.com" }) {
-                                input.setText(synthetic)
-                                done.countDown()
-                            }
-                        }
-                        view.viewTreeObserver.addOnGlobalLayoutListener { if (done.count != 0L) answer() }
-                        answer()
+                    repeat(if (command == "refill") 2 else 1) {
+                        answerRequest()
                     }
-                    check(done.await(30, java.util.concurrent.TimeUnit.SECONDS))
-                    sendStatus(1, Bundle().apply { putString("state", "ready for selection") })
-                    val stopped = java.util.concurrent.CountDownLatch(1)
-                    runOnMainSync { screen.window.decorView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                        override fun onViewAttachedToWindow(v: View) {}
-                        override fun onViewDetachedFromWindow(v: View) = stopped.countDown()
-                    }) }
-                    check(stopped.await(90, java.util.concurrent.TimeUnit.SECONDS))
                 }
                 else -> error("Specify a lab case")
             }
@@ -114,5 +92,38 @@ class Lab : Instrumentation() {
             finish(Activity.RESULT_CANCELED, Bundle().apply { putString("failure",
                 e.javaClass.name + " " + e.stackTrace.take(4).joinToString()) })
         }
+    }
+
+    private fun answerRequest() {
+        // waitForMonitorWithTimeout removes the monitor after each launch.
+        val monitor = addMonitor(RequestActivity::class.java.name, null, false)
+        sendStatus(1, Bundle().apply { putString("state", "waiting for request") })
+        val screen = checkNotNull(waitForMonitorWithTimeout(monitor, 90000))
+        if (command == "refill") {
+            check(screen.intent.action == "form" && screen.intent.getStringExtra("kind") == "totp")
+            check(screen.intent.getStringExtra("domain") == "example.com")
+        }
+        val done = java.util.concurrent.CountDownLatch(1)
+        runOnMainSync {
+            val view = screen.window.decorView
+            fun answer() {
+                val input = view.nodes().filterIsInstance<EditText>().singleOrNull()
+                if (input?.hint == "Device vault password" &&
+                    view.nodes().filterIsInstance<TextView>().any { it.text == "example.com" }) {
+                    input.setText(synthetic)
+                    done.countDown()
+                }
+            }
+            view.viewTreeObserver.addOnGlobalLayoutListener { if (done.count != 0L) answer() }
+            answer()
+        }
+        check(done.await(30, java.util.concurrent.TimeUnit.SECONDS))
+        sendStatus(1, Bundle().apply { putString("state", "ready for selection") })
+        val stopped = java.util.concurrent.CountDownLatch(1)
+        runOnMainSync { screen.window.decorView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) = stopped.countDown()
+        }) }
+        check(stopped.await(90, java.util.concurrent.TimeUnit.SECONDS))
     }
 }

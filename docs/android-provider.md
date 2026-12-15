@@ -97,6 +97,8 @@ or clearing app storage removes the device vault and snapshot.
    protocol but omits the port. AKDBX asks for permission each time before
    offering a login or code saved for the default HTTPS port (443). Approving
    allows delivery to **any HTTPS port** on the displayed host for that fill.
+   If you clear a field and select AKDBX again, approve the new fill and
+   select the account again. AKDBX generates a fresh code on each request.
    Cancel if different services on this host are not equally trusted. This
    limitation applies to form autofill. Credential Manager supplies the
    browser origin for passkeys and password requests.
@@ -126,6 +128,13 @@ on a test device with synthetic credentials. The lab runner in the Android
 test APK is separate from the provider. It can capture the empty setup view,
 prepare a synthetic device vault, and supply that vault's test password for
 example.com requests. Never run it against a personal installation.
+
+To check repeat fills, use a synthetic example.com entry with a 30-second
+authenticator code and a Chrome test form with a single one-time-code field.
+Start the lab runner with `-e case refill`. Approve a fill, clear the field
+without leaving the page, then select AKDBX after the code changes. The
+runner expects two approval screens. Check that the second fill uses the
+current code and that the field stays empty until you approve.
 
 To run the Android Keystore integration test, install both debug APKs on a fresh
 test emulator. Set `AKDBX_PROVIDER_LAB_ADB` to an executable that runs adb with

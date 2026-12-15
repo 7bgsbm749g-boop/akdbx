@@ -18,7 +18,11 @@ internal fun Context.ticket(kind: String, configure: Intent.() -> Unit = {}): Pe
         identifier = UUID.randomUUID().toString()
         configure()
     }
-    return PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT)
+    // Autofill retains the locked dataset for refills. Each invocation must start
+    // a new approval. Credential Manager still receives a one-shot ticket.
+    val flags = if (kind == "form") PendingIntent.FLAG_MUTABLE
+        else PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT
+    return PendingIntent.getActivity(this, 0, intent, flags)
 }
 
 class Provider : CredentialProviderService() {

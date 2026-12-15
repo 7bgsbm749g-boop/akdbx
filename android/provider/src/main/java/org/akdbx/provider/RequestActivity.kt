@@ -176,8 +176,9 @@ class RequestActivity : Screen() {
                     intent.getParcelableExtra("username", AutofillId::class.java)?.let {
                         data.setField(it, field("username"))
                     }
-                    reply.putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT,
-                        data.build())
+                    reply.putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, data.build())
+                    // Keep the locked suggestion in the session, never the returned values.
+                    reply.putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT_EPHEMERAL_DATASET, true)
                 }
                 kind == "create" -> Handler.setCreateCredentialResponse(reply,
                     CreatePublicKeyCredentialResponse(result.getJSONObject("credential").toString()))
