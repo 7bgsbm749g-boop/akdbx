@@ -898,7 +898,8 @@ def test_the_cli_lends_its_checked_chrome_socket_and_the_isolated_broker_pins_an
         connection, uid))
     try:
         security.ensure_private_directory(root)
-        other, chrome = DevTools(), DevTools()
+        other = DevTools()
+        chrome = DevTools()
         if slot is None:
             profile = root
             broker = Broker(Vault([Entry(url=TOP)]), RecordingTyper(), password_browser_profile=profile,
@@ -947,7 +948,7 @@ def test_the_cli_lends_its_checked_chrome_socket_and_the_isolated_broker_pins_an
         assert other.accepted == 0 and not other.page.delivered
     finally:
         stop.set()
-        if serving is not None:
+        if serving is not None and serving.ident is not None:  # a thread that started
             serving.join(10)
         for server in (chrome, other):
             if server is not None:
