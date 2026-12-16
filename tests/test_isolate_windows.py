@@ -1035,21 +1035,34 @@ def test_a_key_file_change_that_stopped_takes_the_old_entries_away_on_the_next_r
     assert not [item for item in record(host)['granted'] if item[1] == 'key']
 
 
-def test_a_new_relay_port_stops_the_broker_so_that_its_registration_takes_it(host, tmp_path):
-    host.relay['relay'] = 'https://relay.example.test:8443'
+def test_a_rerun_with_a_relay_url_keeps_the_broker_running(host, tmp_path):
+    # The relay moved the broker from 8443 to 443; the user runs the same command again.
+    host.relay['relay'] = 'https://relay.example.test'
     make(host, tmp_path, relay_url='https://relay.example.test:8443').execute()
     host.calls.clear()
-    # The same URL, spelled with its default parts: nothing stops.
     host.relay['changed'] = False
-    make(host, tmp_path, relay_url='https://relay.example.test:8443/', wheel=None).execute()
+    make(host, tmp_path, relay_url='https://relay.example.test:8443', wheel=None).execute()
     assert ('stop_service', 'akdbx-alice') not in host.calls
-    host.relay.update(changed=True, relay='https://relay.example.test')
-    result = make(host, tmp_path, relay_url='https://relay.example.test:443', wheel=None).execute()
-    names = [call[0] if call[0] != 'run_as' else 'enable' for call in host.calls
-             if call[0] in ('stop_service', 'start_service') or (call[0] == 'run_as' and 'enable' in call[1])]
-    assert names[-3:] == ['stop_service', 'enable', 'start_service'], names
-    assert any('relay URL changes' in change for change in result['changes'])
-    assert record(host)['relay_url'] == 'https://relay.example.test'
+    # Another relay host: the account's registration refuses it, and the broker keeps running.
+    host.relay.update(ok=False, error='this broker is registered with https://relay.example.test')
+    with pytest.raises(Refusal, match='registered with'):
+        make(host, tmp_path, relay_url='https://other.example.test', wheel=None).execute()
+    assert ('stop_service', 'akdbx-alice') not in host.calls and host.services['akdbx-alice']['state'] == RUNNING
+
+
+def test_a_key_file_in_other_capitals_keeps_its_entries(host, tmp_path):
+    keys = host.profile_dir / 'Keys'
+    keys.mkdir()
+    (keys / 'one.keyx').write_bytes(b'key')
+    make(host, tmp_path, keyfile=keys / 'one.keyx').execute()
+    granted = record(host)['granted']
+    other = Path(str(host.profile_dir).upper()) / 'KEYS' / 'ONE.KEYX'  # the same file to Windows
+    result = make(host, tmp_path, keyfile=other, wheel=None).execute()
+    assert not any('no longer need' in change for change in result['changes']), result['changes']
+    assert host.entries[keys / 'one.keyx'][ACCOUNT_SID] == (iso.READ, 0)
+    assert host.entries[keys][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
+    assert host.entries[host.profile_dir][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
+    assert record(host)['granted'] == granted
 
 
 def test_a_dry_run_says_that_it_cannot_see_a_relay_port_move(host, tmp_path):

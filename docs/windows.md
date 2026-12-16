@@ -126,7 +126,10 @@ by hand.
   file. Run it again to update the install or the settings (a new vault
   gets the old one back to you first; a new key file alone keeps the vault
   and its akdbx files with the broker); `--dry-run` shows the changes that
-  a run would make, `--json` prints a summary. A record under
+  a run would make, `--json` prints a summary. A running broker holds its
+  relay registration: to move it to another port of the same relay, stop
+  the service first (`sc stop akdbx-USER`), then run the command with the
+  new `--relay-url`. A record under
   `%ProgramFiles%\akdbx\isolated` lets `akdbx isolate --undo` reverse a run,
   also an interrupted one: it removes the service and the trust file (or puts
   back the one that was there), takes the account's access entries away,

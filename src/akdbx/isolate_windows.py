@@ -1195,13 +1195,22 @@ class WindowsIsolation:
         self.change(f'install akdbx for {self.account} in {self.lib} from {source}', install)
 
     # -- the vault, in place
+    @staticmethod
+    def same_path(first, second):
+        """Windows paths name the same file in any capitals (as the vault store compares names)."""
+        from .windows_store import fold_name
+        return fold_name(str(first)) == fold_name(str(second))
+
+    def in_record(self, path, kind):
+        return any(item_kind == kind and self.same_path(item_path, path) for item_path, item_kind in self.granted)
+
     def grant(self, path, mask, inherit, kind, *, record=True):
         """Give the broker account ``mask`` on ``path``; the record names the entry before it changes.
 
         The vault's akdbx files are not named one by one (there can be thousands of backups): undo finds them all.
         """
         item = [str(path), kind]
-        if record and item not in self.granted:
+        if record and not self.in_record(path, kind):
             self.granted.append(item)
             self.save_record()
         with self.host.exact(path, write=not self.dry) as handle:
@@ -1264,7 +1273,7 @@ class WindowsIsolation:
             changed = self.grant_tree(item) or changed
         if self.keyfile is not None:
             for item in self.read_folders(self.keyfile.parent) + [self.keyfile.parent]:
-                if [str(item), 'vault-folder'] not in self.granted:
+                if not self.in_record(item, 'vault-folder'):
                     self.needed_folders.add(str(item))
                     changed = self.grant(item, READ_EXECUTE, 0, 'read-folder') or changed
             if self.grant(self.keyfile, READ, 0, 'key'):
@@ -1276,10 +1285,12 @@ class WindowsIsolation:
 
         Found from the record on every run, so a run that stopped before it took them away leaves none behind.
         """
+        from .windows_store import fold_name
         keep = {path for path, kind in self.granted if kind in ('vault', 'vault-folder')} | self.needed_folders
         if self.keyfile is not None:
             keep.add(str(self.keyfile))
-        return [item for item in self.granted if item[1] in ('key', 'read-folder') and item[0] not in keep]
+        keep = {fold_name(path) for path in keep}  # the same file in other capitals is still needed
+        return [item for item in self.granted if item[1] in ('key', 'read-folder') and fold_name(item[0]) not in keep]
 
     def drop_stale(self, items):
         for item in items:
@@ -1314,22 +1325,8 @@ class WindowsIsolation:
         self.relay_changed = bool(value.get('changed', True))
         if self.relay_changed:
             self.restart_pending = True
-        # The control URL that the account's registration uses (the relay can keep its own).
-        self.relay_url = value.get('relay') if isinstance(value.get('relay'), str) else self.asked_relay
+        self.relay_url = self.asked_relay
         return value['origin']
-
-    def relay_moves(self):
-        """--relay-url names another control URL than the recorded one: a running broker holds the relay
-        directory, so relay enable could not change it."""
-        if not self.args.relay_url:
-            return False
-        if not self.relay_url:
-            return True
-        from .relay import Endpoint
-        try:
-            return Endpoint.parse(self.args.relay_url).url != Endpoint.parse(self.relay_url).url
-        except ValueError:
-            return True
 
     def follow_relay_origin(self):
         """Take the relay origin that the broker account saved: a broker moves to the relay's new port at its start."""
@@ -1445,14 +1442,8 @@ class WindowsIsolation:
             if stale:
                 self.change(f'take the access entries of {self.account} that the vault and key file no longer need '
                             f'away ({", ".join(path for path, _ in stale)})', lambda: self.drop_stale(stale))
-            if self.relay_moves():
-                current = self.host.service(self.service_name)
-                if current is not None and current['state'] != 1:
-                    self.change(f'stop the service {self.service_name} (the relay URL changes)',
-                                lambda: self.host.stop_service(self.service_name))
-                self.restart_pending = True
             if self.dry:
-                if not self.origin or self.relay_moves():
+                if not self.origin or self.asked_relay != self.relay_url:
                     self.change(f'enable the relay registration of {self.account}')
                 if self.origin:
                     self.note('a dry run cannot ask the broker account whether the relay moved it to a new port; a '
