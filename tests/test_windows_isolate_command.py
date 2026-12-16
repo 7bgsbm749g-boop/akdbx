@@ -308,21 +308,23 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
             assert account_sid in _entries(path)[1], path
         assert account_sid in _sddl(profile) and _sddl(local) == above[local]
         # The desktop user's CLI follows the trust file; the page opens through the relay.
-        status = _status()
-        assert status['broker_own_account'] is True and status['locked'] is True
-        url = urlsplit(status['unlock_url'])
-        assert f'{url.scheme}://{url.netloc}' == origin
-        deadline = time.monotonic() + 60
-        while not _status().get('relay', {}).get('connected'):
-            assert time.monotonic() < deadline, 'the broker did not connect to the relay'
-            time.sleep(0.5)
-        name, path = url.hostname, url.path + '?' + url.query
-        phone = relay.acme_ca.client_context()
-        assert phone_request(relay.public_port, name, phone, path=path)[0] == 200
-        form = urlencode({'password': PASSWORD}).encode()
-        headers = (('Origin', origin), ('Content-Type', 'application/x-www-form-urlencoded'))
-        assert phone_request(relay.public_port, name, phone, 'POST', path, headers, form)[0] == 200
-        assert _status()['locked'] is False
+        def unlock():
+            status = _status()
+            assert status['broker_own_account'] is True and status['locked'] is True
+            url = urlsplit(status['unlock_url'])
+            assert f'{url.scheme}://{url.netloc}' == origin
+            deadline = time.monotonic() + 60
+            while not _status().get('relay', {}).get('connected'):
+                assert time.monotonic() < deadline, 'the broker did not connect to the relay'
+                time.sleep(0.5)
+            name, path = url.hostname, url.path + '?' + url.query
+            phone = relay.acme_ca.client_context()
+            assert phone_request(relay.public_port, name, phone, path=path)[0] == 200
+            form = urlencode({'password': PASSWORD}).encode()
+            headers = (('Origin', origin), ('Content-Type', 'application/x-www-form-urlencoded'))
+            assert phone_request(relay.public_port, name, phone, 'POST', path, headers, form)[0] == 200
+            assert _status()['locked'] is False
+        unlock()
         _mark(started, 'unlocked through the relay')
         # The desktop user's Windows OpenSSH lists the vault's key and signs with it through the broker's agent.
         listed = _openssh('ssh-add.exe', '-L', agent=agent)
@@ -390,6 +392,21 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         # A dry run shows the same.
         again = _isolate('--dry-run')
         assert not any(word in change for change in again['changes'] for word in words), again['changes']
+        # --vault-place move: the vault in place goes back first; the broker account gets its own copy in its
+        # profile, and undo copies the broker's vault back.
+        moved = _isolate('--vault-place', 'move')
+        served = Path(moved['served_vault'])
+        assert moved['vault_place'] == 'move' and served.name == vault.name and served.parent.name == 'vault'
+        owner, sids = _entries(vault)
+        assert owner == owners[vault] and account_sid not in sids and _acl(_sddl(vault)) == lists[vault]
+        assert _entries(served) == (account_sid, {account_sid, 'S-1-5-18', 'S-1-5-32-544'}), _sddl(served)
+        assert _service(account) == win32service.SERVICE_RUNNING
+        unlock()
+        saved_moved = _akdbx('create-group', '--name', 'isolate moved', timeout=120)
+        assert saved_moved.returncode == 0, (saved_moved.stdout[-2000:], saved_moved.stderr[-2000:])
+        from pykeepass import PyKeePass
+        assert PyKeePass(str(vault), password=PASSWORD).find_groups(name='isolate moved', first=True) is None
+        _mark(started, 'moved and saved in the copy')
         undone = _isolate('--undo')
         _mark(started, 'undo done')
         assert undone['undone'] and _service(account) is None
@@ -398,8 +415,11 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
             owner, sids = _entries(path)
             assert owner == owners[path] and account_sid not in sids, (path, owner, sids)
             assert _acl(_sddl(path)) == lists[path], path
-        from pykeepass import PyKeePass
-        assert PyKeePass(str(vault), password=PASSWORD).find_groups(name='isolate saved', first=True) is not None
+        # The broker's vault is back, with both saves; the user's earlier file is kept aside.
+        returned = PyKeePass(str(vault), password=PASSWORD)
+        assert returned.find_groups(name='isolate saved', first=True) is not None
+        assert returned.find_groups(name='isolate moved', first=True) is not None
+        assert [name for name in os.listdir(folder) if name.startswith('vault.before-akdbx-undo-')]
         for path, sddl in above.items():
             assert _acl(_sddl(path)) == _acl(sddl), path
     finally:
