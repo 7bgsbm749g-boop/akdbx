@@ -106,7 +106,8 @@ adds the pipe and trust-file parts, 0.80.0 lets the vault stay in your
 folder, 0.81.0 runs the broker as a Windows service that locks the vault
 with your session, 0.82.0 adds `akdbx isolate`, which sets all of this up
 (the first part below), 0.83.0 adds its SSH agent (`--ssh-agent`),
-0.84.0 its CDP pins, and 0.85.0 its secret sinks (`--secret-sinks`). The
+0.84.0 its CDP pins, 0.85.0 its secret sinks (`--secret-sinks`), and
+0.86.0 a vault copy of the broker account (`--vault-place move`). The
 parts after it describe what it does, for a setup by hand.
 
 - `akdbx isolate` (0.82.0), in a terminal that you opened with **Run as
@@ -128,8 +129,9 @@ parts after it describe what it does, for a setup by hand.
   (`--relay-url` names another relay), creates and starts the service
   `akdbx-USER` with the pipe `\\.\pipe\akdbx-USER`, and writes the trust
   file. Run it again to update the install or the settings (a new vault
-  gets the old one back to you first; a new key file alone keeps the vault
-  and its akdbx files with the broker); `--dry-run` shows the changes that
+  gets the old one back to you first; in place, a new key file alone keeps
+  the vault and its akdbx files with the broker, and a moved vault is copied
+  back and moved again with it); `--dry-run` shows the changes that
   a run would make, `--json` prints a summary. A running broker holds its
   relay registration: to move it to another port of the same relay, stop
   the service first (`Stop-Service -Name SERVICE`, with the service name
@@ -162,7 +164,8 @@ parts after it describe what it does, for a setup by hand.
   `--no-secret-sinks` removes the copy. A record under
   `%ProgramFiles%\akdbx\isolated` lets `akdbx isolate --undo` reverse a run,
   also an interrupted one: it removes the service, its copy of the sink
-  configuration and the trust file (or puts back the one that was there), takes the account's access entries away,
+  configuration and the trust file (or puts back the one that was there), copies a moved vault back (below),
+  takes the account's access entries away,
   gives the files that the broker made (a saved vault, backups, save and
   merge records, and admission snapshots in the snapshot folder that the
   vault's locator binds) back to your user (a saved vault gets its earlier
@@ -181,10 +184,27 @@ parts after it describe what it does, for a setup by hand.
     install folder added, not the site-packages of that Python.
   - Only relay access: a Tailscale route and a loopback origin end at a
     loopback port, which a program of your user can take while the broker is
-    stopped. `--vault-place move` comes in a later release.
-  - The vault must be in a folder of its own: the account gets change access
-    to the vault folder. Merge or admission sources and snapshot folders
-    outside it need the access of the next part.
+    stopped.
+  - `--vault-place keep` (the default) gives the account access to the vault
+    in place. The vault must then be in a folder of its own: the account gets
+    change access to the vault folder. Merge or admission sources and snapshot
+    folders outside it need the access of the next part.
+  - `--vault-place move` (0.86.0; later runs keep the last place) copies the
+    vault, its merge and save records and its snapshot locator into the
+    folder `vault` of the account's profile (`C:\Users\akdbx-USER\vault`),
+    and its key file into `key` there. The account owns the copies; SYSTEM and
+    administrators keep access, your user has none, and no access entry
+    changes in your folders. The broker then uses only that copy, so do not
+    edit your old file. `--undo` copies the broker's vault, merge records and
+    new backups back (administrators get access to the merge folders that it
+    fills, so that an administrator who is not you can write them); if your
+    old file differs, it stays beside the vault as
+    `NAME.before-akdbx-undo-TIME.kdbx`. A read-only vault stays read-only in
+    the copy (the broker does not save it, as in place). A new move keeps an earlier copy as
+    `vault.previous-TIME` (and `key.previous-TIME`). A change between keep and
+    move, or a new vault or (moved) key file, gives the old placement back
+    first, as `--undo` does. Snapshot folders outside the vault folder need
+    the access of the next part, as with keep.
   - It runs in a desktop session (it starts the account's commands with
     `CreateProcessWithLogonW`). When your desktop user is an administrator, it
     says so and recommends User Account Control "Always notify" (see below).

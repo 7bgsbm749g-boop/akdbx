@@ -234,6 +234,71 @@ def _status():
     return json.loads(result.stdout)
 
 
+def test_undo_fills_the_private_merge_folders_of_a_user_who_is_not_this_administrator(tmp_path):
+    """--undo of a moved vault, as an administrator with no entry in the desktop user's private merge folders (#185
+    A1). LocalService stands in for that user and NetworkService for the broker account: neither is this runner."""
+    import io
+    from types import SimpleNamespace
+    from akdbx import isolate_windows as iso
+    user, broker = 'S-1-5-19', 'S-1-5-20'
+
+    def private(sid, folder=False):
+        inherit = 'OICI' if folder else ''
+        return f'O:{sid}D:P(A;{inherit};FA;;;{sid})(A;{inherit};FA;;;SY)'
+
+    def seal(path, sddl):
+        with host.exact(path, write=True) as handle:
+            host.set_security(handle, sddl)
+
+    def read(path):
+        with host.exact(path, read=True) as handle:
+            return host.read_handle(handle, 4096)
+
+    def owner(path):
+        with host.exact(path) as handle:
+            return host.owner(handle)
+    host = iso.Host()
+    served, place = tmp_path / 'served', tmp_path / 'place'
+    served.mkdir()
+    place.mkdir()
+    try:
+        (served / 'v.kdbx').write_bytes(b'the broker saved this')
+        (place / 'v.kdbx').write_bytes(b'the user file')
+        for name in ('1', '2'):
+            (served / f'.v.kdbx.akdbx-merge-{name}').mkdir()
+            (served / f'.v.kdbx.akdbx-merge-{name}' / 'receipt.json').write_text('{"state": "saved"}')
+        mine = place / '.v.kdbx.akdbx-merge-1'
+        mine.mkdir()
+        (mine / 'receipt.json').write_text('{"state": "merging"}')
+        # Private to their owners, as each broker makes its merge folders.
+        for bundle, sid in ((served / '.v.kdbx.akdbx-merge-1', broker), (served / '.v.kdbx.akdbx-merge-2', broker),
+                            (mine, user)):
+            seal(bundle / 'receipt.json', private(sid))
+            seal(bundle, private(sid, folder=True))
+        # This administrator cannot add a file there as an ordinary program does (what undo did before the fix).
+        with pytest.raises(PermissionError):
+            open(mine / 'probe', 'xb').close()
+        isolation = iso.WindowsIsolation(SimpleNamespace(dry_run=False, json=True), host=host, out=io.StringIO())
+        written = []  # the record keeps the vault's access list before the copy takes its name
+        isolation.write_record = lambda record, **options: written.append(dict(record))
+        with host.exact(place / 'v.kdbx') as handle:
+            before = host.security(handle)
+        isolation.copy_back({'served_vault': str(served / 'v.kdbx'), 'vault': str(place / 'v.kdbx'),
+                             'user_sid': user})
+        assert (place / 'v.kdbx').read_bytes() == b'the broker saved this'
+        assert written and written[-1]['return_sddl'] == before
+        aside = [name for name in os.listdir(place) if name.startswith('v.before-akdbx-undo-')]
+        assert len(aside) == 1 and (place / aside[0]).read_bytes() == b'the user file'
+        new = place / '.v.kdbx.akdbx-merge-2'
+        assert read(mine / 'receipt.json') == read(new / 'receipt.json') == b'{"state": "saved"}'
+        assert owner(mine) == owner(mine / 'receipt.json') == owner(new) == owner(new / 'receipt.json') == user
+        assert sorted(name for name in os.listdir(place) if not name.startswith('v.before-')) == [
+            '.v.kdbx.akdbx-merge-1', '.v.kdbx.akdbx-merge-2', 'v.kdbx']
+    finally:
+        subprocess.run(['takeown', '/F', str(tmp_path), '/R', '/D', 'Y'], capture_output=True)
+        subprocess.run(['icacls', str(tmp_path), '/grant', '*S-1-5-32-544:F', '/T', '/C', '/Q'], capture_output=True)
+
+
 def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     own = security.current_identity()[0]
     account = 'akdbx-' + os.environ['USERNAME'].lower()
@@ -308,21 +373,23 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
             assert account_sid in _entries(path)[1], path
         assert account_sid in _sddl(profile) and _sddl(local) == above[local]
         # The desktop user's CLI follows the trust file; the page opens through the relay.
-        status = _status()
-        assert status['broker_own_account'] is True and status['locked'] is True
-        url = urlsplit(status['unlock_url'])
-        assert f'{url.scheme}://{url.netloc}' == origin
-        deadline = time.monotonic() + 60
-        while not _status().get('relay', {}).get('connected'):
-            assert time.monotonic() < deadline, 'the broker did not connect to the relay'
-            time.sleep(0.5)
-        name, path = url.hostname, url.path + '?' + url.query
-        phone = relay.acme_ca.client_context()
-        assert phone_request(relay.public_port, name, phone, path=path)[0] == 200
-        form = urlencode({'password': PASSWORD}).encode()
-        headers = (('Origin', origin), ('Content-Type', 'application/x-www-form-urlencoded'))
-        assert phone_request(relay.public_port, name, phone, 'POST', path, headers, form)[0] == 200
-        assert _status()['locked'] is False
+        def unlock():
+            status = _status()
+            assert status['broker_own_account'] is True and status['locked'] is True
+            url = urlsplit(status['unlock_url'])
+            assert f'{url.scheme}://{url.netloc}' == origin
+            deadline = time.monotonic() + 60
+            while not _status().get('relay', {}).get('connected'):
+                assert time.monotonic() < deadline, 'the broker did not connect to the relay'
+                time.sleep(0.5)
+            name, path = url.hostname, url.path + '?' + url.query
+            phone = relay.acme_ca.client_context()
+            assert phone_request(relay.public_port, name, phone, path=path)[0] == 200
+            form = urlencode({'password': PASSWORD}).encode()
+            headers = (('Origin', origin), ('Content-Type', 'application/x-www-form-urlencoded'))
+            assert phone_request(relay.public_port, name, phone, 'POST', path, headers, form)[0] == 200
+            assert _status()['locked'] is False
+        unlock()
         _mark(started, 'unlocked through the relay')
         # The desktop user's Windows OpenSSH lists the vault's key and signs with it through the broker's agent.
         listed = _openssh('ssh-add.exe', '-L', agent=agent)
@@ -390,6 +457,21 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         # A dry run shows the same.
         again = _isolate('--dry-run')
         assert not any(word in change for change in again['changes'] for word in words), again['changes']
+        # --vault-place move: the vault in place goes back first; the broker account gets its own copy in its
+        # profile, and undo copies the broker's vault back.
+        moved = _isolate('--vault-place', 'move')
+        served = Path(moved['served_vault'])
+        assert moved['vault_place'] == 'move' and served.name == vault.name and served.parent.name == 'vault'
+        owner, sids = _entries(vault)
+        assert owner == owners[vault] and account_sid not in sids and _acl(_sddl(vault)) == lists[vault]
+        assert _entries(served) == (account_sid, {account_sid, 'S-1-5-18', 'S-1-5-32-544'}), _sddl(served)
+        assert _service(account) == win32service.SERVICE_RUNNING
+        unlock()
+        saved_moved = _akdbx('create-group', '--name', 'isolate moved', timeout=120)
+        assert saved_moved.returncode == 0, (saved_moved.stdout[-2000:], saved_moved.stderr[-2000:])
+        from pykeepass import PyKeePass
+        assert PyKeePass(str(vault), password=PASSWORD).find_groups(name='isolate moved', first=True) is None
+        _mark(started, 'moved and saved in the copy')
         undone = _isolate('--undo')
         _mark(started, 'undo done')
         assert undone['undone'] and _service(account) is None
@@ -398,8 +480,11 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
             owner, sids = _entries(path)
             assert owner == owners[path] and account_sid not in sids, (path, owner, sids)
             assert _acl(_sddl(path)) == lists[path], path
-        from pykeepass import PyKeePass
-        assert PyKeePass(str(vault), password=PASSWORD).find_groups(name='isolate saved', first=True) is not None
+        # The broker's vault is back, with both saves; the user's earlier file is kept aside.
+        returned = PyKeePass(str(vault), password=PASSWORD)
+        assert returned.find_groups(name='isolate saved', first=True) is not None
+        assert returned.find_groups(name='isolate moved', first=True) is not None
+        assert [name for name in os.listdir(folder) if name.startswith('vault.before-akdbx-undo-')]
         for path, sddl in above.items():
             assert _acl(_sddl(path)) == _acl(sddl), path
     finally:

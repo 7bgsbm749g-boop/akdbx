@@ -37,7 +37,7 @@ from pathlib import Path
 
 from . import __version__
 from .isolate_cli import (EXTENSION_PAIRING, MIN_PYTHON, PYTHON_VERSION, RECORD_VERSION, RELEASE_URL, SUMS_LIMIT,
-                          WHEEL_LIMIT, Refusal)
+                          WHEEL_LIMIT, Refusal, _stamp, aside_name)
 from .setup_cli import MARKER as SETUP_MARKER, TASK_NAME
 from .sink_helper import MAX_CONFIG as SINKS_LIMIT, SinkError
 from .ssh_agent import WINDOWS_SUFFIX as AGENT_SUFFIX
@@ -80,6 +80,12 @@ MODIFY = 0x001301BF
 FULL = 0x001F01FF
 INHERIT = 3  # objects and folders
 SYSTEM = 'S-1-5-18'
+# --vault-place move: the broker account's copy of the vault (and of its key file) in folders of its profile. The
+# account owns them; SYSTEM and administrators (who run isolate and --undo) keep full access, nobody else has any.
+MOVED_FOLDER = 'O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+MOVED_FILE = 'O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)'
+ADMINISTRATORS = 'S-1-5-32-544'
+COPY_CHUNK = 1 << 20
 TASK_RUNNING = 4
 NO_SUCH_TASK = -2147024894  # 0x80070002
 NO_TASK = {'present': False, 'enabled': False, 'running': False}
@@ -644,6 +650,96 @@ class Host:
     def remove_machine(self, path):
         Path(path).unlink()
 
+    def make_folder(self, path, sddl):
+        """Create the folder ``path`` (its parent exists) with this owner and access list."""
+        path = Path(path)
+        path.mkdir()
+        with self.exact(path, write=True) as handle:
+            if handle is None:
+                raise PermissionError(f'{path} is a link or leads to another place')
+            self.set_security(handle, sddl)
+
+    def copy_file(self, source, target, sddl):
+        """Copy ``source`` (read with the backup privilege, through no link) to ``target`` with this owner and access
+        list: the complete file under the new name (it replaces an earlier file of that name), or nothing.
+
+        Until the copy has its name, it and the file that it replaces let administrators in: the rename needs that
+        access to both, also in a private folder of another user (the merge folders of the desktop user's broker).
+        The copy then takes its own access list.
+        """
+        import win32con
+        import win32file
+        target = Path(target)
+        temporary = target.with_name('.akdbx-copy-' + secrets.token_hex(8))
+        owner = sddl[2:sddl.index('D:')]
+        staging = f'O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;BA)(A;;FA;;;SY)'
+        restore = None  # the access list of the file that the copy replaces, before the administrators' entry
+        try:
+            with self.exact(source, read=True) as handle:
+                if handle is None or self.is_directory(handle):
+                    raise PermissionError(f'{source} is not a file (or it is a link or leads to another place)')
+                read_only = win32file.GetFileInformationByHandle(handle)[0] & win32con.FILE_ATTRIBUTE_READONLY
+                with open(temporary, 'xb') as stream:
+                    while True:
+                        chunk = win32file.ReadFile(handle, COPY_CHUNK)[1]
+                        if not chunk:
+                            break
+                        stream.write(chunk)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            with self.exact(temporary, write=True) as handle:
+                if handle is None:
+                    raise PermissionError(f'{temporary} is a link or leads to another place')
+                self.set_security(handle, staging)
+            if read_only:  # a read-only vault stays read-only (the broker does not save it), as in place
+                win32file.SetFileAttributes(str(temporary), win32con.FILE_ATTRIBUTE_READONLY)
+            if os.path.lexists(target):
+                with self.exact(target, write=True) as handle:
+                    if handle is not None:
+                        before = self.security(handle)
+                        if self.change_entries(handle, ADMINISTRATORS, FULL, 0):
+                            restore = before
+            os.replace(temporary, target)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                try:
+                    os.chmod(temporary, 0o600)  # a read-only copy: clear the attribute, then remove it
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+            if restore is not None:  # the earlier file stays, with its own access list
+                try:
+                    with self.exact(target, write=True) as handle:
+                        if handle is not None:
+                            self.set_security(handle, restore)
+                except Exception:
+                    pass
+            raise
+        with self.exact(target, write=True) as handle:
+            if handle is None:
+                raise PermissionError(f'{target} is a link or leads to another place')
+            self.set_security(handle, sddl)
+
+    def digest(self, path):
+        """The SHA-256 of a file, read with the backup privilege through no link."""
+        import win32file
+        found = hashlib.sha256()
+        with self.exact(path, read=True) as handle:
+            if handle is None:
+                raise PermissionError(f'{path} is a link or leads to another place')
+            while True:
+                chunk = win32file.ReadFile(handle, COPY_CHUNK)[1]
+                if not chunk:
+                    return found.digest()
+                found.update(chunk)
+
+    def rename(self, path, new):
+        os.rename(path, new)
+
     def write_account_file(self, path, data, sid):
         """Replace a file that SYSTEM and administrators change and the account ``sid`` only reads (its access
         list is set before the file takes its name)."""
@@ -862,6 +958,9 @@ class WindowsIsolation:
         self.trust_before = None
         self.granted = []
         self.vault_sddl = None
+        self.moved = False  # --vault-place move: the broker account has its complete copy
+        self.remind_access = False  # a changed placement took the account's access to outside folders away
+        self.served_vault = self.served_key = None  # the files that the broker opens
         self.service_command = None
         self.password = None
         self.account_sid = None
@@ -972,14 +1071,12 @@ class WindowsIsolation:
         self.recorded = record is not None
         prior = record or {}
         saved = self.saved_answers()
-        if self.args.vault_place == 'move':
-            raise Refusal('--vault-place move comes in a later release on Windows; keep (the default) gives the '
-                          'broker account access to the vault in place')
         if self.args.access == 'tailscale' or self.args.tailscale_name or self.args.tailnet_port:
             raise Refusal(TAILSCALE_REFUSAL)
         if saved.get('access') in {'local', 'tailscale'} and record is None:
             self.note(f'akdbx setup chose {saved["access"]} access; the isolated broker uses the relay')
-        self.place, self.access = 'keep', 'relay'
+        self.place = self.args.vault_place or prior.get('vault_place') or 'keep'
+        self.access = 'relay'
 
         def same(saved_vault):
             return saved_vault and self.same_path(self.absolute(saved_vault), self.vault)
@@ -1005,10 +1102,19 @@ class WindowsIsolation:
                 self.vault = Path(record['vault'])
             if self.keyfile is not None and record.get('keyfile') and self.same_path(self.keyfile, record['keyfile']):
                 self.keyfile = Path(record['keyfile'])
-            # A new vault: the old one goes back first. A new key file alone: the vault and its akdbx files stay with
-            # the broker (its merge records stay its own); the entries that the run no longer needs go (stale_entries).
-            self.transition = not same_vault
+            # A new vault or vault place: the old placement goes back first. A new key file alone: in place, the vault
+            # and its akdbx files stay with the broker (its merge records stay its own) and the entries that the run
+            # no longer needs go (stale_entries); a moved vault is moved again with it, as on Linux.
+            old_key = record.get('keyfile')
+            same_key = (self.keyfile is None and not old_key
+                        or self.keyfile is not None and bool(old_key) and self.same_path(self.keyfile, old_key))
+            self.transition = (not same_vault or self.place != record.get('vault_place', 'keep')
+                               or self.place == 'move' and not same_key)
             self.fresh = bool(record.get('given_back'))
+            if self.place == 'move' and record.get('moved') and not (self.transition or self.fresh):
+                self.moved = True
+                self.served_vault = Path(record['served_vault'])
+                self.served_key = Path(record['served_key']) if record.get('served_key') else None
         self.relay_url = prior.get('relay_url')
         self.asked_relay = self.args.relay_url or self.relay_url
         self.python_choice = (self.absolute(self.args.python) if self.args.python
@@ -1172,12 +1278,13 @@ class WindowsIsolation:
 
     def preflight(self):
         self.check_marks()
-        self.check_file(self.vault, 'vault')
-        if self.vault.parent == self.profile or self.vault.parent == Path(self.vault.anchor):
+        if not self.moved:  # the broker account has its copy: your files are not needed
+            self.check_file(self.vault, 'vault')
+            if self.keyfile is not None:
+                self.check_file(self.keyfile, 'key file')
+        if self.place == 'keep' and (self.vault.parent == self.profile or self.vault.parent == Path(self.vault.anchor)):
             raise Refusal(f'{self.vault}: put the vault in a folder of its own (the broker account gets change access '
-                          'to the vault folder), not in your user folder or a drive root')
-        if self.keyfile is not None:
-            self.check_file(self.keyfile, 'key file')
+                          'to the vault folder), not in your user folder or a drive root, or use --vault-place move')
         if self.sinks_source is not None:
             self.sinks_data = self.read_sinks()
         self.plan_install()
@@ -1207,7 +1314,10 @@ class WindowsIsolation:
         return {'version': RECORD_VERSION, 'os': 'windows', 'user': self.user, 'user_sid': self.user_sid,
                 'account': self.account, 'account_sid': self.account_sid, 'service': self.service_name,
                 'pipe': self.pipe, 'vault': str(self.vault), 'keyfile': str(self.keyfile) if self.keyfile else None,
-                'vault_place': self.place, 'access': self.access, 'origin': self.origin, 'relay_url': self.relay_url,
+                'vault_place': self.place, 'moved': self.moved,
+                'served_vault': str(self.served_vault) if self.served_vault else None,
+                'served_key': str(self.served_key) if self.served_key else None,
+                'access': self.access, 'origin': self.origin, 'relay_url': self.relay_url,
                 'ssh_agent': self.ssh_agent, 'secret_sinks': str(self.sinks_source) if self.sinks_source else None,
                 'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None,
                 'default_route': self.default_route, 'applied_routes': self.applied_routes,
@@ -1216,7 +1326,7 @@ class WindowsIsolation:
                 'task_before': self.task_before, 'trust_before': self.trust_before, 'granted': self.granted,
                 'service_command': self.service_command,
                 'vault_sddl': self.vault_sddl, 'restart_pending': self.restart_pending,
-                'completed': self.completed}
+                'remind_access': self.remind_access, 'completed': self.completed}
 
     def save_record(self):
         if not self.dry:
@@ -1252,6 +1362,8 @@ class WindowsIsolation:
         self.applied_routes = previous.get('applied_routes')
         if not self.fresh:
             self.completed = bool(previous.get('completed'))
+        # Kept until a run starts the broker: a run that stops before it says it again.
+        self.remind_access = self.transition or bool(previous.get('remind_access'))
         if not (self.transition or self.fresh):
             self.granted = [list(item) for item in previous.get('granted', [])]
             self.vault_sddl = previous.get('vault_sddl')
@@ -1493,7 +1605,8 @@ class WindowsIsolation:
         return True
 
     def location_problem(self):
-        argv = [str(self.vault), self.user_sid] + ([str(self.keyfile)] if self.keyfile is not None else [])
+        argv = [str(self.served_vault), self.user_sid] + ([str(self.served_key)] if self.served_key is not None
+                                                           else [])
         result = self.account_command(LOCATION, *argv, timeout=60)
         if result.returncode != 0:
             lines = (result.stderr or '').strip().splitlines()
@@ -1542,8 +1655,8 @@ class WindowsIsolation:
 
     def write_service(self):
         moved = self.agent_pipe if self.agent_pipe != self.pipe + AGENT_SUFFIX else None
-        command = command_line(service_argv(self.python, self.lib, self.pipe, self.vault, self.user_sid,
-                                            self.keyfile, self.ssh_agent, moved, cdp_profile=self.cdp_profile,
+        command = command_line(service_argv(self.python, self.lib, self.pipe, self.served_vault, self.user_sid,
+                                            self.served_key, self.ssh_agent, moved, cdp_profile=self.cdp_profile,
                                             default_route=self.default_route,
                                             sinks=self.sinks_copy if self.sinks_data is not None else None))
         current = self.host.service(self.service_name)
@@ -1606,22 +1719,26 @@ class WindowsIsolation:
         self.settings()
         self.preflight()
         if self.transition and not self.fresh:
-            self.change(f'stop {self.service_name} and give {self.previous["vault"]} back as it was (the vault '
-                        'changes)', lambda: self.release(self.previous))
+            self.change(f'stop {self.service_name} and give {self.previous["vault"]} back as it was (the vault, key '
+                        'file or vault place changes)', lambda: self.release(self.previous))
         self.begin_record()
         try:
             self.stop_own_broker()
             self.ensure_account()
             self.install()
             # Each change is listed when it is needed: a run with nothing new lists none.
-            if self.keep_vault():
-                self.change(f'give {self.account} access to {self.vault} in place (access entries) and its akdbx '
-                            'files')
-            stale = self.stale_entries()
-            if stale:
-                self.change(f'take the access entries of {self.account} that the vault and key file no longer need '
-                            f'away ({", ".join(path for path, _ in stale)})', lambda: self.drop_stale(stale))
+            if self.place == 'keep':
+                self.served_vault, self.served_key = self.vault, self.keyfile
+                if self.keep_vault():
+                    self.change(f'give {self.account} access to {self.vault} in place (access entries) and its '
+                                'akdbx files')
+                stale = self.stale_entries()
+                if stale:
+                    self.change(f'take the access entries of {self.account} that the vault and key file no longer '
+                                f'need away ({", ".join(path for path, _ in stale)})', lambda: self.drop_stale(stale))
             if self.dry:
+                if self.place == 'move':
+                    self.move_vault()
                 if not self.origin or self.asked_relay != self.relay_url:
                     self.change(f'enable the relay registration of {self.account}')
                 if self.origin:
@@ -1633,6 +1750,8 @@ class WindowsIsolation:
                 if self.relay_changed or origin != self.origin:
                     self.change(f'enable the relay registration of {self.account}')
                 self.origin = origin
+                if self.place == 'move':
+                    self.move_vault()  # after the account's first command, which makes its profile
                 problem = self.location_problem()
                 if problem and problem[0] == 'open':
                     raise Refusal(f'the broker account cannot open the vault or its key file: {problem[1]}')
@@ -1662,18 +1781,150 @@ class WindowsIsolation:
                           f'service (Restart-Service -Name {self.service_name}).')
             first = not self.completed
             self.completed = True
+            remind, self.remind_access = self.remind_access, False
             # The route note compares with the routes of the last service that started, not with a failed run's.
             routes_changed, self.applied_routes = self.applied_routes != self.routes(), self.routes()
             self.save_record()
         else:
             first, routes_changed = not self.completed, self.applied_routes != self.routes()
-        self.next_steps(first, routes_changed)
+            remind = self.remind_access
+        self.next_steps(first, routes_changed, remind)
         return {'ok': True, 'dry_run': self.dry, 'user': self.user, 'account': self.account,
                 'service': self.service_name, 'pipe': self.pipe, 'vault': str(self.vault), 'vault_place': self.place,
-                'access': self.access, 'origin': self.origin,
+                'served_vault': str(self.served_vault), 'access': self.access, 'origin': self.origin,
                 'ssh_auth_sock': self.agent_pipe if self.ssh_agent and not self.agent_failed else None,
                 'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
 
+
+    # -- --vault-place move
+    def recovery_item(self, name, vault_name):
+        """A merge record, save receipt or snapshot locator of the vault: it goes with each copy of the vault."""
+        from .windows_store import fold_name  # the names that the vault store matches (as NTFS compares them)
+        prefix, name = fold_name('.' + vault_name + '.akdbx-'), fold_name(name)
+        return name.startswith((prefix + 'MERGE-', prefix + 'COMMIT-')) or name == prefix + 'ADMISSION.JSON'
+
+    def backup_item(self, name, vault_name):
+        from .windows_store import fold_name
+        return fold_name(name).startswith(fold_name('.' + vault_name + '.akdbx-backup-'))
+
+    def copy_tree(self, source, target, file_sddl, folder_sddl, *, replace, admins=False):
+        """Copy a file or folder (links are left out); files that exist in the target stay unless ``replace``.
+
+        ``admins``: a folder that exists in the target (a private merge folder of your own broker) first gets an
+        entry that lets administrators add and replace the files in it, as the new folders of ``folder_sddl`` do.
+        """
+        with self.host.exact(source) as handle:
+            if handle is None:
+                self.note(f'{source} is left out (a link, or it leads to another place)')
+                return
+            directory = self.host.is_directory(handle)
+        if directory:
+            if not os.path.lexists(target):
+                self.host.make_folder(target, folder_sddl)
+            elif admins:
+                with self.host.exact(target, write=True) as handle:
+                    if handle is None or not self.host.is_directory(handle):
+                        if replace:  # a merge record must come back whole: undo stops and keeps its record
+                            raise Refusal(f'{target} is in the place of the merge record {source} (a file, a link, '
+                                          'or it leads to another place): move it away, then run this again')
+                        self.note(f'{target} is left as it is (a file, a link, or it leads to another place)')
+                        return
+                    self.host.change_entries(handle, ADMINISTRATORS, FULL, 0)
+            for name in self.host.names(source):
+                self.copy_tree(Path(source) / name, Path(target) / name, file_sddl, folder_sddl, replace=replace,
+                               admins=admins)
+        elif replace or not os.path.lexists(target):
+            self.host.copy_file(source, target, file_sddl)
+
+    def move_vault(self):
+        """Copy the vault, its key file and its merge records into folders of the broker account's profile.
+
+        Your files stay as they are. The copy of an earlier run is used only when the record says that this vault
+        made it; any other copy there is kept under a new name.
+        """
+        if self.moved:
+            return
+        profile = self.host.profile(self.account_sid) if self.account_sid else None
+        if profile is None and not self.dry:
+            raise Refusal(f'the profile of {self.account} does not exist yet; run this again')
+        base = Path(profile) if profile is not None else Path(f'<the profile of {self.account}>')
+        # The key file has its own folder: no name of the vault's folder can be the same.
+        folders = [base / 'vault', base / 'key']
+        target = folders[0] / self.vault.name
+        key_target = folders[1] / self.keyfile.name if self.keyfile is not None else None
+        self.served_vault, self.served_key = target, key_target
+        # Earlier copies, also a key folder that this vault does not use, are kept under new names.
+        stamp = _stamp()
+        earlier = [(folder, folder.with_name(f'{folder.name}.previous-{stamp}')) for folder in folders
+                   if profile is not None and os.path.lexists(folder)]
+        self.restart_pending = True
+        self.save_record()
+
+        def move():
+            sid = self.account_sid
+            for folder, aside in earlier:
+                self.host.rename(folder, aside)
+                self.note(f'the earlier copy in {folder} is kept as {aside}')
+            for folder in folders[:2 if key_target is not None else 1]:
+                self.host.make_folder(folder, MOVED_FOLDER.format(sid=sid))
+            file_sddl, folder_sddl = MOVED_FILE.format(sid=sid), MOVED_FOLDER.format(sid=sid)
+            for name in sorted(self.host.names(self.vault.parent)):
+                if self.recovery_item(name, self.vault.name):
+                    self.copy_tree(self.vault.parent / name, target.parent / name, file_sddl, folder_sddl, replace=True)
+            if key_target is not None:
+                self.host.copy_file(self.keyfile, key_target, file_sddl)
+            # The vault comes last: its copy marks a complete move.
+            self.host.copy_file(self.vault, target, file_sddl)
+            self.moved = True
+            self.save_record()
+        key = f' and {self.keyfile}' if self.keyfile is not None else ''
+        kept = ''.join(f'; keep the earlier copy {folder} as {aside.name}' for folder, aside in earlier)
+        self.change(f'copy {self.vault}{key} and its merge records into {base} for {self.account} (the broker uses '
+                    f'only that copy: do not edit your file; --undo copies the vault back){kept}', move)
+
+    def copy_back(self, record):
+        """Put the broker account's current vault, merge records and new backups back in your place.
+
+        Your file, when it differs from the broker's vault, is kept beside it under a new name first.
+        """
+        served, vault, user_sid = Path(record['served_vault']), Path(record['vault']), record['user_sid']
+        private = f'O:{user_sid}D:P(A;;FA;;;{user_sid})(A;;FA;;;{SYSTEM})'
+        # Administrators (whom your broker trusts) keep access to the folders: an administrator who is not you has
+        # no other way to add the files of a merge record to them.
+        private_folder = f'O:{user_sid}D:P(A;OICI;FA;;;{user_sid})(A;OICI;FA;;;{SYSTEM})(A;OICI;FA;;;BA)'
+        with self.host.exact(served) as handle:
+            if handle is None:
+                raise Refusal(f"the broker's vault {served} is gone or a link; nothing was copied back")
+        with self.host.exact(vault) as handle:
+            if handle is None and os.path.lexists(vault):
+                raise Refusal(f'{vault} is a link or leads to another place; nothing was copied back')
+            current = self.host.security(handle) if handle is not None else None
+        # The returned vault keeps the owner and access list of your file, as a save does: as the first try found
+        # them, which the record keeps, when a try stopped after the copy had the vault's name.
+        sddl = record.get('return_sddl') or current
+        same = current is not None and self.host.digest(vault) == self.host.digest(served)
+        if current is not None and not same:
+            aside = vault.parent / aside_name(vault, _stamp())
+            self.host.copy_file(vault, aside, sddl)
+            self.note(f"your earlier {vault.name} differed from the broker's vault; it is kept as {aside}")
+        # The merge records of the broker account are the current ones; its backups have new names.
+        for name in sorted(self.host.names(served.parent)):
+            if self.recovery_item(name, served.name):
+                self.copy_tree(served.parent / name, vault.parent / name, private, private_folder, replace=True,
+                               admins=True)
+            elif self.backup_item(name, served.name):
+                self.copy_tree(served.parent / name, vault.parent / name, private, private_folder, replace=False,
+                               admins=True)
+        if not same:
+            sddl = sddl or private  # no file of yours: a private one
+            if record.get('return_sddl') != sddl:
+                record['return_sddl'] = sddl
+                self.write_record(record, room=0)
+            self.host.copy_file(served, vault, sddl)
+        elif record.get('return_sddl'):
+            with self.host.exact(vault, write=True) as handle:
+                if handle is not None:
+                    self.host.set_security(handle, sddl)
 
     def routes(self):
         """[CDP profile, default route] as the installed broker uses them: one older than 0.84.0 only the extension."""
@@ -1681,7 +1932,7 @@ class WindowsIsolation:
             return [None, 'extension']
         return [str(self.cdp_profile) if self.cdp_profile else None, self.default_route]
 
-    def next_steps(self, first, routes_changed=False):
+    def next_steps(self, first, routes_changed=False, remind=False):
         if first or (self.previous or {}).get('origin') != self.origin:
             self.next.append(f'The page now opens at {self.origin}. Forget the old address: it is no longer used.')
         self.next.append("If the unlock link later fails because the relay moved the broker to a new port, run this "
@@ -1722,6 +1973,7 @@ class WindowsIsolation:
         if first:
             self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
                              'your own broker: add them there.')
+        if first or remind:  # a changed placement took the account's access to them away
             self.next.append('Merge and admission sources and snapshot folders outside the vault folder need access '
                              f'for {self.account} (docs/windows.md, "Broker in its own account").')
         for line in self.next:
@@ -1756,7 +2008,12 @@ class WindowsIsolation:
                     back(Path(path) / name, tree=True)
         vault = Path(record['vault'])
         done = set()
-        for path_text, kind in reversed(record.get('granted', [])):
+        moved = record.get('vault_place') == 'move'
+        if moved and not record.get('moved'):
+            return  # the move stopped before the vault copy: the broker has used nothing of yours
+        if moved:
+            self.copy_back(record)
+        for path_text, kind in reversed(record.get('granted', []) if not moved else []):
             if path_text in done:
                 continue
             done.add(path_text)
@@ -1772,7 +2029,7 @@ class WindowsIsolation:
         # The vault's akdbx files (backups, save and merge records, the snapshot locator), also those that the
         # broker made after the run, and the admission bundles in the snapshot folder that the locator binds.
         bound = self.snapshot_folder(vault)
-        for folder in [vault.parent] + ([bound] if bound is not None else []):
+        for folder in ([] if moved else [vault.parent]) + ([bound] if bound is not None else []):
             try:
                 items = self.akdbx_items(folder, vault.name)
             except FileNotFoundError:
@@ -1840,8 +2097,14 @@ class WindowsIsolation:
         elif trust.exists():
             self.change(f'remove the trust file {trust}', lambda: self.host.remove_machine(trust))
         if not record.get('given_back'):
-            self.change(f'give {record["vault"]} and its akdbx files back to {self.user}, and take the access '
-                        f'entries of {record["account"]} away', lambda: self.give_back(record))
+            if record.get('vault_place') == 'move':
+                text = (f"copy the broker's vault {record.get('served_vault')}, its merge records and new backups "
+                        f'back to {record["vault"]}' if record.get('moved') else
+                        f'leave {record["vault"]} as it is (the vault was not moved)')
+            else:
+                text = (f'give {record["vault"]} and its akdbx files back to {self.user}, and take the access '
+                        f'entries of {record["account"]} away')
+            self.change(text, lambda: self.give_back(record))
             record['given_back'] = True
             if not self.dry:
                 self.write_record(record, room=0)
@@ -1874,6 +2137,8 @@ class WindowsIsolation:
         self.next.append(EXTENSION_PAIRING.format(who='your own broker'))
         self.next.append("If you installed the browser extension's launcher with --socket, run akdbx --socket "
                          "YOUR_BROKER_PIPE extension refresh again.")
+        if record.get('vault_place') == 'move' and not record.get('moved'):
+            self.next.append(f'The vault was not moved: {record["vault"]} is still your current vault.')
         if record.get('account_sid') and not self.others_broker(record['account']):
             profile = self.host.profile(record['account_sid'])
             install = self.paths.install(record['account'])

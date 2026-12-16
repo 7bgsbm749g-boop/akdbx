@@ -66,6 +66,8 @@ class FakeHost:
         self.log = b''
         self.pipe = '\\\\.\\pipe\\akdbx-alice'
         self.reset_code = 0
+        self.fail_copy = None
+        self.fail_named = None  # a copy to this path takes its name, then stops before its own access list
 
     # who
     def elevated(self):
@@ -223,6 +225,32 @@ class FakeHost:
         Path(path).unlink()
         self.private.pop(Path(path), None)
 
+    def make_folder(self, path, sddl):
+        self.calls.append(('make_folder', Path(path)))
+        Path(path).mkdir(parents=True)  # a real profile folder exists after the account's first command
+        self.sddl[Path(path)] = sddl
+        self.owners[Path(path)] = sddl[2:sddl.index('D:')]
+
+    def copy_file(self, source, target, sddl):
+        self.calls.append(('copy_file', Path(source), Path(target)))
+        if self.fail_copy is not None and Path(source) == self.fail_copy:
+            raise OSError('the disk is full')
+        Path(target).write_bytes(Path(source).read_bytes())
+        if self.fail_named is not None and Path(target) == self.fail_named:
+            owner = sddl[2:sddl.index('D:')]
+            self.sddl[Path(target)] = f'O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;BA)(A;;FA;;;SY)'
+            raise OSError('the computer stopped')
+        self.sddl[Path(target)] = sddl
+        self.owners[Path(target)] = sddl[2:sddl.index('D:')]
+
+    def digest(self, path):
+        import hashlib
+        return hashlib.sha256(Path(path).read_bytes()).digest()
+
+    def rename(self, path, new):
+        self.calls.append(('rename', Path(path), Path(new)))
+        os.rename(path, new)
+
     def write_account_file(self, path, data, sid):
         self.calls.append(('write_account_file', Path(path), sid))
         iso.write_file(path, data)
@@ -311,7 +339,13 @@ def make(host, tmp_path, **values):
     values.setdefault('vault', host.vault)
     values.setdefault('python', host.python)
     values.setdefault('wheel', wheel)
-    return iso.WindowsIsolation(args(**values), host=host, sleep=lambda seconds: None, out=open(os.devnull, 'w'))
+    return iso.WindowsIsolation(args(**values), host=host, sleep=lambda seconds: None, out=open(os.devnull, 'w'),
+                                fetch=_no_network)
+
+
+def _no_network(url, limit):
+    # A run without --wheel and without a recorded install fetches the release: a test names its wheel.
+    raise AssertionError(f'a test fetched {url}')
 
 
 def record(host):
@@ -406,7 +440,6 @@ def test_a_dry_run_shows_every_change_and_makes_none(host, tmp_path):
 
 
 @pytest.mark.parametrize('values, needle', [
-    (dict(vault_place='move'), 'later release'),
     (dict(access='tailscale'), 'Tailscale access cannot be isolated'),
     (dict(user='PC\\nobody'), 'no user "PC\\\\nobody"'),
 ])
@@ -1470,3 +1503,285 @@ def test_an_older_wheel_with_secret_sinks_changes_nothing_and_says_why(host, tmp
     assert host.services['akdbx-alice']['command'] == command
     result = make(host, tmp_path, wheel=old, secret_sinks=False).execute()
     assert result['ok'] and '--secret-sinks' not in host.services['akdbx-alice']['command']
+
+
+# ----- --vault-place move (0.86.0) ---------------------------------------------------------------------------
+
+
+def _moved(host):
+    return host.root / 'Users' / 'akdbx-alice' / 'vault' / 'vault.kdbx'
+
+
+def _merge_record(host):
+    bundle = host.profile_dir / 'Sync' / '.vault.kdbx.akdbx-merge-0123'
+    bundle.mkdir()
+    (bundle / 'receipt.json').write_text('{"state": "saved"}')
+    (host.profile_dir / 'Sync' / '.vault.kdbx.akdbx-admission.json').write_text('{}')
+
+
+def test_move_copies_the_vault_key_and_merge_records_into_the_accounts_profile(host, tmp_path):
+    key = host.profile_dir / 'vault.key'
+    key.write_bytes(b'synthetic key file')
+    _merge_record(host)
+    result = make(host, tmp_path, keyfile=key, vault_place='move').execute()
+    copy = _moved(host)
+    key_copy = copy.parent.parent / 'key' / 'vault.key'  # its own folder: no name in the vault folder is the same
+    assert result['served_vault'] == str(copy) and copy.read_bytes() == b'kdbx'
+    assert key_copy.read_bytes() == b'synthetic key file'
+    assert (copy.parent / '.vault.kdbx.akdbx-merge-0123' / 'receipt.json').read_text() == '{"state": "saved"}'
+    assert (copy.parent / '.vault.kdbx.akdbx-admission.json').exists()
+    # Not the lock, the backups or other files of the user's folder.
+    assert sorted(os.listdir(copy.parent)) == ['.vault.kdbx.akdbx-admission.json', '.vault.kdbx.akdbx-merge-0123',
+                                                'vault.kdbx']
+    # The account owns its copy; SYSTEM and administrators keep access, the user has none.
+    assert host.sddl[copy] == f'O:{ACCOUNT_SID}D:P(A;;FA;;;{ACCOUNT_SID})(A;;FA;;;SY)(A;;FA;;;BA)'
+    assert host.sddl[copy.parent] == f'O:{ACCOUNT_SID}D:P(A;OICI;FA;;;{ACCOUNT_SID})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+    # No access entry in the user's folders, and the user's files stay as they were.
+    assert host.entries == {} and host.vault.read_bytes() == b'kdbx'
+    command = host.services['akdbx-alice']['command']
+    assert f' serve {iso.command_line([copy])} ' in command and f' --keyfile {iso.command_line([key_copy])}' in command
+    assert record(host)['moved'] is True and record(host)['served_vault'] == str(copy)
+    assert any(change.startswith(f'copy {host.vault} and {key} and its merge records into ') for change in
+               result['changes'])
+    # The broker saves its copy, the user's file changes too: a second run keeps the copy and changes nothing.
+    copy.write_bytes(b'the broker saved this')
+    host.vault.write_bytes(b'the user edited this')
+    host.relay['changed'] = False
+    again = make(host, tmp_path, keyfile=key, wheel=None).execute()
+    assert again['changes'] == [] and again['vault_place'] == 'move' and copy.read_bytes() == b'the broker saved this'
+
+
+def test_undo_copies_the_brokers_vault_back_and_keeps_a_differing_file_aside(host, tmp_path):
+    _merge_record(host)
+    sync = host.profile_dir / 'Sync'
+    host.sddl[host.vault] = f'O:{USER_SID}D:(A;;FA;;;{USER_SID})(A;;FA;;;SY)'
+    make(host, tmp_path, vault_place='move').execute()
+    copy = _moved(host)
+    copy.write_bytes(b'the broker saved this')
+    (copy.parent / '.vault.kdbx.akdbx-backup-77').write_bytes(b'kdbx')
+    (copy.parent / '.vault.kdbx.akdbx-merge-0123' / 'receipt.json').write_text('{"state": "merged"}')
+    (copy.parent / '.vault.kdbx.akdbx-merge-4567').mkdir()  # a merge of the broker account
+    (copy.parent / '.vault.kdbx.akdbx-merge-4567' / 'receipt.json').write_text('{"state": "saved"}')
+    host.vault.write_bytes(b'the user edited this')
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and host.vault.read_bytes() == b'the broker saved this'
+    # The returned vault keeps the owner and access list of the user's file; the user's file is kept aside.
+    assert host.sddl[host.vault] == f'O:{USER_SID}D:(A;;FA;;;{USER_SID})(A;;FA;;;SY)'
+    aside = [name for name in os.listdir(sync) if '.before-akdbx-undo-' in name]
+    assert len(aside) == 1 and aside[0].startswith('vault.before-akdbx-undo-') and aside[0].endswith('.kdbx')
+    assert (sync / aside[0]).read_bytes() == b'the user edited this'
+    assert any('differed' in note for note in result['notes'])
+    # Its merge records replace the user's; its new backups are added; they belong to the user.
+    assert (sync / '.vault.kdbx.akdbx-merge-0123' / 'receipt.json').read_text() == '{"state": "merged"}'
+    assert (sync / '.vault.kdbx.akdbx-merge-4567' / 'receipt.json').read_text() == '{"state": "saved"}'
+    assert (sync / '.vault.kdbx.akdbx-backup-77').read_bytes() == b'kdbx'
+    # An administrator who is not the user can fill them: the user's private merge folder gets an administrators'
+    # entry (for it alone), and a new one is made with administrators' access (#185 A1).
+    assert host.entries[sync / '.vault.kdbx.akdbx-merge-0123'] == {iso.ADMINISTRATORS: (iso.FULL, 0)}
+    assert host.sddl[sync / '.vault.kdbx.akdbx-merge-4567'] == (
+        f'O:{USER_SID}D:P(A;OICI;FA;;;{USER_SID})(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;BA)')
+    assert host.sddl[sync / '.vault.kdbx.akdbx-merge-4567' / 'receipt.json'] == (
+        f'O:{USER_SID}D:P(A;;FA;;;{USER_SID})(A;;FA;;;S-1-5-18)')
+    assert host.owners[sync / '.vault.kdbx.akdbx-backup-77'] == USER_SID
+    assert any(change.startswith("copy the broker's vault ") for change in result['changes'])
+
+
+def test_an_undo_that_stopped_after_the_copy_took_the_vaults_name_gives_its_access_list_back(host, tmp_path):
+    original = f'O:{USER_SID}D:(A;;FA;;;{USER_SID})(A;;FA;;;SY)'
+    host.sddl[host.vault] = original
+    make(host, tmp_path, vault_place='move').execute()
+    _moved(host).write_bytes(b'the broker saved this')
+    host.fail_named = host.vault
+    with pytest.raises(OSError):
+        make(host, tmp_path, undo=True).undo()
+    assert record(host)['return_sddl'] == original and not record(host).get('given_back')
+    host.fail_named = None
+    # The vault has the broker's bytes already; the new undo gives it the access list of the first try (#185 A12).
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and host.vault.read_bytes() == b'the broker saved this' and host.sddl[host.vault] == original
+
+
+def test_an_undo_that_stopped_after_the_copy_took_the_name_of_a_missing_vault_makes_it_private(host, tmp_path):
+    make(host, tmp_path, vault_place='move').execute()
+    host.vault.unlink()  # the user's old file is gone
+    host.fail_named = host.vault
+    with pytest.raises(OSError):
+        make(host, tmp_path, undo=True).undo()
+    private = f'O:{USER_SID}D:P(A;;FA;;;{USER_SID})(A;;FA;;;S-1-5-18)'
+    assert record(host)['return_sddl'] == private
+    host.fail_named = None
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and host.vault.read_bytes() == b'kdbx' and host.sddl[host.vault] == private
+
+
+def test_undo_of_an_unchanged_move_leaves_the_users_file_as_it_is(host, tmp_path):
+    make(host, tmp_path, vault_place='move').execute()
+    host.calls.clear()
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and host.vault.read_bytes() == b'kdbx'
+    assert not [call for call in host.calls if call[0] == 'copy_file']
+    assert not any('.before-akdbx-undo-' in name for name in os.listdir(host.vault.parent))
+
+
+def test_a_move_that_stopped_before_the_vault_copy_gives_nothing_back(host, tmp_path):
+    host.fail_copy = host.vault
+    with pytest.raises(OSError):
+        make(host, tmp_path, vault_place='move').execute()
+    assert record(host)['moved'] is False
+    host.fail_copy = None
+    host.vault.write_bytes(b'the user edited this')
+    snapshots, bundle = _bind_snapshots(host)  # the user gave the account access to a snapshot folder
+    host.calls.clear()
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and host.vault.read_bytes() == b'the user edited this'
+    assert any(step.startswith('The vault was not moved: ') for step in result['next'])
+    # Nothing of the user's changes (#185 A4).
+    assert host.entries[snapshots][ACCOUNT_SID] == (iso.FULL, iso.INHERIT) and host.owners[bundle] == ACCOUNT_SID
+    assert not [call for call in host.calls if call[0] in {'set_security', 'revoke', 'copy_file', 'rename'}]
+
+
+def test_keep_and_move_give_the_earlier_placement_back_first(host, tmp_path):
+    make(host, tmp_path).execute()  # in place: access entries
+    assert host.entries
+    host.relay['changed'] = False
+    moved = make(host, tmp_path, vault_place='move', wheel=None).execute()
+    assert moved['changes'][0].startswith('stop akdbx-alice and give ')
+    # The change took the account's access to snapshot folders away: the reminder comes again (#185 A5).
+    assert any(step.startswith('Merge and admission sources and snapshot folders') for step in moved['next'])
+    # The account's entries in the user's folders are gone; the broker opens its copy.
+    assert all(ACCOUNT_SID not in entries for entries in host.entries.values())
+    assert _moved(host).read_bytes() == b'kdbx' and record(host)['granted'] == []
+    # Back in place: the broker's vault is copied back first, then the entries come again.
+    _moved(host).write_bytes(b'the broker saved this')
+    kept = make(host, tmp_path, vault_place='keep', wheel=None).execute()
+    assert host.vault.read_bytes() == b'the broker saved this' and record(host)['moved'] is False
+    assert any(ACCOUNT_SID in entries for entries in host.entries.values())
+    assert f' serve {iso.command_line([host.vault])} ' in host.services['akdbx-alice']['command']
+    assert kept['vault_place'] == 'keep'
+
+
+def test_the_access_reminder_of_a_changed_placement_outlives_a_run_that_stops(host, tmp_path):
+    make(host, tmp_path).execute()
+    host.relay['changed'] = False
+    host.fail_copy = host.vault
+    with pytest.raises(OSError):
+        make(host, tmp_path, vault_place='move', wheel=None).execute()
+    host.fail_copy = None
+    reminder = 'Merge and admission sources and snapshot folders'
+    retried = make(host, tmp_path, wheel=None).execute()  # the record keeps move
+    assert retried['vault_place'] == 'move' and any(step.startswith(reminder) for step in retried['next'])
+    # Said once the broker started with the new placement (#185 A5).
+    again = make(host, tmp_path, wheel=None).execute()
+    assert not any(step.startswith(reminder) for step in again['next'])
+
+
+def test_undo_stops_when_a_file_is_in_the_place_of_a_merge_record(host, tmp_path):
+    _merge_record(host)
+    make(host, tmp_path, vault_place='move').execute()
+    copy = _moved(host)
+    copy.write_bytes(b'the broker saved this')
+    sync = host.profile_dir / 'Sync'
+    (sync / '.vault.kdbx.akdbx-merge-0123' / 'receipt.json').unlink()
+    (sync / '.vault.kdbx.akdbx-merge-0123').rmdir()
+    (sync / '.vault.kdbx.akdbx-merge-0123').write_text('in the way')
+    with pytest.raises(Refusal, match='in the place of the merge record'):
+        make(host, tmp_path, undo=True).undo()
+    # No success: the record stays for a new undo (#185 A8).
+    assert not record(host).get('given_back')
+    (sync / '.vault.kdbx.akdbx-merge-0123').unlink()
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and host.vault.read_bytes() == b'the broker saved this'
+    assert (sync / '.vault.kdbx.akdbx-merge-0123' / 'receipt.json').read_text() == '{"state": "saved"}'
+
+
+def test_a_new_move_keeps_an_earlier_copy_aside(host, tmp_path):
+    make(host, tmp_path, vault_place='move').execute()
+    make(host, tmp_path, undo=True).undo()
+    result = make(host, tmp_path, vault_place='move').execute()  # the test wheel: no record names an install
+    folders = os.listdir(host.root / 'Users' / 'akdbx-alice')
+    aside = [name for name in folders if name.startswith('vault.previous-')]
+    assert len(aside) == 1 and 'vault' in folders and _moved(host).read_bytes() == b'kdbx'
+    assert any('the earlier copy in' in note for note in result['notes'])
+
+
+def test_a_new_move_without_a_key_file_keeps_the_earlier_key_folder_aside_too(host, tmp_path):
+    key = host.profile_dir / 'vault.key'
+    key.write_bytes(b'synthetic key file')
+    make(host, tmp_path, keyfile=key, vault_place='move').execute()
+    other = host.profile_dir / 'Other' / 'other.kdbx'
+    other.parent.mkdir()
+    other.write_bytes(b'other kdbx')
+    host.relay['changed'] = False
+    # A dry run names the folders that a run would keep aside (#185 A6).
+    planned = make(host, tmp_path, vault=other, no_keyfile=True, wheel=None, dry_run=True).execute()
+    assert any('; keep the earlier copy ' in change and '\\key as key.previous-' in change
+               for change in planned['changes'])
+    make(host, tmp_path, vault=other, no_keyfile=True, wheel=None).execute()
+    folders = sorted(os.listdir(host.root / 'Users' / 'akdbx-alice'))
+    # Both earlier folders, with the same time; no key folder for a vault without a key file (#185 A2).
+    stamps = {name.split('.previous-')[1] for name in folders if '.previous-' in name}
+    assert [name.split('.previous-')[0] for name in folders if '.previous-' in name] == ['key', 'vault']
+    assert len(stamps) == 1 and 'key' not in folders and 'vault' in folders
+    assert (host.root / 'Users' / 'akdbx-alice' / 'vault' / 'other.kdbx').read_bytes() == b'other kdbx'
+    assert '--keyfile' not in host.services['akdbx-alice']['command']
+
+
+def test_a_copy_keeps_the_read_only_attribute(tmp_path):
+    # The real copy, of this user's own files: a read-only vault stays read-only, so the broker does not save it,
+    # as in place, and undo has no read-only file to replace (#185 A3).
+    import win32api
+    import win32con
+    import win32file
+    import win32security
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    me = win32security.ConvertSidToStringSid(win32security.GetTokenInformation(token, win32security.TokenUser)[0])
+    source = tmp_path / 'vault.kdbx'
+    source.write_bytes(b'kdbx')
+    win32file.SetFileAttributes(str(source), win32con.FILE_ATTRIBUTE_READONLY)
+    host, sddl = iso.Host(), f'O:{me}D:P(A;;FA;;;{me})(A;;FA;;;SY)'
+    try:
+        host.copy_file(source, tmp_path / 'copy.kdbx', sddl)
+        os.chmod(source, 0o600)
+        host.copy_file(source, tmp_path / 'writable.kdbx', sddl)
+        attributes = [win32file.GetFileAttributes(str(tmp_path / name)) & win32con.FILE_ATTRIBUTE_READONLY
+                      for name in ('copy.kdbx', 'writable.kdbx')]
+        assert (tmp_path / 'copy.kdbx').read_bytes() == b'kdbx' and attributes == [win32con.FILE_ATTRIBUTE_READONLY, 0]
+        assert sorted(os.listdir(tmp_path)) == ['copy.kdbx', 'vault.kdbx', 'writable.kdbx']
+        # A copy replaces an earlier file, and takes its own access list once it has its name (until then
+        # administrators have access to both, which the rename needs in another user's private folder).
+        source.write_bytes(b'kdbx 2')
+        host.copy_file(source, tmp_path / 'writable.kdbx', sddl)
+        with host.exact(tmp_path / 'writable.kdbx') as handle:
+            final = host.security(handle)
+        assert (tmp_path / 'writable.kdbx').read_bytes() == b'kdbx 2'
+        assert 'BA)' not in final and 'S-1-5-32-544' not in final
+        # A copy that cannot take its name leaves no temporary file, also a read-only one (#185 A9), and the file
+        # in its place keeps its own access list (#185 A11).
+        (tmp_path / 'folder').mkdir()
+        with host.exact(tmp_path / 'folder') as handle:
+            before = host.security(handle)
+        win32file.SetFileAttributes(str(source), win32con.FILE_ATTRIBUTE_READONLY)
+        with pytest.raises(OSError):
+            host.copy_file(source, tmp_path / 'folder', sddl)
+        assert not [name for name in os.listdir(tmp_path) if name.startswith('.akdbx-copy-')]
+        with host.exact(tmp_path / 'folder') as handle:
+            # The same entries; Windows may add the auto-inherited mark (AI) when the list is written again.
+            assert host.security(handle).replace('D:AI(', 'D:(') == before.replace('D:AI(', 'D:(')
+    finally:
+        for path in tmp_path.iterdir():
+            os.chmod(path, 0o600)
+
+
+def test_a_dry_run_of_a_move_changes_nothing(host, tmp_path):
+    result = make(host, tmp_path, vault_place='move', dry_run=True).execute()
+    assert any(change.startswith(f'copy {host.vault} and its merge records into ') for change in result['changes'])
+    assert not (host.root / 'Users' / 'akdbx-alice').exists() and not host.accounts
+
+
+def test_a_moved_vault_may_be_in_the_users_folder(host, tmp_path):
+    vault = host.profile_dir / 'top.kdbx'
+    vault.write_bytes(b'kdbx')
+    with pytest.raises(Refusal, match='or use --vault-place move'):
+        make(host, tmp_path, vault=vault).execute()
+    result = make(host, tmp_path, vault=vault, vault_place='move').execute()
+    assert result['ok'] and (host.root / 'Users' / 'akdbx-alice' / 'vault' / 'top.kdbx').read_bytes() == b'kdbx'
