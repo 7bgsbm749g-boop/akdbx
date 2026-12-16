@@ -123,8 +123,10 @@ by hand.
   entries of the next parts), enables the account's relay registration
   (`--relay-url` names another relay), creates and starts the service
   `akdbx-USER` with the pipe `\\.\pipe\akdbx-USER`, and writes the trust
-  file. Run it again to update the install or the settings; `--dry-run`
-  shows the changes, `--json` prints a summary. A record under
+  file. Run it again to update the install or the settings (a new vault
+  gets the old one back to you first; a new key file alone keeps the vault
+  and its akdbx files with the broker); `--dry-run` shows the changes that
+  a run would make, `--json` prints a summary. A record under
   `%ProgramFiles%\akdbx\isolated` lets `akdbx isolate --undo` reverse a run,
   also an interrupted one: it removes the service and the trust file (or puts
   back the one that was there), takes the account's access entries away,

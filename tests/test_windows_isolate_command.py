@@ -168,6 +168,7 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     paths = (folder, vault, backups, backups / 'old.kdbx')
     # An elevated administrator's new files can belong to the Administrators group: undo keeps each owner.
     owners = {path: _entries(path)[0] for path in paths}
+    lists = {path: _sddl(path) for path in paths}
     # The user's own folders above the vault: the read entry on the profile folder reaches no file below it, and
     # undo leaves both access lists as they were.
     profile, local = Path(os.environ['USERPROFILE']), Path(os.environ['LOCALAPPDATA'])
@@ -207,11 +208,16 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         assert phone_request(relay.public_port, name, phone, 'POST', path, headers, form)[0] == 200
         assert _status()['locked'] is False
         _mark(started, 'unlocked through the relay')
+        # The broker saves the vault: the file is now the broker account's, and undo gives it back as it was.
+        saved_group = _akdbx('create-group', '--name', 'isolate saved', timeout=120)
+        assert saved_group.returncode == 0, (saved_group.stdout[-2000:], saved_group.stderr[-2000:])
+        assert json.loads(saved_group.stdout)['group'] == 'isolate saved'
+        assert _entries(vault)[0] == account_sid
         # A second run with nothing new: the broker keeps running and stays unlocked, and nothing is installed,
-        # created, restarted or written.
+        # created, started or written.
         trust_bytes = trust.read_bytes()
         rerun = _isolate()
-        words = ('install', 'create', 'restart', 'trust file')
+        words = ('install', 'create', 'start', 'trust file')
         assert not any(word in change for change in rerun['changes'] for word in words), rerun['changes']
         assert _service(account) == win32service.SERVICE_RUNNING and _status()['locked'] is False
         assert trust.read_bytes() == trust_bytes
@@ -226,6 +232,9 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         for path in paths:
             owner, sids = _entries(path)
             assert owner == owners[path] and account_sid not in sids, (path, owner, sids)
+            assert _sddl(path) == lists[path], path
+        from pykeepass import PyKeePass
+        assert PyKeePass(str(vault), password=PASSWORD).find_groups(name='isolate saved', first=True) is not None
         for path, sddl in above.items():
             assert _sddl(path) == sddl, path
     finally:

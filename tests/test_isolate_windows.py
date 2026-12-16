@@ -358,7 +358,7 @@ def test_a_second_run_changes_and_restarts_nothing(host, tmp_path):
     assert 'stop_service' not in names and 'start_service' not in names and 'write_service' not in names
     assert not any(call[0] == 'run' and 'install' in call[1] for call in host.calls)
     assert not any(call[0] == 'grant' for call in host.calls)
-    assert not any('trust file' in change for change in result['changes']), result['changes']
+    assert result['changes'] == []
     assert b'\r' not in (host.program / 'akdbx' / 'trust' / f'client-{USER_SID}.json').read_bytes()
     # The new password reaches the service at once.
     assert names.index('set_password') < names.index('set_service_password')
@@ -829,14 +829,36 @@ def _bind_snapshots(host, policy='snapshot-admission-v1', folder=None):
     return snapshots, bundle
 
 
-def test_a_new_key_file_alone_keeps_the_snapshot_folder_with_the_broker(host, tmp_path):
+def test_a_new_key_file_alone_keeps_the_vault_and_its_akdbx_files_with_the_broker(host, tmp_path):
     make(host, tmp_path).execute()
+    sync = host.profile_dir / 'Sync'
     snapshots, bundle = _bind_snapshots(host)
-    key = host.profile_dir / 'Sync' / 'vault.keyx'
-    key.write_bytes(b'key')
-    assert make(host, tmp_path, keyfile=key).execute()['ok']
-    assert host.owners[bundle] == ACCOUNT_SID and host.entries[snapshots][ACCOUNT_SID] == (iso.FULL, iso.INHERIT)
-    assert host.entries[key][ACCOUNT_SID] == (iso.READ, 0)
+    # A merge of this broker in the vault folder: merge-status reads it only while the broker owns it.
+    local = sync / '.vault.kdbx.akdbx-merge-2'
+    local.mkdir()
+    host.owners[local] = host.owners[host.vault] = ACCOUNT_SID  # the broker merged and saved the vault
+    sddl = record(host)['vault_sddl']
+    keys = host.profile_dir / 'Keys'
+    keys.mkdir()
+    first, second = keys / 'one.keyx', keys / 'two.keyx'
+    first.write_bytes(b'key')
+    second.write_bytes(b'key')
+    host.calls.clear()
+    result = make(host, tmp_path, keyfile=first, wheel=None).execute()
+    assert result['ok'] and not any(call[0] == 'set_security' for call in host.calls)
+    assert host.owners[bundle] == host.owners[local] == host.owners[host.vault] == ACCOUNT_SID
+    assert host.entries[snapshots][ACCOUNT_SID] == (iso.FULL, iso.INHERIT)
+    assert host.entries[first][ACCOUNT_SID] == (iso.READ, 0) and record(host)['vault_sddl'] == sddl
+    assert host.services['akdbx-alice']['command'].endswith(f'--keyfile {first}')
+    # Another key file: the account's entry on the first one goes, the restart reads the second one.
+    result = make(host, tmp_path, keyfile=second, wheel=None).execute()
+    assert any('old key file' in change for change in result['changes'])
+    assert ACCOUNT_SID not in host.entries[first] and host.entries[second][ACCOUNT_SID] == (iso.READ, 0)
+    assert [str(first), 'key'] not in record(host)['granted']
+    assert host.services['akdbx-alice']['command'].endswith(f'--keyfile {second}')
+    # Undo still puts back the vault as it was before the first run.
+    make(host, tmp_path, undo=True).undo()
+    assert host.sddl[host.vault] == sddl and ACCOUNT_SID not in host.entries[second]
 
 
 @pytest.mark.parametrize('case', ['policy', 'inside'])
@@ -891,3 +913,72 @@ def test_a_stop_during_the_start_is_asked_again(monkeypatch):
     monkeypatch.setattr(iso.time, 'sleep', lambda seconds: None)
     iso.Host().stop_service('akdbx-alice')
     assert asked == [win32service.SERVICE_CONTROL_STOP] * 2
+
+
+def test_a_dry_run_after_a_run_lists_no_change(host, tmp_path):
+    make(host, tmp_path).execute()
+    host.relay['changed'] = False
+    host.calls.clear()
+    result = make(host, tmp_path, wheel=None, dry_run=True).execute()
+    assert result['ok'] and result['changes'] == [] and not any(call[0] == 'grant' for call in host.calls)
+
+
+def test_a_dry_run_lists_an_access_entry_that_is_missing(host, tmp_path):
+    make(host, tmp_path).execute()
+    host.relay['changed'] = False
+    del host.entries[host.profile_dir / 'Sync' / '.vault.kdbx.akdbx-backups' / 'one.kdbx'][ACCOUNT_SID]
+    result = make(host, tmp_path, wheel=None, dry_run=True).execute()
+    assert [change for change in result['changes'] if 'access' in change]
+    assert ACCOUNT_SID not in host.entries[host.profile_dir / 'Sync' / '.vault.kdbx.akdbx-backups' / 'one.kdbx']
+
+
+@pytest.mark.parametrize('then', ['run', 'undo'])
+def test_a_run_that_stopped_before_its_account_leaves_the_broker_of_another_user_alone(host, tmp_path, then):
+    def stop(*args, **kwargs):
+        raise Refusal('the computer went down')
+    host.create_account = stop
+    with pytest.raises(Refusal):
+        make(host, tmp_path).execute()
+    del host.create_account
+    assert record(host)['account'] == 'akdbx-alice' and not record(host)['account_sid']
+    # The domain alice gets the name meanwhile.
+    theirs = f'akdbx broker of CORP\\alice (S-1-5-21-7-7-7-1001, {iso.ACCOUNT_MARKER})'
+    host.accounts['akdbx-alice'] = {'comment': theirs, 'sid': OTHER_SID, 'password': 'x'}
+    host.services['akdbx-alice'] = {'command': 'theirs', 'account': '.\\akdbx-alice', 'state': RUNNING,
+                                    'description': 'akdbx broker of CORP\\alice, ' + iso.SERVICE_MARKER}
+    if then == 'undo':
+        result = make(host, tmp_path, undo=True).undo()
+        assert any('another user' in note for note in result['notes'])
+    else:
+        host.pipe = '\\\\.\\pipe\\' + iso.digest_name(USER_SID)
+        result = make(host, tmp_path).execute()
+        assert result['account'] == iso.digest_name(USER_SID) and record(host)['account'] == result['account']
+    assert result['ok'] and host.services['akdbx-alice']['command'] == 'theirs'
+    assert host.accounts['akdbx-alice']['password'] == 'x'
+
+
+def test_a_run_leaves_room_in_its_record_for_undo(host, tmp_path):
+    isolation = make(host, tmp_path)
+    isolation.resolve()
+    big = {'pad': 'x' * (iso.STATE_LIMIT - 100)}
+    with pytest.raises(Refusal, match='larger than'):
+        isolation.write_record(big)
+    isolation.write_record(big, room=0)  # undo's last mark fits
+
+
+def test_akdbx_files_match_the_vault_name_as_the_vault_store_does(host, tmp_path):
+    # Greek final sigma and sigma have the same upper case (as NTFS compares names), not the same lower case.
+    folder = host.profile_dir / 'Greek'
+    folder.mkdir()
+    (folder / '\u03c3.kdbx').write_bytes(b'kdbx')
+    (folder / '.\u03c2.kdbx.akdbx.lock').write_text('')
+    (folder / 'notes.txt').write_text('')
+    isolation = make(host, tmp_path)
+    assert isolation.akdbx_items(folder, '\u03c3.kdbx') == [folder / '.\u03c2.kdbx.akdbx.lock']
+
+
+def test_undo_names_the_profile_folder_of_the_account_that_windows_chose(host, tmp_path):
+    make(host, tmp_path).execute()
+    host.profiles[ACCOUNT_SID] = Path('D:/Profiles/akdbx-alice.PC')
+    line = next(line for line in make(host, tmp_path, undo=True).undo()['next'] if 'net user' in line)
+    assert str(Path('D:/Profiles/akdbx-alice.PC')) in line and 'Users\\akdbx-alice' not in line
