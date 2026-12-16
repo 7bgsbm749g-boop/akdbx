@@ -180,7 +180,7 @@ class FakeHost:
         if argv[1:5] == ['-I', '-m', 'pip', '--version']:
             return iso.Completed(0, 'pip 25\n')
         if argv[0] == str(iso.ICACLS):
-            assert argv[2:] == ['/reset', '/T', '/C', '/Q']
+            assert argv[2:] == ['/reset', '/T', '/Q']  # without /C: a file that fails is an error exit
             return iso.Completed(self.reset_code, '', 'Access is denied.' if self.reset_code else '')
         if 'install' in argv:
             target = Path(argv[argv.index('--target') + 1])
@@ -320,7 +320,7 @@ def test_a_run_creates_the_account_service_access_and_trust_file(host, tmp_path)
     assert lib.is_dir() and not (lib.parent / 'lib.new').exists()
     # pip's files keep the access list of the administrator's temporary folder: they take the install folder's.
     runs = [call[1] for call in host.calls if call[0] == 'run']
-    reset = [str(iso.ICACLS), str(lib.parent / 'lib.new'), '/reset', '/T', '/C', '/Q']
+    reset = [str(iso.ICACLS), str(lib.parent / 'lib.new'), '/reset', '/T', '/Q']
     assert reset in runs and runs.index(pip) < runs.index(reset)
     sync = host.profile_dir / 'Sync'
     assert host.entries[host.profile_dir][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
@@ -860,7 +860,7 @@ def test_a_new_key_file_alone_keeps_the_vault_and_its_akdbx_files_with_the_broke
     assert host.services['akdbx-alice']['command'].endswith(f'--keyfile {first}')
     # Another key file: the account's entry on the first one goes, the restart reads the second one.
     result = make(host, tmp_path, keyfile=second, wheel=None).execute()
-    assert any('old key file' in change for change in result['changes'])
+    assert any('no longer need' in change and str(first) in change for change in result['changes'])
     assert ACCOUNT_SID not in host.entries[first] and host.entries[second][ACCOUNT_SID] == (iso.READ, 0)
     assert [str(first), 'key'] not in record(host)['granted']
     assert host.services['akdbx-alice']['command'].endswith(f'--keyfile {second}')
@@ -940,7 +940,7 @@ def test_a_dry_run_lists_an_access_entry_that_is_missing(host, tmp_path):
     assert ACCOUNT_SID not in host.entries[host.profile_dir / 'Sync' / '.vault.kdbx.akdbx-backups' / 'one.kdbx']
 
 
-@pytest.mark.parametrize('then', ['run', 'undo'])
+@pytest.mark.parametrize('then', ['run', 'undo', 'new vault'])
 def test_a_run_that_stopped_before_its_account_leaves_the_broker_of_another_user_alone(host, tmp_path, then):
     def stop(*args, **kwargs):
         raise Refusal('the computer went down')
@@ -957,11 +957,18 @@ def test_a_run_that_stopped_before_its_account_leaves_the_broker_of_another_user
     if then == 'undo':
         result = make(host, tmp_path, undo=True).undo()
         assert any('another user' in note for note in result['notes'])
+        assert not any('akdbx-alice' in line for line in result['next'])  # no advice to remove their account
     else:
         host.pipe = '\\\\.\\pipe\\' + iso.digest_name(USER_SID)
-        result = make(host, tmp_path).execute()
+        vault = host.vault
+        if then == 'new vault':
+            vault = host.profile_dir / 'Other' / 'second.kdbx'
+            vault.parent.mkdir()
+            vault.write_bytes(b'kdbx')
+        result = make(host, tmp_path, vault=vault).execute()
         assert result['account'] == iso.digest_name(USER_SID) and record(host)['account'] == result['account']
     assert result['ok'] and host.services['akdbx-alice']['command'] == 'theirs'
+    assert host.services['akdbx-alice']['state'] == RUNNING and ('stop_service', 'akdbx-alice') not in host.calls
     assert host.accounts['akdbx-alice']['password'] == 'x'
 
 
@@ -997,3 +1004,76 @@ def test_an_install_whose_access_lists_cannot_be_reset_is_not_used(host, tmp_pat
     with pytest.raises(Refusal, match="install folder's entries: Access is denied"):
         make(host, tmp_path).execute()
     assert not (host.program / 'akdbx' / 'akdbx-alice' / 'lib').exists() and 'akdbx-alice' not in host.services
+
+
+def test_a_key_file_change_that_stopped_takes_the_old_entries_away_on_the_next_run(host, tmp_path):
+    keys, other = host.profile_dir / 'Keys', host.profile_dir / 'Other Keys'
+    keys.mkdir()
+    other.mkdir()
+    (keys / 'one.keyx').write_bytes(b'key')
+    (other / 'two.keyx').write_bytes(b'key')
+    make(host, tmp_path, keyfile=keys / 'one.keyx').execute()
+    assert host.entries[keys][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
+
+    def stop(name, password):
+        raise Refusal('the computer went down')
+    host.set_password = stop
+    with pytest.raises(Refusal):
+        make(host, tmp_path, keyfile=other / 'two.keyx', wheel=None).execute()
+    del host.set_password
+    assert record(host)['keyfile'] == str(other / 'two.keyx')  # the record already names the new key file
+    result = make(host, tmp_path, keyfile=other / 'two.keyx', wheel=None).execute()
+    assert any('no longer need' in change for change in result['changes'])
+    assert ACCOUNT_SID not in host.entries[keys / 'one.keyx'] and ACCOUNT_SID not in host.entries[keys]
+    assert host.entries[other][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
+    assert host.entries[other / 'two.keyx'][ACCOUNT_SID] == (iso.READ, 0)
+    # No key file: the second key and its folder go too; the folders that the vault needs stay.
+    make(host, tmp_path, no_keyfile=True, wheel=None).execute()
+    assert ACCOUNT_SID not in host.entries[other / 'two.keyx'] and ACCOUNT_SID not in host.entries[other]
+    assert host.entries[host.profile_dir][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
+    assert host.entries[host.profile_dir / 'Sync'][ACCOUNT_SID] == (iso.MODIFY, iso.INHERIT)
+    assert not [item for item in record(host)['granted'] if item[1] == 'key']
+
+
+def test_a_new_relay_port_stops_the_broker_so_that_its_registration_takes_it(host, tmp_path):
+    host.relay['relay'] = 'https://relay.example.test:8443'
+    make(host, tmp_path, relay_url='https://relay.example.test:8443').execute()
+    host.calls.clear()
+    # The same URL, spelled with its default parts: nothing stops.
+    host.relay['changed'] = False
+    make(host, tmp_path, relay_url='https://relay.example.test:8443/', wheel=None).execute()
+    assert ('stop_service', 'akdbx-alice') not in host.calls
+    host.relay.update(changed=True, relay='https://relay.example.test')
+    result = make(host, tmp_path, relay_url='https://relay.example.test:443', wheel=None).execute()
+    names = [call[0] if call[0] != 'run_as' else 'enable' for call in host.calls
+             if call[0] in ('stop_service', 'start_service') or (call[0] == 'run_as' and 'enable' in call[1])]
+    assert names[-3:] == ['stop_service', 'enable', 'start_service'], names
+    assert any('relay URL changes' in change for change in result['changes'])
+    assert record(host)['relay_url'] == 'https://relay.example.test'
+
+
+def test_a_dry_run_says_that_it_cannot_see_a_relay_port_move(host, tmp_path):
+    make(host, tmp_path).execute()
+    result = make(host, tmp_path, wheel=None, dry_run=True).execute()
+    assert any('dry run cannot ask' in note for note in result['notes'])
+
+
+def test_an_install_folder_left_from_an_earlier_run_must_be_empty(host, tmp_path, monkeypatch):
+    left = host.program / 'akdbx' / 'akdbx-alice' / 'lib.new' / 'akdbx'
+    left.mkdir(parents=True)
+    monkeypatch.setattr(iso.shutil, 'rmtree', lambda path, ignore_errors=False: None)
+    with pytest.raises(Refusal, match='left from an earlier run'):
+        make(host, tmp_path).execute()
+    assert not any(call[0] == 'run' and 'install' in call[1] for call in host.calls)
+
+
+def test_a_logon_task_made_after_the_first_run_is_given_back_by_undo(host, tmp_path):
+    host.task_info, host.pipe_names = None, []
+    make(host, tmp_path).execute()
+    # akdbx setup makes the user's logon task later; the next run stops and disables it.
+    host.task_info = {'enabled': True, 'running': True, 'user': 'PC\\alice', 'description': SETUP_TASK}
+    host.pipe_names = [f'akdbx-{USER_SID}-2']
+    make(host, tmp_path, wheel=None).execute()
+    assert not host.task_info['enabled']
+    make(host, tmp_path, undo=True).undo()
+    assert host.task_info['enabled'] and host.task_info['running']

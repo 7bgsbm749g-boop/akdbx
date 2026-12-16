@@ -775,8 +775,8 @@ class WindowsIsolation:
         self.dry = bool(args.dry_run)
         self.changes, self.notes, self.next = [], [], []
         self.recorded = self.transition = self.restart_pending = self.completed = self.fresh = False
-        self.old_key = None
         self.relay_changed = False
+        self.needed_folders = set()
         self.install_needed = False
         self.previous = None
         self.task_before = dict(NO_TASK)
@@ -920,10 +920,8 @@ class WindowsIsolation:
             self.keyfile = self.absolute(saved_key) if saved_key else None
         if record is not None:
             # A new vault: the old one goes back first. A new key file alone: the vault and its akdbx files stay with
-            # the broker (its merge records stay its own), and only the account's entry on the old key file goes.
-            old_key = Path(record['keyfile']) if record.get('keyfile') else None
+            # the broker (its merge records stay its own); the entries that the run no longer needs go (stale_entries).
             self.transition = Path(record['vault']) != self.vault
-            self.old_key = old_key if not self.transition and old_key != self.keyfile else None
             self.fresh = bool(record.get('given_back'))
         self.relay_url = prior.get('relay_url')
         self.asked_relay = self.args.relay_url or self.relay_url
@@ -1096,7 +1094,9 @@ class WindowsIsolation:
 
     def begin_record(self):
         previous = self.previous or {}
-        self.task_before = previous.get('task_before') or self.task_now
+        before = previous.get('task_before')
+        # The task as it was before the first run that stops or disables it (also a task made after an earlier run).
+        self.task_before = before if before and (before.get('enabled') or before.get('running')) else self.task_now
         self.trust_before = previous['trust_before'] if 'trust_before' in previous else self.read_trust()
         self.service_command = previous.get('service_command')
         self.restart_pending = bool(previous.get('restart_pending'))
@@ -1160,6 +1160,9 @@ class WindowsIsolation:
             self.install_dir.mkdir(parents=True, exist_ok=True)
             fresh = self.install_dir / 'lib.new'
             shutil.rmtree(fresh, ignore_errors=True)
+            if fresh.exists():  # pip --target keeps what is there: an install starts from an empty folder
+                raise Refusal(f'{fresh} is left from an earlier run and cannot be removed: remove it, then run this '
+                              'again')
             pip = [self.python, '-I', '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input',
                    '--no-warn-script-location', '--target', fresh, self.wheel_path]
             result = self.host.run(pip, timeout=900)
@@ -1169,7 +1172,8 @@ class WindowsIsolation:
             # pip moves the files from this administrator's temporary folder, and a move keeps their access list
             # (this administrator and the system only): the tree takes the install folder's entries instead, so
             # that the broker account (one of Users) can read it.
-            reset = self.host.run([ICACLS, fresh, '/reset', '/T', '/C', '/Q'], timeout=600)
+            # Without /C: icacls stops at the first file that it cannot change, and exits with an error.
+            reset = self.host.run([ICACLS, fresh, '/reset', '/T', '/Q'], timeout=600)
             if reset.returncode != 0:
                 detail = (reset.stderr or reset.stdout or '').strip()[-400:] or f'exit status {reset.returncode}'
                 raise Refusal(f'the access lists of {fresh} could not take the install folder\'s entries: {detail}')
@@ -1249,7 +1253,9 @@ class WindowsIsolation:
                 # --undo puts it back: a save by the broker replaces the file and its access list.
                 self.vault_sddl = self.host.security(handle)
                 self.save_record()
+        self.needed_folders = set()
         for item in self.read_folders(folder):
+            self.needed_folders.add(str(item))
             changed = self.grant(item, READ_EXECUTE, 0, 'read-folder') or changed
         changed = self.grant(folder, MODIFY, INHERIT, 'vault-folder') or changed
         if self.grant(self.vault, MODIFY, 0, 'vault'):
@@ -1259,20 +1265,29 @@ class WindowsIsolation:
         if self.keyfile is not None:
             for item in self.read_folders(self.keyfile.parent) + [self.keyfile.parent]:
                 if [str(item), 'vault-folder'] not in self.granted:
+                    self.needed_folders.add(str(item))
                     changed = self.grant(item, READ_EXECUTE, 0, 'read-folder') or changed
             if self.grant(self.keyfile, READ, 0, 'key'):
                 self.restart_pending = changed = True
         return changed
 
-    def drop_old_key(self):
-        """A new key file for the same vault: the account's entry on the old one goes (the restart reads the new one)."""
-        with self.host.exact(self.old_key, write=True) as handle:
-            if handle is None:
-                self.note(f'{self.old_key} is left as it is (it is gone, a link, or leads to another place)')
-            else:
-                self.host.change_entries(handle, self.account_sid, 0, 0, grant=False)
-        item = [str(self.old_key), 'key']
-        if item in self.granted:
+    def stale_entries(self):
+        """The recorded entries that this run no longer needs: an earlier key file and the folders above it only.
+
+        Found from the record on every run, so a run that stopped before it took them away leaves none behind.
+        """
+        keep = {path for path, kind in self.granted if kind in ('vault', 'vault-folder')} | self.needed_folders
+        if self.keyfile is not None:
+            keep.add(str(self.keyfile))
+        return [item for item in self.granted if item[1] in ('key', 'read-folder') and item[0] not in keep]
+
+    def drop_stale(self, items):
+        for item in items:
+            with self.host.exact(Path(item[0]), write=True) as handle:
+                if handle is None:
+                    self.note(f'{item[0]} is left as it is (it is gone, a link, or leads to another place)')
+                else:
+                    self.host.change_entries(handle, self.account_sid, 0, 0, grant=False)
             self.granted.remove(item)
             self.save_record()
 
@@ -1289,6 +1304,8 @@ class WindowsIsolation:
         result = self.account_command('cli', *argv, module=True, timeout=600)
         try:
             value = json.loads(result.stdout)
+            if not isinstance(value, dict):
+                raise ValueError
         except ValueError:
             value = {}
         if result.returncode != 0 or not value.get('ok') or not str(value.get('origin', '')).startswith('https://'):
@@ -1297,8 +1314,22 @@ class WindowsIsolation:
         self.relay_changed = bool(value.get('changed', True))
         if self.relay_changed:
             self.restart_pending = True
-        self.relay_url = self.asked_relay
+        # The control URL that the account's registration uses (the relay can keep its own).
+        self.relay_url = value.get('relay') if isinstance(value.get('relay'), str) else self.asked_relay
         return value['origin']
+
+    def relay_moves(self):
+        """--relay-url names another control URL than the recorded one: a running broker holds the relay
+        directory, so relay enable could not change it."""
+        if not self.args.relay_url:
+            return False
+        if not self.relay_url:
+            return True
+        from .relay import Endpoint
+        try:
+            return Endpoint.parse(self.args.relay_url).url != Endpoint.parse(self.relay_url).url
+        except ValueError:
+            return True
 
     def follow_relay_origin(self):
         """Take the relay origin that the broker account saved: a broker moves to the relay's new port at its start."""
@@ -1410,12 +1441,22 @@ class WindowsIsolation:
             if self.keep_vault():
                 self.change(f'give {self.account} access to {self.vault} in place (access entries) and its akdbx '
                             'files')
-            if self.old_key is not None and not self.fresh:
-                self.change(f'take the access entry of {self.account} on the old key file {self.old_key} away',
-                            self.drop_old_key)
+            stale = self.stale_entries()
+            if stale:
+                self.change(f'take the access entries of {self.account} that the vault and key file no longer need '
+                            f'away ({", ".join(path for path, _ in stale)})', lambda: self.drop_stale(stale))
+            if self.relay_moves():
+                current = self.host.service(self.service_name)
+                if current is not None and current['state'] != 1:
+                    self.change(f'stop the service {self.service_name} (the relay URL changes)',
+                                lambda: self.host.stop_service(self.service_name))
+                self.restart_pending = True
             if self.dry:
-                if not self.origin or self.asked_relay != self.relay_url:
+                if not self.origin or self.relay_moves():
                     self.change(f'enable the relay registration of {self.account}')
+                if self.origin:
+                    self.note('a dry run cannot ask the broker account whether the relay moved it to a new port; a '
+                              'run writes the new address to the trust file then')
                 self.origin = self.origin or 'https://NEW-NAME.<relay>'
             else:
                 origin = self.relay_origin()
@@ -1476,7 +1517,7 @@ class WindowsIsolation:
 
     # -- giving the vault back
     def release(self, record):
-        if self.host.service(record['service']) is not None:
+        if self.host.service(record['service']) is not None and not self.others_broker(record['account']):
             self.host.stop_service(record['service'])
         self.give_back(record)
 
@@ -1617,10 +1658,12 @@ class WindowsIsolation:
         self.next.append(EXTENSION_PAIRING.format(who='your own broker'))
         self.next.append("If you installed the browser extension's launcher with --socket, run akdbx --socket "
                          "YOUR_BROKER_PIPE extension refresh again.")
-        profile = self.host.profile(record['account_sid']) if record.get('account_sid') else None
-        self.next.append(f'The account {record["account"]} and {self.install_dir} stay. To remove them, as an '
-                         f'administrator: net user {record["account"]} /delete, then delete {self.install_dir}'
-                         + (f' and the account\'s profile folder {profile}' if profile else '') + '.')
+        if record.get('account_sid') and not self.others_broker(record['account']):
+            profile = self.host.profile(record['account_sid'])
+            install = self.paths.install(record['account'])
+            self.next.append(f'The account {record["account"]} and {install} stay. To remove them, as an '
+                             f'administrator: net user {record["account"]} /delete, then delete {install}'
+                             + (f' and the account\'s profile folder {profile}' if profile else '') + '.')
         for line in self.next:
             self.say('next: ' + line)
         return {'ok': True, 'dry_run': self.dry, 'undone': True, 'user': self.user, 'changes': self.changes,
