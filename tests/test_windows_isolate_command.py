@@ -242,9 +242,11 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     profile, local = Path(os.environ['USERPROFILE']), Path(os.environ['LOCALAPPDATA'])
     above = {path: _sddl(path) for path in (profile, local)}
     lab, answers = local / ('akdbx-isolate-cdp-' + uuid.uuid4().hex[:6]), local / 'akdbx' / 'setup.json'
-    answers_before = answers.read_bytes() if answers.exists() else None
+    answers_saved = False
     started = time.monotonic()
     try:
+        answers_before = answers.read_bytes() if answers.exists() else None
+        answers_saved = True
         # akdbx setup's answers name the desktop user's Chrome profile for the CDP route; the broker never opens it.
         chrome_profile = security.ensure_private_directory(lab) / 'synthetic-profile'
         security.ensure_private_directory(answers.parent)
@@ -350,7 +352,9 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     finally:
         _mark(started, 'clean-up')
         try:
-            if answers_before is None:
+            if not answers_saved:
+                pass  # nothing was read, so nothing was changed
+            elif answers_before is None:
                 answers.unlink(missing_ok=True)
             else:
                 security.replace_private(answers, answers_before)

@@ -881,23 +881,10 @@ def test_the_cli_lends_its_checked_chrome_socket_and_the_isolated_broker_pins_an
     monkeypatch.setattr(runtime, '_client_sid', OWN)
     monkeypatch.setattr(client_trust, 'windows_broker_sid', lambda: OWN)
     monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)
-    root = security.ensure_private_directory(Path(os.environ['LOCALAPPDATA']) / ('akdbx-cdp-' + uuid.uuid4().hex))
-    other = DevTools()
-    if slot is None:
-        profile = root
-        broker = Broker(Vault([Entry(url=TOP)]), RecordingTyper(), password_browser_profile=profile,
-                        card_browser_profile=profile)
-    else:
-        profile = security.ensure_private_directory(root / 'slot2')
-        (security.ensure_private_directory(root / 'slot1') / 'DevToolsActivePort').write_bytes(
-            f'{other.port}\n{PATH}\n'.encode())
-        broker = Broker(Vault([Entry(url=TOP)]), RecordingTyper(), browser_profile_root=root)
-        if slot == 'variable':
-            monkeypatch.setenv('AGENT_DESKTOP_SLOT', 'slot2')
-    chrome = DevTools()
+    root = Path(os.environ['LOCALAPPDATA']) / ('akdbx-cdp-' + uuid.uuid4().hex)
+    chrome = other = serving = None
     pipe = rpc.PREFIX + 'akdbx-test-' + uuid.uuid4().hex
     stop = threading.Event()
-    serving = threading.Thread(target=rpc.serve, args=(pipe, broker, stop), daemon=True)
     lends = []
     real_lend = security.lend_handles
 
@@ -910,7 +897,21 @@ def test_the_cli_lends_its_checked_chrome_socket_and_the_isolated_broker_pins_an
     monkeypatch.setattr(cdp_peer, 'verify_peer', lambda connection, uid=None: checked.append(uid) or real_check(
         connection, uid))
     try:
+        security.ensure_private_directory(root)
+        other, chrome = DevTools(), DevTools()
+        if slot is None:
+            profile = root
+            broker = Broker(Vault([Entry(url=TOP)]), RecordingTyper(), password_browser_profile=profile,
+                            card_browser_profile=profile)
+        else:
+            profile = security.ensure_private_directory(root / 'slot2')
+            (security.ensure_private_directory(root / 'slot1') / 'DevToolsActivePort').write_bytes(
+                f'{other.port}\n{PATH}\n'.encode())
+            broker = Broker(Vault([Entry(url=TOP)]), RecordingTyper(), browser_profile_root=root)
+            if slot == 'variable':
+                monkeypatch.setenv('AGENT_DESKTOP_SLOT', 'slot2')
         (profile / 'DevToolsActivePort').write_bytes(f'{chrome.port}\n{PATH}\n'.encode())
+        serving = threading.Thread(target=rpc.serve, args=(pipe, broker, stop), daemon=True)
         serving.start()
         for _ in range(100):
             try:
@@ -946,7 +947,9 @@ def test_the_cli_lends_its_checked_chrome_socket_and_the_isolated_broker_pins_an
         assert other.accepted == 0 and not other.page.delivered
     finally:
         stop.set()
-        serving.join(10)
-        chrome.close()
-        other.close()
+        if serving is not None:
+            serving.join(10)
+        for server in (chrome, other):
+            if server is not None:
+                server.close()
         shutil.rmtree(root, ignore_errors=True)

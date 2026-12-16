@@ -1326,19 +1326,32 @@ def test_a_route_change_whose_service_stopped_is_named_by_the_next_run(host, tmp
     assert record(host)['applied_routes'] == [str(host.profile_dir / 'cdp'), 'cdp']
 
 
-def test_an_older_wheel_keeps_pins_on_the_extension_and_says_so(host, tmp_path, monkeypatch):
-    _setup_answers(host, cdp_profile=str(host.profile_dir / 'cdp'), browsers=[])
-    real = host.run
+def _old_wheel(tmp_path, version='0.83.0'):
+    import zipfile
+    path = tmp_path / 'old' / f'akdbx-{version}-py3-none-any.whl'
+    path.parent.mkdir()
+    with zipfile.ZipFile(path, 'w') as wheel:
+        wheel.writestr(f'akdbx-{version}.dist-info/METADATA', f'Metadata-Version: 2.1\nName: akdbx\nVersion: {version}\n')
+    return path
 
-    def run(argv, **options):
-        result = real(argv, **options)
-        if 'install' in [str(part) for part in argv]:
-            host.installed = '0.83.0'  # --wheel of akdbx 0.83.0
-        return result
-    monkeypatch.setattr(host, 'run', run)
-    result = make(host, tmp_path).execute()
+
+def test_an_older_wheel_keeps_pins_on_the_extension_and_says_so(host, tmp_path):
+    profile = host.profile_dir / 'cdp'
+    _setup_answers(host, cdp_profile=str(profile), browsers=[])
+    old = _old_wheel(tmp_path)
+    # A dry run already knows the wheel's version.
+    planned = make(host, tmp_path, wheel=old, dry_run=True).execute()
+    assert any(step.startswith('The installed broker 0.83.0 has no CDP route') for step in planned['next'])
+    result = make(host, tmp_path, wheel=old).execute()
     assert any(step.startswith('The installed broker 0.83.0 has no CDP route') for step in result['next'])
     assert not any(step.startswith('Pins use') for step in result['next']), result['next']
+    assert record(host)['applied_routes'] == [None, 'extension']  # what that broker does
+    # The next run of this akdbx without --wheel installs the CDP route and says so.
+    host.relay['changed'] = False
+    upgraded = make(host, tmp_path, wheel=None).execute()
+    assert any(step.startswith(f'Pins use the CDP route by default, with the Chrome of {profile}.')
+               for step in upgraded['next']), upgraded['next']
+    assert record(host)['applied_routes'] == [str(profile), 'cdp']
 
 
 def test_an_earlier_broker_without_routes_gets_the_cdp_route_and_says_so(host, tmp_path):

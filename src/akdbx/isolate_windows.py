@@ -124,6 +124,26 @@ def command_line(argv):
     return subprocess.list2cmdline([str(part) for part in argv])
 
 
+def wheel_version(path):
+    """The version in the METADATA of an akdbx wheel, or None (pip refuses a wheel without one)."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as wheel:
+            names = [name for name in wheel.namelist() if re.fullmatch(r'akdbx-[^/]+\.dist-info/METADATA', name)]
+            text = wheel.read(names[0])[:65536].decode('utf-8', 'replace') if len(names) == 1 else ''
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return None
+    found = re.search(r'^Version: *(\S+)', text, re.M)
+    return found.group(1) if found else None
+
+
+def has_cdp_route(version):
+    """A broker in its own account on Windows of this version takes the CLI's Chrome connection (0.84.0); an
+    unknown version counts as this akdbx."""
+    found = re.match(r'(\d+)\.(\d+)\.(\d+)', version or '')
+    return not found or tuple(map(int, found.groups())) >= (0, 84, 0)
+
+
 def service_argv(python, lib, pipe, vault, client_sid, keyfile=None, ssh_agent=False, agent_pipe=None, *,
                  cdp_profile=None, default_route='extension'):
     """The service's command line: the installed akdbx, the vault in place, the relay origin, the fill routes, the
@@ -805,7 +825,7 @@ class WindowsIsolation:
         self.changes, self.notes, self.next = [], [], []
         self.recorded = self.transition = self.restart_pending = self.completed = self.fresh = False
         self.applied_routes = None  # [CDP profile, default route] of the last run whose service started
-        self.broker_version = None
+        self.broker_version = None  # of the akdbx that this run leaves installed (plan_install)
         self.relay_changed = self.ssh_agent = self.agent_failed = False
         self.cdp_profile, self.default_route = None, 'extension'
         self.needed_folders = set()
@@ -1062,6 +1082,8 @@ class WindowsIsolation:
         return path
 
     def plan_install(self):
+        # Without --wheel the run leaves this akdbx installed: the release wheel, or the install that has it.
+        self.broker_version = __version__ if self.args.wheel is None else wheel_version(self.absolute(self.args.wheel))
         self.check_python()
         wanted = [str(self.python), self.python_version]
         rebuild = self.installed_with != wanted
@@ -1559,7 +1581,6 @@ class WindowsIsolation:
             # The route note compares with the routes of the last service that started, not with a failed run's.
             routes_changed, self.applied_routes = self.applied_routes != self.routes(), self.routes()
             self.save_record()
-            self.broker_version = self.installed_version()
         else:
             first, routes_changed = not self.completed, self.applied_routes != self.routes()
         self.next_steps(first, routes_changed)
@@ -1571,6 +1592,9 @@ class WindowsIsolation:
 
 
     def routes(self):
+        """[CDP profile, default route] as the installed broker uses them: one older than 0.84.0 only the extension."""
+        if not has_cdp_route(self.broker_version):
+            return [None, 'extension']
         return [str(self.cdp_profile) if self.cdp_profile else None, self.default_route]
 
     def next_steps(self, first, routes_changed=False):
@@ -1587,9 +1611,8 @@ class WindowsIsolation:
             self.next.append(f'If you installed the extension\'s launcher with --socket, run as {self.user}: '
                              f'akdbx --socket {self.pipe} extension refresh')
         cdp = str(self.cdp_profile) if self.cdp_profile else None
-        # A5: a --wheel of an older akdbx installs a broker that keeps pins on the extension route.
-        old = re.match(r'(\d+)\.(\d+)\.(\d+)', self.broker_version or '')
-        if cdp is not None and old and tuple(map(int, old.groups())) < (0, 84, 0):
+        # A --wheel of an older akdbx installs a broker that keeps pins on the extension route.
+        if cdp is not None and not has_cdp_route(self.broker_version):
             self.next.append(f'The installed broker {self.broker_version} has no CDP route with a broker in its own '
                              'account on Windows, so pins use the browser extension route. Run this command of akdbx '
                              '0.84.0 or newer without --wheel to install a broker with the CDP route.')
