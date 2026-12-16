@@ -394,7 +394,6 @@ def test_a_dry_run_shows_every_change_and_makes_none(host, tmp_path):
 
 @pytest.mark.parametrize('values, needle', [
     (dict(vault_place='move'), 'later release'),
-    (dict(ssh_agent=True), 'SSH agent'),
     (dict(access='tailscale'), 'Tailscale access cannot be isolated'),
     (dict(user='PC\\nobody'), 'no user "PC\\\\nobody"'),
 ])
@@ -403,6 +402,36 @@ def test_unsupported_choices_are_refused_before_any_change(host, tmp_path, value
         make(host, tmp_path, **values).execute()
     assert not host.accounts and not (host.program / 'akdbx').exists()
     assert host.task_info['running']
+
+
+def test_the_ssh_agent_is_added_kept_and_removed(host, tmp_path):
+    agent = '\\\\.\\pipe\\akdbx-alice-ssh'
+    result = make(host, tmp_path, ssh_agent=True).execute()
+    command = host.services['akdbx-alice']['command']
+    assert command.endswith(' --relay --ssh-agent') and record(host)['ssh_agent'] is True
+    assert result['ssh_auth_sock'] == agent
+    assert any(f'SSH_AUTH_SOCK={agent} ' in step for step in result['next']), result['next']
+    # A later run without the flag keeps the agent and changes nothing.
+    host.relay['changed'] = False
+    host.calls.clear()
+    again = make(host, tmp_path, wheel=None).execute()
+    assert again['changes'] == [] and again['ssh_auth_sock'] == agent
+    assert host.services['akdbx-alice']['command'] == command
+    assert ('stop_service', 'akdbx-alice') not in host.calls
+    # --no-ssh-agent takes it away: the service command changes and the broker restarts.
+    result = make(host, tmp_path, ssh_agent=False, wheel=None).execute()
+    assert host.services['akdbx-alice']['command'] == command[:-len(' --ssh-agent')]
+    assert record(host)['ssh_agent'] is False and result['ssh_auth_sock'] is None
+    assert any(change.startswith('change the Windows service') for change in result['changes']), result['changes']
+    assert any(change.startswith('restart the service') for change in result['changes']), result['changes']
+    assert not any('SSH_AUTH_SOCK' in step for step in result['next'])
+
+
+def test_the_ssh_agent_answer_of_akdbx_setup_is_used(host, tmp_path):
+    host.private[host.profile_dir / 'AppData' / 'Local' / 'akdbx' / 'setup.json'] = json.dumps(
+        {'vault': str(host.vault), 'ssh_agent': True}).encode()
+    assert make(host, tmp_path).execute()['ssh_auth_sock'] == '\\\\.\\pipe\\akdbx-alice-ssh'
+    assert host.services['akdbx-alice']['command'].endswith(' --ssh-agent')
 
 
 def test_only_an_administrator_may_run_it(host, tmp_path):

@@ -39,6 +39,7 @@ from . import __version__
 from .isolate_cli import (EXTENSION_PAIRING, MIN_PYTHON, PYTHON_VERSION, RECORD_VERSION, RELEASE_URL, SUMS_LIMIT,
                           WHEEL_LIMIT, Refusal)
 from .setup_cli import MARKER as SETUP_MARKER, TASK_NAME
+from .ssh_agent import WINDOWS_SUFFIX as AGENT_SUFFIX
 
 ACCOUNT_PART = re.compile(r'[A-Za-z0-9-]{1,14}')
 ACCOUNT_MARKER = 'made by akdbx isolate'
@@ -116,12 +117,14 @@ def command_line(argv):
     return subprocess.list2cmdline([str(part) for part in argv])
 
 
-def service_argv(python, lib, pipe, vault, client_sid, keyfile=None):
-    """The service's command line: the installed akdbx, the vault in place, the relay origin."""
+def service_argv(python, lib, pipe, vault, client_sid, keyfile=None, ssh_agent=False):
+    """The service's command line: the installed akdbx, the vault in place, the relay origin, the SSH agent."""
     argv = [str(python), '-I', '-S', '-c', BOOT.format(module='windows_service'), str(lib), '--socket', pipe,
             'serve', str(vault), '--client-sid', client_sid, '--relay']
     if keyfile is not None:
         argv += ['--keyfile', str(keyfile)]
+    if ssh_agent:
+        argv += ['--ssh-agent']
     return argv
 
 
@@ -789,7 +792,7 @@ class WindowsIsolation:
         self.dry = bool(args.dry_run)
         self.changes, self.notes, self.next = [], [], []
         self.recorded = self.transition = self.restart_pending = self.completed = self.fresh = False
-        self.relay_changed = False
+        self.relay_changed = self.ssh_agent = False
         self.needed_folders = set()
         self.install_needed = False
         self.previous = None
@@ -911,8 +914,6 @@ class WindowsIsolation:
         if self.args.vault_place == 'move':
             raise Refusal('--vault-place move comes in a later release on Windows; keep (the default) gives the '
                           'broker account access to the vault in place')
-        if self.args.ssh_agent:
-            raise Refusal('the SSH agent of a broker in its own account comes in a later release on Windows')
         if self.args.access == 'tailscale' or self.args.tailscale_name or self.args.tailnet_port:
             raise Refusal(TAILSCALE_REFUSAL)
         if saved.get('access') in {'local', 'tailscale'} and record is None:
@@ -955,6 +956,9 @@ class WindowsIsolation:
             self.python_choice = Path(prior['python'])
         self.installed_with = prior.get('installed_with')
         self.origin = prior.get('origin')
+        # As on Linux: --ssh-agent or --no-ssh-agent, else the last run, else what akdbx setup saved.
+        ssh = self.args.ssh_agent
+        self.ssh_agent = bool(ssh if ssh is not None else prior.get('ssh_agent', saved.get('ssh_agent')))
 
     # -- checks before the first change
     def check_file(self, path, what):
@@ -1090,7 +1094,7 @@ class WindowsIsolation:
                 'account': self.account, 'account_sid': self.account_sid, 'service': self.service_name,
                 'pipe': self.pipe, 'vault': str(self.vault), 'keyfile': str(self.keyfile) if self.keyfile else None,
                 'vault_place': self.place, 'access': self.access, 'origin': self.origin, 'relay_url': self.relay_url,
-                'python': str(self.python_choice), 'installed_with': self.installed_with,
+                'ssh_agent': self.ssh_agent, 'python': str(self.python_choice), 'installed_with': self.installed_with,
                 'task_before': self.task_before, 'trust_before': self.trust_before, 'granted': self.granted,
                 'service_command': self.service_command,
                 'vault_sddl': self.vault_sddl, 'restart_pending': self.restart_pending,
@@ -1396,7 +1400,7 @@ class WindowsIsolation:
 
     def write_service(self):
         command = command_line(service_argv(self.python, self.lib, self.pipe, self.vault, self.user_sid,
-                                            self.keyfile))
+                                            self.keyfile, self.ssh_agent))
         current = self.host.service(self.service_name)
         if current is not None and current['command'] == command and SERVICE_MARKER in current['description']:
             return
@@ -1505,6 +1509,9 @@ class WindowsIsolation:
                 status = self.check_from_user()
             except Exception as exc:  # the service runs; the check is a courtesy
                 self.note(f'the broker runs, but this check could not reach it ({exc})')
+            if self.ssh_agent and isinstance(status, dict) and status.get('ssh_agent') is not True:
+                self.note(f'the broker runs without its SSH agent (another program may hold {self.agent_pipe}); see '
+                          f'{self.account}\'s %LOCALAPPDATA%\\akdbx\\service.log')
             first = not self.completed
             self.completed = True
             self.save_record()
@@ -1513,8 +1520,13 @@ class WindowsIsolation:
         self.next_steps(first)
         return {'ok': True, 'dry_run': self.dry, 'user': self.user, 'account': self.account,
                 'service': self.service_name, 'pipe': self.pipe, 'vault': str(self.vault), 'vault_place': self.place,
-                'access': self.access, 'origin': self.origin, 'status': status, 'changes': self.changes,
-                'notes': self.notes, 'next': self.next}
+                'access': self.access, 'origin': self.origin,
+                'ssh_auth_sock': self.agent_pipe if self.ssh_agent else None, 'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
+
+    @property
+    def agent_pipe(self):
+        """The broker's SSH agent pipe (ssh_agent.default_endpoint of its pipe)."""
+        return self.pipe + AGENT_SUFFIX
 
     def next_steps(self, first):
         if first or (self.previous or {}).get('origin') != self.origin:
@@ -1522,13 +1534,16 @@ class WindowsIsolation:
         self.next.append("If the unlock link later fails because the relay moved the broker to a new port, run this "
                          "command again: it writes the broker's new address to the trust file.")
         self.next.append(f"As {self.user}, run 'akdbx status' to get the unlock link, then unlock the vault.")
+        if self.ssh_agent:
+            self.next.append(f'Use SSH_AUTH_SOCK={self.agent_pipe} for ssh and Git with the Windows OpenSSH client: '
+                             "'akdbx ssh env --shell powershell' prints it, and 'akdbx ssh git-setup' signs commits.")
         if first:
             self.next.append(EXTENSION_PAIRING.format(who='the isolated broker'))
             self.next.append(f'If you installed the extension\'s launcher with --socket, run as {self.user}: '
                              f'akdbx --socket {self.pipe} extension refresh')
             self.next.append('Pins use the browser extension route: CDP pins, window pins, native field pins and '
                              'Android devices over adb are not available with a broker in its own account on '
-                             'Windows, and neither are its SSH agent and secret sinks yet.')
+                             'Windows, and neither are its secret sinks yet.')
             self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
                              'your own broker: add them there.')
             self.next.append('Merge and admission sources and snapshot folders outside the vault folder need access '

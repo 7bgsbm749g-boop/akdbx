@@ -96,6 +96,41 @@ def test_the_desktop_user_gets_read_and_write_but_not_a_new_instance():
         OWN, 'S-1-5-18'}
 
 
+def test_the_agent_pipe_lets_the_desktop_user_open_it_as_windows_openssh_does():
+    descriptor = security.pipe_attributes(OTHER_USER, security.AGENT_CLIENT_ACCESS).SECURITY_DESCRIPTOR
+    dacl = descriptor.GetSecurityDescriptorDacl()
+    aces = {win32security.ConvertSidToStringSid(dacl.GetAce(i)[2]): dacl.GetAce(i)[1] for i in range(dacl.GetAceCount())}
+    assert aces == {OWN: 0x1F01FF, 'S-1-5-18': 0x1F01FF, OTHER_USER: security.AGENT_CLIENT_ACCESS}
+    # FILE_GENERIC_READ | FILE_GENERIC_WRITE: no DELETE, WRITE_DAC or WRITE_OWNER.
+    assert security.AGENT_CLIENT_ACCESS == 0x120089 | 0x120116
+    assert not security.AGENT_CLIENT_ACCESS & (0x10000 | 0x40000 | 0x80000)
+    # This account plays the desktop user: GENERIC_READ | GENERIC_WRITE, as Windows OpenSSH opens the agent pipe.
+    name, handle = _pipe(f'O:{OWN}D:P(A;;FA;;;SY)(A;;0x{security.AGENT_CLIENT_ACCESS:x};;;{OWN})')
+    try:
+        client = win32file.CreateFile(name, win32con.GENERIC_READ | win32con.GENERIC_WRITE, 0, None,
+                                      win32con.OPEN_EXISTING, 0, None)
+        client.Close()
+    finally:
+        handle.Close()
+
+
+def test_the_agent_server_gives_only_its_pipe_the_agent_access(monkeypatch):
+    import inspect
+    from akdbx import ssh_agent
+    # The RPC and capture pipes take the defaults: the narrower client access.
+    for function in (rpc.new_pipe, rpc.accept_connections):
+        assert inspect.signature(function).parameters['access'].default == security.PIPE_CLIENT_ACCESS
+    calls = []
+    monkeypatch.setattr(rpc, 'new_pipe', lambda name, **options: calls.append(('new', name, options)) or 'pending')
+    monkeypatch.setattr(rpc, 'accept_connections',
+                        lambda name, pending, dispatch, stop, **options: calls.append(('accept', pending, options)))
+    endpoint = ssh_agent.default_endpoint(rpc.PREFIX + 'akdbx-alice')
+    ssh_agent.AgentServer(endpoint, broker=None)._run_pipe()
+    access = {'access': security.AGENT_CLIENT_ACCESS}
+    assert calls == [('new', rpc.PREFIX + 'akdbx-alice-ssh', dict(first=True, **access)),
+                     ('accept', 'pending', access)]
+
+
 def test_an_account_with_the_client_access_connects_but_cannot_add_an_instance_or_ask_for_generic_write():
     # This account plays the desktop user: it has only PIPE_CLIENT_ACCESS on a pipe that it owns.
     name, handle = _pipe(f'O:{OWN}D:P(A;;FA;;;SY)(A;;0x{security.PIPE_CLIENT_ACCESS:x};;;{OWN})')
@@ -444,8 +479,10 @@ def test_ssh_commands_say_why_the_isolated_broker_has_no_agent():
     from akdbx import ssh_cli
     caps = {'ok': True, 'ssh_agent_protocol': ssh_cli.AGENT_PROTOCOL, 'ssh_agent': False, 'broker_own_account': True}
     _, error = ssh_cli._agent(lambda _payload: caps)
-    assert error == {'ok': False, 'error': 'the SSH agent is not yet available with a broker in its own account on '
-                                           'Windows'}
+    assert 'runs without its SSH agent' in error['error'] and 'akdbx isolate again with --ssh-agent' in error['error']
+    endpoint = rpc.PREFIX + 'akdbx-alice-ssh'
+    found, error = ssh_cli._agent(lambda _payload: dict(caps, ssh_agent=True, ssh_auth_sock=endpoint))
+    assert error is None and found['ssh_auth_sock'] == endpoint
     _, error = ssh_cli._agent(lambda _payload: dict(caps, broker_own_account=False))
     assert 'restart it with' in error['error']
 

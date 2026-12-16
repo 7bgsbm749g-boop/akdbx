@@ -1277,11 +1277,7 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
               f"{relay_config.relay}. TLS ends in this broker; the relay cannot read the traffic.",
               file=sys.stderr)
     agent_server = None
-    if (args.ssh_agent or args.ssh_agent_socket is not None) and os.name == 'nt' and serves_another_user():
-        # OpenSSH opens the agent pipe with GENERIC_WRITE, which the desktop user does not get here.
-        print('the SSH agent is not yet available with a broker in its own account on Windows; the broker runs '
-              'without it', file=sys.stderr)
-    elif args.ssh_agent or args.ssh_agent_socket is not None:
+    if args.ssh_agent or args.ssh_agent_socket is not None:
         try:
             endpoint = args.ssh_agent_socket or ssh_agent.default_endpoint(args.socket)
             agent_server = ssh_agent.AgentServer(endpoint, broker).start()
