@@ -400,5 +400,66 @@ reported as `uncertain`.
   Chrome pages are read through DevTools. For other apps' web views the helper
   may briefly open and close the system volume panel to make the app rebuild
   its accessibility tree; it presses Back only while that panel is focused.
-- Not supported: fields in frames, split one-character code boxes,
-  passkeys, Android Autofill and Credential Manager prompts.
+- The `akdbx android` adb route (this page) does not fill: fields in frames,
+  split one-character code boxes, passkeys, or Android Autofill and Credential
+  Manager prompts. These are limits of the adb accessibility and Chrome
+  DevTools path, not of Android itself: the separate akdbx Android
+  credential-provider app answers passkeys and acts as the device Credential
+  Manager in verified app WebViews (see [Passkeys through the Android
+  credential-provider app](#passkeys-through-the-android-credential-provider-app)).
+
+## Passkeys through the Android credential-provider app
+
+This is a separate mechanism from the `akdbx android` adb route above. The
+akdbx Android credential-provider app is installed on the device and paired
+with the broker over HTTPS; it does not use adb, the accessibility helper or
+Chrome's DevTools socket, and an agent does not drive it. Once paired, a
+verified app WebView's `navigator.credentials.create` and `get` are answered
+by akdbx as the device Credential Manager, so passkeys are created in and used
+from the vault instead of the platform or Google Play Services passkey store.
+Full device setup, build and test steps are in
+[AKDBX for Android](../../../docs/android-provider.md).
+
+Requirements: the broker runs an unblocked HTTPS listener the phone reaches
+with a pinned TLS public key (the akdbx relay, or Tailscale Serve with the
+broker's own key; a proxy with a different key does not work). `akdbx status`
+shows `android_app_approval_protocol: 1`
+(`android_app_approval: "private-page-master-password-v1"`). New passkeys use
+the same ES256 (P-256) KeePassXC format as the extension route
+(`passkey_algorithms: ["ES256"]`). The provider is not a `passkey_routes`
+entry: the extension answers WebAuthn in a desktop browser, while the provider
+answers Credential Manager on the phone.
+
+Pairing (prove first, otherwise approve once, as for a web-view sign-in above):
+
+1. The app shows a public device code. On the broker computer run `akdbx
+   android pair CODE`. By itself this allows only passkey sign-in (`get`). Add
+   `--register` to allow new passkeys (`create`) and `--passwords` to allow
+   passwords and current authenticator codes; `--register` needs a writable
+   broker vault. The receipt returns a private `pairing_url` valid for ten
+   minutes.
+2. Open that private link yourself, check the broker, device code and the
+   listed rights, then enter the master password (and any key) to approve. The
+   approval also unlocks a locked broker. Because approval needs the master
+   password, you can never approve your own request, and nothing is granted
+   until you do. Select **Check approval** in the app.
+3. `akdbx android unpair CODE` revokes the phone; **Forget this broker** in the
+   app removes the device key. Re-pair with **Show device code** after a lock
+   or restart, and after the broker address or TLS public key changes.
+
+A request is answered only after the phone proves possession of its paired
+signing key over the broker's TLS channel with a one-use challenge, and the
+broker rechecks the selected account each time. A WebView registration binds
+the relying-party domain to the app's package and signing certificate through
+the site's Digital Asset Links (the `android:apk-key-hash` association), so an
+app cannot create or use a passkey for a site it does not own. The host app
+must enable `WEB_AUTHENTICATION_SUPPORT_FOR_APP` and use an explicit passkey
+action; conditional (autofill) mediation and form autofill inside a WebView are
+not supported. The private key, credential ID and signatures never reach the
+agent.
+
+**Approve only a device and app you trust with every matching account.** A
+paired client can request signatures for any site it is authorized for and,
+with the optional rights, read passwords and authenticator codes or register
+new passkeys. Pairing proves possession of the device key, not the integrity
+of the app.

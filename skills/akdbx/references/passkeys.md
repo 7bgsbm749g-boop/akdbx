@@ -35,8 +35,12 @@ bot-checked site ([Agent desktop slot without DevTools](extension.md#agent-deskt
 Passkey pins take no `--browser-slot`: the extension route is paired to one
 browser.
 
-Not supported: the CDP route, child frames (only the top document of a tab),
-native apps, Android and Safari.
+This extension route does not cover: the CDP route, child frames (only the top
+document of a tab), native apps, Android and Safari. On Android, the separate
+akdbx Android credential-provider app answers passkeys as the device Credential
+Manager in verified app WebViews, over an HTTPS-paired device rather than this
+browser extension (see [Passkeys through the Android credential-provider
+app](android.md#passkeys-through-the-android-credential-provider-app)).
 
 ## Two ways to approve: an agent pin, or the person's window
 
