@@ -52,6 +52,7 @@ PIPE_PREFIX = '\\\\.\\pipe\\'
 # The service and the commands of the broker account run the installed akdbx only: -I ignores the variables and
 # the user folders, -S leaves out the site-packages of the Python itself, and site.addsitedir adds the install
 # (with its .pth files, which pywin32 needs).
+ICACLS = Path(os.environ.get('SystemRoot', 'C:\\Windows')) / 'System32' / 'icacls.exe'
 BOOT = 'import site, sys; site.addsitedir(sys.argv.pop(1)); from akdbx.{module} import main; sys.exit(main())'
 SCRIPT = 'import site, sys; site.addsitedir(sys.argv.pop(1)); {code}'
 LOCATION = ('import sys; from akdbx import runtime, windows_security as security; '
@@ -1165,6 +1166,13 @@ class WindowsIsolation:
             if result.returncode != 0:
                 detail = (result.stderr or result.stdout or '').strip()[-400:] or f'exit status {result.returncode}'
                 raise Refusal(f'pip could not install akdbx: {detail}')
+            # pip moves the files from this administrator's temporary folder, and a move keeps their access list
+            # (this administrator and the system only): the tree takes the install folder's entries instead, so
+            # that the broker account (one of Users) can read it.
+            reset = self.host.run([ICACLS, fresh, '/reset', '/T', '/C', '/Q'], timeout=600)
+            if reset.returncode != 0:
+                detail = (reset.stderr or reset.stdout or '').strip()[-400:] or f'exit status {reset.returncode}'
+                raise Refusal(f'the access lists of {fresh} could not take the install folder\'s entries: {detail}')
             service = self.host.service(self.service_name)
             if service is not None and service['state'] != 1:  # SERVICE_STOPPED
                 self.host.stop_service(self.service_name)

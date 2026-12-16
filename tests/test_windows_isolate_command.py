@@ -238,11 +238,14 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         for path, sddl in above.items():
             assert _sddl(path) == sddl, path
     finally:
+        _mark(started, 'clean-up')
         subprocess.run(['certutil', '-delstore', 'Root', 'fake relay control CA'], capture_output=True)
         HOSTS.write_bytes(hosts_before)
         relay.stop()
+        _mark(started, 'relay stopped')
         if record.exists() or _service(account) is not None:
             subprocess.run([sys.executable, '-m', 'akdbx.cli', 'isolate', '--undo'], capture_output=True, timeout=300)
+            _mark(started, 'undo of the clean-up done')
         try:
             win32net.NetUserDel(None, account)
         except Exception:
@@ -251,3 +254,4 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
             subprocess.run(['takeown', '/F', str(path), '/R', '/D', 'Y'], capture_output=True)
             subprocess.run(['icacls', str(path), '/grant', '*S-1-5-32-544:F', '/T', '/C', '/Q'], capture_output=True)
             shutil.rmtree(path, ignore_errors=True)
+            _mark(started, f'{path} removed')

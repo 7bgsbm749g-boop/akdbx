@@ -64,6 +64,7 @@ class FakeHost:
         self.start_state = RUNNING
         self.log = b''
         self.pipe = '\\\\.\\pipe\\akdbx-alice'
+        self.reset_code = 0
 
     # who
     def elevated(self):
@@ -178,6 +179,9 @@ class FakeHost:
             return iso.Completed(0, self.version + '\n')
         if argv[1:5] == ['-I', '-m', 'pip', '--version']:
             return iso.Completed(0, 'pip 25\n')
+        if argv[0] == str(iso.ICACLS):
+            assert argv[2:] == ['/reset', '/T', '/C', '/Q']
+            return iso.Completed(self.reset_code, '', 'Access is denied.' if self.reset_code else '')
         if 'install' in argv:
             target = Path(argv[argv.index('--target') + 1])
             target.mkdir(parents=True)
@@ -314,6 +318,10 @@ def test_a_run_creates_the_account_service_access_and_trust_file(host, tmp_path)
     assert pip[:3] == [str(host.python), '-I', '-m'] and pip[pip.index('--target') + 1].endswith('lib.new')
     lib = host.program / 'akdbx' / 'akdbx-alice' / 'lib'
     assert lib.is_dir() and not (lib.parent / 'lib.new').exists()
+    # pip's files keep the access list of the administrator's temporary folder: they take the install folder's.
+    runs = [call[1] for call in host.calls if call[0] == 'run']
+    reset = [str(iso.ICACLS), str(lib.parent / 'lib.new'), '/reset', '/T', '/C', '/Q']
+    assert reset in runs and runs.index(pip) < runs.index(reset)
     sync = host.profile_dir / 'Sync'
     assert host.entries[host.profile_dir][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
     assert host.entries[sync][ACCOUNT_SID] == (iso.MODIFY, iso.INHERIT)
@@ -982,3 +990,10 @@ def test_undo_names_the_profile_folder_of_the_account_that_windows_chose(host, t
     host.profiles[ACCOUNT_SID] = Path('D:/Profiles/akdbx-alice.PC')
     line = next(line for line in make(host, tmp_path, undo=True).undo()['next'] if 'net user' in line)
     assert str(Path('D:/Profiles/akdbx-alice.PC')) in line and 'Users\\akdbx-alice' not in line
+
+
+def test_an_install_whose_access_lists_cannot_be_reset_is_not_used(host, tmp_path):
+    host.reset_code = 1
+    with pytest.raises(Refusal, match="install folder's entries: Access is denied"):
+        make(host, tmp_path).execute()
+    assert not (host.program / 'akdbx' / 'akdbx-alice' / 'lib').exists() and 'akdbx-alice' not in host.services
