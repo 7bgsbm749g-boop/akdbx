@@ -1714,6 +1714,14 @@ def test_a_copy_keeps_the_read_only_attribute(tmp_path):
                       for name in ('copy.kdbx', 'writable.kdbx')]
         assert (tmp_path / 'copy.kdbx').read_bytes() == b'kdbx' and attributes == [win32con.FILE_ATTRIBUTE_READONLY, 0]
         assert sorted(os.listdir(tmp_path)) == ['copy.kdbx', 'vault.kdbx', 'writable.kdbx']
+        # A copy replaces an earlier file, and takes its own access list once it has its name (until then
+        # administrators have access to both, which the rename needs in another user's private folder).
+        source.write_bytes(b'kdbx 2')
+        host.copy_file(source, tmp_path / 'writable.kdbx', sddl)
+        with host.exact(tmp_path / 'writable.kdbx') as handle:
+            final = host.security(handle)
+        assert (tmp_path / 'writable.kdbx').read_bytes() == b'kdbx 2'
+        assert 'BA)' not in final and 'S-1-5-32-544' not in final
         # A copy that cannot take its name leaves no temporary file, also a read-only one (#185 A9).
         (tmp_path / 'folder').mkdir()
         win32file.SetFileAttributes(str(source), win32con.FILE_ATTRIBUTE_READONLY)

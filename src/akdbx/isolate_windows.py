@@ -36,8 +36,8 @@ from ctypes import wintypes as W
 from pathlib import Path
 
 from . import __version__
-from .isolate_cli import (EXTENSION_PAIRING, MIN_PYTHON, _stamp, aside_name, PYTHON_VERSION, RECORD_VERSION, RELEASE_URL, SUMS_LIMIT,
-                          WHEEL_LIMIT, Refusal)
+from .isolate_cli import (EXTENSION_PAIRING, MIN_PYTHON, PYTHON_VERSION, RECORD_VERSION, RELEASE_URL, SUMS_LIMIT,
+                          WHEEL_LIMIT, Refusal, _stamp, aside_name)
 from .setup_cli import MARKER as SETUP_MARKER, TASK_NAME
 from .sink_helper import MAX_CONFIG as SINKS_LIMIT, SinkError
 from .ssh_agent import WINDOWS_SUFFIX as AGENT_SUFFIX
@@ -661,11 +661,18 @@ class Host:
 
     def copy_file(self, source, target, sddl):
         """Copy ``source`` (read with the backup privilege, through no link) to ``target`` with this owner and access
-        list: the complete file under the new name (it replaces an earlier file of that name), or nothing."""
+        list: the complete file under the new name (it replaces an earlier file of that name), or nothing.
+
+        Until the copy has its name, it and the file that it replaces let administrators in: the rename needs that
+        access to both, also in a private folder of another user (the merge folders of the desktop user's broker).
+        The copy then takes its own access list.
+        """
         import win32con
         import win32file
         target = Path(target)
         temporary = target.with_name('.akdbx-copy-' + secrets.token_hex(8))
+        owner = sddl[2:sddl.index('D:')]
+        staging = f'O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;BA)(A;;FA;;;SY)'
         try:
             with self.exact(source, read=True) as handle:
                 if handle is None or self.is_directory(handle):
@@ -679,12 +686,16 @@ class Host:
                         stream.write(chunk)
                     stream.flush()
                     os.fsync(stream.fileno())
-            if read_only:  # a read-only vault stays read-only (the broker does not save it), as in place
-                win32file.SetFileAttributes(str(temporary), win32con.FILE_ATTRIBUTE_READONLY)
             with self.exact(temporary, write=True) as handle:
                 if handle is None:
                     raise PermissionError(f'{temporary} is a link or leads to another place')
-                self.set_security(handle, sddl)
+                self.set_security(handle, staging)
+            if read_only:  # a read-only vault stays read-only (the broker does not save it), as in place
+                win32file.SetFileAttributes(str(temporary), win32con.FILE_ATTRIBUTE_READONLY)
+            if os.path.lexists(target):
+                with self.exact(target, write=True) as handle:
+                    if handle is not None:
+                        self.change_entries(handle, ADMINISTRATORS, FULL, 0)
             os.replace(temporary, target)
         except BaseException:
             try:
@@ -698,6 +709,10 @@ class Host:
                 except OSError:
                     pass
             raise
+        with self.exact(target, write=True) as handle:
+            if handle is None:
+                raise PermissionError(f'{target} is a link or leads to another place')
+            self.set_security(handle, sddl)
 
     def digest(self, path):
         """The SHA-256 of a file, read with the backup privilege through no link."""
