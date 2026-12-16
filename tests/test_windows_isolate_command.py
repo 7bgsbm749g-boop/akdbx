@@ -170,11 +170,18 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         assert phone_request(relay.public_port, name, phone, 'POST', path, headers, form)[0] == 200
         assert _status()['locked'] is False
         _mark(started, 'unlocked through the relay')
-        # A second run with nothing new changes nothing (a dry run shows it).
-        again = _isolate('--dry-run')
-        assert not any(word in change for change in again['changes'] for word in ('install', 'create', 'trust file')), \
-            again['changes']
+        # A second run with nothing new: the broker keeps running and stays unlocked, and nothing is installed,
+        # created, restarted or written.
+        trust_bytes = trust.read_bytes()
+        rerun = _isolate()
+        words = ('install', 'create', 'restart', 'trust file')
+        assert not any(word in change for change in rerun['changes'] for word in words), rerun['changes']
+        assert _service(account) == win32service.SERVICE_RUNNING and _status()['locked'] is False
+        assert trust.read_bytes() == trust_bytes
         _mark(started, 'second run checked')
+        # A dry run shows the same.
+        again = _isolate('--dry-run')
+        assert not any(word in change for change in again['changes'] for word in words), again['changes']
         undone = _isolate('--undo')
         _mark(started, 'undo done')
         assert undone['undone'] and _service(account) is None

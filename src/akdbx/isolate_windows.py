@@ -38,7 +38,7 @@ from pathlib import Path
 from . import __version__
 from .isolate_cli import (EXTENSION_PAIRING, MIN_PYTHON, PYTHON_VERSION, RECORD_VERSION, RELEASE_URL, SUMS_LIMIT,
                           WHEEL_LIMIT, Refusal)
-from .setup_cli import TASK_NAME
+from .setup_cli import MARKER as SETUP_MARKER, TASK_NAME
 
 ACCOUNT_PART = re.compile(r'[A-Za-z0-9-]{1,14}')
 ACCOUNT_MARKER = 'made by akdbx isolate'
@@ -83,8 +83,9 @@ def account_name(user, sid):
     The name is also the service name and the pipe name, so it keeps to letters, digits and hyphens, and it does
     not end like the broker's capture pipe.
     """
-    if ACCOUNT_PART.fullmatch(user) and not user.lower().endswith('-capture'):
-        return 'akdbx-' + user.lower()
+    name = 'akdbx-' + user.lower()
+    if ACCOUNT_PART.fullmatch(user) and not name.endswith('-capture'):
+        return name
     return digest_name(sid)
 
 
@@ -92,6 +93,9 @@ def ours(service, record):
     """The service has the mark, or the command line that the record wrote before it created the service."""
     return SERVICE_MARKER in service['description'] or bool(
         record and record.get('service_command') and service['command'] == record['service_command'])
+
+
+RECORDED_ACCOUNT = re.compile(r'akdbx-[a-z0-9-]{1,14}')
 
 
 def digest_name(sid):
@@ -420,14 +424,22 @@ class Host:
         import pywintypes
         import win32service
         with self._service(name, win32service.SERVICE_STOP | win32service.SERVICE_QUERY_STATUS) as handle:
-            if win32service.QueryServiceStatus(handle)[1] != win32service.SERVICE_STOPPED:
-                try:
-                    win32service.ControlService(handle, win32service.SERVICE_CONTROL_STOP)
-                except pywintypes.error as exc:
-                    if exc.winerror not in (1062, 1061):  # not started / cannot accept the control yet
-                        raise
             deadline = time.monotonic() + timeout
-            while win32service.QueryServiceStatus(handle)[1] != win32service.SERVICE_STOPPED:
+            asked = False
+            while True:
+                state = win32service.QueryServiceStatus(handle)[1]
+                if state == win32service.SERVICE_STOPPED:
+                    return
+                if not asked and state != win32service.SERVICE_STOP_PENDING:
+                    try:
+                        win32service.ControlService(handle, win32service.SERVICE_CONTROL_STOP)
+                        asked = True
+                    except pywintypes.error as exc:
+                        # 1061: it cannot take the control yet (it is starting): ask again in a moment.
+                        if exc.winerror == 1062:  # not started
+                            return
+                        if exc.winerror != 1061:
+                            raise
                 if time.monotonic() > deadline:
                     raise Refusal(f'the service {name} did not stop within {timeout} seconds')
                 time.sleep(0.5)
@@ -455,12 +467,13 @@ class Host:
             raise
 
     def task(self, name):
-        """{'enabled', 'running', 'user'} of a task in the root folder, or None."""
+        """{'enabled', 'running', 'user', 'description'} of a task in the root folder, or None."""
         task = self._task(name)
         if task is None:
             return None
         return {'enabled': bool(task.Enabled), 'running': task.State == TASK_RUNNING,
-                'user': str(task.Definition.Principal.UserId or '')}
+                'user': str(task.Definition.Principal.UserId or ''),
+                'description': str(task.Definition.RegistrationInfo.Description or '')}
 
     def stop_task(self, name):
         task = self._task(name)
@@ -718,8 +731,8 @@ class Host:
             win32security.SetKernelObjectSecurity(handle, win32security.DACL_SECURITY_INFORMATION, written)
         return True
 
-    def has_entry(self, handle, sid, mask):
-        """``sid`` has an explicit entry with at least ``mask``."""
+    def has_entry(self, handle, sid, mask, inherit):
+        """``sid`` has an explicit entry with at least ``mask``, for this item and (``inherit``) the items below."""
         import win32security
         acl = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
                                             win32security.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
@@ -727,8 +740,10 @@ class Host:
             return False
         for index in range(acl.GetAceCount()):
             (kind, flags), rights, who = acl.GetAce(index)[:3]
+            # The flags must be exactly the scope asked for: not inherit-only, not for this folder alone.
             if (kind == win32security.ACCESS_ALLOWED_ACE_TYPE and not flags & win32security.INHERITED_ACE
-                    and win32security.ConvertSidToStringSid(who) == sid and rights & mask == mask):
+                    and flags & 0x0F == inherit and win32security.ConvertSidToStringSid(who) == sid
+                    and rights & mask == mask):
                 return True
         return False
 
@@ -815,11 +830,16 @@ class WindowsIsolation:
         if self.profile is None:
             raise Refusal(f'{self.user} has no profile on this computer: log on as {self.user} once, then run this '
                           'again')
-        self.account = account_name(self.short, self.user_sid)
-        existing = self.host.account(self.account)
-        if existing is not None and ACCOUNT_MARKER in existing['comment'] and self.user_sid not in existing['comment']:
-            # The broker of another desktop user with the same short name (a local and a domain account).
-            self.account = digest_name(self.user_sid)
+        recorded = self.load_record()
+        if recorded is not None and RECORDED_ACCOUNT.fullmatch(str(recorded.get('account'))):
+            self.account = recorded['account']  # the broker of an earlier run, also after a rename
+        else:
+            self.account = account_name(self.short, self.user_sid)
+            existing = self.host.account(self.account)
+            if (existing is not None and ACCOUNT_MARKER in existing['comment']
+                    and f'({self.user_sid}, {ACCOUNT_MARKER})' not in existing['comment']):
+                # The broker of another desktop user with the same short name (a local and a domain account).
+                self.account = digest_name(self.user_sid)
         self.service_name = self.account
         self.pipe = PIPE_PREFIX + self.account
         self.install_dir = self.paths.install(self.account)
@@ -987,17 +1007,20 @@ class WindowsIsolation:
         prefix = f'akdbx-{self.user_sid}-'
         return sorted(name for name in self.host.pipes() if name.startswith(prefix))
 
-    def task_is_mine(self, owner):
-        return bool(owner) and (owner == self.user_sid or owner.lower() in {self.user.lower(), self.short.lower()})
+    def task_is_mine(self, task):
+        """akdbx setup made the task (its mark), for this user."""
+        owner = task['user']
+        return (SETUP_MARKER in task['description'] and bool(owner)
+                and (owner == self.user_sid or owner.lower() in {self.user.lower(), self.short.lower()}))
 
     def task_state(self):
         task = self.host.task(TASK_NAME)
         if task is None:
             return dict(NO_TASK)
-        owner = task['user']
-        if not self.task_is_mine(owner):
-            self.note(f'the logon task {TASK_NAME} belongs to {owner or "another user"}, not {self.user}; it is left '
-                      'as it is')
+        if not self.task_is_mine(task):
+            who = 'was not made by akdbx setup' if SETUP_MARKER not in task['description'] else \
+                f'belongs to {task["user"] or "another user"}, not {self.user}'
+            self.note(f'the logon task {TASK_NAME} {who}; it is left as it is')
             return dict(NO_TASK)
         return {'present': True, 'enabled': task['enabled'], 'running': task['running']}
 
@@ -1040,11 +1063,14 @@ class WindowsIsolation:
 
     def save_record(self):
         if not self.dry:
-            data = (json.dumps(self.record(), indent=2) + '\n').encode('utf-8')
-            if len(data) > STATE_LIMIT:  # checked before the last readable record is replaced
-                raise Refusal(f'the record of this run would be larger than {STATE_LIMIT} bytes; nothing more changes')
-            self.host.write_machine(self.paths.record(self.user_sid), data)
+            self.write_record(self.record())
             self.recorded = True
+
+    def write_record(self, record):
+        data = (json.dumps(record, indent=2) + '\n').encode('utf-8')
+        if len(data) > STATE_LIMIT:  # checked before the last readable record is replaced
+            raise Refusal(f'the record of this run would be larger than {STATE_LIMIT} bytes; nothing more changes')
+        self.host.write_machine(self.paths.record(self.user_sid), data)
 
     def read_trust(self):
         """The earlier trust file, as base64 of its bytes (UTF-8 or UTF-16: undo puts back the same bytes)."""
@@ -1149,18 +1175,17 @@ class WindowsIsolation:
     def grant(self, path, mask, inherit, kind, *, record=True):
         """Give the broker account ``mask`` on ``path``; the record names the entry before it changes.
 
-        An entry that the account had before (not from a run of this command) is left alone, also by undo. The
-        vault's akdbx files are not named one by one (there can be thousands of backups): undo finds them all.
+        The vault's akdbx files are not named one by one (there can be thousands of backups): undo finds them all.
         """
         item = [str(path), kind]
+        if record and item not in self.granted:
+            self.granted.append(item)
+            self.save_record()
         with self.host.exact(path, write=True) as handle:
             if handle is None:
                 raise Refusal(f'{path} is a link or leads to another place; nothing was changed there')
-            if self.host.has_entry(handle, self.account_sid, mask):
+            if self.host.has_entry(handle, self.account_sid, mask, inherit):
                 return False
-            if record and item not in self.granted:
-                self.granted.append(item)
-                self.save_record()
             self.host.change_entries(handle, self.account_sid, mask, inherit)
             return True
 
@@ -1338,7 +1363,8 @@ class WindowsIsolation:
         self.preflight()
         if self.transition and not self.fresh:
             self.change(f'stop {self.service_name} and give {self.previous["vault"]} back as it was (the vault or '
-                        'key file changes)', lambda: self.release(self.previous))
+                        'key file changes)', lambda: self.release(
+                            self.previous, snapshots=Path(self.previous['vault']) != self.vault))
         self.begin_record()
         try:
             self.stop_own_broker()
@@ -1402,13 +1428,16 @@ class WindowsIsolation:
             self.say('next: ' + line)
 
     # -- giving the vault back
-    def release(self, record):
+    def release(self, record, *, snapshots=True):
         if self.host.service(record['service']) is not None:
             self.host.stop_service(record['service'])
-        self.give_back(record)
+        self.give_back(record, snapshots=snapshots)
 
-    def give_back(self, record):
-        """Take the broker account's access entries away, and give the files that it made back to the user."""
+    def give_back(self, record, *, snapshots=True):
+        """Take the broker account's access entries away, and give the files that it made back to the user.
+
+        ``snapshots`` False keeps the admission snapshot folder as it is: the same vault stays with the broker.
+        """
         account_sid, user_sid = record.get('account_sid'), record['user_sid']
         if not account_sid:
             return
@@ -1445,7 +1474,7 @@ class WindowsIsolation:
                     self.host.change_entries(handle, account_sid, 0, 0, grant=False)
         # The vault's akdbx files (backups, save and merge records, the snapshot locator), also those that the
         # broker made after the run, and the admission bundles in the snapshot folder that the locator binds.
-        bound = self.snapshot_folder(vault)
+        bound = self.snapshot_folder(vault) if snapshots else None
         for folder in [vault.parent] + ([bound] if bound is not None else []):
             try:
                 items = self.akdbx_items(folder, vault.name)
@@ -1461,19 +1490,28 @@ class WindowsIsolation:
                     self.host.change_entries(handle, account_sid, 0, 0, grant=False)
 
     def snapshot_folder(self, vault):
-        """The admission snapshot folder that the vault's locator binds (outside the vault folder), or None."""
+        """The admission snapshot folder that the vault's locator binds, as the vault store accepts it, or None.
+
+        A locator that cannot be read (other than a missing one) stops undo, which keeps its record.
+        """
+        from .windows_store import ADMISSION_POLICY
         locator = vault.parent / ('.' + vault.name + '.akdbx-admission.json')
+        with self.host.exact(locator, read=True) as handle:
+            if handle is None:
+                return None
+            data = self.host.read_handle(handle, 4096)
         try:
-            with self.host.exact(locator, read=True) as handle:
-                if handle is None:
-                    return None
-                value = json.loads(self.host.read_handle(handle, 4096))
-            folder = Path(value['snapshot_directory'])
-        except Exception as exc:  # also pywintypes.error
-            self.note(f'the snapshot folder that {locator} names is left as it is ({exc})')
+            value = json.loads(data)
+            text = value['snapshot_directory']
+            if value['policy'] != ADMISSION_POLICY or not isinstance(text, str):
+                raise ValueError('an unknown policy')
+        except (ValueError, KeyError, TypeError) as exc:
+            # The user's broker refuses it too (recovery required); there is nothing of the broker's to find.
+            self.note(f'{locator} is not a snapshot locator that akdbx accepts ({exc}); its folder is left as it is')
             return None
-        if (not folder.is_absolute() or not folder.drive or folder.drive.startswith('\\\\') or '..' in folder.parts
-                or folder == vault.parent):
+        folder = Path(text)
+        if (not folder.is_absolute() or not folder.drive or folder.drive.startswith('\\\\') or str(folder) != text
+                or '..' in folder.parts or folder == vault.parent or vault.parent in folder.parents):
             return None
         return folder
 
@@ -1505,11 +1543,11 @@ class WindowsIsolation:
                         f'entries of {record["account"]} away', lambda: self.give_back(record))
             record['given_back'] = True
             if not self.dry:
-                self.host.write_machine(path, json.dumps(record, indent=2) + '\n')
+                self.write_record(record)
         task = record.get('task_before') or NO_TASK
         if task.get('enabled') or task.get('running'):
             now = self.host.task(TASK_NAME)
-            if now is None or not self.task_is_mine(now['user']):
+            if now is None or not self.task_is_mine(now):
                 self.note(f"{self.user}'s logon task {TASK_NAME} is gone or now belongs to another user; it is left as "
                           f'it is (as {self.user}, akdbx setup makes it again)')
                 task = NO_TASK

@@ -132,8 +132,9 @@ by hand.
   merge records, and admission snapshots in the snapshot folder that the
   vault's locator binds) back to your user (a saved vault gets its earlier
   owner and access list), and enables and starts your logon task again when
-  it is still yours. An access entry that the account had before the run
-  stays. The account and the install stay. It changes access entries in your folder only through
+  akdbx setup made it for you (its mark) and it is still yours. A logon task
+  named `akdbx-broker` that setup did not make is left as it is. The account
+  and the install stay. It changes access entries in your folder only through
   handles that follow no link and lead to the path that it means, so a
   program of your user cannot point a change at another file.
   - The Python must be installed for all users in a folder that only

@@ -22,6 +22,7 @@ ACCOUNT_SID = 'S-1-5-21-1-2-3-1002'
 OTHER_SID = 'S-1-5-21-1-2-3-1003'
 ORIGIN = 'https://abcdefghijkl.relay.test:8443'
 RUNNING, STOPPED = 4, 1
+SETUP_TASK = 'akdbx-setup: akdbx broker at logon (starts locked; unlock on its private page).'
 
 
 class Handle:
@@ -44,7 +45,7 @@ class FakeHost:
         self.profiles = {USER_SID: self.profile_dir}
         self.accounts = {}
         self.services = {}
-        self.task_info = {'enabled': True, 'running': True, 'user': 'PC\\alice'}
+        self.task_info = {'enabled': True, 'running': True, 'user': 'PC\\alice', 'description': SETUP_TASK}
         self.pipe_names = [f'akdbx-{USER_SID}-1']
         self.private = {}
         self.links = set()
@@ -254,9 +255,9 @@ class FakeHost:
             entries.pop(sid, None)
         return True
 
-    def has_entry(self, handle, sid, mask):
+    def has_entry(self, handle, sid, mask, inherit):
         found = self.entries.get(handle.path, {}).get(sid)
-        return found is not None and found[0] & mask == mask
+        return found is not None and found[0] & mask == mask and found[1] == inherit
 
     def names(self, folder):
         return os.listdir(folder)
@@ -307,7 +308,7 @@ def test_a_run_creates_the_account_service_access_and_trust_file(host, tmp_path)
     names = [call[0] for call in host.calls]
     # The user's broker stops first; the account, the install, the access entries, the relay, the service.
     assert names.index('enable_task') < names.index('stop_task') < names.index('create_account')
-    assert host.task_info == {'enabled': False, 'running': False, 'user': 'PC\\alice'}
+    assert host.task_info == {'enabled': False, 'running': False, 'user': 'PC\\alice', 'description': SETUP_TASK}
     assert ('logon_right', ACCOUNT_SID) in host.calls and ('hide', 'akdbx-alice') in host.calls
     pip = next(call[1] for call in host.calls if call[0] == 'run' and 'install' in call[1])
     assert pip[:3] == [str(host.python), '-I', '-m'] and pip[pip.index('--target') + 1].endswith('lib.new')
@@ -437,7 +438,7 @@ def test_a_broker_outside_the_logon_task_is_refused_before_any_change(host, tmp_
 
 
 def test_another_users_logon_task_is_left_alone(host, tmp_path):
-    host.task_info = {'enabled': True, 'running': True, 'user': 'PC\\bob'}
+    host.task_info = {'enabled': True, 'running': True, 'user': 'PC\\bob', 'description': SETUP_TASK}
     host.pipe_names = []
     result = make(host, tmp_path).execute()
     assert result['ok'] and host.task_info['running'] and host.task_info['enabled']
@@ -471,7 +472,7 @@ def test_a_relay_refusal_stops_the_run_with_a_record_that_undo_reverses(host, tm
     assert 'synthetic relay refusal' in result['error'] and 'with --undo' in result['error']
     assert 'akdbx-alice' not in host.services
     assert make(host, tmp_path, undo=True).undo()['ok']
-    assert host.task_info == {'enabled': True, 'running': True, 'user': 'PC\\alice'}
+    assert host.task_info == {'enabled': True, 'running': True, 'user': 'PC\\alice', 'description': SETUP_TASK}
     assert all(not entries for entries in host.entries.values())
 
 
@@ -513,7 +514,7 @@ def test_undo_gives_the_broker_back_to_the_user(host, tmp_path):
     assert host.sddl[host.vault] == f'O:{USER_SID}D:(A;ID;FA;;;{USER_SID})'
     assert host.sddl[record_file] == f'O:{USER_SID}D:P(A;;FA;;;{USER_SID})(A;;FA;;;S-1-5-18)'
     assert all(ACCOUNT_SID not in entries for entries in host.entries.values())
-    assert host.task_info == {'enabled': True, 'running': True, 'user': 'PC\\alice'}
+    assert host.task_info == {'enabled': True, 'running': True, 'user': 'PC\\alice', 'description': SETUP_TASK}
     names = [call[0] for call in host.calls]
     assert names.index('delete_service') < names.index('enable_task') < names.index('run_task')
     assert any('net user akdbx-alice /delete' in line for line in result['next'])
@@ -553,7 +554,7 @@ def test_a_new_vault_gives_the_old_one_back_first(host, tmp_path):
 def test_names_that_do_not_fit_get_a_digest():
     assert iso.account_name('Alice', USER_SID) == 'akdbx-alice'
     # dev-capture would give the pipe akdbx-dev-capture, which ends like a capture pipe.
-    for name in ('Alice Smith', 'a.b', 'averyveryverylongname', 'dev-capture', 'Dev-Capture'):
+    for name in ('Alice Smith', 'a.b', 'averyveryverylongname', 'dev-capture', 'Dev-Capture', 'capture', 'Capture'):
         assert iso.account_name(name, USER_SID) == 'akdbx-' + iso.hashlib.sha256(USER_SID.encode()).hexdigest()[:12]
 
 
@@ -705,7 +706,7 @@ def test_undo_gives_back_the_admission_snapshots_in_the_bound_folder(host, tmp_p
     # The account got access to the folder by hand (docs/windows.md); the broker bound it and admitted a snapshot.
     host.entries[snapshots] = {ACCOUNT_SID: (iso.FULL, iso.INHERIT)}
     (sync / '.vault.kdbx.akdbx-admission.json').write_text(
-        json.dumps({'snapshot_directory': str(snapshots), 'policy': 'windows-admission-v1'}))
+        json.dumps({'snapshot_directory': str(snapshots), 'policy': 'snapshot-admission-v1'}))
     bundle = snapshots / '.vault.kdbx.akdbx-merge-1'
     bundle.mkdir()
     (bundle / 'target.kdbx').write_bytes(b'kdbx')
@@ -739,23 +740,24 @@ def test_undo_puts_back_a_utf16_trust_file_byte_for_byte(host, tmp_path):
     assert path.read_bytes() == data
 
 
-def test_an_entry_that_the_account_had_before_stays_after_undo(host, tmp_path):
-    # The account stays after an undo; an administrator gave it access for something else.
-    host.entries[host.profile_dir] = {ACCOUNT_SID: (iso.READ_EXECUTE, 0)}
+def test_undo_gives_back_a_saved_vault_also_when_the_account_had_an_entry_on_it(host, tmp_path):
+    # An entry from before the run is not left behind for the account: undo takes its entries away.
+    host.entries[host.vault] = {ACCOUNT_SID: (iso.MODIFY, 0)}
     make(host, tmp_path).execute()
-    assert [str(host.profile_dir), 'read-folder'] not in record(host)['granted']
+    assert [str(host.vault), 'vault'] in record(host)['granted']
+    host.owners[host.vault] = ACCOUNT_SID  # the broker saved the vault
     make(host, tmp_path, undo=True).undo()
-    assert host.entries[host.profile_dir][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
-    assert ACCOUNT_SID not in host.entries[host.profile_dir / 'Sync']
+    assert host.sddl[host.vault] == f'O:{USER_SID}D:(A;ID;FA;;;{USER_SID})'
 
 
 def test_undo_leaves_a_logon_task_that_now_belongs_to_another_user(host, tmp_path):
     make(host, tmp_path).execute()
-    host.task_info = {'enabled': True, 'running': False, 'user': 'PC\\bob'}  # bob ran akdbx setup since
+    bob = {'enabled': True, 'running': False, 'user': 'PC\\bob', 'description': SETUP_TASK}
+    host.task_info = dict(bob)  # bob ran akdbx setup since
     host.calls.clear()
     result = make(host, tmp_path, undo=True).undo()
     assert result['ok'] and not any(call[0] in ('enable_task', 'run_task') for call in host.calls)
-    assert host.task_info == {'enabled': True, 'running': False, 'user': 'PC\\bob'}
+    assert host.task_info == bob
     assert any('now belongs to another user' in note for note in result['notes'])
 
 
@@ -786,3 +788,106 @@ def test_undo_keeps_its_record_when_it_cannot_list_the_vault_folder(host, tmp_pa
     with pytest.raises(PermissionError):
         make(host, tmp_path, undo=True).undo()
     assert (host.program / 'akdbx' / 'isolated' / f'{USER_SID}.json').exists()
+
+
+def test_a_logon_task_that_akdbx_setup_did_not_make_is_left_alone(host, tmp_path):
+    host.task_info['description'] = 'my own backup job'
+    host.pipe_names = []
+    result = make(host, tmp_path).execute()
+    assert result['ok'] and host.task_info['running'] and host.task_info['enabled']
+    assert any('was not made by akdbx setup' in note for note in result['notes'])
+    host.calls.clear()
+    make(host, tmp_path, undo=True).undo()
+    assert not any(call[0] in ('enable_task', 'run_task', 'stop_task') for call in host.calls)
+
+
+def test_a_rerun_keeps_the_broker_of_the_record_after_a_rename(host, tmp_path):
+    make(host, tmp_path).execute()
+    host.sid_names[USER_SID] = 'PC\\alicia'
+    result = make(host, tmp_path).execute()
+    assert result['account'] == 'akdbx-alice' and record(host)['account'] == 'akdbx-alice'
+
+
+def test_an_account_comment_names_the_whole_sid(host, tmp_path):
+    # S-1-5-21-1-2-3-1001 is not S-1-5-21-1-2-3-10010.
+    theirs = f'akdbx broker of PC\\alice (S-1-5-21-1-2-3-10010, {iso.ACCOUNT_MARKER})'
+    host.accounts['akdbx-alice'] = {'comment': theirs, 'sid': OTHER_SID, 'password': 'x'}
+    host.pipe = '\\\\.\\pipe\\' + iso.digest_name(USER_SID)
+    assert make(host, tmp_path).execute()['account'] == iso.digest_name(USER_SID)
+
+
+def _bind_snapshots(host, policy='snapshot-admission-v1', folder=None):
+    sync = host.profile_dir / 'Sync'
+    snapshots = folder or host.profile_dir / 'Snapshots'
+    snapshots.mkdir(exist_ok=True)
+    host.entries[snapshots] = {ACCOUNT_SID: (iso.FULL, iso.INHERIT)}
+    (sync / '.vault.kdbx.akdbx-admission.json').write_text(
+        json.dumps({'snapshot_directory': str(snapshots), 'policy': policy}))
+    bundle = snapshots / '.vault.kdbx.akdbx-merge-1'
+    bundle.mkdir()
+    host.owners[bundle] = ACCOUNT_SID
+    return snapshots, bundle
+
+
+def test_a_new_key_file_alone_keeps_the_snapshot_folder_with_the_broker(host, tmp_path):
+    make(host, tmp_path).execute()
+    snapshots, bundle = _bind_snapshots(host)
+    key = host.profile_dir / 'Sync' / 'vault.keyx'
+    key.write_bytes(b'key')
+    assert make(host, tmp_path, keyfile=key).execute()['ok']
+    assert host.owners[bundle] == ACCOUNT_SID and host.entries[snapshots][ACCOUNT_SID] == (iso.FULL, iso.INHERIT)
+    assert host.entries[key][ACCOUNT_SID] == (iso.READ, 0)
+
+
+@pytest.mark.parametrize('case', ['policy', 'inside'])
+def test_undo_leaves_a_snapshot_folder_that_the_vault_store_refuses(host, tmp_path, case):
+    make(host, tmp_path).execute()
+    if case == 'policy':
+        snapshots, bundle = _bind_snapshots(host, policy='windows-admission-v1')
+    else:
+        snapshots, bundle = _bind_snapshots(host, folder=host.profile_dir / 'Sync' / 'inner')
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and bundle not in host.sddl and snapshots not in host.sddl
+    if case == 'policy':
+        assert host.entries[snapshots][ACCOUNT_SID] == (iso.FULL, iso.INHERIT)
+        assert any('not a snapshot locator that akdbx accepts' in note for note in result['notes'])
+
+
+def test_undo_keeps_its_record_when_it_cannot_read_the_snapshot_locator(host, tmp_path):
+    make(host, tmp_path).execute()
+    _bind_snapshots(host)
+
+    def refuse(handle, limit):
+        raise PermissionError(32, 'The file is in use', str(handle.path))
+    host.read_handle = refuse
+    with pytest.raises(PermissionError):
+        make(host, tmp_path, undo=True).undo()
+    assert not record(host).get('given_back')
+
+
+def test_a_folder_only_entry_gets_the_inheritable_entry_too(host, tmp_path):
+    sync = host.profile_dir / 'Sync'
+    host.entries[sync] = {ACCOUNT_SID: (iso.MODIFY, 0)}
+    make(host, tmp_path).execute()
+    assert host.entries[sync][ACCOUNT_SID] == (iso.MODIFY, iso.INHERIT)
+
+
+def test_a_stop_during_the_start_is_asked_again(monkeypatch):
+    import pywintypes
+    import win32service
+    states = iter([win32service.SERVICE_START_PENDING, win32service.SERVICE_RUNNING,
+                   win32service.SERVICE_STOP_PENDING, win32service.SERVICE_STOPPED])
+    asked = []
+
+    def control(handle, code):
+        asked.append(code)
+        if len(asked) == 1:
+            raise pywintypes.error(1061, 'ControlService', 'The service cannot accept control messages now.')
+    monkeypatch.setattr(win32service, 'OpenSCManager', lambda *argv: 'manager')
+    monkeypatch.setattr(win32service, 'OpenService', lambda *argv: 'service')
+    monkeypatch.setattr(win32service, 'CloseServiceHandle', lambda handle: None)
+    monkeypatch.setattr(win32service, 'QueryServiceStatus', lambda handle: (0, next(states)))
+    monkeypatch.setattr(win32service, 'ControlService', control)
+    monkeypatch.setattr(iso.time, 'sleep', lambda seconds: None)
+    iso.Host().stop_service('akdbx-alice')
+    assert asked == [win32service.SERVICE_CONTROL_STOP] * 2
