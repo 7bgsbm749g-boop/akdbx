@@ -99,8 +99,9 @@ A broker in its own Windows account stops this, as on Linux
 ([Broker in its own account](../README.md#broker-in-its-own-account-linux-0730)):
 programs of your user cannot open its process or its files, and they can use
 its pipes only as clients. 0.79.0
-adds the pipe and trust-file parts. Later releases add the vault in place, a
-Windows service with lock events, and `akdbx isolate` for Windows.
+adds the pipe and trust-file parts, and 0.80.0 lets the vault stay in your
+folder. Later releases add a Windows service with lock events, and
+`akdbx isolate` for Windows.
 
 - `akdbx serve --client-sid SID` (env `AKDBX_CLIENT_SID`), run as the broker
   account, serves the desktop user with that SID (`whoami /user` shows it; write
@@ -141,6 +142,45 @@ Windows service with lock events, and `akdbx isolate` for Windows.
   `--socket`, and refuses other values. The trust file is JSON in UTF-8 (a
   byte order mark is allowed) or UTF-16, so `>` and `Set-Content -Encoding UTF8`
   of Windows PowerShell 5.1 both work.
+- The vault can stay in your folder (0.80.0). Stop your own broker first.
+  Then, as your user, give the broker account read access to each folder
+  above the vault folder from your user folder down (`C:\Users` and `C:\`
+  already let every user read), change access to the vault folder and to the
+  files that programs create in it, change access to the vault (and read
+  access to a key file), and full access to the vault's akdbx files (the write
+  lock, backups, save and merge records and the snapshot-admission locator,
+  all named `.VAULT_NAME.akdbx…`). For a vault
+  `%USERPROFILE%\Sync\vault.kdbx` and a broker account `akdbx-broker`, in
+  PowerShell:
+
+  ```powershell
+  icacls "$env:USERPROFILE" /grant 'akdbx-broker:(RX)'
+  icacls "$env:USERPROFILE\Sync" /grant 'akdbx-broker:(OI)(CI)M'
+  icacls "$env:USERPROFILE\Sync\vault.kdbx" /grant 'akdbx-broker:M'
+  Get-ChildItem -Force "$env:USERPROFILE\Sync" -Filter '.vault.kdbx.akdbx*' |
+    ForEach-Object { icacls $_.FullName /grant 'akdbx-broker:F' /T }
+  ```
+
+  A key file needs `icacls KEY_FILE /grant 'akdbx-broker:R'`. If you bound a
+  snapshot folder (`admit --snapshot-dir`), also run
+  `icacls SNAPSHOT_FOLDER /grant 'akdbx-broker:F' /T`, and give read access to
+  each folder above it as above.
+  A broker with `--client-sid` then accepts your user as the owner of the
+  vault, its folders and these files, and accepts access entries for your
+  user, the broker account, SYSTEM and Administrators. An entry for a group or
+  another user that can change the vault folder, or open the vault, still
+  stops it. Each vault that it saves in a folder of your user (one that your
+  user owns or whose access list names your user) belongs to the broker
+  account and gives your user full control, so KeePassXC and sync tools can
+  still open and save it; in a folder of the broker account it stays private
+  to that account. Its other files there (backups, records, the lock) stay
+  private to the broker account. A program that replaces the vault with a file
+  that has no entry for the broker account (for example, a file moved in from
+  another folder) takes the broker's access away until you run the
+  `vault.kdbx` line again; the inherited entry (`(OI)`) covers a new file that
+  a program creates in the vault folder. Your user is trusted only for the
+  vault and its files: the broker's own files (TLS key, relay settings, broker
+  identity) stay private to the broker account.
 - In an isolated setup the relay settings belong to the broker account: run
   `akdbx relay enable` or `relay rotate` as that account. After a rotation or
   another origin change, an administrator writes the new origin into
@@ -185,7 +225,11 @@ Windows service with lock events, and `akdbx isolate` for Windows.
   vault. A third account cannot
   open the pipes, the desktop user cannot add an instance or ask for
   `GENERIC_WRITE`, and a pipe of the desktop user's left after the broker stops
-  is refused.
+  is refused. A second broker account saves a vault in the runner's folder
+  after the `icacls` steps above, as on Linux: without `--client-sid` it
+  refuses, and with an unshared snapshot folder it refuses the save; then the
+  runner reads the saved vault, an editor replaces it, and the broker saves it
+  again.
 
 ## Native desktop field pins
 

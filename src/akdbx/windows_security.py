@@ -1,5 +1,6 @@
 """Windows handle and ACL checks. Imported only on Windows; never print secrets."""
 from contextlib import contextmanager, suppress
+import contextvars
 from ctypes import wintypes
 from pathlib import Path
 import ctypes
@@ -30,6 +31,8 @@ FILE_WRITE_DATA = 0x2
 # Every right that changes a file or folder, its links or its security, except FILE_ADD_SUBDIRECTORY.
 _MUTATIONS = 0x10000000 | 0x40000000 | 0x000D0152
 FILE_ADD_SUBDIRECTORY = 0x4
+# True inside vault_files(): the checks there also trust the desktop user that the broker serves.
+_VAULT_FILES = contextvars.ContextVar('akdbx_vault_files', default=False)
 
 
 @contextmanager
@@ -308,12 +311,46 @@ def guard_venv_launcher(launcher):
     return True
 
 
-def private_attributes(*, directory=False):
+@contextmanager
+def vault_files():
+    """Check the vault, its folders, its key file and its akdbx files.
+
+    A broker in its own account (``serve --client-sid``) keeps the vault where the desktop user
+    put it: in this block, that user is trusted as the broker account is, so it may own these
+    files and folders and have access to them. Outside it (the broker's own state, TLS key and
+    relay files), that user stays untrusted.
+    """
+    token = _VAULT_FILES.set(True)
+    try:
+        yield
+    finally:
+        _VAULT_FILES.reset(token)
+
+
+def _trusted():
+    trusted = {current_identity()[0], 'S-1-5-18', 'S-1-5-32-544', TRUSTED_INSTALLER}
+    if _VAULT_FILES.get():
+        from .runtime import client_sid
+        client = client_sid()
+        if client is not None:
+            trusted.add(client)
+    return trusted
+
+
+def private_attributes(*, directory=False, shared=False):
+    """This account and SYSTEM only. ``shared``: also the desktop user that this broker serves,
+    for a vault that it saves in that user's folder."""
     sid = current_identity()[0]
     # A private directory passes its DACL to the files created inside it.
     inherit = 'OICI' if directory else ''
-    descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-        f'O:{sid}D:P(A;{inherit};FA;;;{sid})(A;{inherit};FA;;;SY)', 1)
+    entries = f'(A;{inherit};FA;;;{sid})(A;{inherit};FA;;;SY)'
+    if shared:
+        from .runtime import client_sid
+        client = client_sid()
+        if client is None:
+            raise ValueError('only a broker that serves another user shares a file')
+        entries += f'(A;{inherit};FA;;;{client})'
+    descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(f'O:{sid}D:P{entries}', 1)
     attributes = pywintypes.SECURITY_ATTRIBUTES()
     attributes.SECURITY_DESCRIPTOR = descriptor
     attributes.bInheritHandle = False
@@ -380,11 +417,31 @@ def pipe_owner(handle):
     return win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
 
 
+def names_client(handle):
+    """True when this broker serves another user, and that user owns the file or folder of ``handle``
+    or an entry of its access list allows that user something."""
+    from .runtime import client_sid
+    client = client_sid()
+    if client is None:
+        return False
+    descriptor = win32security.GetSecurityInfo(
+        handle, win32security.SE_FILE_OBJECT,
+        win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION)
+    if win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner()) == client:
+        return True
+    acl = descriptor.GetSecurityDescriptorDacl()
+    for index in range(acl.GetAceCount() if acl is not None else 0):
+        ace = acl.GetAce(index)
+        if ace[0][0] == win32security.ACCESS_ALLOWED_ACE_TYPE and win32security.ConvertSidToStringSid(ace[2]) == client:
+            return True
+    return False
+
+
 def check_acl(handle, *, private=True):
     descriptor = win32security.GetSecurityInfo(
         handle, win32security.SE_FILE_OBJECT,
         win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION)
-    trusted = {current_identity()[0], 'S-1-5-18', 'S-1-5-32-544', TRUSTED_INSTALLER}
+    trusted = _trusted()
     owner = win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
     acl = descriptor.GetSecurityDescriptorDacl()
     if owner not in trusted or acl is None:
@@ -495,7 +552,8 @@ def read_machine_file(path, *, limit):
             handle.Close()
 
 
-def _open_checked_handle(path, *, directory=False, private=True, access=None, creation=win32con.OPEN_EXISTING):
+def _open_checked_handle(path, *, directory=False, private=True, access=None, creation=win32con.OPEN_EXISTING,
+                         shared=False):
     path = Path(os.path.abspath(path))
     if path.drive.startswith('\\\\') or ':' in str(path)[2:]:
         raise PermissionError('use a local Windows volume without alternate data streams')
@@ -505,7 +563,7 @@ def _open_checked_handle(path, *, directory=False, private=True, access=None, cr
         flags |= win32con.FILE_FLAG_BACKUP_SEMANTICS
     handle = win32file.CreateFile(str(path), access,
                                  win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
-                                 private_attributes() if creation != win32con.OPEN_EXISTING else None,
+                                 private_attributes(shared=shared) if creation != win32con.OPEN_EXISTING else None,
                                  creation, flags, None)
     try:
         info = win32file.GetFileInformationByHandle(handle)
@@ -573,12 +631,14 @@ def read_private(path, *, limit=128 * 1024 * 1024):
             return bytes(data), before
 
 
-def write_new(path, data):
-    """Create and flush one private file, removing it if this call fails."""
+def write_new(path, data, *, shared=False):
+    """Create and flush one private file, removing it if this call fails.
+
+    ``shared``: the desktop user that this broker serves gets access too (private_attributes)."""
     path = Path(path)
     with trusted_directory(Path(path).parent):
         handle = _open_checked_handle(path, access=win32con.GENERIC_WRITE | win32con.READ_CONTROL,
-                                      creation=win32con.CREATE_NEW)
+                                      creation=win32con.CREATE_NEW, shared=shared)
         try:
             with managed_handle(handle):
                 offset = 0

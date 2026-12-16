@@ -70,6 +70,7 @@ class WindowsMergeManager(MergeManager):
         security.write_new(pending, data)
         replace(pending, Path(bundle) / 'receipt.json')
 
+    @security.vault_files()
     def status(self, operation_id):
         operation_id = self._id(operation_id)
         store = self._store()
@@ -93,6 +94,7 @@ class WindowsMergeManager(MergeManager):
             raise SaveError('unsafe merge receipt directory') from None
         raise MergeError('merge receipt not found; do not infer success')
 
+    @security.vault_files()
     def begin(self, request):
         started = time.monotonic()
         plan = self._plan(request)
@@ -272,7 +274,7 @@ class WindowsMergeManager(MergeManager):
                     # Retain the candidate too. Move a separate encrypted file
                     # in the target folder, with the existing lock held.
                     staging = store.path.parent / (name + '.replace')
-                    security.write_new(staging, encrypted)
+                    security.write_new(staging, encrypted, shared=store.shared_folder())
                     try:
                         recheck()
                         replacement_attempted = True

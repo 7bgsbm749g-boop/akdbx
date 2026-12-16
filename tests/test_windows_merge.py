@@ -358,10 +358,10 @@ def test_save_faults_never_claim_success_or_leak(pair, monkeypatch, capsys, capl
                                               win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(PUBLIC, 1))
         monkeypatch.setattr(windows_merge, 'run_engine', corrupt)
     elif failure in {'snapshot', 'stage'}:
-        def fault_write(path, data):
+        def fault_write(path, data, **options):
             if Path(path).name == 'source.kdbx' and failure == 'snapshot' or str(path).endswith('.replace') and failure == 'stage':
                 fail()
-            return real_write(path, data)
+            return real_write(path, data, **options)
         monkeypatch.setattr(security, 'write_new', fault_write)
     else:
         def fault_replace(staged, destination):

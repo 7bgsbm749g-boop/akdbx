@@ -642,8 +642,8 @@ def test_recovery_readiness_during_save_is_busy_without_latching(synthetic_vault
     prepared, release = threading.Event(), threading.Event()
     failures, saved = [], []
     original = security.write_new
-    def pause_receipt(path, data):
-        original(path, data)
+    def pause_receipt(path, data, **options):
+        original(path, data, **options)
         if '.akdbx-commit-' in Path(path).name:
             prepared.set()
             assert release.wait(5)
@@ -680,8 +680,8 @@ def test_pre_replace_abort_cleans_receipt_or_latches_cleanup_failure(synthetic_v
     store = vault._akdbx_store
     external = PyKeePass(str(synthetic_vault), password='synthetic master')
     original = security.write_new
-    def edit_after_receipt(path, data):
-        original(path, data)
+    def edit_after_receipt(path, data, **options):
+        original(path, data, **options)
         if '.akdbx-commit-' in Path(path).name:
             external.entries[0].password = 'synthetic external save'
             external.save()
