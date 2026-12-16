@@ -74,6 +74,17 @@ def _entries(path):
     return owner, {win32security.ConvertSidToStringSid(dacl.GetAce(index)[2]) for index in range(dacl.GetAceCount())}
 
 
+def _sddl(path):
+    what = win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION
+    return win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+        win32security.GetNamedSecurityInfo(str(path), win32security.SE_FILE_OBJECT, what),
+        win32security.SDDL_REVISION_1, what)
+
+
+def _mark(started, text):
+    print(f'[{time.monotonic() - started:7.1f} s] {text}', flush=True)
+
+
 def _service(name):
     manager = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
     try:
@@ -121,9 +132,15 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     paths = (folder, vault, backups, backups / 'old.kdbx')
     # An elevated administrator's new files can belong to the Administrators group: undo keeps each owner.
     owners = {path: _entries(path)[0] for path in paths}
+    # The user's own folders above the vault: the read entry on the profile folder reaches no file below it, and
+    # undo leaves both access lists as they were.
+    profile, local = Path(os.environ['USERPROFILE']), Path(os.environ['LOCALAPPDATA'])
+    above = {path: _sddl(path) for path in (profile, local)}
+    started = time.monotonic()
     try:
         result = _isolate('--vault', vault, '--no-keyfile', '--wheel', os.environ['AKDBX_TEST_WHEEL'],
                           '--python', os.environ['AKDBX_TEST_PYTHON'], '--relay-url', relay.url)
+        _mark(started, 'isolate done')
         origin = result['origin']
         assert result['account'] == account and origin.startswith('https://') and origin.endswith(f'.{DOMAIN}:8443')
         assert _service(account) == win32service.SERVICE_RUNNING
@@ -135,6 +152,7 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         # The access entries of the broker account; the user's earlier backup too.
         for path in paths:
             assert account_sid in _entries(path)[1], path
+        assert account_sid in _sddl(profile) and _sddl(local) == above[local]
         # The desktop user's CLI follows the trust file; the page opens through the relay.
         status = _status()
         assert status['broker_own_account'] is True and status['locked'] is True
@@ -151,15 +169,20 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         headers = (('Origin', origin), ('Content-Type', 'application/x-www-form-urlencoded'))
         assert phone_request(relay.public_port, name, phone, 'POST', path, headers, form)[0] == 200
         assert _status()['locked'] is False
+        _mark(started, 'unlocked through the relay')
         # A second run with nothing new changes nothing (a dry run shows it).
         again = _isolate('--dry-run')
         assert not any('install' in change or 'create' in change for change in again['changes']), again['changes']
+        _mark(started, 'second run checked')
         undone = _isolate('--undo')
+        _mark(started, 'undo done')
         assert undone['undone'] and _service(account) is None
         assert not trust.exists() and not record.exists()
         for path in paths:
             owner, sids = _entries(path)
             assert owner == owners[path] and account_sid not in sids, (path, owner, sids)
+        for path, sddl in above.items():
+            assert _sddl(path) == sddl, path
     finally:
         subprocess.run(['certutil', '-delstore', 'Root', 'fake relay control CA'], capture_output=True)
         HOSTS.write_bytes(hosts_before)

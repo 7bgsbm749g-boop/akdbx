@@ -588,20 +588,34 @@ jobs:
           & 'C:\Program Files\Python311\python.exe' -I -m pip --version
       - run: python -m pip install -e '.[test]'
       - run: python -m pip wheel . --no-deps -w (Join-Path $env:RUNNER_TEMP 'akdbx-wheel')
-      - name: Broker in a second account, the desktop user and a third account; a vault in the desktop user's folder; a broker in a Windows service; akdbx isolate and --undo
+      - name: Broker in a second account, the desktop user and a third account; a vault in the desktop user's folder; a broker in a Windows service
+        env:
+          AKDBX_TEST_WINDOWS_ISOLATED: '1'
+        run: python -m pytest -q -rs tests/test_windows_isolated_broker.py --basetemp="$env:LOCALAPPDATA/akdbx-isolated" --junitxml="$env:RUNNER_TEMP/isolated.xml"
+      # Its temporary files are outside the runner's profile, whose access lists the test checks.
+      - name: akdbx isolate and --undo
+        if: ${{ !cancelled() }}
         env:
           AKDBX_TEST_WINDOWS_ISOLATED: '1'
           AKDBX_TEST_PYTHON: 'C:\Program Files\Python311\python.exe'
         run: |
           $env:AKDBX_TEST_WHEEL = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'akdbx-wheel') -Filter 'akdbx-*.whl').FullName
-          python -m pytest -q -rs tests/test_windows_isolated_broker.py tests/test_windows_isolate_command.py --basetemp="$env:LOCALAPPDATA/akdbx-isolated" --junitxml="$env:RUNNER_TEMP/isolated.xml"
+          python -m pytest -q -rs -s tests/test_windows_isolate_command.py --basetemp="$env:RUNNER_TEMP/akdbx-isolate" --junitxml="$env:RUNNER_TEMP/isolate-command.xml"
+      - name: Access lists of the runner's own folders
+        if: failure()
+        shell: pwsh
+        run: |
+          foreach ($path in @($env:USERPROFILE, (Join-Path $env:USERPROFILE 'AppData'), $env:LOCALAPPDATA)) { icacls $path }
+          exit 0
       - name: Require every isolated-broker case to run
         shell: pwsh
         run: |
-          [xml]$report = Get-Content (Join-Path $env:RUNNER_TEMP 'isolated.xml')
-          $suite = $report.testsuites.testsuite
-          if ([int]$suite.tests -lt 11 -or [int]$suite.skipped -ne 0) { throw "isolated broker: $($suite.tests) cases, $($suite.skipped) skipped" }
-          "All $($suite.tests) isolated-broker cases ran without skips."
+          foreach ($file in @(@('isolated.xml', 10), @('isolate-command.xml', 1))) {
+            [xml]$report = Get-Content (Join-Path $env:RUNNER_TEMP $file[0])
+            $suite = $report.testsuites.testsuite
+            if ([int]$suite.tests -lt $file[1] -or [int]$suite.skipped -ne 0) { throw "$($file[0]): $($suite.tests) cases, $($suite.skipped) skipped" }
+            "$($file[0]): all $($suite.tests) cases ran without skips."
+          }
   windows-extension-browser:
     name: Windows extension in Edge and TOTP
     runs-on: windows-latest

@@ -140,6 +140,36 @@ class _PROCESS_INFORMATION(ctypes.Structure):
     _fields_ = [('hProcess', W.HANDLE), ('hThread', W.HANDLE), ('dwProcessId', W.DWORD), ('dwThreadId', W.DWORD)]
 
 
+def entries_after(descriptor, sid, mask, inherit, *, grant=True):
+    """The access list of ``descriptor`` (in memory) after ``sid`` gets ``mask``, or loses its explicit entries.
+
+    Returns a new descriptor with that list and the protection of the old one, and whether the change must go to
+    the files below (an inheritable entry given or taken away); None when there is nothing to change. An item
+    with no list at all (no access control) is left alone.
+    """
+    import win32security
+    acl = descriptor.GetSecurityDescriptorDacl()
+    if acl is None:
+        return None
+    own = [ace for ace in (acl.GetAce(index) for index in range(acl.GetAceCount()))
+           if win32security.ConvertSidToStringSid(ace[2]) == sid and not ace[0][1] & win32security.INHERITED_ACE]
+    if not grant and not own:
+        return None
+    below = win32security.OBJECT_INHERIT_ACE | win32security.CONTAINER_INHERIT_ACE
+    goes_below = bool(inherit & below) if grant else any(ace[0][1] & below for ace in own)
+    trustee = {'TrusteeForm': win32security.TRUSTEE_IS_SID, 'TrusteeType': win32security.TRUSTEE_IS_USER,
+               'Identifier': win32security.ConvertStringSidToSid(sid)}
+    # pywin32 changes the list in place (and returns None).
+    acl.SetEntriesInAcl([{'AccessPermissions': mask if grant else 0,
+                          'AccessMode': win32security.GRANT_ACCESS if grant else win32security.REVOKE_ACCESS,
+                          'Inheritance': inherit, 'Trustee': trustee}])
+    written = win32security.SECURITY_DESCRIPTOR()
+    written.SetSecurityDescriptorDacl(1, acl, 0)
+    kept = win32security.SE_DACL_PROTECTED | win32security.SE_DACL_AUTO_INHERITED
+    written.SetSecurityDescriptorControl(kept, descriptor.GetSecurityDescriptorControl()[0] & kept)
+    return written, goes_below
+
+
 @contextmanager
 def privileges(*names):
     """Enable privileges of this administrator's token for a block; put back the earlier state after it."""
@@ -640,25 +670,28 @@ class Host:
                                       descriptor.GetSecurityDescriptorDacl(), None)
 
     def change_entries(self, handle, sid, mask, inherit, *, grant=True):
-        """Grant ``sid`` the rights (merged with its entries), or take away all its explicit entries."""
+        """Grant ``sid`` the rights (merged with its entries), or take away all its explicit entries.
+
+        Only an inheritable entry, given or taken away, goes to the files below: Windows then rewrites the access
+        list of every file under the folder, which for the user's own folder is the whole profile. An entry for
+        this item alone is written on the handle as it is, and the item keeps its inheritance (on or off).
+        """
         import win32security
         descriptor = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
                                                    win32security.DACL_SECURITY_INFORMATION)
-        acl = descriptor.GetSecurityDescriptorDacl()
-        if acl is None:
+        changed = entries_after(descriptor, sid, mask, inherit, grant=grant)
+        if changed is None:
             return False
-        trustee = {'TrusteeForm': win32security.TRUSTEE_IS_SID, 'TrusteeType': win32security.TRUSTEE_IS_USER,
-                   'Identifier': win32security.ConvertStringSidToSid(sid)}
-        if not grant and not any(win32security.ConvertSidToStringSid(acl.GetAce(index)[2]) == sid
-                                 and not acl.GetAce(index)[0][1] & win32security.INHERITED_ACE
-                                 for index in range(acl.GetAceCount())):
-            return False
-        changed = acl.SetEntriesInAcl([{
-            'AccessPermissions': mask if grant else 0,
-            'AccessMode': win32security.GRANT_ACCESS if grant else win32security.REVOKE_ACCESS,
-            'Inheritance': inherit, 'Trustee': trustee}])
-        win32security.SetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
-                                      win32security.DACL_SECURITY_INFORMATION, None, None, changed, None)
+        written, below = changed
+        if below:
+            protected = written.GetSecurityDescriptorControl()[0] & win32security.SE_DACL_PROTECTED
+            win32security.SetSecurityInfo(
+                handle, win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION
+                | (win32security.PROTECTED_DACL_SECURITY_INFORMATION if protected
+                   else win32security.UNPROTECTED_DACL_SECURITY_INFORMATION),
+                None, None, written.GetSecurityDescriptorDacl(), None)
+        else:
+            win32security.SetKernelObjectSecurity(handle, win32security.DACL_SECURITY_INFORMATION, written)
         return True
 
     def has_entry(self, handle, sid, mask):

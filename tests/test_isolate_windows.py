@@ -575,3 +575,73 @@ def test_a_missing_logon_task_is_no_task(monkeypatch):
             return Folder()
     monkeypatch.setattr(win32com.client, 'Dispatch', lambda name: Scheduler())
     assert iso.Host().task('akdbx-broker') is None
+
+
+# A folder of the user's own, as Windows makes a profile folder: inheritance off, entries for the folders below.
+PROFILE_SDDL = f'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{USER_SID})'
+# A folder that takes its entries from the folder above.
+INHERITED_SDDL = f'D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;{USER_SID})'
+
+
+def _descriptor(sddl):
+    import win32security
+    return win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, 1)
+
+
+def _sddl(descriptor):
+    import win32security
+    return win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+        descriptor, win32security.SDDL_REVISION_1, win32security.DACL_SECURITY_INFORMATION)
+
+
+def test_an_entry_on_the_profile_folder_writes_its_whole_list_and_reaches_no_file_below(monkeypatch):
+    # Seen on a GitHub Actions runner: pywin32 changes the list in place and returns None, and a write of that None
+    # gave the profile folder no access list, which Windows then carried to every file below it.
+    import win32security
+    current = {'sddl': PROFILE_SDDL}
+    calls = []
+
+    def get_security_info(handle, kind, what):
+        return _descriptor(current['sddl'])
+
+    def set_security_info(handle, kind, what, owner, group, dacl, sacl):
+        calls.append('tree')
+        assert dacl is not None, 'no access list'
+
+    def set_kernel_object_security(handle, what, descriptor):
+        calls.append('item')
+        current['sddl'] = _sddl(descriptor)
+    monkeypatch.setattr(win32security, 'GetSecurityInfo', get_security_info)
+    monkeypatch.setattr(win32security, 'SetSecurityInfo', set_security_info)
+    monkeypatch.setattr(win32security, 'SetKernelObjectSecurity', set_kernel_object_security)
+    host = iso.Host()
+    assert host.change_entries(object(), ACCOUNT_SID, iso.READ_EXECUTE, 0) is True
+    assert calls == ['item']
+    assert current['sddl'] == PROFILE_SDDL.replace('D:PAI', f'D:PAI(A;;0x1200a9;;;{ACCOUNT_SID})')
+    assert host.change_entries(object(), ACCOUNT_SID, 0, 0, grant=False) is True
+    assert calls == ['item', 'item'] and current['sddl'] == PROFILE_SDDL
+
+
+@pytest.mark.parametrize('sddl', [PROFILE_SDDL, INHERITED_SDDL])
+def test_entries_after_keeps_every_other_entry_and_the_inheritance(sddl):
+    written, below = iso.entries_after(_descriptor(sddl), ACCOUNT_SID, iso.READ_EXECUTE, 0)
+    assert below is False
+    head = sddl.split('(')[0]
+    assert _sddl(written) == sddl.replace(head, f'{head}(A;;0x1200a9;;;{ACCOUNT_SID})', 1)
+    taken, below = iso.entries_after(written, ACCOUNT_SID, 0, 0, grant=False)
+    assert below is False and _sddl(taken) == sddl
+
+
+def test_an_inheritable_entry_goes_to_the_files_below_both_ways():
+    written, below = iso.entries_after(_descriptor(INHERITED_SDDL), ACCOUNT_SID, iso.MODIFY, iso.INHERIT)
+    assert below is True and f'(A;OICI;0x1301bf;;;{ACCOUNT_SID})' in _sddl(written)
+    taken, below = iso.entries_after(written, ACCOUNT_SID, 0, 0, grant=False)
+    assert below is True and _sddl(taken) == INHERITED_SDDL
+
+
+def test_nothing_to_take_away_and_no_list_change_nothing():
+    assert iso.entries_after(_descriptor(PROFILE_SDDL), ACCOUNT_SID, 0, 0, grant=False) is None
+    # An entry that comes from the folder above is not this item's to take away.
+    inherited = INHERITED_SDDL.replace('D:AI', f'D:AI(A;ID;FA;;;{ACCOUNT_SID})')
+    assert iso.entries_after(_descriptor(inherited), ACCOUNT_SID, 0, 0, grant=False) is None
+    assert iso.entries_after(_descriptor('D:NO_ACCESS_CONTROL'), ACCOUNT_SID, iso.READ, 0) is None
