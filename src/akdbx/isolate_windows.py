@@ -673,6 +673,7 @@ class Host:
         temporary = target.with_name('.akdbx-copy-' + secrets.token_hex(8))
         owner = sddl[2:sddl.index('D:')]
         staging = f'O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;BA)(A;;FA;;;SY)'
+        restore = None  # the access list of the file that the copy replaces, before the administrators' entry
         try:
             with self.exact(source, read=True) as handle:
                 if handle is None or self.is_directory(handle):
@@ -695,7 +696,9 @@ class Host:
             if os.path.lexists(target):
                 with self.exact(target, write=True) as handle:
                     if handle is not None:
-                        self.change_entries(handle, ADMINISTRATORS, FULL, 0)
+                        before = self.security(handle)
+                        if self.change_entries(handle, ADMINISTRATORS, FULL, 0):
+                            restore = before
             os.replace(temporary, target)
         except BaseException:
             try:
@@ -707,6 +710,13 @@ class Host:
                     os.chmod(temporary, 0o600)  # a read-only copy: clear the attribute, then remove it
                     os.unlink(temporary)
                 except OSError:
+                    pass
+            if restore is not None:  # the earlier file stays, with its own access list
+                try:
+                    with self.exact(target, write=True) as handle:
+                        if handle is not None:
+                            self.set_security(handle, restore)
+                except Exception:
                     pass
             raise
         with self.exact(target, write=True) as handle:
@@ -1888,10 +1898,12 @@ class WindowsIsolation:
         with self.host.exact(vault) as handle:
             if handle is None and os.path.lexists(vault):
                 raise Refusal(f'{vault} is a link or leads to another place; nothing was copied back')
-            sddl = self.host.security(handle) if handle is not None else None
-        # The returned vault keeps the owner and access list of your file, as a save does.
-        same = sddl is not None and self.host.digest(vault) == self.host.digest(served)
-        if sddl is not None and not same:
+            current = self.host.security(handle) if handle is not None else None
+        # The returned vault keeps the owner and access list of your file, as a save does: as the first try found
+        # them, which the record keeps, when a try stopped after the copy had the vault's name.
+        sddl = record.get('return_sddl') or current
+        same = current is not None and self.host.digest(vault) == self.host.digest(served)
+        if current is not None and not same:
             aside = vault.parent / aside_name(vault, _stamp())
             self.host.copy_file(vault, aside, sddl)
             self.note(f"your earlier {vault.name} differed from the broker's vault; it is kept as {aside}")
@@ -1904,7 +1916,14 @@ class WindowsIsolation:
                 self.copy_tree(served.parent / name, vault.parent / name, private, private_folder, replace=False,
                                admins=True)
         if not same:
+            if sddl is not None and record.get('return_sddl') != sddl:
+                record['return_sddl'] = sddl
+                self.write_record(record, room=0)
             self.host.copy_file(served, vault, sddl or private)
+        elif record.get('return_sddl'):
+            with self.host.exact(vault, write=True) as handle:
+                if handle is not None:
+                    self.host.set_security(handle, sddl)
 
     def routes(self):
         """[CDP profile, default route] as the installed broker uses them: one older than 0.84.0 only the extension."""

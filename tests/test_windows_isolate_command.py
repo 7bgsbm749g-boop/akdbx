@@ -279,9 +279,14 @@ def test_undo_fills_the_private_merge_folders_of_a_user_who_is_not_this_administ
         with pytest.raises(PermissionError):
             open(mine / 'probe', 'xb').close()
         isolation = iso.WindowsIsolation(SimpleNamespace(dry_run=False, json=True), host=host, out=io.StringIO())
+        written = []  # the record keeps the vault's access list before the copy takes its name
+        isolation.write_record = lambda record, **options: written.append(dict(record))
+        with host.exact(place / 'v.kdbx') as handle:
+            before = host.security(handle)
         isolation.copy_back({'served_vault': str(served / 'v.kdbx'), 'vault': str(place / 'v.kdbx'),
                              'user_sid': user})
         assert (place / 'v.kdbx').read_bytes() == b'the broker saved this'
+        assert written and written[-1]['return_sddl'] == before
         aside = [name for name in os.listdir(place) if name.startswith('v.before-akdbx-undo-')]
         assert len(aside) == 1 and (place / aside[0]).read_bytes() == b'the user file'
         new = place / '.v.kdbx.akdbx-merge-2'

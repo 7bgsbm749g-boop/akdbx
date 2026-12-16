@@ -67,6 +67,7 @@ class FakeHost:
         self.pipe = '\\\\.\\pipe\\akdbx-alice'
         self.reset_code = 0
         self.fail_copy = None
+        self.fail_named = None  # a copy to this path takes its name, then stops before its own access list
 
     # who
     def elevated(self):
@@ -235,6 +236,10 @@ class FakeHost:
         if self.fail_copy is not None and Path(source) == self.fail_copy:
             raise OSError('the disk is full')
         Path(target).write_bytes(Path(source).read_bytes())
+        if self.fail_named is not None and Path(target) == self.fail_named:
+            owner = sddl[2:sddl.index('D:')]
+            self.sddl[Path(target)] = f'O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;BA)(A;;FA;;;SY)'
+            raise OSError('the computer stopped')
         self.sddl[Path(target)] = sddl
         self.owners[Path(target)] = sddl[2:sddl.index('D:')]
 
@@ -1581,6 +1586,21 @@ def test_undo_copies_the_brokers_vault_back_and_keeps_a_differing_file_aside(hos
     assert any(change.startswith("copy the broker's vault ") for change in result['changes'])
 
 
+def test_an_undo_that_stopped_after_the_copy_took_the_vaults_name_gives_its_access_list_back(host, tmp_path):
+    original = f'O:{USER_SID}D:(A;;FA;;;{USER_SID})(A;;FA;;;SY)'
+    host.sddl[host.vault] = original
+    make(host, tmp_path, vault_place='move').execute()
+    _moved(host).write_bytes(b'the broker saved this')
+    host.fail_named = host.vault
+    with pytest.raises(OSError):
+        make(host, tmp_path, undo=True).undo()
+    assert record(host)['return_sddl'] == original and not record(host).get('given_back')
+    host.fail_named = None
+    # The vault has the broker's bytes already; the new undo gives it the access list of the first try (#185 A12).
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and host.vault.read_bytes() == b'the broker saved this' and host.sddl[host.vault] == original
+
+
 def test_undo_of_an_unchanged_move_leaves_the_users_file_as_it_is(host, tmp_path):
     make(host, tmp_path, vault_place='move').execute()
     host.calls.clear()
@@ -1722,12 +1742,17 @@ def test_a_copy_keeps_the_read_only_attribute(tmp_path):
             final = host.security(handle)
         assert (tmp_path / 'writable.kdbx').read_bytes() == b'kdbx 2'
         assert 'BA)' not in final and 'S-1-5-32-544' not in final
-        # A copy that cannot take its name leaves no temporary file, also a read-only one (#185 A9).
+        # A copy that cannot take its name leaves no temporary file, also a read-only one (#185 A9), and the file
+        # in its place keeps its own access list (#185 A11).
         (tmp_path / 'folder').mkdir()
+        with host.exact(tmp_path / 'folder') as handle:
+            before = host.security(handle)
         win32file.SetFileAttributes(str(source), win32con.FILE_ATTRIBUTE_READONLY)
         with pytest.raises(OSError):
             host.copy_file(source, tmp_path / 'folder', sddl)
         assert not [name for name in os.listdir(tmp_path) if name.startswith('.akdbx-copy-')]
+        with host.exact(tmp_path / 'folder') as handle:
+            assert host.security(handle) == before
     finally:
         for path in tmp_path.iterdir():
             os.chmod(path, 0o600)
