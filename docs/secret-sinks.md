@@ -170,3 +170,13 @@ broker's copy, then replaces the file with a flushed private sibling. Existing
 LF or CRLF files keep their line endings. Unix owners, groups, modes
 and service restart commands are not part of this helper. The receipt reports
 `restarted: null`. Stop the foreground helper with Ctrl+C.
+
+With a broker in its own account (`akdbx isolate`, 0.85.0), give the file to
+`akdbx isolate --secret-sinks "$private\sinks.json"` instead of starting a
+broker with `--secret-sinks`. The command copies it for the broker account
+(administrators change the copy; the broker only reads it) and restarts the
+broker. Run the helper as yourself, as above, with akdbx 0.85.0 or newer. It
+reads the broker account from the trust file of the isolated setup and lets
+only that account connect; the broker checks that your user owns the helper
+pipe. After an edit, run `akdbx isolate` again and restart the helper.
+`akdbx isolate --no-secret-sinks` removes the broker's copy.

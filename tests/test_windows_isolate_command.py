@@ -40,6 +40,7 @@ DOMAIN = 'akdbx-ci.test'
 HOSTS = Path(os.environ['SystemRoot']) / 'System32' / 'drivers' / 'etc' / 'hosts'
 OPENSSH = Path(os.environ['SystemRoot']) / 'System32' / 'OpenSSH'
 CDP_PASSWORD = 'synthetic isolated CDP fill'
+SINK_ORIGIN, SINK_SECRET = 'https://sink.example.test', 'synthetic-isolated-sink-secret'
 
 
 def _vault_bytes():
@@ -48,12 +49,18 @@ def _vault_bytes():
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ed25519
     from pykeepass import create_database
+    from akdbx.secrets_capture import CAPTURED_FIELDS
     from akdbx.ssh_keys import settings_xml
     vault = create_database(io.BytesIO(), password=PASSWORD)
     params = vault.kdbx.header.value.dynamic_header.kdf_parameters.data.dict
     params['I'].value, params['M'].value = 1, 1024 * 1024
     vault.add_entry(vault.root_group, 'isolate', 'synthetic', 'synthetic-isolate')
     vault.add_entry(vault.root_group, 'isolate cdp', 'synthetic-cdp', CDP_PASSWORD, url=ORIGIN + '/login')
+    # A captured protected field, as capture-secret saves it, for the secret sink.
+    sink = vault.add_entry(vault.root_group, 'isolate sink', 'synthetic-sink', 'synthetic-sink-password',
+                           url=SINK_ORIGIN + '/')
+    sink.set_custom_property(CAPTURED_FIELDS, 'client_secret')
+    sink.set_custom_property('client_secret', SINK_SECRET, protect=True)
     key = ed25519.Ed25519PrivateKey.generate()
     entry = vault.add_entry(vault.root_group, 'isolate ssh', 'synthetic', 'synthetic-isolate-ssh')
     private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
@@ -205,6 +212,22 @@ def _service(name):
         win32service.CloseServiceHandle(manager)
 
 
+def _wait_for_pipe(pipe, helper, seconds=60):
+    """Until the sink helper serves its pipe (WaitNamedPipe answers 2 while no pipe of the name exists)."""
+    import pywintypes
+    import win32pipe
+    deadline = time.monotonic() + seconds
+    while True:
+        assert helper.poll() is None, 'the sink helper stopped'
+        try:
+            win32pipe.WaitNamedPipe(pipe, 1000)
+            return
+        except pywintypes.error as exc:
+            if exc.winerror not in (2, 121) or time.monotonic() > deadline:
+                raise
+        time.sleep(0.2)
+
+
 def _status():
     result = _akdbx('status', timeout=60)
     assert result.returncode == 0, (result.stdout[-2000:], result.stderr[-2000:])
@@ -243,6 +266,7 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     above = {path: _sddl(path) for path in (profile, local)}
     lab, answers = local / ('akdbx-isolate-cdp-' + uuid.uuid4().hex[:6]), local / 'akdbx' / 'setup.json'
     answers_saved = False
+    helper = None
     started = time.monotonic()
     try:
         answers_before = answers.read_bytes() if answers.exists() else None
@@ -251,10 +275,21 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         chrome_profile = security.ensure_private_directory(lab) / 'synthetic-profile'
         security.ensure_private_directory(answers.parent)
         security.replace_private(answers, json.dumps({'cdp_profile': str(chrome_profile), 'browsers': []}).encode())
+        # The desktop user's secret sink configuration and the service file that it writes.
+        service = security.ensure_private_directory(lab / 'service')
+        sink_pipe = '\\\\.\\pipe\\akdbx-ci-' + uuid.uuid4().hex[:6] + '-sinks'
+        sinks = lab / 'sinks.json'
+        security.replace_private(sinks, json.dumps({'version': 1, 'helper_pipe': sink_pipe, 'sinks': {'ci-env': {
+            'entry_origin': SINK_ORIGIN, 'field': 'client_secret', 'path': str(service / 'app.env'),
+            'key': 'CLIENT_SECRET'}}}).encode(), replace_existing=False)
         with _progress(record, started):
             result = _isolate('--vault', vault, '--no-keyfile', '--wheel', os.environ['AKDBX_TEST_WHEEL'],
-                              '--python', os.environ['AKDBX_TEST_PYTHON'], '--relay-url', relay.url, '--ssh-agent')
+                              '--python', os.environ['AKDBX_TEST_PYTHON'], '--relay-url', relay.url, '--ssh-agent',
+                              '--secret-sinks', sinks)
         _mark(started, 'isolate done')
+        copy = program / account / 'sinks.json'
+        assert copy.read_bytes() == sinks.read_bytes()
+        assert any(f'python -m akdbx.windows_sinks "{sinks}"' in step for step in result['next']), result['next']
         origin, agent = result['origin'], result['ssh_auth_sock']
         assert agent == '\\\\.\\pipe\\' + account + '-ssh'
         assert result['account'] == account and origin.startswith('https://') and origin.endswith(f'.{DOMAIN}:8443')
@@ -266,6 +301,8 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         assert saved == {'version': 1, 'broker_sid': account_sid, 'pipe': '\\\\.\\pipe\\' + account,
                          'unlock_origin': origin}
         assert result['status']['broker_own_account'] is True and result['status']['locked'] is True
+        # The broker account reads the sink configuration that administrators change.
+        assert _entries(copy) == ('S-1-5-32-544', {'S-1-5-18', 'S-1-5-32-544', account_sid}), _sddl(copy)
         # The access entries of the broker account; the user's earlier backup too.
         for path in paths:
             assert account_sid in _entries(path)[1], path
@@ -301,6 +338,22 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
                            'git', '-s', tmp_path / 'message.sig', agent=agent, stdin=b'synthetic commit')
         assert checked.returncode == 0, (checked.stdout[-2000:], checked.stderr[-2000:])
         _mark(started, 'signed with the SSH agent')
+        # The desktop user's sink helper lets the broker account in (trust file); the broker delivers through it.
+        caps = _status()
+        assert caps['windows_secret_sink_pipe'] is True and caps['secret_sinks'] == ['ci-env'], caps.get('secret_sinks')
+        helper = subprocess.Popen([sys.executable, '-m', 'akdbx.windows_sinks', str(sinks)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        _wait_for_pipe(sink_pipe, helper)
+        found = _cli('search', 'sink.example.test')['entries']
+        assert [item['username'] for item in found] == ['synthetic-sink']
+        delivered = _cli('deliver-secret', '--sink', 'ci-env', '--field', 'client_secret', found[0]['handle'])
+        assert delivered == {'ok': True, 'state': 'delivered', 'sink': 'ci-env', 'field': 'client_secret',
+                             'restarted': None}, delivered
+        assert security.read_private(service / 'app.env')[0] == f'CLIENT_SECRET={SINK_SECRET}\n'.encode()
+        helper.terminate()
+        helper.wait(30)
+        helper = None
+        _mark(started, 'delivered to the secret sink')
         # The desktop user's CLI connects to its Chrome, checks it, and lends the connection to the broker account,
         # which pins and fills over it.
         with chromium_lab(lab, *_certificate(tmp_path)) as chrome:
@@ -340,7 +393,7 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         undone = _isolate('--undo')
         _mark(started, 'undo done')
         assert undone['undone'] and _service(account) is None
-        assert not trust.exists() and not record.exists()
+        assert not trust.exists() and not record.exists() and not copy.exists()
         for path in paths:
             owner, sids = _entries(path)
             assert owner == owners[path] and account_sid not in sids, (path, owner, sids)
@@ -351,6 +404,10 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
             assert _acl(_sddl(path)) == _acl(sddl), path
     finally:
         _mark(started, 'clean-up')
+        if helper is not None:
+            helper.kill()
+            out, err = helper.communicate(timeout=30)
+            print(f'sink helper: {out[-2000:]!r} {err[-2000:]!r}', file=sys.stderr)
         try:
             if not answers_saved:
                 pass  # nothing was read, so nothing was changed

@@ -103,9 +103,9 @@ agent pipe, which reaches no key: see `--ssh-agent` below). 0.79.0
 adds the pipe and trust-file parts, 0.80.0 lets the vault stay in your
 folder, 0.81.0 runs the broker as a Windows service that locks the vault
 with your session, 0.82.0 adds `akdbx isolate`, which sets all of this up
-(the first part below), 0.83.0 adds its SSH agent (`--ssh-agent`), and
-0.84.0 its CDP pins. The parts after it describe what it does, for a setup
-by hand.
+(the first part below), 0.83.0 adds its SSH agent (`--ssh-agent`),
+0.84.0 its CDP pins, and 0.85.0 its secret sinks (`--secret-sinks`). The
+parts after it describe what it does, for a setup by hand.
 
 - `akdbx isolate` (0.82.0), in a terminal that you opened with **Run as
   administrator**:
@@ -146,10 +146,21 @@ by hand.
   its path: the broker account never opens it) and the default fill route,
   as on Linux: the CDP route when setup saved a CDP profile and no browser
   for the extension, else the extension route (see the CDP pins below). A
-  run without saved setup answers keeps the routes of the last run. A record under
+  run without saved setup answers keeps the routes of the last run.
+  `--secret-sinks FILE` (0.85.0; later the last run's file) gives the broker
+  your [secret sinks](secret-sinks.md#windows-named-pipe): the command checks
+  the sink configuration and copies it to
+  `%ProgramFiles%\akdbx\akdbx-USER\sinks.json`, which administrators change
+  and the broker account only reads, so a program of your user cannot change
+  which field goes to which file between runs (a run that copies the file
+  names each sink, its field and its file: check them). A changed copy
+  restarts the broker. Run the
+  sink helper as you, in your desktop session (the command prints its command
+  line); after each change of your file, run the command again and restart the
+  helper. `--no-secret-sinks` removes the copy. A record under
   `%ProgramFiles%\akdbx\isolated` lets `akdbx isolate --undo` reverse a run,
-  also an interrupted one: it removes the service and the trust file (or puts
-  back the one that was there), takes the account's access entries away,
+  also an interrupted one: it removes the service, its copy of the sink
+  configuration and the trust file (or puts back the one that was there), takes the account's access entries away,
   gives the files that the broker made (a saved vault, backups, save and
   merge records, and admission snapshots in the snapshot folder that the
   vault's locator binds) back to your user (a saved vault gets its earlier
@@ -331,10 +342,16 @@ by hand.
   an unconfirmed outcome. Update the CLI. A CLI of 0.84.0 refuses a CDP pin
   to an older isolated broker before it sends it. Its SSH agent
   (`--ssh-agent`, 0.83.0) gives the desktop user write access to the agent pipe
-  only, because Windows OpenSSH asks for it (see `akdbx isolate` above). It
-  refuses to start with `--secret-sinks` (the sink helper runs as the
-  desktop user); `deliver-secret` gets the same refusal before any unlock or
-  search handle use, and status has no `windows_secret_sink_pipe`.
+  only, because Windows OpenSSH asks for it (see `akdbx isolate` above). Its
+  secret sinks work from 0.85.0 (0.79.0 to 0.84.0 refused `--secret-sinks`
+  and `deliver-secret`; a CLI of 0.85.0 shows that refusal of an older broker
+  before it asks for an unlock). The sink helper runs as the desktop user
+  and reads the broker account from the trust file: its pipe belongs to the
+  desktop user, and the broker account gets client access only. The broker
+  sends a value only to a helper pipe that the desktop user owns. The sink
+  definitions come from the administrators' copy (see `akdbx isolate`
+  above), so a program of your user that takes the helper's pipe name gets
+  only values that the configuration sends to your user's files anyway.
 - The unlock page: the desktop user's browser must trust the broker's
   certificate, and the key of the CA that signed it must stay out of that
   user's reach. Make the CA and the certificate as the broker account

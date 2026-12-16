@@ -414,6 +414,8 @@ def _undo(system):
     (dict(access='tailscale'), 'needs --tailscale-name'),
     (dict(access='tailscale', tailscale_name='node.tailnet.ts.net', tailnet_port=0), 'from 1 to 65535'),
     (dict(access='tailscale', tailscale_name='node.tailnet.ts.net', tailnet_port=70000), 'from 1 to 65535'),
+    (dict(access='relay', secret_sinks=Path('/home/alice/sinks.json')), 'are Windows options'),
+    (dict(access='relay', secret_sinks=False), 'are Windows options'),
 ])
 def test_refusals_change_nothing(system, values, needle):
     isolation = system.make(vault=system.vault, **values)

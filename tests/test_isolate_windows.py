@@ -221,6 +221,13 @@ class FakeHost:
 
     def remove_machine(self, path):
         Path(path).unlink()
+        self.private.pop(Path(path), None)
+
+    def write_account_file(self, path, data, sid):
+        self.calls.append(('write_account_file', Path(path), sid))
+        iso.write_file(path, data)
+        self.private[Path(path)] = data
+        self.sddl[Path(path)] = f'O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{sid})'
 
     def machine_problem(self, path, *, folders=()):
         return self.machine_problems.get(Path(path))
@@ -293,7 +300,7 @@ def host(tmp_path):
 def args(**values):
     base = dict(user=None, vault=None, keyfile=None, no_keyfile=False, vault_place=None, access=None,
                 tailscale_name=None, tailnet_port=None, relay_url=None, ssh_agent=None, wheel=None, python=None,
-                undo=False, dry_run=False, json=False)
+                undo=False, dry_run=False, json=False, secret_sinks=None)
     base.update(values)
     return SimpleNamespace(**base)
 
@@ -1274,7 +1281,8 @@ def test_the_cdp_profile_of_akdbx_setup_reaches_the_service_and_the_next_steps(h
     routes = [step for step in result['next'] if step.startswith('Pins use')]
     assert len(routes) == 1 and routes[0].startswith(f'Pins use the CDP route by default, with the Chrome of {profile}.')
     assert 'lends the connection to the broker, so run akdbx 0.84.0 or newer as you.' in routes[0]
-    assert 'neither are its secret sinks yet' in routes[0] and 'CDP pins' not in routes[0]
+    # 0.85.0: the broker account delivers to the secret sinks too, so the route step no longer names them.
+    assert 'secret sinks' not in routes[0] and 'CDP pins' not in routes[0]
     # The same answers again: nothing changes, and the routes are not repeated.
     host.relay['changed'] = False
     again = make(host, tmp_path, wheel=None).execute()
@@ -1365,3 +1373,75 @@ def test_an_earlier_broker_without_routes_gets_the_cdp_route_and_says_so(host, t
     result = make(host, tmp_path, wheel=None).execute()
     assert any(change.startswith('change the Windows service') for change in result['changes']), result['changes']
     assert any(step.startswith('Pins use the CDP route by default') for step in result['next']), result['next']
+
+
+# ----- secret sinks (0.85.0) ----------------------------------------------------------------------------
+
+
+def _sinks(host):
+    path = host.profile_dir / 'AppData' / 'Local' / 'akdbx' / 'sinks.json'
+    data = json.dumps({'version': 1, 'helper_pipe': '\\\\.\\pipe\\akdbx-alice-sinks', 'sinks': {'app-env': {
+        'entry_origin': 'https://example.test', 'field': 'client_secret',
+        'path': str(host.profile_dir / 'service' / 'app.env'), 'key': 'CLIENT_SECRET'}}}).encode()
+    host.private[path] = data
+    return path, data
+
+
+def test_the_sink_configuration_of_the_helper_reaches_the_broker_account(host, tmp_path):
+    source, data = _sinks(host)
+    result = make(host, tmp_path, secret_sinks=source).execute()
+    copy = host.program / 'akdbx' / 'akdbx-alice' / 'sinks.json'
+    # A copy that administrators change and the broker account only reads; the service command names it.
+    assert copy.read_bytes() == data and ('write_account_file', copy, ACCOUNT_SID) in host.calls
+    # The run names what the copy delivers where, for the administrator who runs it.
+    service_file = host.profile_dir / 'service' / 'app.env'
+    assert any(change.startswith('copy ') and change.endswith(f'its sinks: app-env (client_secret to {service_file})')
+               for change in result['changes']), result['changes']
+    assert host.sddl[copy] == f'O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{ACCOUNT_SID})'
+    command = host.services['akdbx-alice']['command']
+    assert command.endswith(' --secret-sinks ' + iso.command_line([copy])), command
+    assert record(host)['secret_sinks'] == str(source)
+    helper = [step for step in result['next'] if 'akdbx.windows_sinks' in step]
+    assert len(helper) == 1 and f'python -m akdbx.windows_sinks "{source}"' in helper[0]
+    assert not any('secret sinks yet' in step for step in result['next'])
+    # A run with nothing new keeps them and changes nothing.
+    host.relay['changed'] = False
+    again = make(host, tmp_path, wheel=None).execute()
+    assert again['changes'] == [] and not any('akdbx.windows_sinks' in step for step in again['next'])
+    # A changed file: a new copy, and the broker restarts to read it.
+    changed = data.replace(b'CLIENT_SECRET', b'APP_SECRET')
+    host.private[source] = changed
+    third = make(host, tmp_path, wheel=None).execute()
+    assert copy.read_bytes() == changed
+    assert [change.split(' ')[0] for change in third['changes']] == ['copy', 'restart'], third['changes']
+    # --no-secret-sinks takes them away.
+    off = make(host, tmp_path, wheel=None, secret_sinks=False).execute()
+    assert not copy.exists() and '--secret-sinks' not in host.services['akdbx-alice']['command']
+    assert any(change.startswith("remove the broker's sink configuration") for change in off['changes'])
+    assert record(host)['secret_sinks'] is None
+
+
+def test_undo_removes_the_brokers_copy_of_the_sink_configuration(host, tmp_path):
+    source, _ = _sinks(host)
+    make(host, tmp_path, secret_sinks=source).execute()
+    copy = host.program / 'akdbx' / 'akdbx-alice' / 'sinks.json'
+    assert copy.exists()
+    undone = make(host, tmp_path, undo=True).undo()
+    assert undone['ok'] and not copy.exists()
+    assert any(change.startswith("remove the broker's sink configuration") for change in undone['changes'])
+
+
+@pytest.mark.parametrize('content, needle', [
+    (None, 'does not exist'),
+    (b'{"version": 2}', 'invalid or unreadable private Windows sink configuration'),
+    (b'not json', 'invalid or unreadable private Windows sink configuration'),
+])
+def test_a_sink_configuration_that_fails_its_checks_changes_nothing(host, tmp_path, content, needle):
+    source, _ = _sinks(host)
+    if content is None:
+        del host.private[source]
+    else:
+        host.private[source] = content
+    with pytest.raises(Refusal, match=needle):
+        make(host, tmp_path, secret_sinks=source).execute()
+    assert 'akdbx-alice' not in host.services and not (host.program / 'akdbx' / 'akdbx-alice' / 'sinks.json').exists()

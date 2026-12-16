@@ -98,6 +98,12 @@ def add_parser(commands):
     command.add_argument('--relay-url', help='relay control URL for the relay registration of the broker account')
     command.add_argument('--ssh-agent', action='store_true', default=None, help='the broker also serves its SSH agent')
     command.add_argument('--no-ssh-agent', action='store_false', dest='ssh_agent')
+    command.add_argument('--secret-sinks', type=Path, default=None, metavar='FILE',
+                         help=('Windows: the sink configuration of your secret sink helper (docs/secret-sinks.md); '
+                               'the broker account gets a copy that only administrators can change (default: the '
+                               "last run's)"))
+    command.add_argument('--no-secret-sinks', action='store_const', const=False, dest='secret_sinks',
+                         help='Windows: the broker has no secret sinks')
     command.add_argument('--wheel', type=Path, help='install this akdbx wheel instead of the release wheel')
     command.add_argument('--python', type=Path,
                          help=('root-owned Python for the install (default: the last run\'s, else /usr/bin/python3); '
@@ -566,6 +572,9 @@ class Isolation:
             return {}
 
     def settings(self):
+        if getattr(self.args, 'secret_sinks', None) is not None:
+            raise Refusal('--secret-sinks and --no-secret-sinks are Windows options: on Linux the broker account takes '
+                          'its sinks from serve --secret-sinks and the root helper (docs/secret-sinks.md)')
         record = self.previous = self.load_record()
         self.recorded = record is not None
         prior = record or {}
