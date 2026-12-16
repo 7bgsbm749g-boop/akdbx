@@ -1916,10 +1916,11 @@ class WindowsIsolation:
                 self.copy_tree(served.parent / name, vault.parent / name, private, private_folder, replace=False,
                                admins=True)
         if not same:
-            if sddl is not None and record.get('return_sddl') != sddl:
+            sddl = sddl or private  # no file of yours: a private one
+            if record.get('return_sddl') != sddl:
                 record['return_sddl'] = sddl
                 self.write_record(record, room=0)
-            self.host.copy_file(served, vault, sddl or private)
+            self.host.copy_file(served, vault, sddl)
         elif record.get('return_sddl'):
             with self.host.exact(vault, write=True) as handle:
                 if handle is not None:

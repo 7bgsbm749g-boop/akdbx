@@ -1601,6 +1601,19 @@ def test_an_undo_that_stopped_after_the_copy_took_the_vaults_name_gives_its_acce
     assert result['ok'] and host.vault.read_bytes() == b'the broker saved this' and host.sddl[host.vault] == original
 
 
+def test_an_undo_that_stopped_after_the_copy_took_the_name_of_a_missing_vault_makes_it_private(host, tmp_path):
+    make(host, tmp_path, vault_place='move').execute()
+    host.vault.unlink()  # the user's old file is gone
+    host.fail_named = host.vault
+    with pytest.raises(OSError):
+        make(host, tmp_path, undo=True).undo()
+    private = f'O:{USER_SID}D:P(A;;FA;;;{USER_SID})(A;;FA;;;S-1-5-18)'
+    assert record(host)['return_sddl'] == private
+    host.fail_named = None
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and host.vault.read_bytes() == b'kdbx' and host.sddl[host.vault] == private
+
+
 def test_undo_of_an_unchanged_move_leaves_the_users_file_as_it_is(host, tmp_path):
     make(host, tmp_path, vault_place='move').execute()
     host.calls.clear()
