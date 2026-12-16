@@ -637,11 +637,16 @@ def _read_with_backup_privilege(path):
                                            win32con.TOKEN_ADJUST_PRIVILEGES | win32con.TOKEN_QUERY)
     try:
         backup = win32security.LookupPrivilegeValue(None, win32security.SE_BACKUP_NAME)
-        win32security.AdjustTokenPrivileges(token, False, [(backup, win32security.SE_PRIVILEGE_ENABLED)])
+        previous = win32security.AdjustTokenPrivileges(token, False, [(backup, win32security.SE_PRIVILEGE_ENABLED)])
+        try:
+            handle = win32file.CreateFile(str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None,
+                                          win32con.OPEN_EXISTING, win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
+        finally:
+            # The rest of this test process keeps the privileges it had (previous lists only changed ones).
+            if previous:
+                win32security.AdjustTokenPrivileges(token, False, previous)
     finally:
         token.Close()
-    handle = win32file.CreateFile(str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None,
-                                  win32con.OPEN_EXISTING, win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
     try:
         return win32file.ReadFile(handle, 1 << 20)[1].decode('utf-8', 'replace')
     finally:
@@ -736,7 +741,9 @@ def test_a_windows_service_runs_the_broker_and_locks_with_the_desktop_session():
             assert gone.value.winerror == 2, (name, gone.value)  # ERROR_FILE_NOT_FOUND, not a busy pipe
         # The service log tells how to get the link and never holds it. (Its text stays out of the report.)
         log = _read_with_backup_privilege(base.parent / 'akdbx' / 'service.log')
-        names_status = "Vault locked. Run 'akdbx status' to get the private unlock link." in log
+        names_status = ("Vault locked. Run 'akdbx status' to get the private unlock link." in log
+                        and 'akdbx service: the broker is ready; Stop-Service ends it.' in log
+                        and 'Ctrl-C' not in log)
         holds_link = url.query in log or status['unlock_url'] in log
         assert names_status, 'the service log does not name akdbx status'
         assert not holds_link, 'the service log holds the unlock link'

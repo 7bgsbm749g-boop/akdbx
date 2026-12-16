@@ -32,9 +32,17 @@ WTS_SESSION_UNLOCK = 8
 class Requests:
     def __init__(self):
         self.made = []
+        self.arrived = threading.Semaphore(0)
 
-    def request_lock(self, wait=False, session=None):
-        self.made.append((wait, session))
+    def request_lock(self, wait=False):
+        self.made.append(wait)
+        self.arrived.release()
+
+    def wait_for(self, count):
+        """Session requests come from their own threads."""
+        for _ in range(count):
+            assert self.arrived.acquire(timeout=10)
+        return self.made
 
 
 @pytest.fixture
@@ -49,26 +57,32 @@ def _own_session_has_a_user():
 
 
 def _locks_for(session):
-    """Run the service's lock watch for one session request; True when the broker locked."""
-    events, stop, locked = windows_service.Events(), threading.Event(), []
-    listener = threading.Thread(target=events.listen, args=(lambda: locked.append(True), stop, lambda state: None))
-    listener.start()
-    try:
-        events.request_lock(wait=True, session=session)
-    finally:
-        stop.set()
-        listener.join(5)
-    return bool(locked)
+    """True when a lock or logoff of ``session`` locks the broker."""
+    requests = Requests()
+    windows_service.lock_if_served(session, requests)
+    return requests.made == [False]
 
 
 @pytest.mark.parametrize('event', [windows_service.WTS_SESSION_LOCK, windows_service.WTS_SESSION_LOGOFF])
-def test_a_lock_or_logoff_of_a_session_asks_the_lock_watch(event):
+def test_a_lock_or_logoff_of_a_session_reads_its_user_on_another_thread(client, event, monkeypatch):
+    client(None)
+    looked_up, release = [], threading.Event()
+
+    def slow(session):
+        looked_up.append(threading.current_thread().name)
+        release.wait(10)  # an account lookup that waits for a domain controller
+        return True
+    monkeypatch.setattr(windows_service, 'served_session', slow)
     requests = Requests()
     assert windows_service.handle(CHANGE, event, (SESSION,), requests) == 0
     windows_service.handle(CHANGE, event, SESSION, requests)
-    windows_service.handle(CHANGE, event, None, requests)
-    # The handler reads no session user: the lock watch does, so other controls are not held up.
-    assert requests.made == [(False, SESSION), (False, SESSION), (False, None)]
+    windows_service.handle(CHANGE, event, None, requests)  # no session: lock at once
+    # The handler and a power lock do not wait for the lookups.
+    windows_service.handle(POWER, windows_service.PBT_APMRESUMEAUTOMATIC, None, requests)
+    assert requests.wait_for(2) == [False, False]
+    release.set()
+    assert requests.wait_for(2) == [False, False, False, False]
+    assert looked_up == ['akdbx-session-lock', 'akdbx-session-lock']
 
 
 def test_only_a_session_of_the_served_user_locks(client):
@@ -86,7 +100,6 @@ def test_a_session_whose_user_is_unknown_locks(client):
     client(OTHER_USER)
     # No such session: its user cannot be read, so the lock is the safe answer.
     assert _locks_for(987654)
-    assert _locks_for(None)
 
 
 def test_other_session_events_do_not_lock(client):
@@ -105,7 +118,7 @@ def test_sleep_waits_for_the_lock_and_resume_locks(client):
     for event in (windows_service.PBT_APMSUSPEND, windows_service.PBT_APMRESUMESUSPEND,
                   windows_service.PBT_APMRESUMEAUTOMATIC):
         windows_service.handle(POWER, event, None, requests)
-    assert requests.made == [(True, None), (False, None), (False, None)]
+    assert requests.made == [True, False, False]
 
 
 def test_a_suspend_returns_once_the_broker_has_locked():
@@ -173,7 +186,7 @@ def test_the_power_callback_answers_as_the_power_control():
     callback = windows_service.power_callback(requests)
     for kind in (windows_service.PBT_APMSUSPEND, windows_service.PBT_APMRESUMEAUTOMATIC, 10):
         assert callback(None, kind, None) == 0
-    assert requests.made == [(True, None), (False, None)]
+    assert requests.made == [True, False]
 
 
 def test_the_service_registers_for_suspend_and_resume_callbacks():
@@ -238,3 +251,26 @@ def test_the_broker_pipe_tells_the_service_when_it_listens(monkeypatch):
                              write_notifications=closable, pairing_notifications=closable)
     rpc.serve(rpc.PREFIX + 'akdbx-service-test-' + os.urandom(4).hex(), broker, stop)
     assert calls == ['resumed', True]
+
+
+def test_a_start_whose_lock_watch_does_not_listen_runs_and_says_so(monkeypatch, capsys):
+    def run(argv, stop, started):
+        started()
+        return 0
+    service = _service(monkeypatch, run)
+    monkeypatch.setattr(windows_service.EVENTS, 'listening', SimpleNamespace(wait=lambda timeout: False))
+    service.SvcRun()
+    assert service.reports == [win32service.SERVICE_START_PENDING, win32service.SERVICE_RUNNING,
+                               win32service.SERVICE_STOP_PENDING]
+    err = capsys.readouterr().err
+    assert 'the session lock watch is not listening yet' in err and 'the broker is ready' in err
+
+
+def test_a_start_that_hangs_stops_reporting_progress(monkeypatch):
+    monkeypatch.setattr(windows_service, 'PROGRESS_EVERY', 0.02)
+    monkeypatch.setattr(windows_service, 'START_DEADLINE', 0.1)
+    service = _service(monkeypatch, lambda argv, stop, started: threading.Event().wait(0.6) and 0)
+    service.SvcRun()
+    pending = service.reports.count(win32service.SERVICE_START_PENDING)
+    # About five reports in the 0.1 s deadline; about thirty without it.
+    assert 1 < pending < 15 and win32service.SERVICE_RUNNING not in service.reports

@@ -16,6 +16,7 @@ import os
 import queue
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -25,6 +26,10 @@ PBT_APMSUSPEND, PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC = 4, 7, 18
 # when to suspend), and shorter than the 30 s in which a service control handler must return.
 WAIT_FOR_LOCK = 25
 LOG_NAME = 'service.log'
+# Seconds that a start may report progress: two relay attempts (relay.API_TIMEOUT) with room to spare.
+# After them, Windows sees no progress and reports a start that hangs.
+START_DEADLINE = 300
+PROGRESS_EVERY = 5
 
 
 class Events:
@@ -36,10 +41,9 @@ class Events:
         self.power_registered = None
         self.listening = threading.Event()
 
-    def request_lock(self, wait=False, session=None):
-        """Ask for a lock; with ``session``, only if it is a session of the served user (served_session)."""
+    def request_lock(self, wait=False):
         done = threading.Event()
-        self._requests.put((done, session))
+        self._requests.put(done)
         if wait:
             done.wait(WAIT_FOR_LOCK)
 
@@ -50,14 +54,11 @@ class Events:
         self.listening.set()
         while not stop.is_set():
             try:
-                done, session = self._requests.get(timeout=0.5)
+                done = self._requests.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
-                # The session's user is read here, not in the control handler: an account lookup
-                # can wait for a domain controller, and the handler must answer other controls.
-                if session is None or served_session(session):
-                    lock()
+                lock()
             finally:
                 done.set()
 
@@ -88,6 +89,12 @@ def served_session(session_id):
         return True
 
 
+def lock_if_served(session, events=None):
+    """Request a lock when ``session`` is a session of the served user (or of a user it cannot read)."""
+    if served_session(session):
+        (EVENTS if events is None else events).request_lock()
+
+
 def handle(control, event_type, data, events=None):
     """Answer a session or power control of the service control manager."""
     import win32service
@@ -96,7 +103,13 @@ def handle(control, event_type, data, events=None):
         if event_type in (WTS_SESSION_LOCK, WTS_SESSION_LOGOFF):
             # pywin32 passes the WTSSESSION_NOTIFICATION as (session ID,).
             session = data[0] if isinstance(data, tuple) else data
-            events.request_lock(session=session if isinstance(session, int) else None)
+            if isinstance(session, int):
+                # The session's user is read on its own thread: an account lookup can wait for a
+                # domain controller, and neither this handler nor a power lock may wait for it.
+                threading.Thread(target=lock_if_served, args=(session, events), daemon=True,
+                                 name='akdbx-session-lock').start()
+            else:
+                events.request_lock()
     elif control == win32service.SERVICE_CONTROL_POWEREVENT:
         if event_type in (PBT_APMSUSPEND, PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC):
             # Windows waits for this answer before it suspends: hold it until the broker has locked.
@@ -225,19 +238,24 @@ def _service_class(argv):
 
         def started(self):
             """The broker's pipe listens: report the service as running (once)."""
-            EVENTS.listening.wait(10)
+            if not EVENTS.listening.wait(10):
+                # As outside a service, the broker runs; akdbx status shows the lock watch's state.
+                print('akdbx service: the session lock watch is not listening yet', file=sys.stderr)
             with self.status:
                 if self.starting:
                     self.starting = False
                     self.ReportServiceStatus(win32service.SERVICE_RUNNING)
+                    print('akdbx service: the broker is ready; Stop-Service ends it.', file=sys.stderr)
 
         def SvcRun(self):
             # Start pending until the broker listens, so that a failed start is reported as one.
             self.ReportServiceStatus(win32service.SERVICE_START_PENDING, waitHint=15000)
             finished = threading.Event()
 
+            deadline = time.monotonic() + START_DEADLINE
+
             def progress():
-                while not finished.wait(5):
+                while not finished.wait(PROGRESS_EVERY) and time.monotonic() < deadline:
                     with self.status:
                         if not self.starting:
                             return
