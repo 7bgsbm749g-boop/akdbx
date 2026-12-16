@@ -84,6 +84,7 @@ SYSTEM = 'S-1-5-18'
 # account owns them; SYSTEM and administrators (who run isolate and --undo) keep full access, nobody else has any.
 MOVED_FOLDER = 'O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
 MOVED_FILE = 'O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)'
+ADMINISTRATORS = 'S-1-5-32-544'
 COPY_CHUNK = 1 << 20
 TASK_RUNNING = 4
 NO_SUCH_TASK = -2147024894  # 0x80070002
@@ -661,6 +662,7 @@ class Host:
     def copy_file(self, source, target, sddl):
         """Copy ``source`` (read with the backup privilege, through no link) to ``target`` with this owner and access
         list: the complete file under the new name (it replaces an earlier file of that name), or nothing."""
+        import win32con
         import win32file
         target = Path(target)
         temporary = target.with_name('.akdbx-copy-' + secrets.token_hex(8))
@@ -668,6 +670,7 @@ class Host:
             with self.exact(source, read=True) as handle:
                 if handle is None or self.is_directory(handle):
                     raise PermissionError(f'{source} is not a file (or it is a link or leads to another place)')
+                read_only = win32file.GetFileInformationByHandle(handle)[0] & win32con.FILE_ATTRIBUTE_READONLY
                 with open(temporary, 'xb') as stream:
                     while True:
                         chunk = win32file.ReadFile(handle, COPY_CHUNK)[1]
@@ -676,6 +679,8 @@ class Host:
                         stream.write(chunk)
                     stream.flush()
                     os.fsync(stream.fileno())
+            if read_only:  # a read-only vault stays read-only (the broker does not save it), as in place
+                win32file.SetFileAttributes(str(temporary), win32con.FILE_ATTRIBUTE_READONLY)
             with self.exact(temporary, write=True) as handle:
                 if handle is None:
                     raise PermissionError(f'{temporary} is a link or leads to another place')
@@ -683,8 +688,9 @@ class Host:
             os.replace(temporary, target)
         except BaseException:
             try:
+                os.chmod(temporary, 0o600)  # clears the read-only attribute
                 os.unlink(temporary)
-            except FileNotFoundError:
+            except OSError:
                 pass
             raise
 
@@ -1766,8 +1772,12 @@ class WindowsIsolation:
         from .windows_store import fold_name
         return fold_name(name).startswith(fold_name('.' + vault_name + '.akdbx-backup-'))
 
-    def copy_tree(self, source, target, file_sddl, folder_sddl, *, replace):
-        """Copy a file or folder (links are left out); files that exist in the target stay unless ``replace``."""
+    def copy_tree(self, source, target, file_sddl, folder_sddl, *, replace, admins=False):
+        """Copy a file or folder (links are left out); files that exist in the target stay unless ``replace``.
+
+        ``admins``: a folder that exists in the target (a private merge folder of your own broker) first gets an
+        entry that lets administrators add and replace the files in it, as the new folders of ``folder_sddl`` do.
+        """
         with self.host.exact(source) as handle:
             if handle is None:
                 self.note(f'{source} is left out (a link, or it leads to another place)')
@@ -1776,8 +1786,15 @@ class WindowsIsolation:
         if directory:
             if not os.path.lexists(target):
                 self.host.make_folder(target, folder_sddl)
+            elif admins:
+                with self.host.exact(target, write=True) as handle:
+                    if handle is None or not self.host.is_directory(handle):
+                        self.note(f'{target} is left as it is (a file, a link, or it leads to another place)')
+                        return
+                    self.host.change_entries(handle, ADMINISTRATORS, FULL, 0)
             for name in self.host.names(source):
-                self.copy_tree(Path(source) / name, Path(target) / name, file_sddl, folder_sddl, replace=replace)
+                self.copy_tree(Path(source) / name, Path(target) / name, file_sddl, folder_sddl, replace=replace,
+                               admins=admins)
         elif replace or not os.path.lexists(target):
             self.host.copy_file(source, target, file_sddl)
 
@@ -1794,19 +1811,23 @@ class WindowsIsolation:
             raise Refusal(f'the profile of {self.account} does not exist yet; run this again')
         base = Path(profile) if profile is not None else Path(f'<the profile of {self.account}>')
         # The key file has its own folder: no name of the vault's folder can be the same.
-        target = base / 'vault' / self.vault.name
-        key_target = base / 'key' / self.keyfile.name if self.keyfile is not None else None
+        folders = [base / 'vault', base / 'key']
+        target = folders[0] / self.vault.name
+        key_target = folders[1] / self.keyfile.name if self.keyfile is not None else None
         self.served_vault, self.served_key = target, key_target
+        # Earlier copies, also a key folder that this vault does not use, are kept under new names.
+        stamp = _stamp()
+        earlier = [(folder, folder.with_name(f'{folder.name}.previous-{stamp}')) for folder in folders
+                   if profile is not None and os.path.lexists(folder)]
         self.restart_pending = True
         self.save_record()
 
         def move():
-            sid, stamp = self.account_sid, _stamp()
-            for folder in [target.parent] + ([key_target.parent] if key_target is not None else []):
-                if os.path.lexists(folder):
-                    aside = folder.with_name(f'{folder.name}.previous-{stamp}')
-                    self.host.rename(folder, aside)
-                    self.note(f'the earlier copy in {folder} is kept as {aside}')
+            sid = self.account_sid
+            for folder, aside in earlier:
+                self.host.rename(folder, aside)
+                self.note(f'the earlier copy in {folder} is kept as {aside}')
+            for folder in folders[:2 if key_target is not None else 1]:
                 self.host.make_folder(folder, MOVED_FOLDER.format(sid=sid))
             file_sddl, folder_sddl = MOVED_FILE.format(sid=sid), MOVED_FOLDER.format(sid=sid)
             for name in sorted(self.host.names(self.vault.parent)):
@@ -1819,8 +1840,9 @@ class WindowsIsolation:
             self.moved = True
             self.save_record()
         key = f' and {self.keyfile}' if self.keyfile is not None else ''
+        kept = ''.join(f'; keep the earlier copy {folder} as {aside.name}' for folder, aside in earlier)
         self.change(f'copy {self.vault}{key} and its merge records into {base} for {self.account} (the broker uses '
-                    'only that copy: do not edit your file; --undo copies the vault back)', move)
+                    f'only that copy: do not edit your file; --undo copies the vault back){kept}', move)
 
     def copy_back(self, record):
         """Put the broker account's current vault, merge records and new backups back in your place.
@@ -1829,7 +1851,9 @@ class WindowsIsolation:
         """
         served, vault, user_sid = Path(record['served_vault']), Path(record['vault']), record['user_sid']
         private = f'O:{user_sid}D:P(A;;FA;;;{user_sid})(A;;FA;;;{SYSTEM})'
-        private_folder = f'O:{user_sid}D:P(A;OICI;FA;;;{user_sid})(A;OICI;FA;;;{SYSTEM})'
+        # Administrators (whom your broker trusts) keep access to the folders: an administrator who is not you has
+        # no other way to add the files of a merge record to them.
+        private_folder = f'O:{user_sid}D:P(A;OICI;FA;;;{user_sid})(A;OICI;FA;;;{SYSTEM})(A;OICI;FA;;;BA)'
         with self.host.exact(served) as handle:
             if handle is None:
                 raise Refusal(f"the broker's vault {served} is gone or a link; nothing was copied back")
@@ -1846,9 +1870,11 @@ class WindowsIsolation:
         # The merge records of the broker account are the current ones; its backups have new names.
         for name in sorted(self.host.names(served.parent)):
             if self.recovery_item(name, served.name):
-                self.copy_tree(served.parent / name, vault.parent / name, private, private_folder, replace=True)
+                self.copy_tree(served.parent / name, vault.parent / name, private, private_folder, replace=True,
+                               admins=True)
             elif self.backup_item(name, served.name):
-                self.copy_tree(served.parent / name, vault.parent / name, private, private_folder, replace=False)
+                self.copy_tree(served.parent / name, vault.parent / name, private, private_folder, replace=False,
+                               admins=True)
         if not same:
             self.host.copy_file(served, vault, sddl or private)
 
@@ -1899,6 +1925,7 @@ class WindowsIsolation:
         if first:
             self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
                              'your own broker: add them there.')
+        if first or self.transition:  # a changed placement took the account's access to them away
             self.next.append('Merge and admission sources and snapshot folders outside the vault folder need access '
                              f'for {self.account} (docs/windows.md, "Broker in its own account").')
         for line in self.next:
@@ -1934,7 +1961,9 @@ class WindowsIsolation:
         vault = Path(record['vault'])
         done = set()
         moved = record.get('vault_place') == 'move'
-        if moved and record.get('moved'):
+        if moved and not record.get('moved'):
+            return  # the move stopped before the vault copy: the broker has used nothing of yours
+        if moved:
             self.copy_back(record)
         for path_text, kind in reversed(record.get('granted', []) if not moved else []):
             if path_text in done:

@@ -129,8 +129,9 @@ parts after it describe what it does, for a setup by hand.
   (`--relay-url` names another relay), creates and starts the service
   `akdbx-USER` with the pipe `\\.\pipe\akdbx-USER`, and writes the trust
   file. Run it again to update the install or the settings (a new vault
-  gets the old one back to you first; a new key file alone keeps the vault
-  and its akdbx files with the broker); `--dry-run` shows the changes that
+  gets the old one back to you first; in place, a new key file alone keeps
+  the vault and its akdbx files with the broker, and a moved vault is copied
+  back and moved again with it); `--dry-run` shows the changes that
   a run would make, `--json` prints a summary. A running broker holds its
   relay registration: to move it to another port of the same relay, stop
   the service first (`Stop-Service -Name SERVICE`, with the service name
@@ -195,8 +196,11 @@ parts after it describe what it does, for a setup by hand.
     administrators keep access, your user has none, and no access entry
     changes in your folders. The broker then uses only that copy, so do not
     edit your old file. `--undo` copies the broker's vault, merge records and
-    new backups back; if your old file differs, it stays beside the vault as
-    `NAME.before-akdbx-undo-TIME.kdbx`. A new move keeps an earlier copy as
+    new backups back (administrators get access to the merge folders that it
+    fills, so that an administrator who is not you can write them); if your
+    old file differs, it stays beside the vault as
+    `NAME.before-akdbx-undo-TIME.kdbx`. A read-only vault stays read-only in
+    the copy (the broker does not save it, as in place). A new move keeps an earlier copy as
     `vault.previous-TIME` (and `key.previous-TIME`). A change between keep and
     move, or a new vault or (moved) key file, gives the old placement back
     first, as `--undo` does. Snapshot folders outside the vault folder need

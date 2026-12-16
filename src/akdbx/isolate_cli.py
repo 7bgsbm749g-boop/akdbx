@@ -78,7 +78,8 @@ def add_parser(commands):
             'settings. Values come from the flags, then from the last run, then from the answers that akdbx setup '
             'saved for the user. Windows: run as an administrator (elevated). Creates the local account akdbx-USER, '
             'installs akdbx for it in %ProgramFiles%\\akdbx\\akdbx-USER\\lib with a Python for all users '
-            '(--python), gives the account the vault in place, enables its relay registration (Windows uses only '
+            '(--python), gives the account the vault in place (access entries) or, with --vault-place move, a copy in '
+            'its profile, enables its relay registration (Windows uses only '
             'relay access), stops the user\'s logon task, creates and starts the service akdbx-USER, and writes '
             '%ProgramFiles%\\akdbx\\trust\\client-SID.json (docs/windows.md).'))
     command.add_argument('--user', help=('desktop user to serve (default: the user who ran sudo; Windows: the user at '
@@ -87,9 +88,10 @@ def add_parser(commands):
     command.add_argument('--keyfile', type=Path, help='key file of the vault (default: the one akdbx setup saved)')
     command.add_argument('--no-keyfile', action='store_true', help='the vault has no key file')
     command.add_argument('--vault-place', choices=PLACES, default=None,
-                         help=('keep (default): the vault stays in your folder, and POSIX ACLs give the broker account '
-                               'access, so KeePassXC and sync tools keep working; move: the broker account gets its '
-                               'own copy in its home, and your file is no longer used until --undo copies it back'))
+                         help=('keep (default): the vault stays in your folder, and POSIX ACLs (Windows: access '
+                               'entries) give the broker account access, so KeePassXC and sync tools keep working; '
+                               'move: the broker account gets its own copy in its home (Windows: its profile), and '
+                               'your file is no longer used until --undo copies it back'))
     command.add_argument('--access', choices=ACCESS,
                          help=('how the unlock page is reached (default: the one akdbx setup saved; local is refused); '
                                'Windows: relay only, whatever akdbx setup saved'))

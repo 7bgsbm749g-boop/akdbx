@@ -234,6 +234,66 @@ def _status():
     return json.loads(result.stdout)
 
 
+def test_undo_fills_the_private_merge_folders_of_a_user_who_is_not_this_administrator(tmp_path):
+    """--undo of a moved vault, as an administrator with no entry in the desktop user's private merge folders (#185
+    A1). LocalService stands in for that user and NetworkService for the broker account: neither is this runner."""
+    import io
+    from types import SimpleNamespace
+    from akdbx import isolate_windows as iso
+    user, broker = 'S-1-5-19', 'S-1-5-20'
+
+    def private(sid, folder=False):
+        inherit = 'OICI' if folder else ''
+        return f'O:{sid}D:P(A;{inherit};FA;;;{sid})(A;{inherit};FA;;;SY)'
+
+    def seal(path, sddl):
+        with host.exact(path, write=True) as handle:
+            host.set_security(handle, sddl)
+
+    def read(path):
+        with host.exact(path, read=True) as handle:
+            return host.read_handle(handle, 4096)
+
+    def owner(path):
+        with host.exact(path) as handle:
+            return host.owner(handle)
+    host = iso.Host()
+    served, place = tmp_path / 'served', tmp_path / 'place'
+    served.mkdir()
+    place.mkdir()
+    try:
+        (served / 'v.kdbx').write_bytes(b'the broker saved this')
+        (place / 'v.kdbx').write_bytes(b'the user file')
+        for name in ('1', '2'):
+            (served / f'.v.kdbx.akdbx-merge-{name}').mkdir()
+            (served / f'.v.kdbx.akdbx-merge-{name}' / 'receipt.json').write_text('{"state": "saved"}')
+        mine = place / '.v.kdbx.akdbx-merge-1'
+        mine.mkdir()
+        (mine / 'receipt.json').write_text('{"state": "merging"}')
+        # Private to their owners, as each broker makes its merge folders.
+        for bundle, sid in ((served / '.v.kdbx.akdbx-merge-1', broker), (served / '.v.kdbx.akdbx-merge-2', broker),
+                            (mine, user)):
+            seal(bundle / 'receipt.json', private(sid))
+            seal(bundle, private(sid, folder=True))
+        # This administrator cannot add a file there as an ordinary program does (what undo did before the fix).
+        with pytest.raises(PermissionError):
+            open(mine / 'probe', 'xb').close()
+        isolation = iso.WindowsIsolation(SimpleNamespace(dry_run=False, json=True), host=host, out=io.StringIO())
+        isolation.copy_back({'served_vault': str(served / 'v.kdbx'), 'vault': str(place / 'v.kdbx'),
+                             'user_sid': user})
+        assert (place / 'v.kdbx').read_bytes() == b'the broker saved this'
+        aside = [name for name in os.listdir(place) if name.startswith('v.before-akdbx-undo-')]
+        assert len(aside) == 1 and (place / aside[0]).read_bytes() == b'the user file'
+        new = place / '.v.kdbx.akdbx-merge-2'
+        assert read(mine / 'receipt.json') == read(new / 'receipt.json') == b'{"state": "saved"}'
+        assert owner(mine) == owner(mine / 'receipt.json') == owner(new) == owner(new / 'receipt.json') == user
+        assert sorted(name for name in os.listdir(place) if not name.startswith('v.before-')) == [
+            '.v.kdbx.akdbx-merge-1', '.v.kdbx.akdbx-merge-2', 'v.kdbx']
+    finally:
+        subprocess.run(['takeown', '/F', str(tmp_path), '/R', '/D', 'Y'], capture_output=True)
+        subprocess.run(['icacls', str(tmp_path), '/grant', '*S-1-5-32-544:F', '/T', '/C', '/Q'], capture_output=True)
+
+
 def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     own = security.current_identity()[0]
     account = 'akdbx-' + os.environ['USERNAME'].lower()
