@@ -394,7 +394,6 @@ def test_a_dry_run_shows_every_change_and_makes_none(host, tmp_path):
 
 @pytest.mark.parametrize('values, needle', [
     (dict(vault_place='move'), 'later release'),
-    (dict(ssh_agent=True), 'SSH agent'),
     (dict(access='tailscale'), 'Tailscale access cannot be isolated'),
     (dict(user='PC\\nobody'), 'no user "PC\\\\nobody"'),
 ])
@@ -403,6 +402,77 @@ def test_unsupported_choices_are_refused_before_any_change(host, tmp_path, value
         make(host, tmp_path, **values).execute()
     assert not host.accounts and not (host.program / 'akdbx').exists()
     assert host.task_info['running']
+
+
+def test_the_ssh_agent_is_added_kept_and_removed(host, tmp_path):
+    agent = '\\\\.\\pipe\\akdbx-alice-ssh'
+    result = make(host, tmp_path, ssh_agent=True).execute()
+    command = host.services['akdbx-alice']['command']
+    assert command.endswith(' --relay --ssh-agent') and record(host)['ssh_agent'] is True
+    assert result['ssh_auth_sock'] == agent
+    assert any(f'SSH_AUTH_SOCK={agent} ' in step for step in result['next']), result['next']
+    # A later run without the flag keeps the agent and changes nothing.
+    host.relay['changed'] = False
+    host.calls.clear()
+    again = make(host, tmp_path, wheel=None).execute()
+    assert again['changes'] == [] and again['ssh_auth_sock'] == agent
+    assert host.services['akdbx-alice']['command'] == command
+    assert ('stop_service', 'akdbx-alice') not in host.calls
+    # --no-ssh-agent takes it away: the service command changes and the broker restarts.
+    result = make(host, tmp_path, ssh_agent=False, wheel=None).execute()
+    assert host.services['akdbx-alice']['command'] == command[:-len(' --ssh-agent')]
+    assert record(host)['ssh_agent'] is False and result['ssh_auth_sock'] is None
+    assert any(change.startswith('change the Windows service') for change in result['changes']), result['changes']
+    assert any(change.startswith('restart the service') for change in result['changes']), result['changes']
+    assert not any('SSH_AUTH_SOCK' in step for step in result['next'])
+
+
+def test_an_agent_pipe_name_that_an_older_broker_holds_is_not_used(host, tmp_path):
+    # akdbx 0.82.0 named the broker of a user alice-ssh akdbx-alice-ssh: its pipe is alice's default agent pipe.
+    host.services['akdbx-alice-ssh'] = {'state': RUNNING, 'command': 'older', 'description': iso.SERVICE_MARKER}
+    result = make(host, tmp_path, ssh_agent=True).execute()
+    moved = '\\\\.\\pipe\\' + iso.digest_name(USER_SID) + '-ssh'
+    assert result['ssh_auth_sock'] == moved and any(moved in step for step in result['next'])
+    assert host.services['akdbx-alice']['command'].endswith(f' --ssh-agent --ssh-agent-socket {moved}')
+    assert host.services['akdbx-alice-ssh']['command'] == 'older'
+
+
+def test_an_ssh_agent_that_did_not_start_is_not_recommended(host, tmp_path, monkeypatch):
+    isolation = make(host, tmp_path, ssh_agent=True)
+    monkeypatch.setattr(isolation, 'check_from_user', lambda: {'ok': True, 'ssh_agent': False})
+    result = isolation.execute()
+    assert result['ssh_auth_sock'] is None and not any('SSH_AUTH_SOCK' in step for step in result['next'])
+    assert any('Restart-Service -Name akdbx-alice' in note for note in result['notes']), result['notes']
+
+
+def test_the_service_command_alone_decides_the_ssh_agent(tmp_path):
+    # A machine-wide AKDBX_SSH_AGENT or AKDBX_SSH_AGENT_SOCKET does not reach the service's akdbx serve.
+    import subprocess
+    import sys
+    lib = tmp_path / 'lib'
+    (lib / 'akdbx').mkdir(parents=True)
+    (lib / 'akdbx' / '__init__.py').write_text('')
+    (lib / 'akdbx' / 'windows_service.py').write_text(
+        'import os, sys\n'
+        'def main():\n'
+        '    print([os.environ.get(name) for name in ("AKDBX_SSH_AGENT", "AKDBX_SSH_AGENT_SOCKET")], sys.argv[1:])\n'
+        '    return 0\n')
+    for agent in (False, True):
+        argv = iso.service_argv(sys.executable, lib, '\\\\.\\pipe\\akdbx-alice', 'C:\\v.kdbx', USER_SID,
+                                ssh_agent=agent)
+        env = dict(os.environ, AKDBX_SSH_AGENT='1', AKDBX_SSH_AGENT_SOCKET='\\\\.\\pipe\\akdbx-elsewhere')
+        # The command line as the Service Control Manager starts it.
+        result = subprocess.run(iso.command_line(argv), capture_output=True, text=True, env=env, timeout=60)
+        expected = ['--socket', '\\\\.\\pipe\\akdbx-alice', 'serve', 'C:\\v.kdbx', '--client-sid', USER_SID,
+                    '--relay'] + (['--ssh-agent'] if agent else [])
+        assert result.stdout.strip() == f'[None, None] {expected}', (result.stdout, result.stderr)
+
+
+def test_the_ssh_agent_answer_of_akdbx_setup_is_used(host, tmp_path):
+    host.private[host.profile_dir / 'AppData' / 'Local' / 'akdbx' / 'setup.json'] = json.dumps(
+        {'vault': str(host.vault), 'ssh_agent': True}).encode()
+    assert make(host, tmp_path).execute()['ssh_auth_sock'] == '\\\\.\\pipe\\akdbx-alice-ssh'
+    assert host.services['akdbx-alice']['command'].endswith(' --ssh-agent')
 
 
 def test_only_an_administrator_may_run_it(host, tmp_path):
@@ -570,8 +640,10 @@ def test_a_new_vault_gives_the_old_one_back_first(host, tmp_path):
 
 def test_names_that_do_not_fit_get_a_digest():
     assert iso.account_name('Alice', USER_SID) == 'akdbx-alice'
-    # dev-capture would give the pipe akdbx-dev-capture, which ends like a capture pipe.
-    for name in ('Alice Smith', 'a.b', 'averyveryverylongname', 'dev-capture', 'Dev-Capture', 'capture', 'Capture'):
+    # dev-capture would give the pipe akdbx-dev-capture, which ends like a capture pipe; alice-ssh would give
+    # akdbx-alice-ssh, the SSH agent pipe of alice's broker.
+    for name in ('Alice Smith', 'a.b', 'averyveryverylongname', 'dev-capture', 'Dev-Capture', 'capture', 'Capture',
+                 'alice-ssh', 'Alice-SSH'):
         assert iso.account_name(name, USER_SID) == 'akdbx-' + iso.hashlib.sha256(USER_SID.encode()).hexdigest()[:12]
 
 

@@ -517,7 +517,8 @@ def parser() -> argparse.ArgumentParser:
     start.add_argument('--client-sid', default=os.environ.get('AKDBX_CLIENT_SID') or None,
                        help=('Windows, isolated setup: this broker runs in its own account and serves the desktop '
                              'user with this SID (env AKDBX_CLIENT_SID). Its pipes let only that user, the broker '
-                             'account and SYSTEM connect, and that user cannot add an instance of them'))
+                             'account and SYSTEM connect, and that user cannot add an instance of them, except of '
+                             'the SSH agent pipe (Windows OpenSSH opens it with write access)'))
     start.add_argument('--ssh-agent', action='store_true',
                        default=os.environ.get('AKDBX_SSH_AGENT', '') in {'1', 'true', 'yes'},
                        help=('also serve an ssh-agent endpoint that signs with the vault\'s SSH keys (KeeAgent '
@@ -1277,11 +1278,7 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
               f"{relay_config.relay}. TLS ends in this broker; the relay cannot read the traffic.",
               file=sys.stderr)
     agent_server = None
-    if (args.ssh_agent or args.ssh_agent_socket is not None) and os.name == 'nt' and serves_another_user():
-        # OpenSSH opens the agent pipe with GENERIC_WRITE, which the desktop user does not get here.
-        print('the SSH agent is not yet available with a broker in its own account on Windows; the broker runs '
-              'without it', file=sys.stderr)
-    elif args.ssh_agent or args.ssh_agent_socket is not None:
+    if args.ssh_agent or args.ssh_agent_socket is not None:
         try:
             endpoint = args.ssh_agent_socket or ssh_agent.default_endpoint(args.socket)
             agent_server = ssh_agent.AgentServer(endpoint, broker).start()

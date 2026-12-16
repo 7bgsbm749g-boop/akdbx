@@ -27,6 +27,11 @@ ACCOUNT_SID = re.compile(r'S-1-5-21(?:-[0-9]{1,10}){4}')
 # pipe it is FILE_CREATE_PIPE_INSTANCE, so no program of that user can add a server instance of the
 # broker's pipe name and answer the broker's clients.
 PIPE_CLIENT_ACCESS = 0x0012008B
+# The SSH agent pipe only: Windows OpenSSH opens it with GENERIC_READ | GENERIC_WRITE, so the desktop user gets
+# FILE_GENERIC_READ | FILE_GENERIC_WRITE there, FILE_APPEND_DATA (FILE_CREATE_PIPE_INSTANCE) included. A program
+# of that user can then add an instance of the agent pipe; it can already ask the agent to sign, and an instance
+# of its own reaches no key (the RPC and capture pipes keep PIPE_CLIENT_ACCESS).
+AGENT_CLIENT_ACCESS = 0x0012019F
 FILE_WRITE_DATA = 0x2
 # Every right that changes a file or folder, its links or its security, except FILE_ADD_SUBDIRECTORY.
 _MUTATIONS = 0x10000000 | 0x40000000 | 0x000D0152
@@ -395,17 +400,18 @@ def valid_client_sid(value):
     return value
 
 
-def pipe_attributes(client_sid=None):
+def pipe_attributes(client_sid=None, access=PIPE_CLIENT_ACCESS):
     """A broker pipe: this account and SYSTEM; a broker in its own account adds its desktop user.
 
-    That user gets PIPE_CLIENT_ACCESS only, so it can connect, read and write, but
-    not create another instance of the pipe or change its access list.
+    That user gets ``access``: PIPE_CLIENT_ACCESS, so it can connect, read and write, but
+    not create another instance of the pipe or change its access list (AGENT_CLIENT_ACCESS on the
+    SSH agent pipe also lets it add an instance).
     """
     if client_sid is None:
         return private_attributes()
     sid = current_identity()[0]
     descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-        f'O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;0x{PIPE_CLIENT_ACCESS:x};;;{client_sid})', 1)
+        f'O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;0x{access:x};;;{client_sid})', 1)
     attributes = pywintypes.SECURITY_ATTRIBUTES()
     attributes.SECURITY_DESCRIPTOR = descriptor
     attributes.bInheritHandle = False

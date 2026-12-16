@@ -19,7 +19,8 @@ import win32file
 import win32pipe
 
 from .runtime import client_sid
-from .windows_security import FILE_WRITE_DATA, current_identity, pipe_attributes, pipe_owner, verify_process
+from .windows_security import (FILE_WRITE_DATA, PIPE_CLIENT_ACCESS, current_identity, pipe_attributes, pipe_owner,
+                               verify_process)
 
 PREFIX = '\\\\.\\pipe\\'
 CAPTURE_SUFFIX = '-capture'
@@ -168,12 +169,13 @@ def connect(path, *, capture=False, broker_sid=None):
         raise
 
 
-def new_pipe(name, *, first=False):
+def new_pipe(name, *, first=False, access=PIPE_CLIENT_ACCESS):
+    """An instance of the pipe ``name``; ``access`` is what the desktop user of a broker in its own account gets."""
     return win32pipe.CreateNamedPipe(
         name, win32pipe.PIPE_ACCESS_DUPLEX | win32con.FILE_FLAG_OVERLAPPED
         | (0x00080000 if first else 0),
         win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_READMODE_BYTE | win32pipe.PIPE_WAIT | 0x8,
-        18, 65540, 65540, 1000, pipe_attributes(client_sid()))
+        18, 65540, 65540, 1000, pipe_attributes(client_sid(), access))
 
 
 def capture_pipe(path):
@@ -187,14 +189,14 @@ def capture_pipe(path):
     return Path(pipe_name(name + CAPTURE_SUFFIX, capture=True))
 
 
-def accept_connections(name, pending, on_connection, stop=None):
+def accept_connections(name, pending, on_connection, stop=None, *, access=PIPE_CLIENT_ACCESS):
     """Accept verified clients on ``pending`` until ``stop``; then close the open instance.
 
     ``pending`` is the first instance (created with ``first=True`` by the
     caller). ``on_connection`` receives each same-user/session connection and
     owns it; a failure there closes it. A broker in its own account takes each
     client that the pipe's access list let in (its desktop user and its own
-    account); ``connection.peer`` is then None.
+    account); ``connection.peer`` is then None. Each new instance gets the same ``access``.
     """
     try:
         while stop is None or not stop.is_set():
@@ -210,7 +212,7 @@ def accept_connections(name, pending, on_connection, stop=None):
                     if exc.winerror == 232:
                         # ERROR_NO_DATA: a client connected and closed before
                         # this accept. Replace the dead instance and go on.
-                        fresh = new_pipe(name)
+                        fresh = new_pipe(name, access=access)
                         pending.Close()
                         pending = fresh
                         connected = True  # Nothing is pending to cancel.
@@ -229,7 +231,7 @@ def accept_connections(name, pending, on_connection, stop=None):
                 connection = PipeConnection(pending)
                 # Create the next instance before releasing this one, so the
                 # pipe's name cannot be taken between client connections.
-                pending = new_pipe(name)
+                pending = new_pipe(name, access=access)
                 try:
                     if client_sid() is None:
                         connection.peer = verify_peer(connection.handle, server=False)

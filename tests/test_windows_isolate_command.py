@@ -36,18 +36,36 @@ from relay_fakes import FakeRelay, phone_request  # noqa: E402
 PASSWORD = 'synthetic isolate master'
 DOMAIN = 'akdbx-ci.test'
 HOSTS = Path(os.environ['SystemRoot']) / 'System32' / 'drivers' / 'etc' / 'hosts'
+OPENSSH = Path(os.environ['SystemRoot']) / 'System32' / 'OpenSSH'
 
 
 def _vault_bytes():
+    """A synthetic vault with a synthetic SSH key (KeeAgent format), and that key's public line."""
     import io
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
     from pykeepass import create_database
+    from akdbx.ssh_keys import settings_xml
     vault = create_database(io.BytesIO(), password=PASSWORD)
     params = vault.kdbx.header.value.dynamic_header.kdf_parameters.data.dict
     params['I'].value, params['M'].value = 1, 1024 * 1024
     vault.add_entry(vault.root_group, 'isolate', 'synthetic', 'synthetic-isolate')
+    key = ed25519.Ed25519PrivateKey.generate()
+    entry = vault.add_entry(vault.root_group, 'isolate ssh', 'synthetic', 'synthetic-isolate-ssh')
+    private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
+                                serialization.NoEncryption())
+    entry.add_attachment(vault.add_binary(private), 'id_ed25519')
+    entry.add_attachment(vault.add_binary(settings_xml('id_ed25519')), 'KeeAgent.settings')
+    public = key.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
     buffer = io.BytesIO()
     vault.save(buffer)
-    return buffer.getvalue()
+    return buffer.getvalue(), public.decode('ascii')
+
+
+def _openssh(program, *argv, agent, stdin=None):
+    """The Windows OpenSSH client, which opens the agent pipe as ssh and Git signing do."""
+    return subprocess.run([str(OPENSSH / program), *map(str, argv)], input=stdin, capture_output=True, timeout=60,
+                          env=dict(os.environ, SSH_AUTH_SOCK=agent))
 
 
 def _akdbx(*argv, timeout=300):
@@ -172,7 +190,8 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     folder = Path(os.environ['USERPROFILE']) / ('akdbx-isolate-' + uuid.uuid4().hex[:6])
     folder.mkdir()
     vault = folder / 'vault.kdbx'
-    vault.write_bytes(_vault_bytes())
+    data, public = _vault_bytes()
+    vault.write_bytes(data)
     # Files of the user's own earlier broker: private to the user, as that broker made them.
     backups = folder / '.vault.kdbx.akdbx-backups'
     security.ensure_private_directory(backups)
@@ -195,9 +214,10 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     try:
         with _progress(record, started):
             result = _isolate('--vault', vault, '--no-keyfile', '--wheel', os.environ['AKDBX_TEST_WHEEL'],
-                              '--python', os.environ['AKDBX_TEST_PYTHON'], '--relay-url', relay.url)
+                              '--python', os.environ['AKDBX_TEST_PYTHON'], '--relay-url', relay.url, '--ssh-agent')
         _mark(started, 'isolate done')
-        origin = result['origin']
+        origin, agent = result['origin'], result['ssh_auth_sock']
+        assert agent == '\\\\.\\pipe\\' + account + '-ssh'
         assert result['account'] == account and origin.startswith('https://') and origin.endswith(f'.{DOMAIN}:8443')
         assert _service(account) == win32service.SERVICE_RUNNING
         saved = json.loads(trust.read_text(encoding='utf-8'))
@@ -226,6 +246,20 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         assert phone_request(relay.public_port, name, phone, 'POST', path, headers, form)[0] == 200
         assert _status()['locked'] is False
         _mark(started, 'unlocked through the relay')
+        # The desktop user's Windows OpenSSH lists the vault's key and signs with it through the broker's agent.
+        listed = _openssh('ssh-add.exe', '-L', agent=agent)
+        assert listed.returncode == 0, (listed.stdout[-2000:], listed.stderr[-2000:])
+        assert public.split()[:2] == listed.stdout.decode().split()[:2]
+        (tmp_path / 'id.pub').write_text(public + '\n', encoding='ascii')
+        (tmp_path / 'message').write_bytes(b'synthetic commit')
+        signed = _openssh('ssh-keygen.exe', '-Y', 'sign', '-f', tmp_path / 'id.pub', '-n', 'git',
+                          tmp_path / 'message', agent=agent)
+        assert signed.returncode == 0, (signed.stdout[-2000:], signed.stderr[-2000:])
+        (tmp_path / 'allowed').write_text('ci@akdbx ' + public + '\n', encoding='ascii')
+        checked = _openssh('ssh-keygen.exe', '-Y', 'verify', '-f', tmp_path / 'allowed', '-I', 'ci@akdbx', '-n',
+                           'git', '-s', tmp_path / 'message.sig', agent=agent, stdin=b'synthetic commit')
+        assert checked.returncode == 0, (checked.stdout[-2000:], checked.stderr[-2000:])
+        _mark(started, 'signed with the SSH agent')
         # The broker saves the vault: the file is now the broker account's, and undo gives it back as it was.
         saved_group = _akdbx('create-group', '--name', 'isolate saved', timeout=120)
         assert saved_group.returncode == 0, (saved_group.stdout[-2000:], saved_group.stderr[-2000:])

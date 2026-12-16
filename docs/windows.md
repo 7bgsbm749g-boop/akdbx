@@ -98,11 +98,12 @@ the files that start it, and start a fake broker that shows a fake unlock page.
 A broker in its own Windows account stops this, as on Linux
 ([Broker in its own account](../README.md#broker-in-its-own-account-linux-0730)):
 programs of your user cannot open its process or its files, and they can use
-its pipes only as clients. 0.79.0
+its pipes only as clients (from 0.83.0 they can add an instance of its SSH
+agent pipe, which reaches no key: see `--ssh-agent` below). 0.79.0
 adds the pipe and trust-file parts, 0.80.0 lets the vault stay in your
 folder, 0.81.0 runs the broker as a Windows service that locks the vault
-with your session, and 0.82.0 adds `akdbx isolate`, which sets all of this up
-(the first part below). The parts after it describe what it does, for a setup
+with your session, 0.82.0 adds `akdbx isolate`, which sets all of this up
+(the first part below), and 0.83.0 adds its SSH agent (`--ssh-agent`). The parts after it describe what it does, for a setup
 by hand.
 
 - `akdbx isolate` (0.82.0), in a terminal that you opened with **Run as
@@ -130,7 +131,16 @@ by hand.
   relay registration: to move it to another port of the same relay, stop
   the service first (`Stop-Service -Name SERVICE`, with the service name
   that the command reported; `--json` prints it as `service`), then run the
-  command with the new `--relay-url`. A record under
+  command with the new `--relay-url`. `--ssh-agent` (0.83.0; or the answer
+  that `akdbx setup --ssh-agent` saved, and later the last run's) adds the
+  broker's [SSH agent](../skills/akdbx/references/ssh.md) on the pipe
+  `\\.\pipe\akdbx-USER-ssh` (`--json` prints it as `ssh_auth_sock`; with
+  the Windows OpenSSH client, `akdbx ssh env --shell powershell` and
+  `akdbx ssh git-setup` use it); `--no-ssh-agent` removes it. Windows OpenSSH
+  opens that pipe with write access, which on a pipe also lets a program of
+  your user add an instance of it: such a program can ask the agent to sign
+  anyway (as with any ssh-agent), and no instance of its own reaches a key.
+  The broker's other pipes keep the narrower client access. A record under
   `%ProgramFiles%\akdbx\isolated` lets `akdbx isolate --undo` reverse a run,
   also an interrupted one: it removes the service and the trust file (or puts
   back the one that was there), takes the account's access entries away,
@@ -152,7 +162,7 @@ by hand.
     install folder added, not the site-packages of that Python.
   - Only relay access: a Tailscale route and a loopback origin end at a
     loopback port, which a program of your user can take while the broker is
-    stopped. `--vault-place move` and `--ssh-agent` come in a later release.
+    stopped. `--vault-place move` comes in a later release.
   - The vault must be in a folder of its own: the account gets change access
     to the vault folder. Merge or admission sources and snapshot folders
     outside it need the access of the next part.
@@ -296,9 +306,10 @@ by hand.
   Linux), and CDP pins. The CDP route needs your Chrome connection, which a pipe
   cannot pass yet, so the broker's default fill route is the extension route and
   `akdbx status` does not list `cdp` in `fill_routes` or `sms_fill_routes`, and
-  shows no CDP browser profile (`*_browser_configured` is false) or browser slot. It starts without the
-  SSH agent (OpenSSH opens the agent pipe with more access than the desktop user
-  gets) and refuses to start with `--secret-sinks` (the sink helper runs as the
+  shows no CDP browser profile (`*_browser_configured` is false) or browser slot. Its SSH agent
+  (`--ssh-agent`, 0.83.0) gives the desktop user write access to the agent pipe
+  only, because Windows OpenSSH asks for it (see `akdbx isolate` above). It
+  refuses to start with `--secret-sinks` (the sink helper runs as the
   desktop user); `deliver-secret` gets the same refusal before any unlock or
   search handle use, and status has no `windows_secret_sink_pipe`.
 - The unlock page: the desktop user's browser must trust the broker's
@@ -328,8 +339,9 @@ by hand.
   pipes as both browser hosts do (a ping through the extension host, the
   capture pipe with its owner check), and cannot read the broker's memory or
   vault. A third account cannot
-  open the pipes, the desktop user cannot add an instance or ask for
-  `GENERIC_WRITE`, and a pipe of the desktop user's left after the broker stops
+  open the pipes, the desktop user cannot add an instance of the RPC or
+  capture pipe or ask for `GENERIC_WRITE` there (the SSH agent pipe gives it
+  the write access that Windows OpenSSH asks for), and a pipe of the desktop user's left after the broker stops
   is refused. A second broker account saves a vault in the runner's folder
   after the `icacls` steps above, as on Linux: without `--client-sid` it
   refuses, and with an unshared snapshot folder it refuses the save; then the

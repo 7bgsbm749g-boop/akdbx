@@ -9,7 +9,11 @@ is locked the agent lists no keys and signs nothing.
 
 The private keys stay in the broker. Like any ssh-agent, the endpoint signs
 for every process of the same OS user that can reach it; the socket and its
-folder are private to that user, and each Unix peer's UID is checked.
+folder are private to that user, and each Unix peer's UID is checked. A
+broker in its own account serves its desktop user: on Windows that user gets
+read and write access to the agent pipe (Windows OpenSSH asks for
+GENERIC_WRITE), which also lets its programs add an instance of the agent
+pipe. They can ask the agent to sign anyway, and no instance reaches a key.
 """
 from __future__ import annotations
 
@@ -189,10 +193,11 @@ class AgentServer:
 
     def _run_pipe(self) -> None:
         from .windows_rpc import accept_connections, new_pipe, pipe_name
+        from .windows_security import AGENT_CLIENT_ACCESS
         name = pipe_name(self.endpoint)
-        pending = new_pipe(name, first=True)
+        pending = new_pipe(name, first=True, access=AGENT_CLIENT_ACCESS)
         self.ready.set()
-        accept_connections(name, pending, self._dispatch, self.stop_event)
+        accept_connections(name, pending, self._dispatch, self.stop_event, access=AGENT_CLIENT_ACCESS)
 
     def _run_unix(self) -> None:
         from .runtime import (acquire_lifecycle_lock, anchored_socket_path, listener_mode, peer_allowed,
