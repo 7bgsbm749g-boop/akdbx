@@ -169,7 +169,8 @@ class Broker:
         self.writes = WriteManager(self)
         self.cards = CardManager(self)
         # The extension route sits next to CDP; the operator picks the default.
-        self.extension = ExtensionHub(self, default_route=default_fill_route)
+        # A Windows broker in its own account has no CDP route yet: its pins go to the extension.
+        self.extension = ExtensionHub(self, default_route=devtools_handoff.windows_default_route(default_fill_route))
         from .mobile import Mobile
         self.mobile = Mobile(self)
         self.android = AndroidTargets(android_devices_path, clock=clock)
@@ -456,7 +457,8 @@ class Broker:
 
     def _dispatch_request(self, request: dict, *, delivery_ready=None) -> dict:
         action = request.get("action")
-        refused = devtools_handoff.refusal(action)
+        refused = (devtools_handoff.refusal(action)
+                   or devtools_handoff.windows_refusal(request, self.extension.default_route))
         if refused is not None:
             return refused
         if action == 'subscribe-card-save':
@@ -1141,9 +1143,10 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
                 from .macos import peer_credentials
                 if peer_credentials(connection)[1] != os.getuid():
                     return
-            elif serves_another_user():
+            elif os.name != 'nt' and serves_another_user():
                 # Any local user can reach the socket of a broker in its own account; only the
-                # desktop user it serves (and the broker account) gets a byte read.
+                # desktop user it serves (and the broker account) gets a byte read. On Windows the
+                # pipe's access list admits only those accounts and SYSTEM (windows_rpc).
                 peer = _linux_peer_uid(connection)
                 if not peer_allowed(peer):
                     return

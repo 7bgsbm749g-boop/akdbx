@@ -125,7 +125,9 @@ field pins or window pins, and Android devices use `akdbx android`; the
 has the extension route and, from 0.77.0, the CDP route: your CLI connects to
 Chrome and passes the connection to the broker. It refuses window pins, native
 field pins and Android devices over adb (not the Android credential provider,
-which pairs over HTTPS).
+which pairs over HTTPS). On Windows (0.79.0,
+[docs/windows.md](docs/windows.md#broker-in-its-own-account-0790)) it has the
+extension route and refuses CDP pins as well.
 
 | | Extension route (0.21.0+) | CDP route |
 | --- | --- | --- |
@@ -424,6 +426,8 @@ limits are in [Android devices](skills/akdbx/references/android.md).
 This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** fully protect against a malicious process running as your OS user: the broker's memory block on Linux and Windows stops it from reading the unlocked vault out of a running broker, and on macOS the debugging policy stops it unless a debugger is authorized (see the exceptions above); it can still read the encrypted vault file, record the master password when you type it on that computer, show a fake unlock page, or change the files that start the broker and wait for the next start. It also does not protect against a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
 
 ### Broker in its own account (Linux, 0.73.0)
+
+Windows (0.79.0): see [docs/windows.md](docs/windows.md#broker-in-its-own-account-0790).
 
 A program that runs as your OS user can stop a broker of that user, change the files that start it, and start
 a fake broker that shows a fake unlock page. To stop this, run the broker in its own system account. Programs of
@@ -897,7 +901,7 @@ connection to the relay, renews the certificate, and loads the new one without
 a restart. Every akdbx command uses the relay origin by itself; an explicit
 `--unlock-origin` or `AKDBX_UNLOCK_ORIGIN` still wins, except for
 `serve --relay`, which ignores `AKDBX_UNLOCK_ORIGIN` and refuses another
-`--unlock-origin`. On Linux, an isolated setup's trust file comes before
+`--unlock-origin`. In an isolated setup (Linux, or Windows from 0.79.0), the trust file comes before
 `AKDBX_UNLOCK_ORIGIN` (not before `--unlock-origin`); the relay settings then
 belong to the broker's account, `akdbx relay status` shows only the running
 broker's relay state, and the other `akdbx relay` commands run as that account.

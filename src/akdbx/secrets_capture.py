@@ -104,6 +104,11 @@ class SecretCaptures:
         if sinks_path is None:
             self.config = dict(sinks={}, helper_socket=None, broker_uids=set())
         elif os.name == 'nt':
+            from .devtools_handoff import WINDOWS_SINK_REFUSAL
+            from .runtime import serves_another_user
+            if serves_another_user():
+                # The helper runs as the desktop user; this broker checks that a helper is its own account.
+                raise SinkError(WINDOWS_SINK_REFUSAL)
             from .windows_sinks import load_config as load_windows_config
             self.config = load_windows_config(sinks_path)
         else:

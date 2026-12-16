@@ -104,13 +104,13 @@ def default_socket() -> Path:
     if sys.platform == 'darwin':
         # /tmp is a symlink on macOS; keep the default under the user's real home.
         return Path.home() / 'Library' / 'Application Support' / 'akdbx' / 'run' / 's'
+    trusted = client_trust.load()
+    if trusted is not None:
+        # A broker in its own account (isolated setup): the administrator names its socket or pipe.
+        return trusted['socket']
     if os.name == 'nt':
         from .windows_rpc import default_pipe
         return default_pipe()
-    trusted = client_trust.load()
-    if trusted is not None:
-        # A broker in its own account (isolated setup): the administrator names its socket.
-        return trusted['socket']
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime:
         canonical, legacy = _socket_candidates(Path(runtime))
@@ -352,10 +352,12 @@ def request(
         if os.name == 'nt':
             from .windows_rpc import connect
             if broker_uid is not None:
-                raise ValueError('--broker-uid is a Linux option; Windows requires the same user/session')
+                raise ValueError('--broker-uid is a Linux option; Windows takes the broker account from the '
+                                 'trust file of an isolated setup')
             if handoff is not None:
                 raise ValueError('a browser connection goes only to a Linux broker in its own account')
-            with connect(socket_path) as client:
+            # An isolated setup's broker account owns the pipe; else it is a broker of this user and session.
+            with connect(socket_path, broker_sid=client_trust.windows_broker_sid()) as client:
                 client.settimeout(timeout)
                 send_message(client, payload, before_send=before_send)
                 return _validate_response(receive_message(client), expected_unlock_origin)
@@ -437,8 +439,9 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument(
         "--unlock-origin",
-        help=("deployment HTTPS origin for private pages. Order: this option, then (Linux, not for 'serve') the "
-              "unlock_origin of an isolated setup's /etc/akdbx/client-UID.json, then AKDBX_UNLOCK_ORIGIN, then the "
+        help=("deployment HTTPS origin for private pages. Order: this option, then (not for 'serve') the "
+              "unlock_origin of an isolated setup's trust file (Linux /etc/akdbx/client-UID.json, Windows "
+              "%%ProgramFiles%%\\akdbx\\trust\\client-SID.json), then AKDBX_UNLOCK_ORIGIN, then the "
               "origin of an enabled akdbx relay ('akdbx relay enable'), then https://localhost:9443. "
               "'serve --relay' ignores AKDBX_UNLOCK_ORIGIN and refuses this option unless it is the relay origin"),
     )
@@ -511,6 +514,10 @@ def parser() -> argparse.ArgumentParser:
                        help=('Linux, isolated setup: this broker runs in its own account and serves the desktop '
                              'user with this UID (env AKDBX_CLIENT_UID). Its socket folder gets mode 0711 and its '
                              'sockets accept only that user and the broker account'))
+    start.add_argument('--client-sid', default=os.environ.get('AKDBX_CLIENT_SID') or None,
+                       help=('Windows, isolated setup: this broker runs in its own account and serves the desktop '
+                             'user with this SID (env AKDBX_CLIENT_SID). Its pipes let only that user, the broker '
+                             'account and SYSTEM connect, and that user cannot add an instance of them'))
     start.add_argument('--ssh-agent', action='store_true',
                        default=os.environ.get('AKDBX_SSH_AGENT', '') in {'1', 'true', 'yes'},
                        help=('also serve an ssh-agent endpoint that signs with the vault\'s SSH keys (KeeAgent '
@@ -894,8 +901,10 @@ def resolve_unlock_origin(args) -> None:
     if args.command != 'serve':
         try:
             trusted = (client_trust.load() or {}).get('unlock_origin')
-        except client_trust.TrustError:
+        except client_trust.TrustError as exc:
             trusted = None  # The command that needs the broker refuses with the reason.
+            # Without --unlock-origin, an origin from elsewhere would be a guess (extension build or pack).
+            args.trust_error = None if args.unlock_origin else exc
     # The administrator's origin of an isolated broker comes before the variable, as its socket does.
     explicit = (args.unlock_origin or trusted or (None if relay else os.environ.get('AKDBX_UNLOCK_ORIGIN'))
                 or None)
@@ -1025,7 +1034,8 @@ def main(argv: list[str] | None = None) -> int:
         print(url_error, file=sys.stderr)
         return 2
     if os.name == 'nt' and args.broker_uid is not None:
-        print('--broker-uid applies only to Linux; Windows requires the same user/session', file=sys.stderr)
+        print('--broker-uid applies only to Linux; Windows takes the broker account from the trust file of an '
+              'isolated setup', file=sys.stderr)
         return 2
     if os.name != 'nt' and args.broker_uid is None:
         try:
@@ -1038,6 +1048,10 @@ def main(argv: list[str] | None = None) -> int:
                                  + repr(os.environ.get('AKDBX_BROKER_UID')))
     resolve_unlock_origin(args)
     if args.command == 'extension':
+        if args.extension_command in ('build', 'pack') and getattr(args, 'trust_error', None) is not None:
+            # Its confirm_origin is the origin to check at the first pairing: never a fallback.
+            print(f'isolated setup: {args.trust_error}', file=sys.stderr)
+            return 2
         return extension_host.run(args, args.socket, args.unlock_origin)
     # Setup passes --socket on to the commands it runs only when it was given.
     args.socket_explicit = args.socket is not None
@@ -1064,6 +1078,12 @@ def main(argv: list[str] | None = None) -> int:
             set_client_uid(args.client_uid)
         except ValueError as exc:
             print(f'--client-uid: {exc}', file=sys.stderr)
+            return 2
+        try:
+            from .runtime import set_client_sid
+            set_client_sid(args.client_sid)
+        except ValueError as exc:
+            print(f'--client-sid: {exc}', file=sys.stderr)
             return 2
         database = args.database.expanduser()
         keyfile = args.keyfile.expanduser() if args.keyfile else None
@@ -1133,6 +1153,11 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         import pywintypes
         from .windows_target import WindowsTyper
         from .windows_unlock import start_windows_unlock_server
+        if devtools_handoff.windows_default_route(args.default_fill_route) != args.default_fill_route:
+            # CDP pins need the desktop user's Chrome connection, which a pipe cannot pass yet.
+            print('a broker in its own account on Windows fills web pages over the extension route; the default '
+                  'fill route is extension', file=sys.stderr)
+            args.default_fill_route = 'extension'
         try:
             state = (args.notification_state.expanduser() if args.notification_state is not None
                      else default_notification_state(args.socket))
@@ -1147,7 +1172,7 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
                                                else default_quick_unlock_state(args.socket)),
                             default_fill_route=args.default_fill_route,
                             sms_sources_path=default_sms_sources(args, state),
-                            android_devices_path=args.android_devices)
+                            android_devices_path=None if serves_another_user() else args.android_devices)
         except SinkError as exc:
             print('secret sink configuration refused: ' + str(exc), file=sys.stderr)
             return 2
@@ -1252,7 +1277,11 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
               f"{relay_config.relay}. TLS ends in this broker; the relay cannot read the traffic.",
               file=sys.stderr)
     agent_server = None
-    if args.ssh_agent or args.ssh_agent_socket is not None:
+    if (args.ssh_agent or args.ssh_agent_socket is not None) and os.name == 'nt' and serves_another_user():
+        # OpenSSH opens the agent pipe with GENERIC_WRITE, which the desktop user does not get here.
+        print('the SSH agent is not yet available with a broker in its own account on Windows; the broker runs '
+              'without it', file=sys.stderr)
+    elif args.ssh_agent or args.ssh_agent_socket is not None:
         try:
             endpoint = args.ssh_agent_socket or ssh_agent.default_endpoint(args.socket)
             agent_server = ssh_agent.AgentServer(endpoint, broker).start()
@@ -1603,6 +1632,7 @@ def _command(args, *, blank_entry: bool) -> int:
                     print(json.dumps({'ok': False, 'error': 'broker lacks DOM password delivery; target request not sent'}))
                     return 1
                 if (os.name == 'nt' and capabilities.get('password_browser_configured') is False and not extension_route
+                        and not devtools_handoff.broker_refuses_cdp(capabilities)
                         and not (args.command == 'fill-generated' and capabilities.get('android_generated_password') is True
                                  and capabilities.get('android_devices_configured') is True)
                         and not (args.command in {'fill', 'fill-generated'}

@@ -75,7 +75,8 @@ Serve and the [browser native host for authenticator capture](#authenticator-cap
   path budget. Recovery scans stop at 10,000 matching vault artifacts;
   unrelated files do not consume this budget.
 - The broker, CLI, browser and target app must run as the same Windows user in
-  the same desktop session. Run normally, without elevation. Secure desktop/UAC
+  the same desktop session, except a
+  [broker in its own account](#broker-in-its-own-account-0790). Run normally, without elevation. Secure desktop/UAC
   prompts and apps at a higher integrity level are not supported. Services
   without an interactive desktop cannot fill applications.
 - Windows CI exercises Adyen, Computop and Stripe processor frames with Edge CDP.
@@ -89,6 +90,102 @@ Serve and the [browser native host for authenticator capture](#authenticator-cap
   0.52.0 ([visibility checks](../README.md#visibility-checks-what-they-stop)).
   Pairing is held in memory only: a
   browser or broker restart needs a new pairing with the master password.
+
+## Broker in its own account (0.79.0)
+
+A program that runs as your Windows user can stop a broker of that user, change
+the files that start it, and start a fake broker that shows a fake unlock page.
+A broker in its own Windows account stops this, as on Linux
+([Broker in its own account](../README.md#broker-in-its-own-account-linux-0730)):
+programs of your user cannot open its process or its files, and they can use
+its pipes only as clients. 0.79.0
+adds the pipe and trust-file parts. Later releases add the vault in place, a
+Windows service with lock events, and `akdbx isolate` for Windows.
+
+- `akdbx serve --client-sid SID` (env `AKDBX_CLIENT_SID`), run as the broker
+  account, serves the desktop user with that SID (`whoami /user` shows it; write
+  it as Windows does). The SID must name another user account on this computer.
+  Give the broker a fixed pipe name: the default name has the broker account's
+  session number, which can change. For example, as the broker account, with a
+  vault, TLS certificate and key in that account's own folders:
+
+  ```powershell
+  akdbx --socket \\.\pipe\akdbx-alice serve "$env:LOCALAPPDATA\akdbx\vault.kdbx" `
+    --tls-cert CERT.pem --tls-key KEY.pem --client-sid S-1-5-21-...-1001
+  ```
+
+  The broker's pipes (RPC and authenticator capture) then let in only that user,
+  the broker account and SYSTEM. The desktop user gets read and write only (`0x12008B`), not
+  `FILE_APPEND_DATA`, which on a pipe is the right to create an instance: no
+  program of that user can add an instance of the broker's pipe and answer its
+  clients while the broker runs. The pipe's access list is the identity check;
+  the broker does not compare the client's desktop session.
+- An administrator writes `%ProgramFiles%\akdbx\trust\client-SID.json` for the
+  desktop user (SID is that user's):
+  `{"version": 1, "broker_sid": "BROKER_SID", "pipe": "\\\\.\\pipe\\akdbx-NAME", "unlock_origin": "https://..."}`.
+  The file and every folder above it must belong to SYSTEM, Administrators or
+  TrustedInstaller, and no other account may change them (only adding a
+  subfolder is allowed, as on `C:\`). akdbx finds Program Files with the
+  known-folder API, not the `ProgramFiles` variable. The CLI and the browser
+  extension and capture hosts of that user then use that pipe (the capture
+  pipe is its name plus `-capture`) and that unlock origin, and check on each
+  connection that the broker account owns the pipe. A pipe that a program of
+  your user created while the broker was stopped belongs to your user: the CLI
+  refuses it and sends nothing. While the file is there, the CLI uses only that
+  broker (Windows has no `--broker-uid`). Without it, the CLI works as before.
+  An extension launcher that was installed with an explicit `--socket` keeps
+  that pipe, as on Linux: update it with
+  `akdbx --socket \\.\pipe\akdbx-NAME extension refresh`. The capture host
+  uses the trust file's capture pipe, whatever its registration names:
+  `akdbx-browser-import.exe install-host` then needs no `--origin` or
+  `--socket`, and refuses other values. The trust file is JSON in UTF-8 (a
+  byte order mark is allowed) or UTF-16, so `>` and `Set-Content -Encoding UTF8`
+  of Windows PowerShell 5.1 both work.
+- In an isolated setup the relay settings belong to the broker account: run
+  `akdbx relay enable` or `relay rotate` as that account. After a rotation or
+  another origin change, an administrator writes the new origin into
+  `unlock_origin` of the trust file; until then the desktop user's CLI refuses
+  the new unlock link.
+- A broker in its own account refuses, with a clear message, before it asks for
+  an unlock or uses a search handle: window pins, native field pins and Android devices over adb (as on
+  Linux), and CDP pins. The CDP route needs your Chrome connection, which a pipe
+  cannot pass yet, so the broker's default fill route is the extension route and
+  `akdbx status` does not list `cdp` in `fill_routes` or `sms_fill_routes`, and
+  shows no CDP browser profile (`*_browser_configured` is false) or browser slot. It starts without the
+  SSH agent (OpenSSH opens the agent pipe with more access than the desktop user
+  gets) and refuses to start with `--secret-sinks` (the sink helper runs as the
+  desktop user); `deliver-secret` gets the same refusal before any unlock or
+  search handle use, and status has no `windows_secret_sink_pipe`.
+- The unlock page: the desktop user's browser must trust the broker's
+  certificate, and the key of the CA that signed it must stay out of that
+  user's reach. Make the CA and the certificate as the broker account
+  (`mkcert -install` there keeps `rootCA-key.pem` in that account's profile),
+  copy only the public `rootCA.pem` to the desktop user, and add it there with
+  `certutil -user -addstore Root rootCA.pem`. A loopback origin still protects
+  less than a relay origin: while the broker is stopped, a program of your
+  user can listen on its port, and it can show a trusted certificate if your
+  user can read the key of any CA that your browser trusts, for example from an
+  earlier `mkcert -install` as your user (remove it with `mkcert -uninstall`
+  and delete its `mkcert -CAROOT` folder). The relay origin of the broker
+  account (`serve --relay`, as `akdbx isolate` uses on Linux) has no loopback
+  port to take.
+- An administrator can take ownership of any file, pipe or process, so a program
+  that runs elevated gets past this. The first account of a Windows computer is
+  an administrator. If your desktop user is one, set User Account Control to
+  "Always notify" (the top position), so that no program can use the
+  auto-elevation of Windows tools to become administrator without a prompt on
+  the secure desktop; a standard account for daily work is better.
+- The [memory block](../README.md#security-model) of 0.66.0 applies in the broker account as well.
+- CI (`windows-isolated`) starts a real broker in a second local account with
+  `--client-sid` of the runner's account, which unlocks and searches through the
+  trust file's pipe. The same user without administrator rights (the token that
+  User Account Control gives a program) runs status and search, opens the
+  pipes as both browser hosts do (a ping through the extension host, the
+  capture pipe with its owner check), and cannot read the broker's memory or
+  vault. A third account cannot
+  open the pipes, the desktop user cannot add an instance or ask for
+  `GENERIC_WRITE`, and a pipe of the desktop user's left after the broker stops
+  is refused.
 
 ## Native desktop field pins
 
@@ -338,7 +435,9 @@ by itself; an older extension needs `akdbx extension build` again and a reload.
 
 To get a new relay name, stop the broker task, run
 `.\.venv\Scripts\akdbx.exe relay rotate`, then start the task again and unlock
-the vault on the new origin. See
+the vault on the new origin. For a [broker in its own account](#broker-in-its-own-account-0790),
+run these steps as the broker account, and an administrator then writes the new
+origin into `unlock_origin` of the trust file. See
 [Rotate the relay name](private-pages.md#rotate-the-relay-name) for what it
 costs and how an interrupted rotation finishes.
 
@@ -355,7 +454,9 @@ accepts one message type, which stages one captured setup for private review.
 It never returns a key, cannot unlock the vault, and is not part of the agent
 RPC. Like the RPC pipe, it accepts only clients of this Windows user and
 desktop session, and the host connects only to a pipe server of the same user
-and session.
+and session. A [broker in its own account](#broker-in-its-own-account-0790)
+admits its desktop user by the pipe's access list instead, and the host checks
+that the broker account owns the pipe.
 
 Build the extension, load it unpacked, then register the host for one browser
 with its extension ID and the broker's unlock origin:
@@ -375,7 +476,10 @@ temporary add-on and omit `--extension-id`. Firefox uses a separate
 `browser-import-firefox.json` and the Mozilla native messaging registry key.
 Without `--socket` the host uses
 the capture pipe of this user's default broker; give `--socket` with the
-`-capture` pipe when the broker runs with its own `--socket`. The installer
+`-capture` pipe when the broker runs with its own `--socket`. With the trust
+file of a [broker in its own account](#broker-in-its-own-account-0790), the
+host uses that file's origin and capture pipe: omit `--origin` and `--socket`,
+or give the same values. The installer
 writes `%LOCALAPPDATA%\akdbx\browser-import.json` (private to this user, SYSTEM
 and administrators), a manifest under `%LOCALAPPDATA%\akdbx\browser-import`, and
 one `HKEY_CURRENT_USER` registry value. The manifest starts the installed
@@ -573,7 +677,9 @@ The default endpoint is `\\.\pipe\akdbx-USER_SID-SESSION_ID`. `--socket` accepts
 custom local `\\.\pipe\akdbx-NAME` endpoint for isolated tests. Remote named pipes
 are refused. The pipe DACL restricts access to the user and SYSTEM, remote clients
 are disabled, and each peer's user/session is checked from its native PID before
-RPC data is sent or dispatched. Clients use identification-level security to avoid
+RPC data is sent or dispatched (a
+[broker in its own account](#broker-in-its-own-account-0790) uses its pipe's
+access list and the pipe owner instead). Clients use identification-level security to avoid
 granting a malicious pipe server impersonation rights. A first-instance check and
 a continuously retained pipe instance prevent endpoint replacement during a run.
 `--broker-uid` applies only to Linux and is rejected by the Windows client.
@@ -585,7 +691,8 @@ a continuously retained pipe instance prevent endpoint replacement during a run.
 `card_delivery: "cdp-card-element-v1"`, `card_browser_configured`,
 `target_fill_delivery: "win32-char-v1"` and `target_fill_modes: ["username", "totp", "sms-code"]`.
 Linux and Windows list the same window operations: `fill --mode username`,
-`fill-totp` and `fill-sms-code`.
+`fill-totp` and `fill-sms-code`. A [broker in its own account](#broker-in-its-own-account-0790)
+refuses window pins, so its `target_fill_modes` is `[]`.
 
 DOM pins retain the actual elements, the native value setter and the document in
 an isolated world. The broker never resolves a replacement by selector at fill

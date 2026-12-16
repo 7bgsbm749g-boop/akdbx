@@ -52,6 +52,14 @@ WINDOW_REFUSAL = 'autofill not started: window pins are not available with a bro
 NATIVE_REFUSAL = 'autofill not started: native field pins are not available with a broker in its own account'
 ANDROID_REFUSAL = ('autofill not started: Android devices over adb are not available with a broker in its own '
                    'account')
+# Windows has no descriptor passing on a pipe: a CDP pin of a broker in its own account is refused (browser_slots).
+WINDOWS_CDP_REFUSAL = ('autofill not started: CDP pins are not yet available with a broker in its own account on '
+                       'Windows')
+# The Windows sink helper runs as the desktop user, which a broker in its own account cannot check yet.
+WINDOWS_SINK_REFUSAL = 'secret sinks are not yet available with a broker in its own account on Windows'
+# The status fields of a CDP browser profile, which a Windows broker in its own account cannot use.
+CDP_CONFIGURED = ('password_browser_configured', 'card_browser_configured', 'identity_browser_configured',
+                  'code_browser_configured')
 # CLI refusals before any request is sent.
 OLD_BROKER = ('the broker runs in its own account and lacks CDP handoff protocol 1; require broker 0.77.0 or '
               'newer; request not sent')
@@ -93,10 +101,42 @@ def refusal(action):
     return {'ok': False, 'error': REFUSED[action], **({'delivery': 'not-started'} if action in NOT_STARTED else {})}
 
 
+def windows_refusal(request: dict, default_route):
+    """A Windows broker in its own account: the fixed refusal of a CDP pin or a secret delivery, or None.
+
+    The broker answers it before the session, as ``refusal``: a locked broker does not ask
+    for an unlock first, and no search handle is used. Extension pins and other requests pass.
+    """
+    if os.name != 'nt' or not serves_another_user():
+        return None
+    action = request.get('action')
+    if action == 'deliver-secret':
+        return {'ok': False, 'error': WINDOWS_SINK_REFUSAL + '; nothing written'}
+    if action not in ACTIONS or route(request, default_route) != 'cdp':
+        return None
+    return {'ok': False, 'error': WINDOWS_CDP_REFUSAL}
+
+
+def windows_default_route(default_route):
+    """A Windows broker in its own account fills web pages only over the extension route; else ``default_route``."""
+    return 'extension' if os.name == 'nt' and serves_another_user() else default_route
+
+
+def broker_refuses_cdp(caps: dict) -> bool:
+    """CLI side: a Windows broker in its own account, which refuses CDP pins itself with WINDOWS_CDP_REFUSAL."""
+    return caps.get('broker_own_account') is True and type(caps.get('cdp_handoff_protocol')) is not int
+
+
+def broker_refuses_sinks(caps: dict) -> bool:
+    """CLI side: a Windows broker in its own account without the sink pipe, which refuses deliveries."""
+    return caps.get('broker_own_account') is True and caps.get('windows_secret_sink_pipe') is not True
+
+
 def restrict(caps: dict) -> dict:
     """A broker in its own account does not offer the window, native field and Android (adb) routes that it refuses.
 
     The Android credential provider (`mobile`, HTTPS pairing) does not use adb and stays as it is.
+    On Windows it does not offer the CDP route, a CDP browser profile or slot, or secret sinks either.
     """
     if not serves_another_user():
         return caps
@@ -104,14 +144,22 @@ def restrict(caps: dict) -> dict:
                 android_fill_modes=[], android_webview_modes=[], android_devices_configured=False,
                 android_managed_emulators=False, android_generated_password=False, android_pending_totp=False)
     caps.pop('target_slot_protocol', None)
+    refused = {'native', 'window', *(('cdp',) if os.name == 'nt' else ())}
     if isinstance(caps.get('sms_fill_routes'), list):
-        caps['sms_fill_routes'] = [route for route in caps['sms_fill_routes'] if route not in {'native', 'window'}]
+        caps['sms_fill_routes'] = [route for route in caps['sms_fill_routes'] if route not in refused]
+    if os.name == 'nt':
+        if isinstance(caps.get('fill_routes'), list):
+            caps['fill_routes'] = [route for route in caps['fill_routes'] if route != 'cdp']
+        caps.update({key: False for key in CDP_CONFIGURED if key in caps})
+        for key in ('browser_profile_root', 'browser_slots', 'browser_slots_live', 'windows_secret_sink_pipe'):
+            caps.pop(key, None)
     return caps
 
 
 def own_account(caps: dict) -> bool:
-    """CLI side: the broker runs in its own account (only such a broker names the handoff protocol)."""
-    return type(caps.get('cdp_handoff_protocol')) is int
+    """CLI side: the broker runs in its own account (only such a broker names the handoff protocol, or,
+    on Windows, broker_own_account)."""
+    return type(caps.get('cdp_handoff_protocol')) is int or caps.get('broker_own_account') is True
 
 
 def accepts_from(peer_uid: int) -> bool:
@@ -237,9 +285,14 @@ class PassedDevTools:
 
 
 def capabilities(broker) -> dict:
-    """For a broker in its own account: the handoff protocol and the profile that each pin request uses."""
+    """For a broker in its own account: the handoff protocol and the profile that each pin request uses.
+
+    A Windows broker in its own account takes no browser connection: it says only that it runs in its own account.
+    """
     if not serves_another_user():
         return {}
+    if os.name == 'nt':
+        return {'broker_own_account': True}
     sources = {'pin-password-target': broker.passwords.profile, 'list-password-frames': broker.passwords.profile,
                'pin-card-target': broker.card_targets.profile, 'capture-page-shape': broker.card_targets.profile,
                'pin-identity-target': broker.identity_targets.profile, 'pin-code-target': broker.code_targets.profile}

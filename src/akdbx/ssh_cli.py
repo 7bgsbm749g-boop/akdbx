@@ -72,6 +72,10 @@ def _agent(request):
         return None, {'ok': False, 'error': 'broker connection or capability check failed'}
     if caps.get('ok') is not True or caps.get('ssh_agent_protocol') != AGENT_PROTOCOL:
         return None, {'ok': False, 'error': 'broker lacks the SSH agent; update the broker to 0.59.0 or newer'}
+    if caps.get('ssh_agent') is not True and caps.get('broker_own_account') is True and os.name == 'nt':
+        # serve --client-sid starts without the agent: a restart with --ssh-agent does not change that.
+        return None, {'ok': False, 'error': 'the SSH agent is not yet available with a broker in its own account '
+                                            'on Windows'}
     if caps.get('ssh_agent') is not True or not isinstance(caps.get('ssh_auth_sock'), str):
         return None, {'ok': False, 'error': 'the broker runs without its SSH agent; restart it with '
                                             "'akdbx serve --ssh-agent' (or AKDBX_SSH_AGENT=1)"}

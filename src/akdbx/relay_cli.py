@@ -60,7 +60,11 @@ def _explicit_origin(args):
 def run(args, broker_status, *, store=None, endpoint_factory=None, sleep=time.sleep):
     """``broker_status`` sends the peer-verified ``relay-status`` request to the running broker."""
     from . import client_trust
-    if client_trust.load() is not None:
+    try:
+        trusted = client_trust.load()
+    except client_trust.TrustError as exc:
+        return _fail(f'isolated setup: {exc}', 2)
+    if trusted is not None:
         # Isolated setup: the relay settings belong to the broker's own account, not to this user.
         if args.relay_command != 'status':
             return _fail('the broker runs in its own account (isolated setup): run '

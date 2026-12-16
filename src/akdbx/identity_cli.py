@@ -215,6 +215,7 @@ def run(args, request):
                            else caps.get('extension_paired') is True)
         if (caps.get('locked') is False and args.command in {'pin-identity-target', 'fill-identity'}
                 and caps.get('identity_browser_configured') is not True and not extension_ready
+                and not devtools_handoff.broker_refuses_cdp(caps)
                 and not (args.command == 'fill-identity' and caps.get('android_devices_configured') is True
                          and 'identity' in caps.get('android_fill_modes', []))
                 and not (args.command == 'fill-identity' and type(caps.get('native_field_protocol')) is int

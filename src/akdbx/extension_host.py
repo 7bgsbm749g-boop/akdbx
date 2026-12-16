@@ -110,8 +110,9 @@ def connect_broker(socket_path=None):
     from .cli import default_socket
     path = Path(socket_path) if socket_path else default_socket()
     if os.name == 'nt':
+        from .client_trust import windows_broker_sid
         from .windows_rpc import connect
-        connection = connect(path)
+        connection = connect(path, broker_sid=windows_broker_sid())
         connection.settimeout(5)
         return connection
     from .cli import _peer_credentials, _validate_socket_path

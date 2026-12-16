@@ -1,4 +1,10 @@
-"""Local-only, same-user/session named pipes with bounded overlapped I/O."""
+"""Local-only named pipes with bounded overlapped I/O.
+
+A broker of the desktop user serves only that user in its own desktop session.
+A broker in its own account (``serve --client-sid``, isolated setup) grants its
+desktop user PIPE_CLIENT_ACCESS on the pipe: the access list is the identity
+check, and that user's CLI checks that the broker account owns the pipe.
+"""
 import ctypes
 from ctypes import wintypes as W
 from pathlib import Path
@@ -12,7 +18,8 @@ import win32event
 import win32file
 import win32pipe
 
-from .windows_security import current_identity, private_attributes, verify_process
+from .runtime import client_sid
+from .windows_security import FILE_WRITE_DATA, current_identity, pipe_attributes, pipe_owner, verify_process
 
 PREFIX = '\\\\.\\pipe\\'
 CAPTURE_SUFFIX = '-capture'
@@ -131,10 +138,15 @@ class PipeConnection:
             self.peer = None
 
 
-def connect(path, *, capture=False):
+def connect(path, *, capture=False, broker_sid=None):
+    """Connect to a broker pipe of this user and desktop session, or, with ``broker_sid``
+    (isolated setup), to a pipe that the broker account owns."""
     name = pipe_name(path, capture=capture)
+    # A broker in its own account grants this user PIPE_CLIENT_ACCESS only: GENERIC_WRITE
+    # asks for FILE_APPEND_DATA too, and that open fails.
+    access = win32con.GENERIC_READ | (win32con.GENERIC_WRITE if broker_sid is None else FILE_WRITE_DATA)
     try:
-        handle = win32file.CreateFile(name, win32con.GENERIC_READ | win32con.GENERIC_WRITE, 0,
+        handle = win32file.CreateFile(name, access, 0,
                                      None, win32con.OPEN_EXISTING,
                                      win32con.FILE_FLAG_OVERLAPPED | 0x00100000 | 0x00010000, None)
         # SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION prevents a pipe
@@ -144,7 +156,13 @@ def connect(path, *, capture=False):
             raise FileNotFoundError('Windows broker pipe not found') from None
         raise OSError('Windows broker pipe busy or unavailable') from None
     try:
-        return PipeConnection(handle, verify_peer(handle, server=True))
+        if broker_sid is None:
+            return PipeConnection(handle, verify_peer(handle, server=True))
+        # Another account cannot open the broker process. A pipe that a program of this
+        # user created while the broker was stopped is owned by this user: refuse it.
+        if pipe_owner(handle) != broker_sid:
+            raise PermissionError('the broker pipe does not belong to the broker account')
+        return PipeConnection(handle)
     except BaseException:
         handle.Close()
         raise
@@ -155,7 +173,7 @@ def new_pipe(name, *, first=False):
         name, win32pipe.PIPE_ACCESS_DUPLEX | win32con.FILE_FLAG_OVERLAPPED
         | (0x00080000 if first else 0),
         win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_READMODE_BYTE | win32pipe.PIPE_WAIT | 0x8,
-        18, 65540, 65540, 1000, private_attributes())
+        18, 65540, 65540, 1000, pipe_attributes(client_sid()))
 
 
 def capture_pipe(path):
@@ -174,7 +192,9 @@ def accept_connections(name, pending, on_connection, stop=None):
 
     ``pending`` is the first instance (created with ``first=True`` by the
     caller). ``on_connection`` receives each same-user/session connection and
-    owns it; a failure there closes it.
+    owns it; a failure there closes it. A broker in its own account takes each
+    client that the pipe's access list let in (its desktop user and its own
+    account); ``connection.peer`` is then None.
     """
     try:
         while stop is None or not stop.is_set():
@@ -211,7 +231,8 @@ def accept_connections(name, pending, on_connection, stop=None):
                 # pipe's name cannot be taken between client connections.
                 pending = new_pipe(name)
                 try:
-                    connection.peer = verify_peer(connection.handle, server=False)
+                    if client_sid() is None:
+                        connection.peer = verify_peer(connection.handle, server=False)
                     on_connection(connection)
                 except Exception:
                     connection.close()
