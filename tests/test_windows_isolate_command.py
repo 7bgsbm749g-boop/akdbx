@@ -6,12 +6,14 @@ only on a disposable runner with AKDBX_TEST_WINDOWS_ISOLATED=1, AKDBX_TEST_WHEEL
 the in-process fake of tests/relay_fakes.py on 127.0.0.1: the runner's hosts file names its control host, and the
 machine trusts its control CA, for the length of the test.
 """
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from urllib.parse import urlencode, urlsplit
@@ -60,9 +62,43 @@ def _isolate(*argv, timeout=1500):
         value = json.loads(result.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         value = None
+    if not (isinstance(value, dict) and value.get('ok')):
+        # The whole answer: an assertion message is cut short.
+        print(f'akdbx isolate {argv} exited {result.returncode}\nstdout: {result.stdout}\nstderr: {result.stderr}',
+              flush=True)
     assert isinstance(value, dict) and value.get('ok'), (result.returncode, result.stdout[-3000:],
                                                           result.stderr[-3000:])
     return value
+
+
+@contextmanager
+def _progress(record, started):
+    """Print which steps the record shows (it is written before each change), and the Python processes."""
+    stop = threading.Event()
+
+    def watch():
+        seen = None
+        while not stop.wait(15):
+            try:
+                value = json.loads(record.read_text(encoding='utf-8'))
+                steps = [key for key in ('account_sid', 'installed_with', 'granted', 'origin', 'service_command',
+                                         'completed') if value.get(key)]
+            except (OSError, ValueError):
+                steps = None
+            processes = subprocess.run(['tasklist', '/v', '/fo', 'csv', '/nh', '/fi', 'imagename eq python.exe'],
+                                       capture_output=True, text=True, errors='replace').stdout
+            users = sorted(line.split('","')[6] for line in processes.splitlines() if line.count('","') > 6)
+            now = (steps, users)
+            if now != seen:
+                _mark(started, f'record steps {steps}; python processes of {users}')
+                seen = now
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(5)
 
 
 def _entries(path):
@@ -138,8 +174,9 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     above = {path: _sddl(path) for path in (profile, local)}
     started = time.monotonic()
     try:
-        result = _isolate('--vault', vault, '--no-keyfile', '--wheel', os.environ['AKDBX_TEST_WHEEL'],
-                          '--python', os.environ['AKDBX_TEST_PYTHON'], '--relay-url', relay.url)
+        with _progress(record, started):
+            result = _isolate('--vault', vault, '--no-keyfile', '--wheel', os.environ['AKDBX_TEST_WHEEL'],
+                              '--python', os.environ['AKDBX_TEST_PYTHON'], '--relay-url', relay.url)
         _mark(started, 'isolate done')
         origin = result['origin']
         assert result['account'] == account and origin.startswith('https://') and origin.endswith(f'.{DOMAIN}:8443')
@@ -195,7 +232,7 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         subprocess.run(['certutil', '-delstore', 'Root', 'fake relay control CA'], capture_output=True)
         HOSTS.write_bytes(hosts_before)
         relay.stop()
-        if _service(account) is not None:
+        if record.exists() or _service(account) is not None:
             subprocess.run([sys.executable, '-m', 'akdbx.cli', 'isolate', '--undo'], capture_output=True, timeout=300)
         try:
             win32net.NetUserDel(None, account)
