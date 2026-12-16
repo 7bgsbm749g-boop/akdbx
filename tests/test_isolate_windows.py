@@ -554,3 +554,24 @@ def test_the_command_runs_the_windows_isolation_on_windows(monkeypatch):
     parsed = args()
     assert isolate_cli.run(parsed, platform='win32') == 0
     assert seen == [(parsed, {})]
+
+
+def test_a_missing_logon_task_is_no_task(monkeypatch):
+    import pywintypes
+    import win32com.client
+
+    class Folder:
+        def GetTask(self, name):
+            # As Windows reports it through IDispatch (seen on a GitHub Actions runner): DISP_E_EXCEPTION with
+            # 0x80070002 in the exception information.
+            raise pywintypes.com_error(-2147352567, 'Exception occurred.', (0, None, None, None, 0, -2147024894),
+                                       None)
+
+    class Scheduler:
+        def Connect(self):
+            pass
+
+        def GetFolder(self, path):
+            return Folder()
+    monkeypatch.setattr(win32com.client, 'Dispatch', lambda name: Scheduler())
+    assert iso.Host().task('akdbx-broker') is None

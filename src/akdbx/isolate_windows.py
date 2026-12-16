@@ -69,6 +69,7 @@ FULL = 0x001F01FF
 INHERIT = 3  # objects and folders
 SYSTEM = 'S-1-5-18'
 TASK_RUNNING = 4
+NO_SUCH_TASK = -2147024894  # 0x80070002
 NO_TASK = {'present': False, 'enabled': False, 'running': False}
 TAILSCALE_REFUSAL = (
     'Tailscale access cannot be isolated on Windows: Tailscale Serve forwards the page to a loopback port, and a '
@@ -399,7 +400,8 @@ class Host:
         try:
             return scheduler.GetFolder('\\').GetTask(name)
         except pywintypes.com_error as exc:
-            if exc.hresult == -2147024894:  # 0x80070002: no such task
+            # 0x80070002 (no such task), also inside DISP_E_EXCEPTION, as the scheduler's IDispatch reports it.
+            if NO_SUCH_TASK in (exc.hresult, (exc.excepinfo or (None,) * 6)[5]):
                 return None
             raise
 
