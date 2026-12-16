@@ -7,6 +7,7 @@ the in-process fake of tests/relay_fakes.py on 127.0.0.1: the runner's hosts fil
 machine trusts its control CA, for the length of the test.
 """
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,11 +33,13 @@ import win32service  # noqa: E402
 
 from akdbx import windows_security as security  # noqa: E402
 from relay_fakes import FakeRelay, phone_request  # noqa: E402
+from windows_chromium_lab import ORIGIN, chromium_lab  # noqa: E402
 
 PASSWORD = 'synthetic isolate master'
 DOMAIN = 'akdbx-ci.test'
 HOSTS = Path(os.environ['SystemRoot']) / 'System32' / 'drivers' / 'etc' / 'hosts'
 OPENSSH = Path(os.environ['SystemRoot']) / 'System32' / 'OpenSSH'
+CDP_PASSWORD = 'synthetic isolated CDP fill'
 
 
 def _vault_bytes():
@@ -50,6 +53,7 @@ def _vault_bytes():
     params = vault.kdbx.header.value.dynamic_header.kdf_parameters.data.dict
     params['I'].value, params['M'].value = 1, 1024 * 1024
     vault.add_entry(vault.root_group, 'isolate', 'synthetic', 'synthetic-isolate')
+    vault.add_entry(vault.root_group, 'isolate cdp', 'synthetic-cdp', CDP_PASSWORD, url=ORIGIN + '/login')
     key = ed25519.Ed25519PrivateKey.generate()
     entry = vault.add_entry(vault.root_group, 'isolate ssh', 'synthetic', 'synthetic-isolate-ssh')
     private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
@@ -60,6 +64,33 @@ def _vault_bytes():
     buffer = io.BytesIO()
     vault.save(buffer)
     return buffer.getvalue(), public.decode('ascii')
+
+
+def _certificate(folder):
+    """A synthetic TLS key pair for the lab's loopback page server (the lab's Chromium ignores its errors)."""
+    from datetime import datetime, timedelta, timezone
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'signup.example.com')])
+    now = datetime.now(timezone.utc)
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                   .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
+                   .not_valid_after(now + timedelta(days=1)).sign(key, hashes.SHA256()))
+    paths = folder / 'lab-cert.pem', folder / 'lab-key.pem'
+    paths[0].write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    paths[1].write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return paths
+
+
+def _cli(*argv, timeout=120):
+    """One akdbx command of the desktop user that must succeed; its JSON answer."""
+    result = _akdbx(*argv, timeout=timeout)
+    assert result.returncode == 0, (argv, result.stdout[-2000:], result.stderr[-2000:])
+    return json.loads(result.stdout)
 
 
 def _openssh(program, *argv, agent, stdin=None):
@@ -210,8 +241,16 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     # undo leaves both access lists as they were.
     profile, local = Path(os.environ['USERPROFILE']), Path(os.environ['LOCALAPPDATA'])
     above = {path: _sddl(path) for path in (profile, local)}
+    lab, answers = local / ('akdbx-isolate-cdp-' + uuid.uuid4().hex[:6]), local / 'akdbx' / 'setup.json'
+    answers_saved = False
     started = time.monotonic()
     try:
+        answers_before = answers.read_bytes() if answers.exists() else None
+        answers_saved = True
+        # akdbx setup's answers name the desktop user's Chrome profile for the CDP route; the broker never opens it.
+        chrome_profile = security.ensure_private_directory(lab) / 'synthetic-profile'
+        security.ensure_private_directory(answers.parent)
+        security.replace_private(answers, json.dumps({'cdp_profile': str(chrome_profile), 'browsers': []}).encode())
         with _progress(record, started):
             result = _isolate('--vault', vault, '--no-keyfile', '--wheel', os.environ['AKDBX_TEST_WHEEL'],
                               '--python', os.environ['AKDBX_TEST_PYTHON'], '--relay-url', relay.url, '--ssh-agent')
@@ -219,6 +258,8 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         origin, agent = result['origin'], result['ssh_auth_sock']
         assert agent == '\\\\.\\pipe\\' + account + '-ssh'
         assert result['account'] == account and origin.startswith('https://') and origin.endswith(f'.{DOMAIN}:8443')
+        assert any(step.startswith(f'Pins use the CDP route by default, with the Chrome of {chrome_profile}.')
+                   for step in result['next']), result['next']
         assert _service(account) == win32service.SERVICE_RUNNING
         saved = json.loads(trust.read_text(encoding='utf-8'))
         account_sid = saved['broker_sid']
@@ -260,6 +301,25 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
                            'git', '-s', tmp_path / 'message.sig', agent=agent, stdin=b'synthetic commit')
         assert checked.returncode == 0, (checked.stdout[-2000:], checked.stderr[-2000:])
         _mark(started, 'signed with the SSH agent')
+        # The desktop user's CLI connects to its Chrome, checks it, and lends the connection to the broker account,
+        # which pins and fills over it.
+        with chromium_lab(lab, *_certificate(tmp_path)) as chrome:
+            caps = _status()
+            assert caps['cdp_handoff_protocol'] == 1 and caps['default_fill_route'] == 'cdp'
+            assert caps['password_browser_configured'] is True and 'cdp' in caps['fill_routes']
+            url = ORIGIN + '/login'
+            listing = _cli('list-password-frames', '--top-url', url)
+            assert listing['page_id'] == chrome.page_id and listing['main_frame_id'] == chrome.main_frame
+            chrome.evaluate("document.getElementById('password').focus()")
+            chrome.wait("document.hasFocus() && document.activeElement.id === 'password'")
+            pin = _cli('pin-password-target', '--page-id', listing['page_id'], '--frame-id', listing['main_frame_id'],
+                       '--top-url', url, '--selector', '#password', '--mode', 'password')
+            found = _cli('search', 'signup.example.com')['entries']
+            assert [item['username'] for item in found] == ['synthetic-cdp']
+            filled = _cli('fill', found[0]['handle'], '--mode', 'password', '--target', pin['target'])
+            assert filled == {'ok': True, 'filled': 'password', 'target_delivery': 'chromium-password-dom-v1'}
+            assert chrome.digest('password') == hashlib.sha256(CDP_PASSWORD.encode()).hexdigest()
+        _mark(started, 'filled over the lent Chrome connection')
         # The broker saves the vault: the file is now the broker account's, and undo gives it back as it was.
         saved_group = _akdbx('create-group', '--name', 'isolate saved', timeout=120)
         assert saved_group.returncode == 0, (saved_group.stdout[-2000:], saved_group.stderr[-2000:])
@@ -291,6 +351,16 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
             assert _acl(_sddl(path)) == _acl(sddl), path
     finally:
         _mark(started, 'clean-up')
+        try:
+            if not answers_saved:
+                pass  # nothing was read, so nothing was changed
+            elif answers_before is None:
+                answers.unlink(missing_ok=True)
+            else:
+                security.replace_private(answers, answers_before)
+        except Exception as exc:  # the other clean-up steps still run
+            print(f'could not put back {answers}: {exc!r}', file=sys.stderr)
+        shutil.rmtree(lab, ignore_errors=True)
         subprocess.run(['certutil', '-delstore', 'Root', 'fake relay control CA'], capture_output=True)
         HOSTS.write_bytes(hosts_before)
         relay.stop()

@@ -427,7 +427,7 @@ This prevents accidental disclosure into chat, command output, logs, process arg
 
 ### Broker in its own account (Linux, 0.73.0)
 
-Windows (0.79.0; the vault in place from 0.80.0, a Windows service from 0.81.0, `akdbx isolate` from 0.82.0, its SSH agent from 0.83.0): see [docs/windows.md](docs/windows.md#broker-in-its-own-account-0790).
+Windows (0.79.0; the vault in place from 0.80.0, a Windows service from 0.81.0, `akdbx isolate` from 0.82.0, its SSH agent from 0.83.0, CDP pins from 0.84.0): see [docs/windows.md](docs/windows.md#broker-in-its-own-account-0790).
 
 A program that runs as your OS user can stop a broker of that user, change the files that start it, and start
 a fake broker that shows a fake unlock page. To stop this, run the broker in its own system account. Programs of
@@ -526,7 +526,9 @@ your user then cannot read its memory or its files, change its code or settings,
   slots. `isolate` gives the broker the CDP profile that `akdbx setup` saved; the broker only names it. The
   profile checks run as you, so the profile and its `DevToolsActivePort` must be yours, not the broker account's.
   A folder above the profile may give the broker account write access with its ACL entry (`isolate` gives it the
-  vault folder); a folder that any other user or a group can write still refuses.
+  vault folder); a folder that any other user or a group can write still refuses. On Windows (0.84.0) the CLI
+  lends the connection instead: it lets the broker account copy its socket handle for that request (see
+  [docs/windows.md](docs/windows.md#broker-in-its-own-account-0790)).
 - The broker takes a passed socket only from you, only with one of those requests on the CDP route, and only one
   for each request. Before its first byte, it checks that the socket is a connected TCP socket between two
   loopback ends, and that the kernel names you as the owner of the other end. It closes a socket that no pin

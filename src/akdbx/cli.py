@@ -341,10 +341,12 @@ def request(
 ) -> dict:
     """Send one request and return the checked response.
 
-    ``handoff`` (Linux, a broker in its own account): the connected Chrome socket of
-    a CDP pin request (devtools_handoff). It goes with the request, and this process
-    closes its copy right after the send, before any reply: it never reads from or
-    writes to that socket. It is closed on every path.
+    ``handoff`` (a broker in its own account): the connected Chrome socket of a CDP
+    pin request (devtools_handoff). On Linux it goes with the request, and this
+    process closes its copy right after the send, before any reply. On Windows the
+    request names its handle, and the broker account may copy this process's handles
+    until the reply. This process never reads from or writes to that socket. It is
+    closed on every path.
     """
     try:
         timeout = _request_timeout(payload) if timeout is None else timeout
@@ -354,13 +356,22 @@ def request(
             if broker_uid is not None:
                 raise ValueError('--broker-uid is a Linux option; Windows takes the broker account from the '
                                  'trust file of an isolated setup')
-            if handoff is not None:
-                raise ValueError('a browser connection goes only to a Linux broker in its own account')
             # An isolated setup's broker account owns the pipe; else it is a broker of this user and session.
-            with connect(socket_path, broker_sid=client_trust.windows_broker_sid()) as client:
+            broker_sid = client_trust.windows_broker_sid()
+            if handoff is not None and broker_sid is None:
+                raise ValueError('a browser connection goes only to a broker in its own account')
+            with connect(socket_path, broker_sid=broker_sid) as client:
                 client.settimeout(timeout)
-                send_message(client, payload, before_send=before_send)
-                return _validate_response(receive_message(client), expected_unlock_origin)
+                if handoff is None:
+                    send_message(client, payload, before_send=before_send)
+                    return _validate_response(receive_message(client), expected_unlock_origin)
+                from .windows_security import lend_handles
+                # The broker copies the socket before it reads the request on (devtools_handoff.take_lent).
+                with lend_handles(broker_sid):
+                    send_message(client, dict(payload, **{devtools_handoff.HANDLE_FIELD: handoff.fileno()}),
+                                 before_send=before_send)
+                    reply = receive_message(client)
+                return _validate_response(reply, expected_unlock_origin)
         broker_uid = os.getuid() if broker_uid is None else broker_uid
         if handoff is not None and (not sys.platform.startswith('linux') or broker_uid == os.getuid()):
             raise ValueError('a browser connection goes only to a Linux broker in its own account')
@@ -1154,11 +1165,12 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         import pywintypes
         from .windows_target import WindowsTyper
         from .windows_unlock import start_windows_unlock_server
-        if devtools_handoff.windows_default_route(args.default_fill_route) != args.default_fill_route:
-            # CDP pins need the desktop user's Chrome connection, which a pipe cannot pass yet.
-            print('a broker in its own account on Windows fills web pages over the extension route; the default '
-                  'fill route is extension', file=sys.stderr)
-            args.default_fill_route = 'extension'
+        route = devtools_handoff.windows_default_route(args.default_fill_route, args.password_browser_profile,
+                                                      args.card_browser_profile, args.browser_profile_root)
+        if route != args.default_fill_route:
+            print('a broker in its own account on Windows with no CDP profile fills web pages over the extension '
+                  'route by default', file=sys.stderr)
+            args.default_fill_route = route
         try:
             state = (args.notification_state.expanduser() if args.notification_state is not None
                      else default_notification_state(args.socket))

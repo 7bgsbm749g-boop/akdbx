@@ -301,7 +301,7 @@ def isolated():
 def test_the_desktop_user_reaches_its_broker_in_the_broker_account(isolated):
     status = isolated.status
     assert status['ok'] is True and status['locked'] is True and status['version'] == akdbx.__version__
-    assert status['broker_own_account'] is True and 'cdp_handoff_protocol' not in status
+    assert status['broker_own_account'] is True and status['cdp_handoff_protocol'] == 1
     assert status['target_fill_modes'] == [] and status['native_field_supported'] is False
     with rpc.connect(isolated.pipe, broker_sid=isolated.broker.sid) as connection:
         assert connection.peer is None

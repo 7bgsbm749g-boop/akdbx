@@ -55,11 +55,13 @@ PIPE_PREFIX = '\\\\.\\pipe\\'
 # (with its .pth files, which pywin32 needs).
 ICACLS = Path(os.environ.get('SystemRoot', 'C:\\Windows')) / 'System32' / 'icacls.exe'
 BOOT = 'import site, sys; site.addsitedir(sys.argv.pop(1)); from akdbx.{module} import main; sys.exit(main())'
-# The service's command decides the SSH agent: a machine-wide AKDBX_SSH_AGENT or AKDBX_SSH_AGENT_SOCKET (defaults
-# of akdbx serve for a broker that you start) must not turn it on or move its pipe.
-SERVICE_BOOT = ("import os, site, sys; os.environ.pop('AKDBX_SSH_AGENT', None); "
-                "os.environ.pop('AKDBX_SSH_AGENT_SOCKET', None); site.addsitedir(sys.argv.pop(1)); "
-                "from akdbx.windows_service import main; sys.exit(main())")
+# The service's command decides the SSH agent and the CDP profiles: a machine-wide AKDBX_SSH_AGENT,
+# AKDBX_SSH_AGENT_SOCKET or browser profile variable (defaults of akdbx serve for a broker that you start) must not
+# turn the agent on, move its pipe, or add a profile or slot root (a root and a profile together stop the broker).
+SERVICE_ENV = ('AKDBX_SSH_AGENT', 'AKDBX_SSH_AGENT_SOCKET', 'AKDBX_BROWSER_PROFILE_ROOT',
+               'AKDBX_PASSWORD_BROWSER_PROFILE', 'AKDBX_CARD_BROWSER_PROFILE')
+SERVICE_BOOT = ('import os, site, sys; [os.environ.pop(name, None) for name in ' + repr(SERVICE_ENV) + ']; '
+                'site.addsitedir(sys.argv.pop(1)); from akdbx.windows_service import main; sys.exit(main())')
 SCRIPT = 'import site, sys; site.addsitedir(sys.argv.pop(1)); {code}'
 LOCATION = ('import sys; from akdbx import runtime, windows_security as security; '
             'from akdbx.windows_store import WindowsVaultStore; runtime.set_client_sid(sys.argv[2])\n'
@@ -122,11 +124,35 @@ def command_line(argv):
     return subprocess.list2cmdline([str(part) for part in argv])
 
 
-def service_argv(python, lib, pipe, vault, client_sid, keyfile=None, ssh_agent=False, agent_pipe=None):
-    """The service's command line: the installed akdbx, the vault in place, the relay origin, the SSH agent (at
-    ``agent_pipe`` when its default name is taken)."""
+def wheel_version(path):
+    """The version in the METADATA of an akdbx wheel, or None (pip refuses a wheel without one)."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as wheel:
+            names = [name for name in wheel.namelist() if re.fullmatch(r'akdbx-[^/]+\.dist-info/METADATA', name)]
+            text = wheel.read(names[0])[:65536].decode('utf-8', 'replace') if len(names) == 1 else ''
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return None
+    found = re.search(r'^Version: *(\S+)', text, re.M)
+    return found.group(1) if found else None
+
+
+def has_cdp_route(version):
+    """A broker in its own account on Windows of this version takes the CLI's Chrome connection (0.84.0); an
+    unknown version counts as this akdbx."""
+    found = re.match(r'(\d+)\.(\d+)\.(\d+)', version or '')
+    return not found or tuple(map(int, found.groups())) >= (0, 84, 0)
+
+
+def service_argv(python, lib, pipe, vault, client_sid, keyfile=None, ssh_agent=False, agent_pipe=None, *,
+                 cdp_profile=None, default_route='extension'):
+    """The service's command line: the installed akdbx, the vault in place, the relay origin, the fill routes, the
+    SSH agent (at ``agent_pipe`` when its default name is taken)."""
     argv = [str(python), '-I', '-S', '-c', SERVICE_BOOT, str(lib), '--socket', pipe,
-            'serve', str(vault), '--client-sid', client_sid, '--relay']
+            'serve', str(vault), '--client-sid', client_sid, '--relay', '--default-fill-route', default_route]
+    if cdp_profile is not None:
+        # Only a path for the capabilities: the broker account never opens it (devtools_handoff).
+        argv += ['--password-browser-profile', str(cdp_profile), '--card-browser-profile', str(cdp_profile)]
     if keyfile is not None:
         argv += ['--keyfile', str(keyfile)]
     if ssh_agent:
@@ -798,7 +824,10 @@ class WindowsIsolation:
         self.dry = bool(args.dry_run)
         self.changes, self.notes, self.next = [], [], []
         self.recorded = self.transition = self.restart_pending = self.completed = self.fresh = False
+        self.applied_routes = None  # [CDP profile, default route] of the last run whose service started
+        self.broker_version = None  # of the akdbx that this run leaves installed (plan_install)
         self.relay_changed = self.ssh_agent = self.agent_failed = False
+        self.cdp_profile, self.default_route = None, 'extension'
         self.needed_folders = set()
         self.install_needed = False
         self.previous = None
@@ -970,6 +999,20 @@ class WindowsIsolation:
         self.agent_pipe = self.pipe + AGENT_SUFFIX
         if self.host.service(self.account + AGENT_SUFFIX) is not None:
             self.agent_pipe = PIPE_PREFIX + digest_name(self.user_sid) + AGENT_SUFFIX
+        # The CDP route, as on Linux: the user's CLI connects to the Chrome of this profile and lends that connection
+        # to the broker, which never opens the profile itself. The extension stays the default route when setup
+        # paired it.
+        if 'cdp_profile' in saved or 'browsers' in saved:
+            cdp = saved.get('cdp_profile')  # setup saves None when the user declines a CDP profile
+            self.cdp_profile = self.absolute(cdp) if isinstance(cdp, str) and cdp else None
+            self.default_route = 'extension' if self.cdp_profile is None or saved.get('browsers') else 'cdp'
+        else:
+            # No setup answers to use: keep the routes of the last run.
+            cdp = prior.get('cdp_profile')
+            self.cdp_profile = Path(cdp) if isinstance(cdp, str) and os.path.isabs(cdp) else None
+            route = prior.get('default_route')
+            self.default_route = (route if route in {'cdp', 'extension'} and self.cdp_profile is not None
+                                  else 'extension' if self.cdp_profile is None else 'cdp')
 
     # -- checks before the first change
     def check_file(self, path, what):
@@ -1039,6 +1082,8 @@ class WindowsIsolation:
         return path
 
     def plan_install(self):
+        # Without --wheel the run leaves this akdbx installed: the release wheel, or the install that has it.
+        self.broker_version = __version__ if self.args.wheel is None else wheel_version(self.absolute(self.args.wheel))
         self.check_python()
         wanted = [str(self.python), self.python_version]
         rebuild = self.installed_with != wanted
@@ -1105,7 +1150,10 @@ class WindowsIsolation:
                 'account': self.account, 'account_sid': self.account_sid, 'service': self.service_name,
                 'pipe': self.pipe, 'vault': str(self.vault), 'keyfile': str(self.keyfile) if self.keyfile else None,
                 'vault_place': self.place, 'access': self.access, 'origin': self.origin, 'relay_url': self.relay_url,
-                'ssh_agent': self.ssh_agent, 'python': str(self.python_choice), 'installed_with': self.installed_with,
+                'ssh_agent': self.ssh_agent, 'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None,
+                'default_route': self.default_route, 'applied_routes': self.applied_routes,
+                'python': str(self.python_choice),
+                'installed_with': self.installed_with,
                 'task_before': self.task_before, 'trust_before': self.trust_before, 'granted': self.granted,
                 'service_command': self.service_command,
                 'vault_sddl': self.vault_sddl, 'restart_pending': self.restart_pending,
@@ -1142,6 +1190,7 @@ class WindowsIsolation:
         self.service_command = previous.get('service_command')
         self.restart_pending = bool(previous.get('restart_pending'))
         self.account_sid = previous.get('account_sid')
+        self.applied_routes = previous.get('applied_routes')
         if not self.fresh:
             self.completed = bool(previous.get('completed'))
         if not (self.transition or self.fresh):
@@ -1412,7 +1461,8 @@ class WindowsIsolation:
     def write_service(self):
         moved = self.agent_pipe if self.agent_pipe != self.pipe + AGENT_SUFFIX else None
         command = command_line(service_argv(self.python, self.lib, self.pipe, self.vault, self.user_sid,
-                                            self.keyfile, self.ssh_agent, moved))
+                                            self.keyfile, self.ssh_agent, moved, cdp_profile=self.cdp_profile,
+                                            default_route=self.default_route))
         current = self.host.service(self.service_name)
         if current is not None and current['command'] == command and SERVICE_MARKER in current['description']:
             return
@@ -1528,10 +1578,12 @@ class WindowsIsolation:
                           f'service (Restart-Service -Name {self.service_name}).')
             first = not self.completed
             self.completed = True
+            # The route note compares with the routes of the last service that started, not with a failed run's.
+            routes_changed, self.applied_routes = self.applied_routes != self.routes(), self.routes()
             self.save_record()
         else:
-            first = not self.completed
-        self.next_steps(first)
+            first, routes_changed = not self.completed, self.applied_routes != self.routes()
+        self.next_steps(first, routes_changed)
         return {'ok': True, 'dry_run': self.dry, 'user': self.user, 'account': self.account,
                 'service': self.service_name, 'pipe': self.pipe, 'vault': str(self.vault), 'vault_place': self.place,
                 'access': self.access, 'origin': self.origin,
@@ -1539,7 +1591,13 @@ class WindowsIsolation:
                 'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
 
 
-    def next_steps(self, first):
+    def routes(self):
+        """[CDP profile, default route] as the installed broker uses them: one older than 0.84.0 only the extension."""
+        if not has_cdp_route(self.broker_version):
+            return [None, 'extension']
+        return [str(self.cdp_profile) if self.cdp_profile else None, self.default_route]
+
+    def next_steps(self, first, routes_changed=False):
         if first or (self.previous or {}).get('origin') != self.origin:
             self.next.append(f'The page now opens at {self.origin}. Forget the old address: it is no longer used.')
         self.next.append("If the unlock link later fails because the relay moved the broker to a new port, run this "
@@ -1552,9 +1610,27 @@ class WindowsIsolation:
             self.next.append(EXTENSION_PAIRING.format(who='the isolated broker'))
             self.next.append(f'If you installed the extension\'s launcher with --socket, run as {self.user}: '
                              f'akdbx --socket {self.pipe} extension refresh')
-            self.next.append('Pins use the browser extension route: CDP pins, window pins, native field pins and '
-                             'Android devices over adb are not available with a broker in its own account on '
-                             'Windows, and neither are its secret sinks yet.')
+        cdp = str(self.cdp_profile) if self.cdp_profile else None
+        # A --wheel of an older akdbx installs a broker that keeps pins on the extension route.
+        if cdp is not None and not has_cdp_route(self.broker_version):
+            self.next.append(f'The installed broker {self.broker_version} has no CDP route with a broker in its own '
+                             'account on Windows, so pins use the browser extension route. Run this command of akdbx '
+                             '0.84.0 or newer without --wheel to install a broker with the CDP route.')
+        elif first or routes_changed:
+            if cdp is None:
+                routes = ('Pins use the browser extension route: akdbx setup saved no CDP profile for you. To use the '
+                          'CDP route, run akdbx setup with a CDP profile, then run this command again.')
+            else:
+                routes = ((f'Pins use the CDP route by default, with the Chrome of {cdp}. '
+                           if self.default_route == 'cdp' else
+                           f'Pins use the browser extension route by default. With --route cdp they use the Chrome of '
+                           f'{cdp}. ')
+                          + 'Your akdbx CLI connects to that Chrome and lends the connection to the broker, so run '
+                            'akdbx 0.84.0 or newer as you.')
+            self.next.append(routes + ' Window pins, native field pins and Android devices over adb are not '
+                                      'available with a broker in its own account on Windows, and neither are its '
+                                      'secret sinks yet.')
+        if first:
             self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
                              'your own broker: add them there.')
             self.next.append('Merge and admission sources and snapshot folders outside the vault folder need access '

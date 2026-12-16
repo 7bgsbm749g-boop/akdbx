@@ -19,6 +19,7 @@ if sys.platform != 'win32':
 import pywintypes
 import win32api
 import win32con
+import win32event
 import win32file
 import win32pipe
 import win32security
@@ -215,7 +216,7 @@ def test_the_isolated_broker_answers_ping_without_a_linux_peer_check(monkeypatch
         response = receive_message(client, deadline=time.monotonic() + 10)
         worker.join(10)
     assert response['ok'] is True
-    assert response['broker_own_account'] is True and 'cdp_handoff_protocol' not in response
+    assert response['broker_own_account'] is True and response['cdp_handoff_protocol'] == devtools_handoff.PROTOCOL
     assert response['target_fill_modes'] == [] and response['native_field_supported'] is False
     assert devtools_handoff.own_account(response)
 
@@ -251,13 +252,31 @@ def test_serve_refuses_a_client_uid_on_windows(monkeypatch, tmp_path, capsys):
 # ----- routes ------------------------------------------------------------------------------------------
 
 
-def test_cdp_pins_are_refused_with_a_message_that_the_cli_shows(as_isolated):
+@pytest.mark.parametrize('route, configured, isolated, expected', [
+    ('cdp', (None, None, None), True, 'extension'),
+    ('extension', (None, None, None), True, 'extension'),
+    ('cdp', ('C:/cdp', None, None), True, 'cdp'),
+    ('cdp', (None, 'C:/cdp', None), True, 'cdp'),
+    ('cdp', (None, None, 'C:/slots'), True, 'cdp'),
+    ('cdp', (None, None, None), False, 'cdp'),
+])
+def test_a_service_command_without_a_cdp_profile_keeps_the_extension_route(monkeypatch, route, configured, isolated,
+                                                                            expected):
+    # The manual service commands of docs/windows.md name no route or profile; 0.79.0-0.83.0 used the extension.
+    monkeypatch.setattr(runtime, '_client_sid', OTHER_USER if isolated else None)
+    assert devtools_handoff.windows_default_route(route, *configured) == expected
+
+
+def test_a_cdp_pin_without_a_lent_socket_names_the_missing_connection(as_isolated):
     with pytest.raises(browser_slots.SlotError) as refused:
         browser_slots.select({'action': 'pin-password-target'}, Path('C:/profile'), None)
-    assert str(refused.value) == devtools_handoff.WINDOWS_CDP_REFUSAL
-    with pytest.raises(browser_slots.SlotError, match='CDP pins are not yet available'):
+    assert str(refused.value) == devtools_handoff.WINDOWS_MISSING
+    with pytest.raises(browser_slots.SlotError) as refused:
         browser_slots.select({'action': 'pin-card-target', browser_slots.FIELD: 'slot1'}, None,
                              browser_slots.BrowserSlots(Path('C:/slots')))
+    assert str(refused.value) == devtools_handoff.WINDOWS_MISSING
+    # The CLI shows it, and the refusal of a broker of 0.79.0 to 0.83.0.
+    assert browser_slots.valid_message(devtools_handoff.WINDOWS_MISSING)
     assert browser_slots.valid_message(devtools_handoff.WINDOWS_CDP_REFUSAL)
     assert devtools_handoff.refusal('pin-target')['error'] == devtools_handoff.WINDOW_REFUSAL
     assert devtools_handoff.refusal('android-pin')['error'] == devtools_handoff.ANDROID_REFUSAL
@@ -437,36 +456,33 @@ def _locked_broker():
 
 
 @pytest.mark.parametrize('request_', [
-    {'action': 'pin-password-target', 'url': 'https://example.test/', 'handle': 'h'},
     {'action': 'pin-password-target', 'route': 'cdp', 'url': 'https://example.test/', 'handle': 'h'},
     {'action': 'list-password-frames', 'route': 'cdp'},
     {'action': 'pin-card-target', 'route': 'cdp'},
     {'action': 'pin-identity-target', 'route': 'cdp'},
     {'action': 'pin-code-target', 'route': 'cdp'},
     {'action': 'capture-page-shape'}])
-def test_a_locked_isolated_broker_refuses_cdp_pins_before_any_unlock(as_isolated, request_):
-    broker = _locked_broker()
-    response = broker.dispatch(dict(request_))
-    if 'route' not in request_ and request_['action'] != 'capture-page-shape':
-        # Without a route the pin goes to the extension, the isolated broker's default.
-        assert response.get('error') != devtools_handoff.WINDOWS_CDP_REFUSAL
-    else:
-        assert response == {'ok': False, 'error': devtools_handoff.WINDOWS_CDP_REFUSAL}
+def test_an_isolated_broker_no_longer_refuses_cdp_pins(as_isolated, request_):
+    response = _locked_broker().dispatch(dict(request_))
+    assert response.get('error') != devtools_handoff.WINDOWS_CDP_REFUSAL, response
 
 
-def test_the_isolated_broker_offers_only_the_extension_route(as_isolated):
-    broker = _locked_broker()
+def test_the_isolated_broker_offers_the_cdp_route(as_isolated):
+    # akdbx isolate names the desktop user's profile; the broker account never opens it.
+    broker = Broker(None, object(), default_fill_route='cdp', password_browser_profile=Path('C:/Users/alice/cdp'),
+                    card_browser_profile=Path('C:/Users/alice/cdp'))
     status = broker.dispatch({'action': 'ping'})
-    assert status['default_fill_route'] == 'extension' and status['fill_routes'] == ['extension']
-    assert 'cdp' not in status['sms_fill_routes'] and status['sms_fill_routes'] == ['extension']
-    assert broker.extension.default_route == 'extension'
+    assert status['default_fill_route'] == 'cdp' and 'cdp' in status['fill_routes']
+    assert status['password_browser_configured'] is True and status['code_browser_configured'] is True
+    assert {'cdp', 'extension'} <= set(status['sms_fill_routes'])
+    assert not {'native', 'window'} & set(status['sms_fill_routes'])
+    assert broker.extension.default_route == 'cdp'
 
 
 def test_a_broker_of_this_user_keeps_its_routes():
     status = Broker(None, object()).dispatch({'action': 'ping'})
     assert 'cdp' in status['fill_routes'] and status['default_fill_route'] == 'cdp'
-    assert devtools_handoff.windows_refusal({'action': 'pin-card-target', 'route': 'cdp'}, 'cdp') is None
-    assert devtools_handoff.windows_refusal({'action': 'deliver-secret'}, 'cdp') is None
+    assert devtools_handoff.windows_refusal({'action': 'deliver-secret'}) is None
 
 
 def test_the_cli_leaves_the_cdp_refusal_to_the_broker():
@@ -530,14 +546,16 @@ def test_the_cli_shows_the_sink_refusal_before_its_sink_check(capsys):
     assert not devtools_handoff.broker_refuses_sinks({'windows_secret_sink_pipe': True})
 
 
-def test_the_isolated_broker_shows_no_cdp_profile_slot_or_sink_pipe(as_isolated):
-    caps = {key: True for key in devtools_handoff.CDP_CONFIGURED}
-    caps.update(browser_profile_root='C:\\slots', browser_slots=['one'], browser_slots_live=['one'],
-                windows_secret_sink_pipe=True, fill_routes=['cdp', 'extension'], browser_slot_protocol=1)
+def test_the_isolated_broker_shows_its_cdp_profiles_and_slots_but_no_sink_pipe(as_isolated):
+    configured = ('password_browser_configured', 'card_browser_configured', 'identity_browser_configured',
+                  'code_browser_configured')
+    caps = {key: True for key in configured}
+    caps.update(browser_profile_root='C:\\slots', browser_slots=['one'], windows_secret_sink_pipe=True,
+                fill_routes=['cdp', 'extension'], browser_slot_protocol=1)
     status = devtools_handoff.restrict(caps)
-    assert all(status[key] is False for key in devtools_handoff.CDP_CONFIGURED)
-    assert not {'browser_profile_root', 'browser_slots', 'browser_slots_live', 'windows_secret_sink_pipe'} & set(status)
-    assert status['fill_routes'] == ['extension']
+    assert all(status[key] is True for key in configured)
+    assert status['browser_profile_root'] == 'C:\\slots' and status['browser_slots'] == ['one']
+    assert 'windows_secret_sink_pipe' not in status and status['fill_routes'] == ['cdp', 'extension']
 
 
 def test_a_broker_of_this_user_keeps_its_cdp_profiles_and_sink_pipe():
@@ -707,3 +725,232 @@ def test_extension_build_reports_a_wrong_trust_file_instead_of_a_guessed_origin(
                      str(tmp_path / 'out')]) == 0
     assert cli.main(['extension', 'info']) == 0
     assert seen[0] == 'https://box.example.test' and len(seen) == 2
+
+
+# ----- the lent Chrome socket (0.84.0) -----------------------------------------------------------------
+
+
+HANDLE = devtools_handoff.HANDLE_FIELD
+
+
+def _aces():
+    """The entries of this process's access list: (mask, SID)."""
+    descriptor = win32security.GetSecurityInfo(win32api.GetCurrentProcess(), win32security.SE_KERNEL_OBJECT,
+                                               win32security.DACL_SECURITY_INFORMATION)
+    acl = descriptor.GetSecurityDescriptorDacl()
+    return [(acl.GetAce(index)[1], win32security.ConvertSidToStringSid(acl.GetAce(index)[2]))
+            for index in range(acl.GetAceCount())]
+
+
+def _tcp_pair():
+    """A connected loopback TCP pair of this process: (client end, server end)."""
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        client = socket.create_connection(listener.getsockname(), timeout=5)
+        server, _ = listener.accept()
+    return client, server
+
+
+def test_the_cli_lends_only_handle_copies_to_the_broker_account_and_only_in_the_block():
+    before = _aces()
+    with security.lend_handles(OTHER_USER):
+        assert _aces() == before + [(security.PROCESS_DUP_HANDLE, OTHER_USER)]
+    assert _aces() == before
+    with pytest.raises(RuntimeError):
+        with security.lend_handles(OTHER_USER):
+            raise RuntimeError('the request failed')
+    assert _aces() == before  # The entry goes also when the request fails.
+    for value in ('S-1-5-18', 'S-1-1-0', OTHER_USER + ')(A;;GA;;;WD', None):
+        with pytest.raises(PermissionError):
+            with security.lend_handles(value):
+                pytest.fail('lent to ' + repr(value))
+    assert _aces() == before
+
+
+def test_the_broker_copies_the_lent_socket_from_the_pipe_client():
+    name, server_pipe = _pipe(f'D:P(A;;FA;;;{OWN})')
+    client_pipe = win32file.CreateFile(name, win32con.GENERIC_READ | win32con.GENERIC_WRITE, 0, None,
+                                       win32con.OPEN_EXISTING, 0, None)
+    lent, chrome_side = _tcp_pair()
+    try:
+        copy = rpc.take_lent_handle(rpc.PipeConnection(server_pipe), lent.fileno())
+        taken = socket.socket(fileno=copy)
+        assert taken.getpeername() == lent.getpeername()
+        lent.close()  # The CLI closes its copy after the reply; the broker's copy stays connected.
+        taken.sendall(b'x')
+        chrome_side.settimeout(3)
+        assert chrome_side.recv(1) == b'x'
+        taken.close()
+        assert chrome_side.recv(1) == b''
+        event = win32event.CreateEvent(None, True, False, None)
+        with pytest.raises(PermissionError, match='not a socket'):
+            rpc.take_lent_handle(rpc.PipeConnection(server_pipe), int(event))
+        event.Close()
+    finally:
+        lent.close()
+        chrome_side.close()
+        client_pipe.Close()
+        server_pipe.Close()
+
+
+PIN = {'action': 'pin-password-target', 'route': 'cdp', 'devtools_path': '/devtools/browser/synthetic', HANDLE: 1234}
+
+
+@pytest.mark.parametrize('change', [{HANDLE: '1234'}, {HANDLE: True}, {HANDLE: 0}, {HANDLE: -4}, {HANDLE: 1 << 32},
+                                    {'devtools_path': None}, {'action': 'search'}, {'route': 'extension'},
+                                    {'action': 'pin-password-target', 'route': None}],
+                         ids=str)
+def test_the_broker_copies_a_handle_only_with_a_cdp_pin(as_isolated, monkeypatch, change):
+    monkeypatch.setattr(rpc, 'take_lent_handle', lambda *args: pytest.fail('the broker copied a handle'))
+    request = {key: value for key, value in {**PIN, **change}.items() if value is not None}
+    passed = []
+    with pytest.raises(devtools_handoff.HandoffRefused):
+        # Without a route the pin takes the extension, the default here.
+        devtools_handoff.take_lent(request, object(), passed, 'extension')
+    assert passed == []
+
+
+def test_a_handle_that_cannot_be_copied_refuses_the_request(as_isolated, monkeypatch):
+    def refuse(connection, value):
+        raise PermissionError('the lent handle is not a socket')
+    monkeypatch.setattr(rpc, 'take_lent_handle', refuse)
+    with pytest.raises(devtools_handoff.HandoffRefused):
+        devtools_handoff.take_lent(dict(PIN), object(), [], 'cdp')
+    copies = []
+    monkeypatch.setattr(rpc, 'take_lent_handle', lambda connection, value: copies.append(value) or 99)
+    passed = []
+    assert devtools_handoff.take_lent(dict(PIN), object(), passed, 'cdp') == {
+        key: value for key, value in PIN.items() if key != HANDLE}
+    assert copies == [1234] and passed == [99]
+    assert devtools_handoff.take_lent({'action': 'ping'}, object(), passed, 'cdp') == {'action': 'ping'}
+
+
+def test_a_handle_that_no_isolated_broker_took_is_refused(monkeypatch):
+    with pytest.raises(devtools_handoff.HandoffRefused):
+        devtools_handoff.accept(dict(PIN), [], 'cdp')
+    assert Broker(None, object()).dispatch({'action': 'ping', HANDLE: 8}) == broker_module.CONNECTION_ERROR
+    # A broker of this user reads no handle: the request fails, and nothing is copied.
+    monkeypatch.setattr(rpc, 'take_lent_handle', lambda *args: pytest.fail('the broker copied a handle'))
+    client, server = socket.socketpair()
+    with client:
+        worker = threading.Thread(target=broker_module._serve_connection, args=(server, Broker(None, object())))
+        worker.start()
+        send_message(client, dict(PIN))
+        response = receive_message(client, deadline=time.monotonic() + 10)
+        worker.join(10)
+    assert response == broker_module.CONNECTION_ERROR
+
+
+def test_a_missing_windows_cdp_profile_names_the_windows_start_of_chrome(monkeypatch, tmp_path):
+    monkeypatch.setattr(client_trust, 'windows_broker_sid', lambda: OTHER_USER)
+    caps = {'cdp_handoff_protocol': 1, 'cdp_handoff_profiles': {'pin-password-target': str(tmp_path / 'none')}}
+    with pytest.raises(devtools_handoff.Unavailable) as refused:
+        devtools_handoff.client_handoff(None, caps, {'action': 'pin-password-target'}, 'cdp')
+    assert str(refused.value) == devtools_handoff.WINDOWS_PROFILE_REFUSAL and 'umask' not in str(refused.value)
+
+
+def test_the_broker_checks_the_lent_socket(as_isolated):
+    from akdbx.target import TargetError
+    client, server = _tcp_pair()
+    with server:
+        connection = devtools_handoff.checked_socket(client.detach())
+        with connection:
+            assert connection.getpeername() == server.getsockname()
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.connect(server.getsockname())
+        with pytest.raises(TargetError):
+            devtools_handoff.checked_socket(udp.detach())
+        with pytest.raises(TargetError):
+            devtools_handoff.checked_socket(socket.socket().detach())  # not connected
+
+
+@pytest.mark.parametrize('slot', [None, 'option', 'variable'])
+def test_the_cli_lends_its_checked_chrome_socket_and_the_isolated_broker_pins_and_fills_over_it(monkeypatch, slot):
+    """One account plays both sides: the CLI lends to the broker account (here this account) over a real pipe.
+
+    With a slot root, the slot that the command names (--browser-slot or AGENT_DESKTOP_SLOT) gets the pin and the
+    fill, and the other slot's Chrome gets no connection.
+    """
+    import os
+    import shutil
+    from types import SimpleNamespace
+    from akdbx import cdp_peer
+    from fake_devtools import FRAME, PAGE, PATH, TOP, DevTools
+    from test_broker import Entry, RecordingTyper, Vault
+    monkeypatch.setattr(runtime, '_client_sid', OWN)
+    monkeypatch.setattr(client_trust, 'windows_broker_sid', lambda: OWN)
+    monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)
+    root = Path(os.environ['LOCALAPPDATA']) / ('akdbx-cdp-' + uuid.uuid4().hex)
+    chrome = other = serving = None
+    pipe = rpc.PREFIX + 'akdbx-test-' + uuid.uuid4().hex
+    stop = threading.Event()
+    lends = []
+    real_lend = security.lend_handles
+
+    def lend(sid):
+        lends.append(sid)
+        return real_lend(sid)
+    monkeypatch.setattr(security, 'lend_handles', lend)
+    checked = []
+    real_check = cdp_peer.verify_peer
+    monkeypatch.setattr(cdp_peer, 'verify_peer', lambda connection, uid=None: checked.append(uid) or real_check(
+        connection, uid))
+    try:
+        security.ensure_private_directory(root)
+        other = DevTools()
+        chrome = DevTools()
+        if slot is None:
+            profile = root
+            broker = Broker(Vault([Entry(url=TOP)]), RecordingTyper(), password_browser_profile=profile,
+                            card_browser_profile=profile)
+        else:
+            profile = security.ensure_private_directory(root / 'slot2')
+            (security.ensure_private_directory(root / 'slot1') / 'DevToolsActivePort').write_bytes(
+                f'{other.port}\n{PATH}\n'.encode())
+            broker = Broker(Vault([Entry(url=TOP)]), RecordingTyper(), browser_profile_root=root)
+            if slot == 'variable':
+                monkeypatch.setenv('AGENT_DESKTOP_SLOT', 'slot2')
+        (profile / 'DevToolsActivePort').write_bytes(f'{chrome.port}\n{PATH}\n'.encode())
+        serving = threading.Thread(target=rpc.serve, args=(pipe, broker, stop), daemon=True)
+        serving.start()
+        for _ in range(100):
+            try:
+                caps = cli.request(pipe, {'action': 'ping'})
+                break
+            except FileNotFoundError:
+                time.sleep(0.05)
+        assert caps['cdp_handoff_protocol'] == 1
+        payload = dict(action='pin-password-target', password_protocol=1, page_id=PAGE, frame_id=FRAME, top_url=TOP,
+                       selector='#password', mode='password')
+        if slot is None:
+            assert caps['cdp_handoff_profiles']['pin-password-target'] == str(profile)
+        else:
+            assert caps['browser_profile_root'] == str(root)
+            fields, refusal = browser_slots.request_field(
+                SimpleNamespace(browser_slot='slot2' if slot == 'option' else None), caps, 'cdp')
+            assert refusal is None and fields == {browser_slots.FIELD: 'slot2'}
+            payload.update(fields)
+        before = _aces()
+        handoff = devtools_handoff.client_handoff(None, caps, payload, 'cdp')
+        assert payload['route'] == 'cdp' and payload['devtools_path'] == PATH and checked == [None]
+        pin = cli.request(pipe, payload, **handoff)
+        assert handoff['handoff'].fileno() == -1  # closed by the CLI after the reply
+        assert pin['ok'] and pin['target_delivery'] == 'chromium-password-dom-v1', pin
+        assert lends == [OWN] and _aces() == before
+        handle = broker.dispatch(dict(action='search'))['entries'][0]['handle']
+        assert broker.dispatch(dict(action='fill', handle=handle, mode='password', target=pin['target'],
+                                    target_protocol=1)) == dict(ok=True, filled='password',
+                                                                target_delivery='chromium-password-dom-v1')
+        # One connection, made and checked by the CLI; the broker wrote every byte on it.
+        assert chrome.accepted == 1 and [value[2] for value in chrome.page.delivered] == [Entry.password]
+        assert chrome.before_handshake[0].startswith(b'GET ' + PATH.encode() + b' HTTP/1.1\r\n')
+        assert other.accepted == 0 and not other.page.delivered
+    finally:
+        stop.set()
+        if serving is not None and serving.ident is not None:  # a thread that started
+            serving.join(10)
+        for server in (chrome, other):
+            if server is not None:
+                server.close()
+        shutil.rmtree(root, ignore_errors=True)
