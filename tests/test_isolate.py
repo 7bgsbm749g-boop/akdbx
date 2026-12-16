@@ -425,6 +425,14 @@ def test_refusals_change_nothing(system, values, needle):
     assert not system.paths.etc.exists() and not system.paths.units.exists()
 
 
+@pytest.mark.parametrize('sinks', [Path('/home/alice/sinks.json'), False])
+def test_undo_refuses_the_windows_sink_options(system, sinks):
+    isolation = system.make(undo=True, secret_sinks=sinks)
+    with pytest.raises(Refusal, match='are Windows options'):
+        isolation.undo()
+    assert isolation.changes == []
+
+
 def test_only_root_on_linux_may_run_it(system):
     isolation = _tailscale(system)
     isolation.euid = lambda: 1000

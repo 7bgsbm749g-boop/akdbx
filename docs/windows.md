@@ -29,7 +29,9 @@ Serve and the [browser native host for authenticator capture](#authenticator-cap
   input and change events after an identity fill. SMS codes can fill a pinned
   code field on the CDP route.
 - Read pins for `capture-secret` and `capture-totp`. Secret sinks use a
-  same-user named pipe. See [Secret sinks](secret-sinks.md#windows-named-pipe).
+  named pipe of your user: a broker of your user must have your session and
+  integrity level; a broker in its own account (0.85.0) gets client access from
+  the trust file. See [Secret sinks](secret-sinks.md#windows-named-pipe).
 - Username, TOTP and SMS code fills to a pinned window (`win32-char-v1`). A window pin
   never receives a password: a browser's address bar shares its page's
   top-level HWND and focus identity, so an HWND pin cannot prove that a

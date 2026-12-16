@@ -176,7 +176,8 @@ With a broker in its own account (`akdbx isolate`, 0.85.0), give the file to
 broker with `--secret-sinks`. The command copies it for the broker account
 (administrators change the copy; the broker only reads it) and restarts the
 broker. Run the helper as yourself, as above, with akdbx 0.85.0 or newer. It
-reads the broker account from the trust file of the isolated setup and lets
-only that account connect; the broker checks that your user owns the helper
-pipe. After an edit, run `akdbx isolate` again and restart the helper.
+reads the broker account from the trust file of the isolated setup and gives
+that account client access to its pipe (you and SYSTEM keep their access, and
+the peer check of the same-user setup does not apply); the broker checks that
+your user owns the helper pipe. After an edit, run `akdbx isolate` again and restart the helper.
 `akdbx isolate --no-secret-sinks` removes the broker's copy.

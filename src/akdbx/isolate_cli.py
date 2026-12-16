@@ -571,10 +571,13 @@ class Isolation:
             self.note(f'the saved setup answers in {path} are not used ({exc})')
             return {}
 
-    def settings(self):
+    def windows_options(self):
+        """Refuse the options of akdbx isolate on Windows, for a run and for --undo."""
         if getattr(self.args, 'secret_sinks', None) is not None:
             raise Refusal('--secret-sinks and --no-secret-sinks are Windows options: on Linux the broker account takes '
                           'its sinks from serve --secret-sinks and the root helper (docs/secret-sinks.md)')
+
+    def settings(self):
         record = self.previous = self.load_record()
         self.recorded = record is not None
         prior = record or {}
@@ -1220,6 +1223,7 @@ class Isolation:
         self.release_vault(record)
 
     def execute(self):
+        self.windows_options()
         self.resolve()
         self.own_code_note()
         self.settings()
@@ -1342,6 +1346,7 @@ class Isolation:
 
     # -- undo
     def undo(self):
+        self.windows_options()
         self.resolve()
         path = self.paths.record(self.user.pw_uid)
         record = self.load_record()

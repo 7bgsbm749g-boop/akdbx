@@ -525,7 +525,8 @@ def test_an_isolated_broker_takes_secret_deliveries_to_its_sinks(monkeypatch, as
     monkeypatch.setattr(broker.secrets, 'deliver', lambda request: asked.append(request['sink']) or {'ok': True})
     response = broker.dispatch({'action': 'deliver-secret', 'sink_protocol': 1, 'sink': 'app-env',
                                 'field': 'client_secret', 'handle': 'h'})
-    assert response != {'ok': False, 'error': devtools_handoff.WINDOWS_SINK_REFUSAL + '; nothing written'}
+    # The locked vault answers, not the refusal of 0.79.0 to 0.84.0; the unlocked delivery is in test_windows_sinks.
+    assert response == {'ok': False, 'error': 'vault locked'} and asked == []
     assert broker.dispatch({'action': 'ping'})['windows_secret_sink_pipe'] is True
 
 
