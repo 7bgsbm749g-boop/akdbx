@@ -1765,7 +1765,8 @@ def test_a_copy_keeps_the_read_only_attribute(tmp_path):
             host.copy_file(source, tmp_path / 'folder', sddl)
         assert not [name for name in os.listdir(tmp_path) if name.startswith('.akdbx-copy-')]
         with host.exact(tmp_path / 'folder') as handle:
-            assert host.security(handle) == before
+            # The same entries; Windows may add the auto-inherited mark (AI) when the list is written again.
+            assert host.security(handle).replace('D:AI(', 'D:(') == before.replace('D:AI(', 'D:(')
     finally:
         for path in tmp_path.iterdir():
             os.chmod(path, 0o600)
