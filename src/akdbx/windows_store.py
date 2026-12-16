@@ -29,10 +29,22 @@ def file_identity(info):
     return info[4], info[8], info[9]
 
 
-def read_merge_receipt(bundle, operation_id):
-    """Read a bounded receipt only from its private, correctly identified bundle."""
+class ForeignReceipt(SaveError):
+    """A merge bundle that the desktop user served by this broker could have written."""
+
+
+@security.vault_files()
+def read_merge_receipt(bundle, operation_id, *, written_here=False):
+    """Read a bounded receipt only from its private, correctly identified bundle.
+
+    ``written_here``: the receipt is reported as this broker's result (merge-status), so a bundle
+    that the served desktop user owns or can change is refused (ForeignReceipt). The recovery scan
+    reads those too: they can only block use, and that user can delete them anyway.
+    """
     try:
-        with security.checked_handle(bundle, directory=True):
+        with security.checked_handle(bundle, directory=True) as handle:
+            if written_here and security.client_can_change(handle):
+                raise ForeignReceipt('merge receipt not written by this broker account; do not infer success')
             data, _ = security.read_private(Path(bundle) / 'receipt.json', limit=16384)
     except pywintypes.error as exc:
         if exc.winerror in {2, 3}:
@@ -98,6 +110,7 @@ class WindowsVaultStore:
         """Readiness for a merge, which may reconcile an externally edited target."""
         return self._writable_path(merging=True)
 
+    @security.vault_files()
     def _writable_path(self, *, merging=False):
         if self.expected is None or self.recovery_required:
             return False
@@ -142,6 +155,7 @@ class WindowsVaultStore:
         except (OSError, SaveError, pywintypes.error, ValueError):
             return False
 
+    @security.vault_files()
     def check_location(self, keyfile=None):
         """`akdbx setup`: the broker's path, ACL and size checks through handles.
 
@@ -186,6 +200,7 @@ class WindowsVaultStore:
         return (len((bundle + '.replace').encode('utf-16-le')) // 2 <= 255
                 and all(len(name.encode('utf-16-le')) // 2 < 260 for name in names))
 
+    @security.vault_files()
     def check_write_inputs(self):
         """Scan recovery only while holding the same disk lock as a save."""
         try:
@@ -218,6 +233,7 @@ class WindowsVaultStore:
             finally:
                 win32file.UnlockFileEx(lock, 1, 0, overlapped)
 
+    @security.vault_files()
     def check_current(self, snapshot):
         if self._read()[1] != snapshot:
             raise SaveError('vault changed on disk; restart and unlock')
@@ -254,6 +270,7 @@ class WindowsVaultStore:
             except Exception:
                 self.recovery_required = True
 
+    @security.vault_files()
     def snapshot_directory(self, requested=None):
         """Persistently bind admission recovery to one private external folder.
 
@@ -337,6 +354,7 @@ class WindowsVaultStore:
                     except Exception:
                         self.recovery_required = True
 
+    @security.vault_files()
     def open(self, password, keyfile=None, keys=None):
         # ``keys`` (an UnlockKeys): a key file uploaded on the page and a
         # hardware key response; they stay in memory only.
@@ -367,11 +385,21 @@ class WindowsVaultStore:
             vault._akdbx_store = self
             return vault
 
+    @security.vault_files()
+    def shared_folder(self):
+        """True when this broker serves another user and the vault folder is that user's (it owns the
+        folder or can change it): a vault saved there then gives that user full access, so its
+        editors and sync tools can still open and save the vault."""
+        with security.checked_handle(self.path.parent, directory=True, private=False,
+                                     access=ntsecuritycon.FILE_READ_ATTRIBUTES | win32con.READ_CONTROL) as handle:
+            return security.client_can_change(handle)
+
     @staticmethod
     def _replace(source, destination):
         win32file.MoveFileEx(str(source), str(destination),
                              win32con.MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
 
+    @security.vault_files()
     def commit(self, vault, mutate, *, verify_candidate=None):
         if self.recovery_required:
             raise SaveError('save outcome uncertain; restart and unlock')
@@ -393,14 +421,16 @@ class WindowsVaultStore:
                     if snapshot != self.expected:
                         raise SaveError('vault changed on disk; restart and unlock')
                     candidate = copy.deepcopy(vault)
-                    mutate(candidate)
+                    with security.broker_files():
+                        mutate(candidate)
                     encrypted = serialize_encrypted(candidate)
                     if len(encrypted) > 128 * 1024 * 1024:
                         raise SaveError('encrypted vault exceeds the Windows input budget; update not saved')
                     verified = open_encrypted(encrypted, candidate.password, candidate.keyfile)
                     verify(verified, retained)
                     if verify_candidate is not None:
-                        verify_candidate(verified)
+                        with security.broker_files():
+                            verify_candidate(verified)
                     identifier = secrets.token_hex(16)
                     prefix = '.' + self.path.name + '.akdbx-'
                     backup = self.path.parent / (prefix + 'backup-' + identifier)
@@ -409,7 +439,7 @@ class WindowsVaultStore:
                     receipt = {'state': 'prepared', 'previous_sha256': digest(previous),
                                'candidate_sha256': digest(encrypted), 'policy': 'windows-save-v1'}
                     security.write_new(backup, previous)
-                    security.write_new(staging_path, encrypted)
+                    security.write_new(staging_path, encrypted, shared=self.shared_folder())
                     staging = staging_path
                     # A receipt survives a crash around replacement and blocks
                     # further use after restart until the transaction is checked.

@@ -684,6 +684,11 @@ desktop user owns, and a POSIX ACL that gives write access only to the broker
 account and that user (within the ACL mask); a group or any other user that
 can write still stops the save. Each vault it saves in a folder that it does
 not own gets an ACL that gives the desktop user read and write access.
+On Windows (0.80.0), a broker in its own account (`serve --client-sid`) also
+accepts the desktop user as the owner of, and an access entry on, the vault,
+its folders and its akdbx files; any other user or group that can change the
+vault folder, or open the vault, still stops it. Each vault it saves in a
+folder of that user gives that user full control.
 
 The lock is advisory: unrelated editors do not necessarily honor it. Observed
 external changes are rejected; operating-system atomic replacement cannot

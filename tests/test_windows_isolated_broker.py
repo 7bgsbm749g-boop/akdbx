@@ -1,9 +1,10 @@
 """A real broker in its own Windows account (serve --client-sid), with a third account.
 
-This test creates two local accounts and writes this machine's trust file under
+This test creates local accounts and writes this machine's trust file under
 Program Files, so it runs only in GitHub Actions with AKDBX_TEST_WINDOWS_ISOLATED=1.
 The runner's account is the desktop user. The broker account makes its own vault
-and TLS files, then serves that user; the third account gets nothing.
+and TLS files, then serves that user; the third account gets nothing. Another
+broker account saves a vault that stays in the desktop user's folder.
 """
 import contextlib
 import ctypes
@@ -13,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import ssl
 import subprocess
@@ -92,6 +94,38 @@ try:
 except BaseException:
     traceback.print_exc()
     raise
+'''
+# Run as a broker account: open the vault in the desktop user's folder and save it once, or (status:ID)
+# read the record of a merge as merge-status does.
+SAVE = r'''
+import sys, traceback
+from pathlib import Path
+from types import SimpleNamespace
+result, vault, client, title = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+try:
+    from akdbx import runtime
+    from akdbx.windows_merge import WindowsMergeManager
+    from akdbx.windows_store import WindowsVaultStore
+    if client != 'none':
+        runtime.set_client_sid(client)
+    store = WindowsVaultStore(vault)
+    stage = 'status' if title.startswith('status:') else 'open'
+    try:
+        if stage == 'status':
+            merges = WindowsMergeManager(SimpleNamespace(vault=None))
+            merges.database = vault
+            state = merges.status(title[len('status:'):])['state']
+        else:
+            opened = store.open('synthetic master')
+            stage = 'commit'
+            store.commit(opened, lambda c: c.add_entry(c.root_group, title, 'synthetic', 'synthetic-value'))
+    except Exception as exc:
+        outcome = 'REFUSED %s %s: %s' % (stage, type(exc).__name__, exc)
+    else:
+        outcome = 'STATUS ' + state if stage == 'status' else 'SAVED'
+except BaseException:
+    outcome = 'ERROR ' + traceback.format_exc()
+result.write_text(outcome, encoding='utf-8')
 '''
 # Run as the third account: open each broker pipe as a client would.
 PROBE = r'''
@@ -434,3 +468,132 @@ def test_a_pipe_left_by_a_program_of_the_desktop_user_is_refused(isolated):
         assert events in (['connected', 'read error 109'], ['connected', b''], ['connected and closed']), events
     finally:
         squatter.Close()
+
+
+# A vault that stays in the desktop user's folder (0.80.0) ------------------------------------------
+
+
+def _quick_vault_bytes(title, password):
+    from pykeepass import create_database
+    import io
+    vault = create_database(io.BytesIO(), password=password)
+    params = vault.kdbx.header.value.dynamic_header.kdf_parameters.data.dict
+    params['I'].value, params['M'].value = 1, 1024 * 1024
+    vault.add_entry(vault.root_group, title, 'synthetic', 'synthetic-editor')
+    buffer = io.BytesIO()
+    vault.save(buffer)
+    return buffer.getvalue()
+
+
+def _dacl(path):
+    descriptor = win32security.GetNamedSecurityInfo(
+        str(path), win32security.SE_FILE_OBJECT,
+        win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION)
+    dacl = descriptor.GetSecurityDescriptorDacl()
+    entries = {win32security.ConvertSidToStringSid(dacl.GetAce(i)[2]): dacl.GetAce(i)[1]
+               for i in range(dacl.GetAceCount())}
+    return entries, win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
+
+
+def _remove_tree(path):
+    """Remove a folder that holds files of a deleted broker account: take them back first."""
+    subprocess.run(['takeown', '/F', str(path), '/R', '/D', 'Y'], capture_output=True)
+    subprocess.run(['icacls', str(path), '/grant', '*S-1-5-32-544:F', '/T', '/C', '/Q'], capture_output=True)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder():
+    from pykeepass import PyKeePass
+    from akdbx.windows_store import WindowsVaultStore
+    tag, own = uuid.uuid4().hex[:6], security.current_identity()[0]
+    drive = Path(os.environ['SystemDrive'] + '\\')
+    shared, home = drive / ('akdbx-keep-run-' + tag), drive / ('akdbx-keep-' + tag)
+    snapshots = drive / ('akdbx-keep-snapshots-' + tag)
+    folder = home / 'Sync'
+    vault = folder / 'vault.kdbx'
+    win32file.CreateDirectory(str(shared), _attributes('D:P(A;OICI;FA;;;WD)'))
+    (shared / 'save.py').write_text(SAVE, encoding='utf-8')
+    subprocess.run(['icacls', str(Path(akdbx.__file__).parents[1]), '/grant', '*S-1-5-32-545:(OI)(CI)RX', '/T', '/Q'],
+                   check=True, capture_output=True)
+    broker = _add_user('akdbxk' + tag)
+    try:
+        # The desktop user's folders, owned by that user, with the entries of a profile folder.
+        win32file.CreateDirectory(str(home), _attributes(f'O:{own}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{own})'))
+        win32file.CreateDirectory(str(folder), _attributes(f'O:{own}'))
+        handle = win32file.CreateFile(str(vault), win32con.GENERIC_WRITE, 0, _attributes(f'O:{own}'),
+                                      win32con.CREATE_NEW, 0, None)
+        try:
+            win32file.WriteFile(handle, _quick_vault_bytes('Saved by the editor', 'synthetic master'))
+        finally:
+            handle.Close()
+        # The desktop user's own broker saved this vault before: its lock, backup and save record exist,
+        # private to that user. It also bound a snapshot folder for admission recovery.
+        store = WindowsVaultStore(vault)
+        store.commit(store.open('synthetic master'),
+                     lambda c: c.add_entry(c.root_group, 'Saved by the desktop user', 'synthetic', 'synthetic-old'))
+        security.ensure_private_directory(snapshots)
+        store.snapshot_directory(str(snapshots))
+        assert (folder / '.vault.kdbx.akdbx-admission.json').exists() and (folder / '.vault.kdbx.akdbx.lock').exists()
+        # The docs steps (docs/windows.md, "The vault can stay in your folder"), for this home folder.
+        name = broker.name
+        for arguments in ([home, '/grant', f'{name}:(RX)'], [folder, '/grant', f'{name}:(OI)(CI)M'],
+                          [vault, '/grant', f'{name}:M']):
+            subprocess.run(['icacls', *map(str, arguments)], check=True, capture_output=True)
+        subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                        f"Get-ChildItem -Force '{folder}' -Filter '.vault.kdbx.akdbx*' | "
+                        f"ForEach-Object {{ icacls $_.FullName /grant '{name}:F' /T; if ($LASTEXITCODE) {{ exit 1 }} }}"],
+                       check=True, capture_output=True)
+
+        def save(client, title='Saved by the broker'):
+            result = shared / ('save-' + uuid.uuid4().hex[:6] + '.txt')
+            process = _run_as(broker, [sys.executable, str(shared / 'save.py'), str(result), str(vault), client, title],
+                              shared)
+            try:
+                assert win32event.WaitForSingleObject(process, 300000) == win32event.WAIT_OBJECT_0, 'no save result'
+            finally:
+                _stop(process)
+                process.Close()
+            return result.read_text(encoding='utf-8') if result.exists() else '(no result)'
+
+        # Without --client-sid the broker account refuses a vault in a folder of another user, as before.
+        outcome = save('none')
+        assert outcome.startswith('REFUSED open PermissionError'), outcome
+        # The bound snapshot folder is still closed to the broker account: it opens the vault and refuses saves.
+        outcome = save(own)
+        assert outcome.startswith('REFUSED commit SaveError'), outcome
+        subprocess.run(['icacls', str(snapshots), '/grant', f'{name}:F', '/T'], check=True, capture_output=True)
+        outcome = save(own)
+        assert outcome == 'SAVED', outcome
+        # The broker account owns the saved vault, and the desktop user has full control of it.
+        entries, owner = _dacl(vault)
+        assert owner == broker.sid and entries.get(own) == 0x1F01FF, (owner, entries)
+        with _without_administrator_rights():
+            win32file.CreateFile(str(vault), win32con.GENERIC_READ | win32con.GENERIC_WRITE, 0, None,
+                                 win32con.OPEN_EXISTING, 0, None).Close()
+            reopened = PyKeePass(str(vault), password='synthetic master')
+        assert reopened.find_entries(title='Saved by the broker', first=True).password == 'synthetic-value'
+        assert reopened.find_entries(title='Saved by the desktop user', first=True).password == 'synthetic-old'
+        # An editor saves a new file in the vault folder and renames it over the vault. The folder's inherited
+        # entry gives the broker account access to that file, so the broker saves the vault again.
+        reopened.add_entry(reopened.root_group, 'Saved by a second editor', 'synthetic', 'synthetic-second')
+        staged = folder / 'vault.kdbx.editor-tmp'
+        reopened.save(str(staged))
+        os.replace(staged, vault)
+        assert broker.sid in _dacl(vault)[0]
+        outcome = save(own, 'Saved by the broker again')
+        assert outcome == 'SAVED', outcome
+        final = PyKeePass(str(vault), password='synthetic master')
+        assert final.find_entries(title='Saved by a second editor', first=True).password == 'synthetic-second'
+        assert final.find_entries(title='Saved by the broker again', first=True) is not None
+        # A program of the desktop user writes a merge record that claims success: merge-status refuses it.
+        operation = uuid.uuid4().hex
+        planted = folder / f'.vault.kdbx.akdbx-merge-{operation}'
+        planted.mkdir()
+        (planted / 'receipt.json').write_text(json.dumps({'operation_id': operation, 'state': 'saved', 'ok': True}))
+        outcome = save(own, 'status:' + operation)
+        assert outcome == ('REFUSED status ForeignReceipt: merge receipt not written by this broker account; '
+                           'do not infer success'), outcome
+    finally:
+        win32net.NetUserDel(None, broker.name)
+        for path in (home, snapshots, shared):
+            _remove_tree(path)

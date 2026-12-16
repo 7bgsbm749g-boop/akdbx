@@ -15,7 +15,8 @@ from . import windows_security as security
 from .merge import (MergeError, MergeManager, _check_ambiguity, _counts, _digest, _open,
                     merge_images, synchronize_deletions, verify_history)
 from .persistence import SaveError, serialize_encrypted
-from .windows_store import WindowsVaultStore, read_merge_receipt
+from .runtime import serves_another_user
+from .windows_store import ForeignReceipt, WindowsVaultStore, read_merge_receipt
 
 ERROR_ALREADY_EXISTS = 183
 
@@ -70,10 +71,12 @@ class WindowsMergeManager(MergeManager):
         security.write_new(pending, data)
         replace(pending, Path(bundle) / 'receipt.json')
 
+    @security.vault_files()
     def status(self, operation_id):
         operation_id = self._id(operation_id)
         store = self._store()
         name = store._write_name('merge', operation_id)
+        foreign = None
         try:
             with security.trusted_directory(store.path.parent):
                 roots = [store.path.parent]
@@ -82,8 +85,12 @@ class WindowsMergeManager(MergeManager):
                     roots.append(external)
                 for root in roots:
                     try:
-                        value = read_merge_receipt(root / name, operation_id)
+                        value = read_merge_receipt(root / name, operation_id, written_here=True)
                     except FileNotFoundError:
+                        continue
+                    except ForeignReceipt as exc:
+                        # The desktop user may have put it there: look on for this broker's own receipt.
+                        foreign = exc
                         continue
                     if value['state'] in {'preparing', 'prepared'}:
                         value.update(ok=False, state='uncertain',
@@ -91,8 +98,11 @@ class WindowsMergeManager(MergeManager):
                     return {**value, 'receipt_path': str(root / name / 'receipt.json')}
         except (pywintypes.error, PermissionError):
             raise SaveError('unsafe merge receipt directory') from None
+        if foreign is not None:
+            raise foreign
         raise MergeError('merge receipt not found; do not infer success')
 
+    @security.vault_files()
     def begin(self, request):
         started = time.monotonic()
         plan = self._plan(request)
@@ -166,7 +176,10 @@ class WindowsMergeManager(MergeManager):
                     for filename, data in snapshots:
                         if read_snapshot(bundle / filename)[0] != data:
                             raise MergeError('encrypted input snapshot verification failed; admission refused')
-                receipt.update(target_sha256=_digest(previous), source_sha256=_digest(incoming))
+                # A broker in its own account names the source's digest only after it opened the source as
+                # a vault (below): its client must not learn the digest of the broker's own key or state files.
+                receipt.update(target_sha256=_digest(previous),
+                               **({} if serves_another_user() else {'source_sha256': source_snapshot[-1]}))
                 current_open_started = time.monotonic()
                 if refresh_target:
                     receipt.update(broker_sha256=_digest(broker_image), target_refreshed=stale)
@@ -185,6 +198,7 @@ class WindowsMergeManager(MergeManager):
                     other = _open(incoming, self.broker.vault)
                 except Exception:
                     raise MergeError('source cannot be opened with broker credentials; different source credentials are unsupported') from None
+                receipt['source_sha256'] = source_snapshot[-1]  # read_snapshot's digest of these bytes
                 originals = (*originals, other)
                 if admitting:
                     opened = time.monotonic()
@@ -272,7 +286,7 @@ class WindowsMergeManager(MergeManager):
                     # Retain the candidate too. Move a separate encrypted file
                     # in the target folder, with the existing lock held.
                     staging = store.path.parent / (name + '.replace')
-                    security.write_new(staging, encrypted)
+                    security.write_new(staging, encrypted, shared=store.shared_folder())
                     try:
                         recheck()
                         replacement_attempted = True
@@ -287,7 +301,8 @@ class WindowsMergeManager(MergeManager):
                         store.verified_capsules = admitted_capsules if admitting else versions.archives(verified)
                         verified._akdbx_store = store
                         self.broker.vault = verified
-                        self.broker.writes.invalidate_revision()
+                        with security.broker_files():  # pending writes and their notifications
+                            self.broker.writes.invalidate_revision()
                         receipt.update(ok=True, state='saved')
                     finally:
                         try:
@@ -304,7 +319,8 @@ class WindowsMergeManager(MergeManager):
                     store.verified_capsules = admitted_capsules if admitting else versions.archives(verified)
                     verified._akdbx_store = store
                     self.broker.vault = verified
-                    self.broker.writes.invalidate_revision()
+                    with security.broker_files():  # pending writes and their notifications
+                        self.broker.writes.invalidate_revision()
                 if admitting:
                     receipt['timings']['total_s'] = round(time.monotonic() - started, 6)
                     receipt['timings']['durability_s'] = round(time.monotonic() - validation_finished, 6)
