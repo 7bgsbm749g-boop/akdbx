@@ -397,20 +397,32 @@ def test_a_pipe_left_by_a_program_of_the_desktop_user_is_refused(isolated):
     squatter = win32pipe.CreateNamedPipe(isolated.pipe, win32pipe.PIPE_ACCESS_DUPLEX,
                                          win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_WAIT, 1, 65536, 65536, 1000,
                                          security.private_attributes())
-    received = []
+    events = []
 
     def listen():
         try:
             win32pipe.ConnectNamedPipe(squatter, None)
-            received.append(win32file.ReadFile(squatter, 4096)[1])
-        except pywintypes.error:
-            pass
+        except pywintypes.error as exc:
+            if exc.winerror == 232:  # ERROR_NO_DATA: the client came and closed before this call.
+                events.append('connected and closed')
+                return
+            if exc.winerror != 535:  # ERROR_PIPE_CONNECTED: the client came before this call.
+                events.append(f'connect error {exc.winerror}')
+                return
+        events.append('connected')
+        try:
+            events.append(win32file.ReadFile(squatter, 4096)[1])
+        except pywintypes.error as exc:
+            events.append(f'read error {exc.winerror}')
     thread = threading.Thread(target=listen, daemon=True)
     thread.start()
     try:
         status = _status()
-        assert status.returncode != 0 and '"ok": true' not in status.stdout
         thread.join(10)
-        assert received in ([], [b''])  # The CLI sent no request to it.
+        assert not thread.is_alive()
+        # The CLI opened the fake pipe, refused its owner, and closed it without a byte.
+        assert 'the broker pipe does not belong to the broker account' in status.stderr, status.stderr
+        assert status.returncode == 2 and status.stdout == ''
+        assert events in (['connected', 'read error 109'], ['connected', b''], ['connected and closed']), events
     finally:
         squatter.Close()

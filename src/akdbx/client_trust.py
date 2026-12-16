@@ -102,7 +102,11 @@ def windows_broker_sid() -> str | None:
 def _load_windows() -> dict | None:
     from . import windows_security as security
     from .windows_rpc import capture_pipe
-    path = windows_path()
+    try:
+        path = windows_path()
+    except Exception:
+        # Never a fallback to a broker of this user: the trust file may exist.
+        raise TrustError('cannot find the trust file of this user under Program Files') from None
     try:
         data = security.read_machine_file(path, limit=MAX_SIZE)
     except FileNotFoundError:
@@ -115,8 +119,10 @@ def _load_windows() -> dict | None:
     except Exception:
         raise TrustError(f'cannot read {path} safely') from None
     try:
-        value = json.loads(data.decode('utf-8'))
-    except (UnicodeError, ValueError):
+        # From bytes, json finds UTF-8 (also with a byte order mark, as Windows PowerShell 5.1 writes it),
+        # UTF-16 (its redirection output) and UTF-32.
+        value = json.loads(data)
+    except (UnicodeError, ValueError, RecursionError):
         raise TrustError(f'{path} is not valid JSON') from None
     if (not isinstance(value, dict) or set(value) - {'version', 'broker_sid', 'pipe', 'unlock_origin'}
             or value.get('version') != VERSION):

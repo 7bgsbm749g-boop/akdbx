@@ -424,9 +424,18 @@ def host_executable():
 def install_host_windows(args):
     """Register the host for one browser. Never replace another registration or file."""
     import winreg
-    from .cli import _validate_unlock_url
+    from .cli import _same_origin, _validate_unlock_url
     from .windows_security import ensure_private_directory, read_private_optional, write_new
     extension_id, allowed = host_identity(args)
+    trusted_origin, trusted_pipe = _trusted_endpoint()
+    # An isolated setup: the trust file decides the capture pipe and the origin, as on Linux.
+    if trusted_pipe is not None and args.socket and str(args.socket) != str(trusted_pipe):
+        raise InstallError(f'the isolated setup uses the capture pipe {trusted_pipe}: omit --socket')
+    if trusted_origin and args.origin and not _same_origin(args.origin, trusted_origin):
+        raise InstallError(f'the isolated setup uses the origin {trusted_origin}: omit --origin')
+    args.origin = args.origin or trusted_origin
+    if args.origin is None:
+        raise InstallError('--origin is required')
     _validate_unlock_url(args.origin.rstrip('/') + '/totp?token=configuration-check', args.origin)
     config = _check_config(dict(extension_id=extension_id, origin=args.origin.rstrip('/'),
                                 socket=str(args.socket or '')))
@@ -508,8 +517,8 @@ def main(argv=None):
     build.add_argument('--browser', choices=BROWSERS, default='chrome')
     install = commands.add_parser('install-host')
     install.add_argument('--extension-id', help='required for Chromium browsers')
-    # Linux: an isolated setup's trust file gives the default origin and socket.
-    install.add_argument('--origin', required=os.name == 'nt')
+    # An isolated setup's trust file gives the default origin (and capture socket or pipe); else it is required.
+    install.add_argument('--origin')
     if os.name == 'nt':
         install.add_argument('--browser', required=True, choices=BROWSERS)
         install.add_argument('--socket', help='broker capture pipe; default: this user\'s broker pipe plus -capture')

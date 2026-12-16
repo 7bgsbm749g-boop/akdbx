@@ -516,20 +516,23 @@ def test_the_capture_registration_from_before_the_isolated_setup_still_counts(tr
     assert not browser_import._same_registration(old, dict(new, extension_id='b' * 32))
 
 
-def _install_beside(monkeypatch, tmp_path, existing):
-    """install_host_windows for Edge beside ``existing`` (Chrome's saved registration); no registry change."""
+def _install_beside(monkeypatch, tmp_path, existing, **options):
+    """install_host_windows for Edge beside ``existing`` (Chrome's saved registration, or None); no registry
+    change."""
     import winreg
     from types import SimpleNamespace
     from akdbx import browser_import
     config = tmp_path / 'browser-import.json'
-    config.write_text(json.dumps(existing), encoding='utf-8')
+    if existing is not None:
+        config.write_text(json.dumps(existing), encoding='utf-8')
     monkeypatch.setattr(browser_import, 'config_path', lambda browser='chrome': config)
     monkeypatch.setattr(browser_import, 'windows_paths',
                         lambda browser: {'manifest': tmp_path / 'host.json', 'key': 'Software\\akdbx-unused'})
     monkeypatch.setattr(browser_import, 'host_executable', lambda: tmp_path / 'akdbx-browser-import.exe')
     monkeypatch.setattr(browser_import, '_registered', lambda key: None)
     monkeypatch.setattr(security, 'ensure_private_directory', lambda path: None)
-    monkeypatch.setattr(security, 'read_private_optional', lambda path, limit: Path(path).read_bytes())
+    monkeypatch.setattr(security, 'read_private_optional',
+                        lambda path, limit: Path(path).read_bytes() if Path(path).exists() else None)
     monkeypatch.setattr(security, 'write_new', lambda path, data: Path(path).write_bytes(data))
     keys = []
 
@@ -541,8 +544,8 @@ def _install_beside(monkeypatch, tmp_path, existing):
             return False
     monkeypatch.setattr(winreg, 'CreateKey', lambda root, key: keys.append(key) or Key())
     monkeypatch.setattr(winreg, 'SetValueEx', lambda *values: None)
-    browser_import.install_host_windows(SimpleNamespace(extension_id='a' * 32, origin='https://box.example.test',
-                                                        browser='edge', socket=None))
+    values = dict(extension_id='a' * 32, origin='https://box.example.test', browser='edge', socket=None)
+    browser_import.install_host_windows(SimpleNamespace(**dict(values, **options)))
     return keys, json.loads(config.read_text(encoding='utf-8'))
 
 
@@ -580,3 +583,55 @@ def test_the_relay_command_reports_a_wrong_trust_file(monkeypatch, capsys):
     monkeypatch.setattr(client_trust, 'load', load)
     assert relay_cli.run(SimpleNamespace(relay_command='status'), lambda: pytest.fail('request sent')) == 2
     assert json.loads(capsys.readouterr().out)['error'].startswith('isolated setup: ')
+
+
+# ----- review round 3 ----------------------------------------------------------------------------------
+
+
+def test_the_installer_takes_the_trust_files_endpoint_and_refuses_another(monkeypatch, tmp_path, trust_file):
+    from akdbx import browser_import
+    trust_file(broker_sid=OTHER_USER, pipe=PIPE, unlock_origin='https://box.example.test')
+    keys, written = _install_beside(monkeypatch, tmp_path, None, origin=None)
+    assert keys and written['origin'] == 'https://box.example.test'
+    for options, message in (({'origin': 'https://other.example.test'}, 'uses the origin https://box.example.test'),
+                             ({'socket': '\\\\.\\pipe\\akdbx-other-capture'}, 'uses the capture pipe')):
+        folder = tmp_path / uuid.uuid4().hex
+        folder.mkdir()
+        with pytest.raises(browser_import.InstallError, match=message):
+            _install_beside(monkeypatch, folder, None, **options)
+        assert not (folder / 'host.json').exists() and not (folder / 'browser-import.json').exists()
+    folder = tmp_path / 'same'
+    folder.mkdir()
+    assert _install_beside(monkeypatch, folder, None, socket=PIPE + '-capture')[0]
+
+
+def test_without_a_trust_file_the_installer_needs_an_origin(monkeypatch, tmp_path):
+    from akdbx import browser_import
+    monkeypatch.setattr(client_trust, 'load', lambda: None)
+    with pytest.raises(browser_import.InstallError, match='--origin is required'):
+        _install_beside(monkeypatch, tmp_path, None, origin=None)
+
+
+@pytest.mark.parametrize('encoding', ['utf-8-sig', 'utf-16'])
+def test_the_trust_file_may_be_written_by_windows_powershell(trust_file, encoding):
+    trust_file(broker_sid=OTHER_USER, pipe=PIPE)
+    path = client_trust.windows_path()
+    path.write_bytes(path.read_text(encoding='utf-8').encode(encoding))  # utf-16 adds a byte order mark.
+    assert client_trust.load()['broker_sid'] == OTHER_USER
+
+
+def test_a_deeply_nested_trust_file_is_refused_cleanly(trust_file):
+    trust_file(broker_sid=OTHER_USER, pipe=PIPE)
+    client_trust.windows_path().write_text('[' * 2000 + ']' * 2000, encoding='utf-8')
+    with pytest.raises(client_trust.TrustError, match='not valid JSON'):
+        client_trust.load()
+
+
+def test_a_failed_program_files_lookup_refuses_instead_of_using_a_broker_of_this_user(monkeypatch):
+    def lookup():
+        raise OSError('known folder unavailable')
+    monkeypatch.setattr(security, 'program_files', lookup)
+    with pytest.raises(client_trust.TrustError, match='cannot find the trust file'):
+        client_trust.load()
+    with pytest.raises(client_trust.TrustError):
+        cli.default_socket()

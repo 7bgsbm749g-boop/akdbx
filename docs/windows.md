@@ -136,9 +136,18 @@ Windows service with lock events, and `akdbx isolate` for Windows.
   An extension launcher that was installed with an explicit `--socket` keeps
   that pipe, as on Linux: update it with
   `akdbx --socket \\.\pipe\akdbx-NAME extension refresh`. The capture host
-  uses the trust file's capture pipe, whatever its registration names.
-- A broker in its own account refuses, with a clear message and before any vault
-  access: window pins, native field pins and Android devices over adb (as on
+  uses the trust file's capture pipe, whatever its registration names:
+  `akdbx-browser-import.exe install-host` then needs no `--origin` or
+  `--socket`, and refuses other values. The trust file is JSON in UTF-8 (a
+  byte order mark is allowed) or UTF-16, so `>` and `Set-Content -Encoding UTF8`
+  of Windows PowerShell 5.1 both work.
+- In an isolated setup the relay settings belong to the broker account: run
+  `akdbx relay enable` or `relay rotate` as that account. After a rotation or
+  another origin change, an administrator writes the new origin into
+  `unlock_origin` of the trust file; until then the desktop user's CLI refuses
+  the new unlock link.
+- A broker in its own account refuses, with a clear message, before it asks for
+  an unlock or uses a search handle: window pins, native field pins and Android devices over adb (as on
   Linux), and CDP pins. The CDP route needs your Chrome connection, which a pipe
   cannot pass yet, so the broker's default fill route is the extension route and
   `akdbx status` does not list `cdp` in `fill_routes` or `sms_fill_routes`, and
@@ -424,7 +433,9 @@ by itself; an older extension needs `akdbx extension build` again and a reload.
 
 To get a new relay name, stop the broker task, run
 `.\.venv\Scripts\akdbx.exe relay rotate`, then start the task again and unlock
-the vault on the new origin. See
+the vault on the new origin. For a [broker in its own account](#broker-in-its-own-account-0790),
+run these steps as the broker account, and an administrator then writes the new
+origin into `unlock_origin` of the trust file. See
 [Rotate the relay name](private-pages.md#rotate-the-relay-name) for what it
 costs and how an interrupted rotation finishes.
 
@@ -463,7 +474,10 @@ temporary add-on and omit `--extension-id`. Firefox uses a separate
 `browser-import-firefox.json` and the Mozilla native messaging registry key.
 Without `--socket` the host uses
 the capture pipe of this user's default broker; give `--socket` with the
-`-capture` pipe when the broker runs with its own `--socket`. The installer
+`-capture` pipe when the broker runs with its own `--socket`. With the trust
+file of a [broker in its own account](#broker-in-its-own-account-0790), the
+host uses that file's origin and capture pipe: omit `--origin` and `--socket`,
+or give the same values. The installer
 writes `%LOCALAPPDATA%\akdbx\browser-import.json` (private to this user, SYSTEM
 and administrators), a manifest under `%LOCALAPPDATA%\akdbx\browser-import`, and
 one `HKEY_CURRENT_USER` registry value. The manifest starts the installed
