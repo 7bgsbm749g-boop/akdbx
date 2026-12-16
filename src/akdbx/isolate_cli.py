@@ -1,4 +1,4 @@
-"""`sudo akdbx isolate`: run a desktop user's broker in its own system account (Linux).
+"""`sudo akdbx isolate`: run a desktop user's broker in its own system account (Linux; Windows: isolate_windows).
 
 Programs of the desktop user can stop a broker that runs as that user, change
 the files that start it, and start a fake broker with a fake unlock page. This
@@ -68,16 +68,21 @@ NO_UNIT = {'present': False, 'enabled': False, 'runtime': False, 'active': False
 
 def add_parser(commands):
     command = commands.add_parser(
-        COMMAND, help='Linux, as root: run a desktop user\'s broker in its own system account',
+        COMMAND, help='Linux (as root) or Windows (as an administrator): run a desktop user\'s broker in its own account',
         description=(
-            'Run as root (for example sudo "$(command -v akdbx)" isolate). Creates the system account '
+            'Linux: run as root (for example sudo "$(command -v akdbx)" isolate). Creates the system account '
             'akdbx-USER, installs akdbx for it in /opt/akdbx/USER/venv from the release wheel (checked against '
             "the release's SHA256SUMS) or --wheel, stops the user's own broker, gives the account the vault, "
             'writes and starts the system unit akdbx-USER.service, and writes /etc/akdbx/client-UID.json so that '
             "the user's CLI and browser extension host use that broker. Run it again to update the install or the "
             'settings. Values come from the flags, then from the last run, then from the answers that akdbx setup '
-            'saved for the user.'))
-    command.add_argument('--user', help='desktop user to serve (default: the user who ran sudo)')
+            'saved for the user. Windows: run as an administrator (elevated). Creates the local account akdbx-USER, '
+            'installs akdbx for it in %ProgramFiles%\\akdbx\\akdbx-USER\\lib with a Python for all users '
+            '(--python), gives the account the vault in place, enables its relay registration (Windows uses only '
+            'relay access), stops the user\'s logon task, creates and starts the service akdbx-USER, and writes '
+            '%ProgramFiles%\\akdbx\\trust\\client-SID.json (docs/windows.md).'))
+    command.add_argument('--user', help=('desktop user to serve (default: the user who ran sudo; Windows: the user at '
+                                         'the console, else this user)'))
     command.add_argument('--vault', type=Path, help='the vault (default: the one akdbx setup saved)')
     command.add_argument('--keyfile', type=Path, help='key file of the vault (default: the one akdbx setup saved)')
     command.add_argument('--no-keyfile', action='store_true', help='the vault has no key file')
@@ -86,7 +91,8 @@ def add_parser(commands):
                                'access, so KeePassXC and sync tools keep working; move: the broker account gets its '
                                'own copy in its home, and your file is no longer used until --undo copies it back'))
     command.add_argument('--access', choices=ACCESS,
-                         help='how the unlock page is reached (default: the one akdbx setup saved; local is refused)')
+                         help=('how the unlock page is reached (default: the one akdbx setup saved; local is refused); '
+                               'Windows: relay only, whatever akdbx setup saved'))
     command.add_argument('--tailscale-name', help="this computer's MagicDNS name, for example node.tailnet.ts.net")
     command.add_argument('--tailnet-port', type=int, help='tailnet HTTPS port of the page (default 9443)')
     command.add_argument('--relay-url', help='relay control URL for the relay registration of the broker account')
@@ -94,7 +100,9 @@ def add_parser(commands):
     command.add_argument('--no-ssh-agent', action='store_false', dest='ssh_agent')
     command.add_argument('--wheel', type=Path, help='install this akdbx wheel instead of the release wheel')
     command.add_argument('--python', type=Path,
-                         help='root-owned Python for the install (default: the last run\'s, else /usr/bin/python3)')
+                         help=('root-owned Python for the install (default: the last run\'s, else /usr/bin/python3); '
+                               'Windows: a Python for all users that only administrators can change (default: the '
+                               'last run\'s, else the Python of this command)'))
     command.add_argument('--undo', action='store_true',
                          help=("stop the broker account's unit, put the trust file back as it was, give the vault "
                                "back (its ownership and ACL entries, or the moved copy) and start the user's own "
@@ -506,7 +514,7 @@ class Isolation:
     # -- who and what
     def resolve(self):
         if self.platform != 'linux':
-            raise Refusal('akdbx isolate is for Linux; Windows and macOS isolation come later')
+            raise Refusal('akdbx isolate is for Linux and Windows; macOS isolation comes later')
         if self.euid() != 0:
             raise Refusal('run akdbx isolate as root, for example: sudo "$(command -v akdbx)" isolate')
         name = self.args.user or os.environ.get('SUDO_USER')
@@ -1528,6 +1536,9 @@ class Isolation:
 
 
 def run(args, **options):
+    if options.get('platform', sys.platform) == 'win32':
+        from .isolate_windows import run as run_windows
+        return run_windows(args, **{key: value for key, value in options.items() if key != 'platform'})
     isolation = Isolation(args, **options)
     # Folders that this command makes must be readable by the broker account and the desktop user, whatever the
     # administrator's umask (for example 077). Files get their modes explicitly.

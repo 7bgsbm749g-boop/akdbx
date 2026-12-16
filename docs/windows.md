@@ -100,8 +100,65 @@ A broker in its own Windows account stops this, as on Linux
 programs of your user cannot open its process or its files, and they can use
 its pipes only as clients. 0.79.0
 adds the pipe and trust-file parts, 0.80.0 lets the vault stay in your
-folder, and 0.81.0 runs the broker as a Windows service that locks the vault
-with your session. A later release adds `akdbx isolate` for Windows.
+folder, 0.81.0 runs the broker as a Windows service that locks the vault
+with your session, and 0.82.0 adds `akdbx isolate`, which sets all of this up
+(the first part below). The parts after it describe what it does, for a setup
+by hand.
+
+- `akdbx isolate` (0.82.0), in a terminal that you opened with **Run as
+  administrator**:
+
+  ```powershell
+  akdbx isolate --python 'C:\Program Files\Python313\python.exe'
+  ```
+
+  It serves the user at the console (or `--user NAME`), with the vault and
+  key file that `akdbx setup` saved for that user (or `--vault` and
+  `--keyfile`). It creates the local account `akdbx-USER` (a random password
+  that it does not keep; hidden from the sign-in screen; **Log on as a
+  service**), installs akdbx for it in
+  `%ProgramFiles%\akdbx\akdbx-USER\lib` from the release wheel (checked
+  against the release's SHA256SUMS) or `--wheel`, stops and disables your
+  logon task `akdbx-broker`, gives the account the vault in place (the access
+  entries of the next parts), enables the account's relay registration
+  (`--relay-url` names another relay), creates and starts the service
+  `akdbx-USER` with the pipe `\\.\pipe\akdbx-USER`, and writes the trust
+  file. Run it again to update the install or the settings (a new vault
+  gets the old one back to you first; a new key file alone keeps the vault
+  and its akdbx files with the broker); `--dry-run` shows the changes that
+  a run would make, `--json` prints a summary. A running broker holds its
+  relay registration: to move it to another port of the same relay, stop
+  the service first (`Stop-Service -Name SERVICE`, with the service name
+  that the command reported; `--json` prints it as `service`), then run the
+  command with the new `--relay-url`. A record under
+  `%ProgramFiles%\akdbx\isolated` lets `akdbx isolate --undo` reverse a run,
+  also an interrupted one: it removes the service and the trust file (or puts
+  back the one that was there), takes the account's access entries away,
+  gives the files that the broker made (a saved vault, backups, save and
+  merge records, and admission snapshots in the snapshot folder that the
+  vault's locator binds) back to your user (a saved vault gets its earlier
+  owner and access list), and enables and starts your logon task again when
+  akdbx setup made it for you (its mark) and it is still yours. A logon task
+  named `akdbx-broker` that setup did not make is left as it is. The account
+  and the install stay. It changes access entries in your folder only through
+  handles that follow no link and lead to the path that it means, so a
+  program of your user cannot point a change at another file.
+  - The Python must be installed for all users in a folder that only
+    administrators can change (the python.org installer's "Install for all
+    users" puts it under Program Files); a Python of your user or of the
+    Microsoft Store is refused, because a program of your user could change
+    the code that the broker account runs. The default is the Python of the
+    `akdbx` that you run. The service runs `python -I -S`, with only the
+    install folder added, not the site-packages of that Python.
+  - Only relay access: a Tailscale route and a loopback origin end at a
+    loopback port, which a program of your user can take while the broker is
+    stopped. `--vault-place move` and `--ssh-agent` come in a later release.
+  - The vault must be in a folder of its own: the account gets change access
+    to the vault folder. Merge or admission sources and snapshot folders
+    outside it need the access of the next part.
+  - It runs in a desktop session (it starts the account's commands with
+    `CreateProcessWithLogonW`). When your desktop user is an administrator, it
+    says so and recommends User Account Control "Always notify" (see below).
 
 - `akdbx serve --client-sid SID` (env `AKDBX_CLIENT_SID`), run as the broker
   account, serves the desktop user with that SID (`whoami /user` shows it; write
