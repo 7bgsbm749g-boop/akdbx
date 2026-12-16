@@ -55,6 +55,11 @@ PIPE_PREFIX = '\\\\.\\pipe\\'
 # (with its .pth files, which pywin32 needs).
 ICACLS = Path(os.environ.get('SystemRoot', 'C:\\Windows')) / 'System32' / 'icacls.exe'
 BOOT = 'import site, sys; site.addsitedir(sys.argv.pop(1)); from akdbx.{module} import main; sys.exit(main())'
+# The service's command decides the SSH agent: a machine-wide AKDBX_SSH_AGENT or AKDBX_SSH_AGENT_SOCKET (defaults
+# of akdbx serve for a broker that you start) must not turn it on or move its pipe.
+SERVICE_BOOT = ("import os, site, sys; os.environ.pop('AKDBX_SSH_AGENT', None); "
+                "os.environ.pop('AKDBX_SSH_AGENT_SOCKET', None); site.addsitedir(sys.argv.pop(1)); "
+                "from akdbx.windows_service import main; sys.exit(main())")
 SCRIPT = 'import site, sys; site.addsitedir(sys.argv.pop(1)); {code}'
 LOCATION = ('import sys; from akdbx import runtime, windows_security as security; '
             'from akdbx.windows_store import WindowsVaultStore; runtime.set_client_sid(sys.argv[2])\n'
@@ -83,10 +88,10 @@ def account_name(user, sid):
     """The broker account of ``user``: akdbx-USER, or akdbx- and a digest of the SID for a name that does not fit.
 
     The name is also the service name and the pipe name, so it keeps to letters, digits and hyphens, and it does
-    not end like the broker's capture pipe.
+    not end like the broker's capture or SSH agent pipe (another user's broker would take that name).
     """
     name = 'akdbx-' + user.lower()
-    if ACCOUNT_PART.fullmatch(user) and not name.endswith('-capture'):
+    if ACCOUNT_PART.fullmatch(user) and not name.endswith(('-capture', AGENT_SUFFIX)):
         return name
     return digest_name(sid)
 
@@ -119,7 +124,7 @@ def command_line(argv):
 
 def service_argv(python, lib, pipe, vault, client_sid, keyfile=None, ssh_agent=False):
     """The service's command line: the installed akdbx, the vault in place, the relay origin, the SSH agent."""
-    argv = [str(python), '-I', '-S', '-c', BOOT.format(module='windows_service'), str(lib), '--socket', pipe,
+    argv = [str(python), '-I', '-S', '-c', SERVICE_BOOT, str(lib), '--socket', pipe,
             'serve', str(vault), '--client-sid', client_sid, '--relay']
     if keyfile is not None:
         argv += ['--keyfile', str(keyfile)]
@@ -792,7 +797,7 @@ class WindowsIsolation:
         self.dry = bool(args.dry_run)
         self.changes, self.notes, self.next = [], [], []
         self.recorded = self.transition = self.restart_pending = self.completed = self.fresh = False
-        self.relay_changed = self.ssh_agent = False
+        self.relay_changed = self.ssh_agent = self.agent_failed = False
         self.needed_folders = set()
         self.install_needed = False
         self.previous = None
@@ -1510,8 +1515,10 @@ class WindowsIsolation:
             except Exception as exc:  # the service runs; the check is a courtesy
                 self.note(f'the broker runs, but this check could not reach it ({exc})')
             if self.ssh_agent and isinstance(status, dict) and status.get('ssh_agent') is not True:
-                self.note(f'the broker runs without its SSH agent (another program may hold {self.agent_pipe}); see '
-                          f'{self.account}\'s %LOCALAPPDATA%\\akdbx\\service.log')
+                self.agent_failed = True
+                self.note(f'the broker runs without its SSH agent: another program may hold {self.agent_pipe} (see '
+                          f'{self.account}\'s %LOCALAPPDATA%\\akdbx\\service.log). Close it, then restart the '
+                          f'service (Restart-Service -Name {self.service_name}).')
             first = not self.completed
             self.completed = True
             self.save_record()
@@ -1521,7 +1528,8 @@ class WindowsIsolation:
         return {'ok': True, 'dry_run': self.dry, 'user': self.user, 'account': self.account,
                 'service': self.service_name, 'pipe': self.pipe, 'vault': str(self.vault), 'vault_place': self.place,
                 'access': self.access, 'origin': self.origin,
-                'ssh_auth_sock': self.agent_pipe if self.ssh_agent else None, 'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
+                'ssh_auth_sock': self.agent_pipe if self.ssh_agent and not self.agent_failed else None,
+                'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
 
     @property
     def agent_pipe(self):
@@ -1534,7 +1542,7 @@ class WindowsIsolation:
         self.next.append("If the unlock link later fails because the relay moved the broker to a new port, run this "
                          "command again: it writes the broker's new address to the trust file.")
         self.next.append(f"As {self.user}, run 'akdbx status' to get the unlock link, then unlock the vault.")
-        if self.ssh_agent:
+        if self.ssh_agent and not self.agent_failed:
             self.next.append(f'Use SSH_AUTH_SOCK={self.agent_pipe} for ssh and Git with the Windows OpenSSH client: '
                              "'akdbx ssh env --shell powershell' prints it, and 'akdbx ssh git-setup' signs commits.")
         if first:

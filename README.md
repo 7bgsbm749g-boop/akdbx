@@ -938,7 +938,9 @@ Responses are receipts only.
 ## SSH keys and Git signing (0.59.0)
 
 `akdbx serve --ssh-agent` (or `AKDBX_SSH_AGENT=1`) also serves an ssh-agent
-endpoint beside the broker socket (a same-user named pipe on Windows). It
+endpoint beside the broker socket (a same-user named pipe on Windows; a broker
+in its own Windows account gives its desktop user write access to that pipe,
+which Windows OpenSSH asks for). It
 offers the vault's SSH keys in KeePassXC/KeeAgent format (a
 `KeeAgent.settings` attachment and the key attachment; an encrypted key opens
 with the entry password) and signs with them; the keys never leave the broker.

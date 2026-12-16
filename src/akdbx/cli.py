@@ -517,7 +517,8 @@ def parser() -> argparse.ArgumentParser:
     start.add_argument('--client-sid', default=os.environ.get('AKDBX_CLIENT_SID') or None,
                        help=('Windows, isolated setup: this broker runs in its own account and serves the desktop '
                              'user with this SID (env AKDBX_CLIENT_SID). Its pipes let only that user, the broker '
-                             'account and SYSTEM connect, and that user cannot add an instance of them'))
+                             'account and SYSTEM connect, and that user cannot add an instance of them, except of '
+                             'the SSH agent pipe (Windows OpenSSH opens it with write access)'))
     start.add_argument('--ssh-agent', action='store_true',
                        default=os.environ.get('AKDBX_SSH_AGENT', '') in {'1', 'true', 'yes'},
                        help=('also serve an ssh-agent endpoint that signs with the vault\'s SSH keys (KeeAgent '

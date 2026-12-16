@@ -98,7 +98,8 @@ the files that start it, and start a fake broker that shows a fake unlock page.
 A broker in its own Windows account stops this, as on Linux
 ([Broker in its own account](../README.md#broker-in-its-own-account-linux-0730)):
 programs of your user cannot open its process or its files, and they can use
-its pipes only as clients. 0.79.0
+its pipes only as clients (from 0.83.0 they can add an instance of its SSH
+agent pipe, which reaches no key: see `--ssh-agent` below). 0.79.0
 adds the pipe and trust-file parts, 0.80.0 lets the vault stay in your
 folder, 0.81.0 runs the broker as a Windows service that locks the vault
 with your session, 0.82.0 adds `akdbx isolate`, which sets all of this up
@@ -338,8 +339,9 @@ by hand.
   pipes as both browser hosts do (a ping through the extension host, the
   capture pipe with its owner check), and cannot read the broker's memory or
   vault. A third account cannot
-  open the pipes, the desktop user cannot add an instance or ask for
-  `GENERIC_WRITE`, and a pipe of the desktop user's left after the broker stops
+  open the pipes, the desktop user cannot add an instance of the RPC or
+  capture pipe or ask for `GENERIC_WRITE` there (the SSH agent pipe gives it
+  the write access that Windows OpenSSH asks for), and a pipe of the desktop user's left after the broker stops
   is refused. A second broker account saves a vault in the runner's folder
   after the `icacls` steps above, as on Linux: without `--client-sid` it
   refuses, and with an unshared snapshot folder it refuses the save; then the

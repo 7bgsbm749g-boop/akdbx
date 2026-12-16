@@ -427,6 +427,37 @@ def test_the_ssh_agent_is_added_kept_and_removed(host, tmp_path):
     assert not any('SSH_AUTH_SOCK' in step for step in result['next'])
 
 
+def test_an_ssh_agent_that_did_not_start_is_not_recommended(host, tmp_path, monkeypatch):
+    isolation = make(host, tmp_path, ssh_agent=True)
+    monkeypatch.setattr(isolation, 'check_from_user', lambda: {'ok': True, 'ssh_agent': False})
+    result = isolation.execute()
+    assert result['ssh_auth_sock'] is None and not any('SSH_AUTH_SOCK' in step for step in result['next'])
+    assert any('Restart-Service -Name akdbx-alice' in note for note in result['notes']), result['notes']
+
+
+def test_the_service_command_alone_decides_the_ssh_agent(tmp_path):
+    # A machine-wide AKDBX_SSH_AGENT or AKDBX_SSH_AGENT_SOCKET does not reach the service's akdbx serve.
+    import subprocess
+    import sys
+    lib = tmp_path / 'lib'
+    (lib / 'akdbx').mkdir(parents=True)
+    (lib / 'akdbx' / '__init__.py').write_text('')
+    (lib / 'akdbx' / 'windows_service.py').write_text(
+        'import os, sys\n'
+        'def main():\n'
+        '    print([os.environ.get(name) for name in ("AKDBX_SSH_AGENT", "AKDBX_SSH_AGENT_SOCKET")], sys.argv[1:])\n'
+        '    return 0\n')
+    for agent in (False, True):
+        argv = iso.service_argv(sys.executable, lib, '\\\\.\\pipe\\akdbx-alice', 'C:\\v.kdbx', USER_SID,
+                                ssh_agent=agent)
+        env = dict(os.environ, AKDBX_SSH_AGENT='1', AKDBX_SSH_AGENT_SOCKET='\\\\.\\pipe\\akdbx-elsewhere')
+        # The command line as the Service Control Manager starts it.
+        result = subprocess.run(iso.command_line(argv), capture_output=True, text=True, env=env, timeout=60)
+        expected = ['--socket', '\\\\.\\pipe\\akdbx-alice', 'serve', 'C:\\v.kdbx', '--client-sid', USER_SID,
+                    '--relay'] + (['--ssh-agent'] if agent else [])
+        assert result.stdout.strip() == f'[None, None] {expected}', (result.stdout, result.stderr)
+
+
 def test_the_ssh_agent_answer_of_akdbx_setup_is_used(host, tmp_path):
     host.private[host.profile_dir / 'AppData' / 'Local' / 'akdbx' / 'setup.json'] = json.dumps(
         {'vault': str(host.vault), 'ssh_agent': True}).encode()
@@ -599,8 +630,10 @@ def test_a_new_vault_gives_the_old_one_back_first(host, tmp_path):
 
 def test_names_that_do_not_fit_get_a_digest():
     assert iso.account_name('Alice', USER_SID) == 'akdbx-alice'
-    # dev-capture would give the pipe akdbx-dev-capture, which ends like a capture pipe.
-    for name in ('Alice Smith', 'a.b', 'averyveryverylongname', 'dev-capture', 'Dev-Capture', 'capture', 'Capture'):
+    # dev-capture would give the pipe akdbx-dev-capture, which ends like a capture pipe; alice-ssh would give
+    # akdbx-alice-ssh, the SSH agent pipe of alice's broker.
+    for name in ('Alice Smith', 'a.b', 'averyveryverylongname', 'dev-capture', 'Dev-Capture', 'capture', 'Capture',
+                 'alice-ssh', 'Alice-SSH'):
         assert iso.account_name(name, USER_SID) == 'akdbx-' + iso.hashlib.sha256(USER_SID.encode()).hexdigest()[:12]
 
 
