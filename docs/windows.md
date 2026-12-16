@@ -103,7 +103,8 @@ agent pipe, which reaches no key: see `--ssh-agent` below). 0.79.0
 adds the pipe and trust-file parts, 0.80.0 lets the vault stay in your
 folder, 0.81.0 runs the broker as a Windows service that locks the vault
 with your session, 0.82.0 adds `akdbx isolate`, which sets all of this up
-(the first part below), and 0.83.0 adds its SSH agent (`--ssh-agent`). The parts after it describe what it does, for a setup
+(the first part below), 0.83.0 adds its SSH agent (`--ssh-agent`), and
+0.84.0 its CDP pins. The parts after it describe what it does, for a setup
 by hand.
 
 - `akdbx isolate` (0.82.0), in a terminal that you opened with **Run as
@@ -140,7 +141,12 @@ by hand.
   opens that pipe with write access, which on a pipe also lets a program of
   your user add an instance of it: such a program can ask the agent to sign
   anyway (as with any ssh-agent), and no instance of its own reaches a key.
-  The broker's other pipes keep the narrower client access. A record under
+  The broker's other pipes keep the narrower client access. From 0.84.0 the
+  service also gets the CDP profile that `akdbx setup` saved for you (only
+  its path: the broker account never opens it) and the default fill route,
+  as on Linux: the CDP route when setup saved a CDP profile and no browser
+  for the extension, else the extension route (see the CDP pins below). A
+  run without saved setup answers keeps the routes of the last run. A record under
   `%ProgramFiles%\akdbx\isolated` lets `akdbx isolate --undo` reverse a run,
   also an interrupted one: it removes the service and the trust file (or puts
   back the one that was there), takes the account's access entries away,
@@ -302,11 +308,26 @@ by hand.
   `unlock_origin` of the trust file; until then the desktop user's CLI refuses
   the new unlock link.
 - A broker in its own account refuses, with a clear message, before it asks for
-  an unlock or uses a search handle: window pins, native field pins and Android devices over adb (as on
-  Linux), and CDP pins. The CDP route needs your Chrome connection, which a pipe
-  cannot pass yet, so the broker's default fill route is the extension route and
-  `akdbx status` does not list `cdp` in `fill_routes` or `sms_fill_routes`, and
-  shows no CDP browser profile (`*_browser_configured` is false) or browser slot. Its SSH agent
+  an unlock or uses a search handle: window pins, native field pins and Android
+  devices over adb (as on Linux). CDP pins work from 0.84.0 (0.79.0 to 0.83.0
+  refused them), as on Linux, for the same requests and with one profile or
+  with slots. For each CDP pin request your `akdbx` CLI 0.84.0 or newer reads
+  `DevToolsActivePort` of the profile that the broker names (or of your
+  slot), applies the profile checks of the CDP route, connects to Chrome's
+  loopback port, and checks that a process of your user, desktop session and
+  integrity level owns the server side of that connection. Windows passes a
+  socket only to a process that the sender may open, and your user may not
+  open the broker. So for that one request the CLI gives the broker account
+  the right to copy the handles of the CLI's own process (an access entry
+  that it removes when the reply comes) and names the socket's handle. The
+  broker copies the socket from the process that Windows names as the
+  pipe's client, checks that it is a connected loopback TCP socket with one
+  server side, does the WebSocket handshake and writes each value to Chrome
+  itself. The CLI never reads or writes that socket. The broker account
+  cannot open your processes, so the check of the server side's owner is
+  your CLI's. A CLI older than 0.84.0 gets the broker's "browser connection
+  missing" refusal, and a CLI of 0.84.0 refuses a CDP pin to an older
+  isolated broker before it sends it. Its SSH agent
   (`--ssh-agent`, 0.83.0) gives the desktop user write access to the agent pipe
   only, because Windows OpenSSH asks for it (see `akdbx isolate` above). It
   refuses to start with `--secret-sinks` (the sink helper runs as the
@@ -338,7 +359,10 @@ by hand.
   User Account Control gives a program) runs status and search, opens the
   pipes as both browser hosts do (a ping through the extension host, the
   capture pipe with its owner check), and cannot read the broker's memory or
-  vault. A third account cannot
+  vault. `akdbx isolate` on the runner (with a CDP profile in the runner's
+  setup answers) also fills a password into a headless Chrome of the runner
+  through the broker account, over the connection that the runner's CLI
+  lends. A third account cannot
   open the pipes, the desktop user cannot add an instance of the RPC or
   capture pipe or ask for `GENERIC_WRITE` there (the SSH agent pipe gives it
   the write access that Windows OpenSSH asks for), and a pipe of the desktop user's left after the broker stops

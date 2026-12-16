@@ -428,6 +428,40 @@ def pipe_owner(handle):
     return win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
 
 
+# Lets an account copy the handles of a process (DuplicateHandle), and so act as that process.
+PROCESS_DUP_HANDLE = 0x0040
+
+
+@contextmanager
+def lend_handles(sid):
+    """CLI side: let the broker account ``sid`` copy the handles of this process while the block runs.
+
+    A broker in its own account copies the Chrome socket that this CLI connected and checked
+    (devtools_handoff): Windows passes a socket only to a process that the sender may open,
+    and this user may not open the broker. The entry gives that account PROCESS_DUP_HANDLE on
+    this process, which lets it act as this process until the block ends; that account
+    already holds the vault. The block puts the earlier access list back.
+    """
+    if not isinstance(sid, str) or not ACCOUNT_SID.fullmatch(sid):
+        raise PermissionError('the broker account of the trust file is not an account SID')
+    process = win32api.GetCurrentProcess()
+    info = win32security.DACL_SECURITY_INFORMATION
+    before = win32security.GetSecurityInfo(process, win32security.SE_KERNEL_OBJECT, info)
+    sddl = win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(before, win32security.SDDL_REVISION_1,
+                                                                             info)
+    if not sddl.startswith('D:') or 'NO_ACCESS_CONTROL' in sddl:
+        raise PermissionError('this process has no access list to add the broker account to')
+    lent = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        sddl + f'(A;;0x{PROCESS_DUP_HANDLE:x};;;{sid})', 1)
+    win32security.SetSecurityInfo(process, win32security.SE_KERNEL_OBJECT, info, None, None,
+                                  lent.GetSecurityDescriptorDacl(), None)
+    try:
+        yield
+    finally:
+        win32security.SetSecurityInfo(process, win32security.SE_KERNEL_OBJECT, info, None, None,
+                                      before.GetSecurityDescriptorDacl(), None)
+
+
 def client_can_change(handle):
     """True when this broker serves another user, and that user owns the file or folder of ``handle``
     or an entry of its access list lets that user change it (an inherit-only entry does not)."""

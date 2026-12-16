@@ -362,7 +362,13 @@ def test_the_service_runs_the_installed_akdbx_only():
     assert argv[1:4] == ['-I', '-S', '-c'] and 'from akdbx.windows_service import main' in argv[4]
     assert argv[5] == str(Path('C:/P/akdbx/akdbx-alice/lib'))
     assert argv[6:] == ['--socket', '\\\\.\\pipe\\akdbx-alice', 'serve', str(Path('C:/Users/alice/Sync/vault.kdbx')),
-                        '--client-sid', USER_SID, '--relay', '--keyfile', str(Path('C:/Users/alice/key.keyx'))]
+                        '--client-sid', USER_SID, '--relay', '--default-fill-route', 'extension',
+                        '--keyfile', str(Path('C:/Users/alice/key.keyx'))]
+    profile = Path('C:/Users/alice/chrome-cdp')
+    argv = iso.service_argv(Path('C:/P/python.exe'), Path('C:/P/akdbx/akdbx-alice/lib'), '\\\\.\\pipe\\akdbx-alice',
+                            Path('C:/Users/alice/Sync/vault.kdbx'), USER_SID, cdp_profile=profile, default_route='cdp')
+    assert argv[12:] == ['--relay', '--default-fill-route', 'cdp', '--password-browser-profile', str(profile),
+                         '--card-browser-profile', str(profile)]
 
 
 def test_a_second_run_changes_and_restarts_nothing(host, tmp_path):
@@ -408,7 +414,7 @@ def test_the_ssh_agent_is_added_kept_and_removed(host, tmp_path):
     agent = '\\\\.\\pipe\\akdbx-alice-ssh'
     result = make(host, tmp_path, ssh_agent=True).execute()
     command = host.services['akdbx-alice']['command']
-    assert command.endswith(' --relay --ssh-agent') and record(host)['ssh_agent'] is True
+    assert command.endswith(' --relay --default-fill-route extension --ssh-agent') and record(host)['ssh_agent'] is True
     assert result['ssh_auth_sock'] == agent
     assert any(f'SSH_AUTH_SOCK={agent} ' in step for step in result['next']), result['next']
     # A later run without the flag keeps the agent and changes nothing.
@@ -464,7 +470,7 @@ def test_the_service_command_alone_decides_the_ssh_agent(tmp_path):
         # The command line as the Service Control Manager starts it.
         result = subprocess.run(iso.command_line(argv), capture_output=True, text=True, env=env, timeout=60)
         expected = ['--socket', '\\\\.\\pipe\\akdbx-alice', 'serve', 'C:\\v.kdbx', '--client-sid', USER_SID,
-                    '--relay'] + (['--ssh-agent'] if agent else [])
+                    '--relay', '--default-fill-route', 'extension'] + (['--ssh-agent'] if agent else [])
         assert result.stdout.strip() == f'[None, None] {expected}', (result.stdout, result.stderr)
 
 
@@ -1242,3 +1248,73 @@ def test_a_first_relay_registration_that_stopped_is_resumed_at_the_same_relay(ho
     assert make(host, tmp_path, wheel=None).execute()['ok']  # no --relay-url this time
     enable = next(call[1] for call in host.calls if call[0] == 'run_as' and 'enable' in call[1])
     assert enable[-2:] == ['--relay', 'https://relay.example.test']
+
+
+# ----- CDP route (0.84.0) ----------------------------------------------------------------------------
+
+
+def _setup_answers(host, **values):
+    host.private[host.profile_dir / 'AppData' / 'Local' / 'akdbx' / 'setup.json'] = json.dumps(
+        {'vault': str(host.vault), **values}).encode()
+
+
+def test_the_cdp_profile_of_akdbx_setup_reaches_the_service_and_the_next_steps(host, tmp_path):
+    profile = host.profile_dir / 'Chrome CDP'
+    _setup_answers(host, cdp_profile=str(profile), browsers=[])
+    result = make(host, tmp_path).execute()
+    command = host.services['akdbx-alice']['command']
+    assert (f' --relay --default-fill-route cdp --password-browser-profile "{profile}" '
+            f'--card-browser-profile "{profile}"') in command, command
+    assert record(host)['cdp_profile'] == str(profile) and record(host)['default_route'] == 'cdp'
+    routes = [step for step in result['next'] if step.startswith('Pins use')]
+    assert len(routes) == 1 and routes[0].startswith(f'Pins use the CDP route by default, with the Chrome of {profile}.')
+    assert 'lends the connection to the broker, so run akdbx 0.84.0 or newer as you.' in routes[0]
+    assert 'neither are its secret sinks yet' in routes[0] and 'CDP pins' not in routes[0]
+    # The same answers again: nothing changes, and the routes are not repeated.
+    host.relay['changed'] = False
+    again = make(host, tmp_path, wheel=None).execute()
+    assert again['changes'] == [] and host.services['akdbx-alice']['command'] == command
+    assert not any(step.startswith('Pins use') for step in again['next'])
+
+
+def test_a_paired_extension_stays_the_default_route_beside_the_cdp_profile(host, tmp_path):
+    profile = host.profile_dir / 'cdp'
+    _setup_answers(host, cdp_profile=str(profile), browsers=['chrome'])
+    result = make(host, tmp_path).execute()
+    assert ' --default-fill-route extension --password-browser-profile ' in host.services['akdbx-alice']['command']
+    assert any(step.startswith(f'Pins use the browser extension route by default. With --route cdp they use the '
+                               f'Chrome of {profile}.') for step in result['next']), result['next']
+
+
+def test_without_a_cdp_profile_pins_use_the_extension(host, tmp_path):
+    _setup_answers(host, cdp_profile=None, browsers=['chrome'])
+    result = make(host, tmp_path).execute()
+    command = host.services['akdbx-alice']['command']
+    assert ' --default-fill-route extension' in command and '--password-browser-profile' not in command
+    assert any(step.startswith('Pins use the browser extension route: akdbx setup saved no CDP profile for you.')
+               for step in result['next']), result['next']
+
+
+def test_a_run_without_setup_answers_keeps_the_routes_of_the_last_run(host, tmp_path):
+    profile = host.profile_dir / 'cdp'
+    _setup_answers(host, cdp_profile=str(profile), browsers=[])
+    make(host, tmp_path).execute()
+    command = host.services['akdbx-alice']['command']
+    del host.private[host.profile_dir / 'AppData' / 'Local' / 'akdbx' / 'setup.json']
+    host.relay['changed'] = False
+    again = make(host, tmp_path, wheel=None).execute()
+    assert again['changes'] == [] and host.services['akdbx-alice']['command'] == command
+    assert record(host)['cdp_profile'] == str(profile) and record(host)['default_route'] == 'cdp'
+
+
+def test_an_earlier_broker_without_routes_gets_the_cdp_route_and_says_so(host, tmp_path):
+    make(host, tmp_path).execute()  # no setup answers: the extension route, as 0.83.0 had it
+    saved = record(host)
+    del saved['cdp_profile'], saved['default_route']  # a record of 0.83.0
+    (host.program / 'akdbx' / 'isolated' / f'{USER_SID}.json').write_text(json.dumps(saved), encoding='utf-8')
+    profile = host.profile_dir / 'cdp'
+    _setup_answers(host, cdp_profile=str(profile), browsers=[])
+    host.relay['changed'] = False
+    result = make(host, tmp_path, wheel=None).execute()
+    assert any(change.startswith('change the Windows service') for change in result['changes']), result['changes']
+    assert any(step.startswith('Pins use the CDP route by default') for step in result['next']), result['next']

@@ -39,8 +39,9 @@ MESSAGES = re.compile(
     r'|browser slot applies only to the cdp route; omit --browser-slot with --route extension'
     r'|browser slot not running: slot[1-9][0-9]? has no verified Chrome on a local X display; start the slot and pin again'
     r'|browser slot window pins need Linux X11'
-    # Not slot refusals, but the same kind of fixed text for every CDP pin (0.77.0, 0.79.0).
-    r'|' + re.escape(devtools_handoff.MISSING) + r'|' + re.escape(devtools_handoff.WINDOWS_CDP_REFUSAL))
+    # Not slot refusals, but the same kind of fixed text for every CDP pin (0.77.0, 0.79.0, 0.84.0).
+    r'|' + re.escape(devtools_handoff.MISSING) + r'|' + re.escape(devtools_handoff.WINDOWS_CDP_REFUSAL)
+    + r'|' + re.escape(devtools_handoff.WINDOWS_MISSING))
 
 
 class SlotError(Exception):
@@ -190,8 +191,6 @@ def select(request: dict, profile, slots: BrowserSlots | None):
     With a root, a request must name a slot: the broker never guesses. Without
     one, a slot request is refused and the single operator profile is used.
     """
-    if os.name == 'nt' and serves_another_user():
-        raise SlotError(devtools_handoff.WINDOWS_CDP_REFUSAL)
     if FIELD not in request:
         if slots is not None:
             raise slots.required()
@@ -214,7 +213,7 @@ def _passed():
     """A broker in its own account: the connection that the CLI passed with this request takes the profile's place."""
     passed = devtools_handoff.current()
     if passed is None:
-        raise SlotError(devtools_handoff.MISSING)
+        raise SlotError(devtools_handoff.WINDOWS_MISSING if os.name == 'nt' else devtools_handoff.MISSING)
     return passed
 
 
@@ -242,7 +241,7 @@ def client_status(caps: dict, broker_uid) -> dict:
     DevToolsActivePort as a pin would (no connection).
     """
     root = caps.get('browser_profile_root')
-    # Only a broker that takes the CLI's browser connection (Linux) uses the slots that this CLI checks.
+    # Only a broker that takes the CLI's browser connection uses the slots that this CLI checks.
     if (type(caps.get('cdp_handoff_protocol')) is not int or not isinstance(root, str)
             or not os.path.isabs(root)):
         return {}

@@ -154,6 +154,24 @@ def _darwin_rows(data, local, remote, deadline):
         raise PeerError()
 
 
+def verify_lent(connection):
+    """Windows, a broker in its own account: check a socket that its desktop user's CLI lent it.
+
+    The broker account may not open that user's processes, so the CLI checked, as that
+    user, that a process of its user, session and integrity level owns the server side
+    (``verify_peer`` there). Here: IPv4, connected, both ends 127.0.0.1, and exactly one
+    established server side, not of the System process.
+    """
+    local, remote = connection.getsockname(), connection.getpeername()
+    if (sys.platform != 'win32' or connection.family != socket.AF_INET or local[0] != '127.0.0.1'
+            or remote[0] != '127.0.0.1'):
+        raise PeerError()
+    deadline = time.monotonic() + PEER_SCAN_TIMEOUT
+    server_pid(remote[1], local[1], tcp_rows(deadline), deadline)
+    if time.monotonic() >= deadline:
+        raise PeerError()
+
+
 def verify_peer(connection, uid=None):
     """Check this open socket. The caller retains it for the handshake.
 

@@ -45,7 +45,7 @@ from .card_notifications import CardSaveNotifications, capabilities as card_noti
 from .write_notifications import WriteNotifications, capabilities as write_notification_capabilities
 from .pairing_notifications import PairingNotifications, capabilities as pairing_notification_capabilities
 from .sms_notifications import SmsNotifications, capabilities as sms_notification_capabilities
-from .protocol import ProtocolError, close_fds, receive_message, receive_message_with_fds, send_message
+from .protocol import ProtocolError, receive_message, receive_message_with_fds, send_message
 from .cards import CardManager, card_edit_capabilities, is_card
 from .browser_card import BrowserCards
 from .browser_identity import BrowserIdentities
@@ -170,7 +170,7 @@ class Broker:
         self.cards = CardManager(self)
         # The extension route sits next to CDP; the operator picks the default.
         # A Windows broker in its own account has no CDP route yet: its pins go to the extension.
-        self.extension = ExtensionHub(self, default_route=devtools_handoff.windows_default_route(default_fill_route))
+        self.extension = ExtensionHub(self, default_route=default_fill_route)
         from .mobile import Mobile
         self.mobile = Mobile(self)
         self.android = AndroidTargets(android_devices_path, clock=clock)
@@ -435,8 +435,8 @@ class Broker:
                 raise ValueError("unsafe credential text")
 
     def dispatch(self, request: dict, *, delivery_ready=None) -> dict:
-        if devtools_handoff.FIELD in request:
-            # Only _serve_connection takes this field, with a passed socket, and removes it.
+        if devtools_handoff.FIELD in request or devtools_handoff.HANDLE_FIELD in request:
+            # Only _serve_connection takes these fields, with a passed or lent socket, and removes them.
             return dict(CONNECTION_ERROR)
         action = request.get("action")
         if action in fill_log.COMMANDS:
@@ -458,7 +458,7 @@ class Broker:
     def _dispatch_request(self, request: dict, *, delivery_ready=None) -> dict:
         action = request.get("action")
         refused = (devtools_handoff.refusal(action)
-                   or devtools_handoff.windows_refusal(request, self.extension.default_route))
+                   or devtools_handoff.windows_refusal(request))
         if refused is not None:
             return refused
         if action == 'subscribe-card-save':
@@ -1134,7 +1134,7 @@ def open_vault_with_password(database: Path, password: str, keyfile: Path | None
 
 def _serve_connection(connection: socket.socket, broker: Broker) -> None:
     """Handle one bounded RPC without allowing its failure to stop the listener."""
-    passed: list[int] = []  # descriptors that came with the request (devtools_handoff)
+    passed: list[int] = []  # descriptors that came with the request, or a lent socket (devtools_handoff)
     with connection:
         connection.settimeout(CONNECTION_TIMEOUT)
         try:
@@ -1159,8 +1159,11 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
             else:
                 # Elsewhere a plain read: the kernel closes any descriptor passed with it.
                 request = receive_message(connection, deadline=deadline)
+            if os.name == 'nt' and serves_another_user():
+                # The desktop user's CLI lends the Chrome socket of a CDP pin request (devtools_handoff).
+                request = devtools_handoff.take_lent(request, connection, passed, broker.extension.default_route)
             request, devtools = devtools_handoff.accept(request, passed, broker.extension.default_route)
-            close_fds(passed)
+            devtools_handoff.close_passed(passed)
             if request.get('action') == 'extension-attach':
                 # A paired browser extension's native host: one long-lived,
                 # bidirectional channel instead of one request.
@@ -1177,7 +1180,7 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
             response = CONNECTION_ERROR
         finally:
             # A descriptor that no pin took never outlives its request.
-            close_fds(passed)
+            devtools_handoff.close_passed(passed)
         try:
             send_message(connection, response)
         except ProtocolError:

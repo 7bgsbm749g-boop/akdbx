@@ -9,18 +9,20 @@ import ctypes
 from ctypes import wintypes as W
 from pathlib import Path
 import re
+import socket
 import threading
 import time
 
 import pywintypes
+import win32api
 import win32con
 import win32event
 import win32file
 import win32pipe
 
 from .runtime import client_sid
-from .windows_security import (FILE_WRITE_DATA, PIPE_CLIENT_ACCESS, current_identity, pipe_attributes, pipe_owner,
-                               verify_process)
+from .windows_security import (FILE_WRITE_DATA, PIPE_CLIENT_ACCESS, PROCESS_DUP_HANDLE, current_identity,
+                               pipe_attributes, pipe_owner, verify_process)
 
 PREFIX = '\\\\.\\pipe\\'
 CAPTURE_SUFFIX = '-capture'
@@ -40,18 +42,45 @@ def pipe_name(path, *, capture=False):
     return value
 
 
-def verify_peer(handle, *, server):
+def peer_pid(handle, *, server):
+    """The process at the other end of the pipe of ``handle``, as the kernel names it."""
     api = ctypes.WinDLL('kernel32', use_last_error=True)
     function = getattr(api, 'GetNamedPipeServerProcessId' if server else 'GetNamedPipeClientProcessId')
     function.argtypes, function.restype = [W.HANDLE, ctypes.POINTER(W.ULONG)], W.BOOL
     pid = W.ULONG()
     if not function(int(handle), ctypes.byref(pid)):
         raise PermissionError('Windows pipe peer could not be verified')
+    return pid.value
+
+
+def verify_peer(handle, *, server):
+    pid = peer_pid(handle, server=server)
     try:
-        process, _ = verify_process(pid.value)
+        process, _ = verify_process(pid)
         return process
     except Exception:
         raise PermissionError('Windows pipe peer identity could not be verified') from None
+
+
+def take_lent_handle(connection, value):
+    """A broker in its own account: its own copy of the socket ``value`` of the client process.
+
+    The desktop user's CLI lent its handles to the broker account for this request
+    (windows_security.lend_handles). The kernel names the client process; a handle that is
+    not a socket is closed and refused.
+    """
+    process = win32api.OpenProcess(PROCESS_DUP_HANDLE, False, peer_pid(connection.handle, server=False))
+    try:
+        copy = win32api.DuplicateHandle(process, value, win32api.GetCurrentProcess(), 0, False,
+                                        win32con.DUPLICATE_SAME_ACCESS)
+    finally:
+        process.Close()
+    try:
+        socket.socket(fileno=int(copy)).detach()  # Raises for a handle that is not a socket.
+    except BaseException:
+        copy.Close()
+        raise PermissionError('the lent handle is not a socket') from None
+    return copy.Detach()
 
 
 def finish_io(handle, overlapped, timeout):
