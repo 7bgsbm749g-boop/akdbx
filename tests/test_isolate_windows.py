@@ -1409,6 +1409,8 @@ def test_the_sink_configuration_of_the_helper_reaches_the_broker_account(host, t
     assert record(host)['secret_sinks'] == str(source)
     helper = [step for step in result['next'] if 'akdbx.windows_sinks' in step]
     assert len(helper) == 1 and f'python -m akdbx.windows_sinks "{source}"' in helper[0]
+    # A rerun names the helper too: start it only if it is not running.
+    assert 'Start it if it is not running' in helper[0]
     assert not any('secret sinks yet' in step for step in result['next'])
     # A run with nothing new keeps them and changes nothing; it names the helper again (an earlier run may have
     # stopped after the copy, before the broker started).

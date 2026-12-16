@@ -156,10 +156,10 @@ parts after it describe what it does, for a setup by hand.
   and the broker account only reads, so a program of your user cannot change
   which field goes to which file between runs (a run that copies the file
   names each sink, its field and its file: check them). A changed copy
-  restarts the broker. Run the
-  sink helper as you, in your desktop session (the command prints its command
-  line); after each change of your file, run the command again and restart the
-  helper. `--no-secret-sinks` removes the copy. A record under
+  restarts the broker. Keep the sink helper running as you, in your desktop
+  session (each run prints its command line; one helper at a time); after each
+  change of your file, run the command again and restart the helper.
+  `--no-secret-sinks` removes the copy. A record under
   `%ProgramFiles%\akdbx\isolated` lets `akdbx isolate --undo` reverse a run,
   also an interrupted one: it removes the service, its copy of the sink
   configuration and the trust file (or puts back the one that was there), takes the account's access entries away,

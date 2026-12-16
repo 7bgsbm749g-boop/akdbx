@@ -1688,10 +1688,11 @@ class WindowsIsolation:
                          "command again: it writes the broker's new address to the trust file.")
         self.next.append(f"As {self.user}, run 'akdbx status' to get the unlock link, then unlock the vault.")
         if self.sinks_data is not None:
-            self.next.append(f'As {self.user}, in your desktop session, run your secret sink helper with akdbx 0.85.0 '
-                             f'or newer: python -m akdbx.windows_sinks "{self.sinks_source}". It lets the broker '
-                             f'account deliver. After each change of {self.sinks_source}, restart the helper and run '
-                             'this command again.')
+            self.next.append(f'As {self.user}, in your desktop session, keep your secret sink helper running (akdbx '
+                             f'0.85.0 or newer): python -m akdbx.windows_sinks "{self.sinks_source}". Start it if it '
+                             'is not running (a second helper cannot take the pipe of the first); it lets the broker '
+                             f'account deliver. After each change of {self.sinks_source}, run this command again and '
+                             'restart the helper.')
         if self.ssh_agent and not self.agent_failed:
             self.next.append(f'Use SSH_AUTH_SOCK={self.agent_pipe} for ssh and Git with the Windows OpenSSH client: '
                              "'akdbx ssh env --shell powershell' prints it, and 'akdbx ssh git-setup' signs commits.")
