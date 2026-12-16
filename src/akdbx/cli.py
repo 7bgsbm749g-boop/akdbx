@@ -1295,9 +1295,13 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
     try:
         from .desktop_lock import watch_locks
         from .runtime import service_stop
+        stop = service_stop()
         with watch_locks(broker):
-            # A Windows service (windows_service) ends the broker with its stop event.
-            serve(args.socket, broker, service_stop())
+            if stop is None:
+                serve(args.socket, broker)
+            else:
+                # A Windows service (windows_service) ends the broker with its stop event.
+                serve(args.socket, broker, stop)
     except KeyboardInterrupt:
         print("\nBroker locked.", file=sys.stderr)
     finally:

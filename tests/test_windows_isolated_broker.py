@@ -672,7 +672,9 @@ def test_a_windows_service_runs_the_broker_and_locks_with_the_desktop_session():
             if state == win32service.SERVICE_RUNNING:
                 try:
                     status = _ping(pipe, broker.sid)
-                    break
+                    # The lock watch starts beside the pipe: wait until it listens.
+                    if status['lock_event_sources'].get('windows_service') != 'starting':
+                        break
                 except (OSError, pywintypes.error):
                     pass
             assert time.monotonic() < deadline, 'the service did not answer'

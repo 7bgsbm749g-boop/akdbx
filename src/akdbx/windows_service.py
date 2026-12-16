@@ -16,12 +16,14 @@ import os
 import queue
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 WTS_SESSION_LOGOFF, WTS_SESSION_LOCK = 6, 7
 PBT_APMSUSPEND, PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC = 4, 7, 18
-# Seconds that a suspend waits for the lock, as the window helper does (windows_lock_helper.WAIT_FOR_LOCK).
-WAIT_FOR_LOCK = 60
+# Seconds that a suspend waits for the lock. Longer than the suspend deadline (about 2 s; Windows decides
+# when to suspend), and shorter than the 30 s in which a service control handler must return.
+WAIT_FOR_LOCK = 25
 LOG_NAME = 'service.log'
 
 
@@ -30,6 +32,8 @@ class Events:
 
     def __init__(self):
         self._requests = queue.SimpleQueue()
+        # False when Windows refused the suspend and resume callback (suspend_resume_events).
+        self.power_registered = None
 
     def request_lock(self, wait=False):
         done = threading.Event()
@@ -39,7 +43,8 @@ class Events:
 
     def listen(self, lock, stop, ready):
         """The lock-watch source of a broker in a service (desktop_lock._windows_service)."""
-        ready()
+        # As for logind: signals-only means that a suspend may not wait for the lock.
+        ready('signals-only' if self.power_registered is False else 'listening')
         while not stop.is_set():
             try:
                 done = self._requests.get(timeout=0.5)
@@ -77,9 +82,10 @@ def served_session(session_id):
         return True
 
 
-def handle(control, event_type, data, events=EVENTS):
+def handle(control, event_type, data, events=None):
     """Answer a session or power control of the service control manager."""
     import win32service
+    events = EVENTS if events is None else events
     if control == win32service.SERVICE_CONTROL_SESSIONCHANGE:
         if event_type in (WTS_SESSION_LOCK, WTS_SESSION_LOGOFF):
             # pywin32 passes the WTSSESSION_NOTIFICATION as (session ID,).
@@ -93,13 +99,52 @@ def handle(control, event_type, data, events=EVENTS):
     return 0
 
 
-def _register_suspend_resume(status_handle):
-    """Get suspend and resume events also on Modern Standby computers."""
-    api = ctypes.WinDLL('user32', use_last_error=True)
-    register = api.RegisterSuspendResumeNotification
-    register.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    register.restype = ctypes.c_void_p
-    return register(ctypes.c_void_p(int(status_handle)), 1)  # DEVICE_NOTIFY_SERVICE_HANDLE
+class _SubscribeParameters(ctypes.Structure):  # DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+    _fields_ = [('Callback', ctypes.c_void_p), ('Context', ctypes.c_void_p)]
+
+
+_POWER_CALLBACK = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p)
+
+
+def _power_api():
+    api = ctypes.WinDLL('powrprof', use_last_error=True)
+    register, unregister = api.PowerRegisterSuspendResumeNotification, api.PowerUnregisterSuspendResumeNotification
+    register.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    register.restype = ctypes.c_uint32
+    unregister.argtypes = [ctypes.c_void_p]
+    unregister.restype = ctypes.c_uint32
+    return register, unregister
+
+
+def power_callback(events=None):
+    """The power manager's suspend and resume callback: the same answer as the service's power control."""
+    import win32service
+
+    def notify(context, kind, setting):
+        handle(win32service.SERVICE_CONTROL_POWEREVENT, kind, None, events)
+        return 0
+    return _POWER_CALLBACK(notify)
+
+
+@contextmanager
+def suspend_resume_events(events=None):
+    """Register for suspend and resume callbacks, which Modern Standby computers send only on request.
+
+    Yields True when Windows accepted the registration. A service also gets the ordinary power controls.
+    """
+    events = EVENTS if events is None else events
+    register, unregister = _power_api()
+    callback = power_callback(events)
+    parameters = _SubscribeParameters(ctypes.cast(callback, ctypes.c_void_p), None)
+    registration = ctypes.c_void_p()
+    events.power_registered = register(2, ctypes.byref(parameters), ctypes.byref(registration)) == 0  # CALLBACK
+    if not events.power_registered:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        unregister(registration)
 
 
 def _local_app_data():
@@ -119,7 +164,15 @@ def command_line(argv):
         raise ValueError('the service command line is not a valid akdbx command line') from None
     if args.command != 'serve':
         raise ValueError('the service runs only the akdbx serve command')
-    return argv if args.no_print_unlock_link else [*argv, '--no-print-unlock-link']
+    if args.no_print_unlock_link:
+        return argv
+    # Before a "--" that ends the options, if the command line has one.
+    start = argv.index('serve')
+    end = argv.index('--', start) if '--' in argv[start:] else len(argv)
+    argv = [*argv[:end], '--no-print-unlock-link', *argv[end:]]
+    if not cli.parser().parse_args(argv).no_print_unlock_link:
+        raise ValueError('the service could not turn off the printed unlock link')
+    return argv
 
 
 def run(argv, stop):
@@ -137,11 +190,15 @@ def run(argv, stop):
                 print(f'akdbx service: {exc}', file=log)
                 return 2
             runtime.set_service_stop(stop)
-            try:
-                return cli.main(argv)
-            except Exception as exc:
-                print(f'akdbx service: the broker stopped: {type(exc).__name__}', file=log)
-                raise
+            with suspend_resume_events() as registered:
+                if not registered:
+                    print('akdbx service: Windows refused the suspend and resume callback; on a Modern Standby '
+                          'computer the vault may not lock before sleep', file=log)
+                try:
+                    return cli.main(argv)
+                except Exception as exc:
+                    print(f'akdbx service: the broker stopped: {type(exc).__name__}', file=log)
+                    raise
         finally:
             # Never a closed log: a service has no console, so these were None.
             sys.stdout, sys.stderr = streams
@@ -158,10 +215,6 @@ def _service_class(argv):
         def __init__(self, args):
             super().__init__(args)
             self.stop = threading.Event()
-            try:
-                _register_suspend_resume(self.ssh)
-            except (OSError, TypeError, ValueError):
-                pass  # Computers with sleep (S3) still send the suspend event.
 
         def GetAcceptedControls(self):
             return (super().GetAcceptedControls() | win32service.SERVICE_ACCEPT_SESSIONCHANGE
@@ -205,4 +258,7 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    # Run the importable module, not this __main__ copy: the broker's lock watch imports
+    # akdbx.windows_service, and the service control handler must use the same EVENTS.
+    from akdbx.windows_service import main as _main
+    sys.exit(_main())

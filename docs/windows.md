@@ -202,13 +202,16 @@ with your session. A later release adds `akdbx isolate` for Windows.
   Give the broker account the **Log on as a service** right (the Services
   console gives it when you set the account on the **Log On** tab, or use
   Local Security Policy). Then create the service with the broker's command
-  line after `-m akdbx.windows_service`:
+  line after `-m akdbx.windows_service`. Give absolute paths: a service starts
+  in `C:\Windows\System32`. The broker account must be able to open the
+  vault, certificate and key; for example, in its own folder:
 
   ```powershell
   $python = 'C:\Program Files\Python313\python.exe'
+  $state = 'C:\Users\akdbx-broker\AppData\Local\akdbx'
   New-Service -Name akdbx-alice -StartupType Automatic -Credential .\akdbx-broker -BinaryPathName (
-    "`"$python`" -E -P -m akdbx.windows_service --socket \\.\pipe\akdbx-alice serve " +
-    "`"VAULT`" --tls-cert `"CERT.pem`" --tls-key `"KEY.pem`" --client-sid S-1-5-21-...-1001")
+    "`"$python`" -E -P -m akdbx.windows_service --socket \\.\pipe\akdbx-alice serve `"$state\vault.kdbx`" " +
+    "--tls-cert `"$state\cert.pem`" --tls-key `"$state\key.pem`" --client-sid S-1-5-21-...-1001")
   Start-Service akdbx-alice
   ```
 
@@ -217,9 +220,13 @@ with your session. A later release adds `akdbx isolate` for Windows.
   `%LOCALAPPDATA%\akdbx\service.log` of the broker account. It locks the
   vault when a session of the user of `--client-sid` locks or ends, and when
   it cannot read the user of the session; a lock of another user's session
-  does not lock it. `akdbx status` then shows
-  `"lock_event_sources": {"windows_service": "listening"}`. `Stop-Service`
-  ends the broker.
+  does not lock it. To read the user of another user's session, the broker
+  account needs the Query Information permission of Remote Desktop Services;
+  without it, a lock of any other session also locks the vault. `akdbx status`
+  then shows `"lock_event_sources": {"windows_service": "listening"}`, or
+  `signals-only` when Windows refused the suspend callback that Modern Standby
+  computers need (the service log says so; session locks still lock the
+  vault). `Stop-Service` ends the broker.
 - In an isolated setup the relay settings belong to the broker account: run
   `akdbx relay enable` or `relay rotate` as that account. After a rotation or
   another origin change, an administrator writes the new origin into
