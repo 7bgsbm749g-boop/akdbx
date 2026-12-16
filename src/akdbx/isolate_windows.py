@@ -688,10 +688,15 @@ class Host:
             os.replace(temporary, target)
         except BaseException:
             try:
-                os.chmod(temporary, 0o600)  # clears the read-only attribute
                 os.unlink(temporary)
-            except OSError:
+            except FileNotFoundError:
                 pass
+            except OSError:
+                try:
+                    os.chmod(temporary, 0o600)  # a read-only copy: clear the attribute, then remove it
+                    os.unlink(temporary)
+                except OSError:
+                    pass
             raise
 
     def digest(self, path):
@@ -929,6 +934,7 @@ class WindowsIsolation:
         self.granted = []
         self.vault_sddl = None
         self.moved = False  # --vault-place move: the broker account has its complete copy
+        self.remind_access = False  # a changed placement took the account's access to outside folders away
         self.served_vault = self.served_key = None  # the files that the broker opens
         self.service_command = None
         self.password = None
@@ -1295,7 +1301,7 @@ class WindowsIsolation:
                 'task_before': self.task_before, 'trust_before': self.trust_before, 'granted': self.granted,
                 'service_command': self.service_command,
                 'vault_sddl': self.vault_sddl, 'restart_pending': self.restart_pending,
-                'completed': self.completed}
+                'remind_access': self.remind_access, 'completed': self.completed}
 
     def save_record(self):
         if not self.dry:
@@ -1331,6 +1337,8 @@ class WindowsIsolation:
         self.applied_routes = previous.get('applied_routes')
         if not self.fresh:
             self.completed = bool(previous.get('completed'))
+        # Kept until a run starts the broker: a run that stops before it says it again.
+        self.remind_access = self.transition or bool(previous.get('remind_access'))
         if not (self.transition or self.fresh):
             self.granted = [list(item) for item in previous.get('granted', [])]
             self.vault_sddl = previous.get('vault_sddl')
@@ -1748,12 +1756,14 @@ class WindowsIsolation:
                           f'service (Restart-Service -Name {self.service_name}).')
             first = not self.completed
             self.completed = True
+            remind, self.remind_access = self.remind_access, False
             # The route note compares with the routes of the last service that started, not with a failed run's.
             routes_changed, self.applied_routes = self.applied_routes != self.routes(), self.routes()
             self.save_record()
         else:
             first, routes_changed = not self.completed, self.applied_routes != self.routes()
-        self.next_steps(first, routes_changed)
+            remind = self.remind_access
+        self.next_steps(first, routes_changed, remind)
         return {'ok': True, 'dry_run': self.dry, 'user': self.user, 'account': self.account,
                 'service': self.service_name, 'pipe': self.pipe, 'vault': str(self.vault), 'vault_place': self.place,
                 'served_vault': str(self.served_vault), 'access': self.access, 'origin': self.origin,
@@ -1789,6 +1799,9 @@ class WindowsIsolation:
             elif admins:
                 with self.host.exact(target, write=True) as handle:
                     if handle is None or not self.host.is_directory(handle):
+                        if replace:  # a merge record must come back whole: undo stops and keeps its record
+                            raise Refusal(f'{target} is in the place of the merge record {source} (a file, a link, '
+                                          'or it leads to another place): move it away, then run this again')
                         self.note(f'{target} is left as it is (a file, a link, or it leads to another place)')
                         return
                     self.host.change_entries(handle, ADMINISTRATORS, FULL, 0)
@@ -1884,7 +1897,7 @@ class WindowsIsolation:
             return [None, 'extension']
         return [str(self.cdp_profile) if self.cdp_profile else None, self.default_route]
 
-    def next_steps(self, first, routes_changed=False):
+    def next_steps(self, first, routes_changed=False, remind=False):
         if first or (self.previous or {}).get('origin') != self.origin:
             self.next.append(f'The page now opens at {self.origin}. Forget the old address: it is no longer used.')
         self.next.append("If the unlock link later fails because the relay moved the broker to a new port, run this "
@@ -1925,7 +1938,7 @@ class WindowsIsolation:
         if first:
             self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
                              'your own broker: add them there.')
-        if first or self.transition:  # a changed placement took the account's access to them away
+        if first or remind:  # a changed placement took the account's access to them away
             self.next.append('Merge and admission sources and snapshot folders outside the vault folder need access '
                              f'for {self.account} (docs/windows.md, "Broker in its own account").')
         for line in self.next:

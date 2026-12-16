@@ -1627,6 +1627,40 @@ def test_keep_and_move_give_the_earlier_placement_back_first(host, tmp_path):
     assert kept['vault_place'] == 'keep'
 
 
+def test_the_access_reminder_of_a_changed_placement_outlives_a_run_that_stops(host, tmp_path):
+    make(host, tmp_path).execute()
+    host.relay['changed'] = False
+    host.fail_copy = host.vault
+    with pytest.raises(OSError):
+        make(host, tmp_path, vault_place='move', wheel=None).execute()
+    host.fail_copy = None
+    reminder = 'Merge and admission sources and snapshot folders'
+    retried = make(host, tmp_path, wheel=None).execute()  # the record keeps move
+    assert retried['vault_place'] == 'move' and any(step.startswith(reminder) for step in retried['next'])
+    # Said once the broker started with the new placement (#185 A5).
+    again = make(host, tmp_path, wheel=None).execute()
+    assert not any(step.startswith(reminder) for step in again['next'])
+
+
+def test_undo_stops_when_a_file_is_in_the_place_of_a_merge_record(host, tmp_path):
+    _merge_record(host)
+    make(host, tmp_path, vault_place='move').execute()
+    copy = _moved(host)
+    copy.write_bytes(b'the broker saved this')
+    sync = host.profile_dir / 'Sync'
+    (sync / '.vault.kdbx.akdbx-merge-0123' / 'receipt.json').unlink()
+    (sync / '.vault.kdbx.akdbx-merge-0123').rmdir()
+    (sync / '.vault.kdbx.akdbx-merge-0123').write_text('in the way')
+    with pytest.raises(Refusal, match='in the place of the merge record'):
+        make(host, tmp_path, undo=True).undo()
+    # No success: the record stays for a new undo (#185 A8).
+    assert not record(host).get('given_back')
+    (sync / '.vault.kdbx.akdbx-merge-0123').unlink()
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and host.vault.read_bytes() == b'the broker saved this'
+    assert (sync / '.vault.kdbx.akdbx-merge-0123' / 'receipt.json').read_text() == '{"state": "saved"}'
+
+
 def test_a_new_move_keeps_an_earlier_copy_aside(host, tmp_path):
     make(host, tmp_path, vault_place='move').execute()
     make(host, tmp_path, undo=True).undo()
@@ -1680,6 +1714,12 @@ def test_a_copy_keeps_the_read_only_attribute(tmp_path):
                       for name in ('copy.kdbx', 'writable.kdbx')]
         assert (tmp_path / 'copy.kdbx').read_bytes() == b'kdbx' and attributes == [win32con.FILE_ATTRIBUTE_READONLY, 0]
         assert sorted(os.listdir(tmp_path)) == ['copy.kdbx', 'vault.kdbx', 'writable.kdbx']
+        # A copy that cannot take its name leaves no temporary file, also a read-only one (#185 A9).
+        (tmp_path / 'folder').mkdir()
+        win32file.SetFileAttributes(str(source), win32con.FILE_ATTRIBUTE_READONLY)
+        with pytest.raises(OSError):
+            host.copy_file(source, tmp_path / 'folder', sddl)
+        assert not [name for name in os.listdir(tmp_path) if name.startswith('.akdbx-copy-')]
     finally:
         for path in tmp_path.iterdir():
             os.chmod(path, 0o600)
