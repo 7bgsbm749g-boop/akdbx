@@ -1,5 +1,6 @@
 """Windows integration tests for native KDBX merge and snapshot admission."""
 from datetime import datetime, timedelta, timezone
+import hashlib
 import io
 import json
 import os
@@ -278,6 +279,9 @@ def test_invalid_source_preserves_target(pair, private_dir, damage):
     assert not result['ok'], result
     assert MASTER not in json.dumps(result)
     assert target.read_bytes() == before
+    if damage in {'different-key', 'invalid-file'}:
+        # A broker of the desktop user names the encrypted source it read, as before 0.80.0.
+        assert result['source_sha256'] == hashlib.sha256(source.read_bytes()).hexdigest(), result
     assert not broker.dispatch({'action': 'ping'})['recovery_required']
     assert broker.dispatch({'action': 'search', 'query': 'Left only'})['entries']
 

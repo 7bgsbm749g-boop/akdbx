@@ -4,9 +4,11 @@ These run as one account and give another account's SID (the served desktop user
 lists of their own folders. tests/test_windows_isolated_broker.py saves such a vault as a real second
 account (GitHub Actions only).
 """
+from datetime import timedelta
 import hashlib
 import io
 import json
+from pathlib import Path
 import shutil
 import sys
 import uuid
@@ -285,3 +287,40 @@ def test_a_failed_merge_names_no_digest_of_a_source_that_is_not_a_vault(tmp_path
     assert not result['ok'] and result['error'].startswith('source cannot be opened'), result
     assert 'source_sha256' not in result
     assert hashlib.sha256(b'synthetic broker key').hexdigest() not in json.dumps(result)
+
+
+def test_merge_status_finds_an_admission_in_the_bound_folder_behind_a_planted_record(tmp_path, serving):
+    from akdbx import admission, versions
+    from test_windows_merge import BASE_TIME, MASTER as SYNTHETIC, base_vault, edited
+    folder, snapshots = _users_folder(tmp_path), _folder(tmp_path / 'snapshots')
+    vault = PyKeePass(io.BytesIO(base_vault()), password=SYNTHETIC)
+    versions.ensure(vault, versions.collect([vault], capture=True))
+    buffer = io.BytesIO()
+    vault.save(buffer)
+    target = folder / 'vault.kdbx'
+    target.write_bytes(buffer.getvalue())
+
+    def newer(candidate):
+        entry = candidate.find_entries(title='Shared', first=True)
+        entry.save_history()
+        entry.password = 'synthetic newer phone value'
+        entry.mtime = BASE_TIME + timedelta(days=2)
+    source = _folder(tmp_path / 'incoming') / 'incoming.kdbx'
+    source.write_bytes(edited(target.read_bytes(), newer))
+    broker = Broker(open_vault_with_password(target, SYNTHETIC), object())
+    operation = uuid.uuid4().hex
+    result = broker.dispatch({'action': 'admit', 'source': str(source), 'snapshot_directory': str(snapshots),
+                              'policy': admission.POLICY, 'verification': admission.VERIFICATION,
+                              'operation_id': operation})
+    assert result['ok'] and result['state'] == 'saved', result
+    assert Path(result['receipt_path']).parent.parent == snapshots
+    # The admitted vault replaced the one in the served user's folder, and that user keeps full control.
+    assert target.read_bytes() == source.read_bytes()
+    assert _security(target)[0] == {OWN: FULL, SYSTEM: FULL, OTHER_USER: FULL}
+    # A program of the served user puts a record with the same ID in the vault folder: merge-status skips it
+    # and reports the broker's own record in the bound folder.
+    planted = folder / f'.vault.kdbx.akdbx-merge-{operation}'
+    planted.mkdir()
+    (planted / 'receipt.json').write_text(json.dumps({'operation_id': operation, 'state': 'failed', 'ok': False}))
+    status = broker.dispatch({'action': 'merge-status', 'operation_id': operation})
+    assert status['state'] == 'saved' and Path(status['receipt_path']).parent.parent == snapshots, status

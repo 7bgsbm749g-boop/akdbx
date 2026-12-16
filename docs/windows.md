@@ -176,8 +176,9 @@ folder. Later releases add a Windows service with lock events, and
   user owns or can change) belongs to the broker
   account and gives your user full control, so KeePassXC and sync tools can
   still open and save it; in a folder of the broker account it stays private
-  to that account. Its other files there (backups, records, the lock) stay
-  private to the broker account. A program that replaces the vault with a file
+  to that account. The other files that it creates there (backups, save and
+  merge records) stay private to the broker account; the files of your earlier
+  broker keep your access, and the broker goes on using that write lock. A program that replaces the vault with a file
   that has no entry for the broker account (for example, a file moved in from
   another folder) takes the broker's access away until you run the
   `vault.kdbx` line again; the inherited entry (`(OI)`) covers a new file that

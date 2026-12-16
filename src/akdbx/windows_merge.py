@@ -15,6 +15,7 @@ from . import windows_security as security
 from .merge import (MergeError, MergeManager, _check_ambiguity, _counts, _digest, _open,
                     merge_images, synchronize_deletions, verify_history)
 from .persistence import SaveError, serialize_encrypted
+from .runtime import serves_another_user
 from .windows_store import ForeignReceipt, WindowsVaultStore, read_merge_receipt
 
 ERROR_ALREADY_EXISTS = 183
@@ -175,7 +176,10 @@ class WindowsMergeManager(MergeManager):
                     for filename, data in snapshots:
                         if read_snapshot(bundle / filename)[0] != data:
                             raise MergeError('encrypted input snapshot verification failed; admission refused')
-                receipt['target_sha256'] = _digest(previous)
+                # A broker in its own account names the source's digest only after it opened the source as
+                # a vault (below): its client must not learn the digest of the broker's own key or state files.
+                receipt.update(target_sha256=_digest(previous),
+                               **({} if serves_another_user() else {'source_sha256': _digest(incoming)}))
                 current_open_started = time.monotonic()
                 if refresh_target:
                     receipt.update(broker_sha256=_digest(broker_image), target_refreshed=stale)
@@ -194,8 +198,6 @@ class WindowsMergeManager(MergeManager):
                     other = _open(incoming, self.broker.vault)
                 except Exception:
                     raise MergeError('source cannot be opened with broker credentials; different source credentials are unsupported') from None
-                # Only now: a broker in its own account must not tell its client the digest of a file that
-                # is not a vault it can open (its own key or state files).
                 receipt['source_sha256'] = _digest(incoming)
                 originals = (*originals, other)
                 if admitting:
