@@ -4,7 +4,9 @@ These run as one account and give another account's SID (the served desktop user
 lists of their own folders. tests/test_windows_isolated_broker.py saves such a vault as a real second
 account (GitHub Actions only).
 """
+import hashlib
 import io
+import json
 import shutil
 import sys
 import uuid
@@ -198,3 +200,88 @@ def test_only_a_broker_that_serves_another_user_shares_a_file(not_serving, monke
     dacl = descriptor.GetSecurityDescriptorDacl()
     assert {win32security.ConvertSidToStringSid(dacl.GetAce(i)[2]): dacl.GetAce(i)[1]
             for i in range(dacl.GetAceCount())} == {OWN: FULL, SYSTEM: FULL, OTHER_USER: FULL}
+
+
+def test_merge_status_reports_only_records_that_the_broker_account_wrote(tmp_path, serving):
+    folder = _users_folder(tmp_path)
+    target = _quick_vault(folder / 'vault.kdbx')
+    source = _folder(tmp_path / 'incoming') / 'incoming.kdbx'
+    shutil.copyfile(target, source)
+    broker = Broker(open_vault_with_password(target, MASTER), object())
+    # A program of the served user makes a record that claims a saved merge; the folder's entries let it.
+    operation = uuid.uuid4().hex
+    bundle = folder / f'.vault.kdbx.akdbx-merge-{operation}'
+    bundle.mkdir()
+    (bundle / 'receipt.json').write_text(json.dumps({'operation_id': operation, 'state': 'saved', 'ok': True}))
+    assert OTHER_USER in _security(bundle)[0]
+    refusal = 'merge receipt not written by this broker account; do not infer success'
+    assert broker.dispatch({'action': 'merge-status', 'operation_id': operation}) == {'ok': False, 'error': refusal}
+    # A merge with that ID reports the same refusal, not the planted success, and leaves the vault as it was.
+    before = target.read_bytes()
+    result = broker.dispatch({'action': 'merge', 'source': str(source), 'operation_id': operation})
+    assert not result['ok'] and result['state'] == 'failed' and result['error'] == refusal, result
+    assert target.read_bytes() == before
+    # The record only claims a finished merge, so it does not block saves; the broker's own records still report.
+    saved = broker.dispatch({'action': 'merge', 'source': str(source), 'operation_id': uuid.uuid4().hex})
+    assert saved['ok'] and saved['state'] in {'saved', 'unchanged'}, saved
+    assert broker.dispatch({'action': 'merge-status', 'operation_id': saved['operation_id']})['ok']
+
+
+def test_callbacks_and_pending_writes_do_not_trust_the_served_user(tmp_path, serving, monkeypatch):
+    folder = _users_folder(tmp_path)
+    target = _quick_vault(folder / 'vault.kdbx')
+    # A file of the broker's own state that the served user could change.
+    state = _users_folder(tmp_path) / 'state.json'
+    state.write_bytes(b'{}')
+
+    def trusted():
+        try:
+            security.read_private(state)
+        except PermissionError:
+            return False
+        return True
+    seen = []
+
+    def mutate(candidate):
+        seen.append(('mutate', trusted()))
+        candidate.add_entry(candidate.root_group, 'Saved', 'synthetic', 'synthetic-value')
+    opened = open_vault_with_password(target, MASTER)
+    opened._akdbx_store.commit(opened, mutate, verify_candidate=lambda verified: seen.append(('verify', trusted())))
+    source = _folder(tmp_path / 'incoming') / 'incoming.kdbx'
+    shutil.copyfile(target, source)
+    incoming = PyKeePass(str(source), password=MASTER)
+    incoming.add_entry(incoming.root_group, 'Incoming only', 'synthetic', 'synthetic-value')
+    incoming.save()
+    broker = Broker(open_vault_with_password(target, MASTER), object())
+    monkeypatch.setattr(broker.writes, 'invalidate_revision', lambda *args, **kwargs: seen.append(('pending writes', trusted())))
+    result = broker.dispatch({'action': 'merge', 'source': str(source), 'operation_id': uuid.uuid4().hex})
+    assert result['ok'] and result['state'] == 'saved', result
+    assert seen == [('mutate', False), ('verify', False), ('pending writes', False)]
+
+
+@pytest.mark.parametrize('entry, shared', [
+    ('(A;OICIIO;FA;;;{client})', False),  # only for the files made in it
+    ('(A;;FR;;;{client})', False),        # the served user can read the folder, not change it
+    ('(A;OICI;0x1301BF;;;{client})', True),
+])
+def test_only_a_folder_that_the_served_user_can_change_shares_the_saved_vault(tmp_path, serving, entry, shared):
+    folder = tmp_path / ('vault-' + uuid.uuid4().hex[:8])
+    win32file.CreateDirectory(str(folder), _attributes(
+        f'D:P(A;OICI;FA;;;{OWN})(A;OICI;FA;;;{SYSTEM})' + entry.format(client=OTHER_USER)))
+    vault = _quick_vault(folder / 'vault.kdbx')
+    opened = open_vault_with_password(vault, MASTER)
+    assert opened._akdbx_store.shared_folder() is shared
+    opened._akdbx_store.commit(opened, lambda c: c.add_entry(c.root_group, 'Saved', 'synthetic', 'synthetic-value'))
+    assert (OTHER_USER in _security(vault)[0]) is shared
+
+
+def test_a_failed_merge_names_no_digest_of_a_source_that_is_not_a_vault(tmp_path, serving):
+    target = _quick_vault(_users_folder(tmp_path) / 'vault.kdbx')
+    # A private file of the broker account, as its TLS key is.
+    key = _folder(tmp_path / 'state') / 'key.pem'
+    security.write_new(key, b'synthetic broker key')
+    broker = Broker(open_vault_with_password(target, MASTER), object())
+    result = broker.dispatch({'action': 'merge', 'source': str(key), 'operation_id': uuid.uuid4().hex})
+    assert not result['ok'] and result['error'].startswith('source cannot be opened'), result
+    assert 'source_sha256' not in result
+    assert hashlib.sha256(b'synthetic broker key').hexdigest() not in json.dumps(result)

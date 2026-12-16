@@ -161,16 +161,19 @@ folder. Later releases add a Windows service with lock events, and
     ForEach-Object { icacls $_.FullName /grant 'akdbx-broker:F' /T }
   ```
 
-  A key file needs `icacls KEY_FILE /grant 'akdbx-broker:R'`. If you bound a
-  snapshot folder (`admit --snapshot-dir`), also run
+  A key file needs `icacls KEY_FILE /grant 'akdbx-broker:R'`, and so does
+  each merge or admission source (`merge SOURCE`, `admit SOURCE`); when one of
+  them is outside the vault folder, also give `(RX)` on each folder above it,
+  as above. If you bound a snapshot folder (`admit --snapshot-dir`), also run
   `icacls SNAPSHOT_FOLDER /grant 'akdbx-broker:F' /T`, and give read access to
-  each folder above it as above.
+  each folder above it as above. `M` on the vault includes the delete right
+  that a save needs to replace it.
   A broker with `--client-sid` then accepts your user as the owner of the
   vault, its folders and these files, and accepts access entries for your
   user, the broker account, SYSTEM and Administrators. An entry for a group or
   another user that can change the vault folder, or open the vault, still
   stops it. Each vault that it saves in a folder of your user (one that your
-  user owns or whose access list names your user) belongs to the broker
+  user owns or can change) belongs to the broker
   account and gives your user full control, so KeePassXC and sync tools can
   still open and save it; in a folder of the broker account it stays private
   to that account. Its other files there (backups, records, the lock) stay
@@ -180,7 +183,12 @@ folder. Later releases add a Windows service with lock events, and
   `vault.kdbx` line again; the inherited entry (`(OI)`) covers a new file that
   a program creates in the vault folder. Your user is trusted only for the
   vault and its files: the broker's own files (TLS key, relay settings, broker
-  identity) stay private to the broker account.
+  identity, notifications) stay private to the broker account. `merge-status`
+  reports only a merge record that the broker account wrote: a record that
+  your user owns or can change (also one of your own earlier broker) gets
+  "merge receipt not written by this broker account; do not infer success".
+  A failed merge names the source's SHA-256 only after the broker opened it as
+  a vault.
 - In an isolated setup the relay settings belong to the broker account: run
   `akdbx relay enable` or `relay rotate` as that account. After a rotation or
   another origin change, an administrator writes the new origin into

@@ -95,26 +95,34 @@ except BaseException:
     traceback.print_exc()
     raise
 '''
-# Run as a broker account: open the vault in the desktop user's folder and save it once.
+# Run as a broker account: open the vault in the desktop user's folder and save it once, or (status:ID)
+# read the record of a merge as merge-status does.
 SAVE = r'''
 import sys, traceback
 from pathlib import Path
+from types import SimpleNamespace
 result, vault, client, title = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 try:
     from akdbx import runtime
+    from akdbx.windows_merge import WindowsMergeManager
     from akdbx.windows_store import WindowsVaultStore
     if client != 'none':
         runtime.set_client_sid(client)
     store = WindowsVaultStore(vault)
-    stage = 'open'
+    stage = 'status' if title.startswith('status:') else 'open'
     try:
-        opened = store.open('synthetic master')
-        stage = 'commit'
-        store.commit(opened, lambda c: c.add_entry(c.root_group, title, 'synthetic', 'synthetic-value'))
+        if stage == 'status':
+            merges = WindowsMergeManager(SimpleNamespace(vault=None))
+            merges.database = vault
+            state = merges.status(title[len('status:'):])['state']
+        else:
+            opened = store.open('synthetic master')
+            stage = 'commit'
+            store.commit(opened, lambda c: c.add_entry(c.root_group, title, 'synthetic', 'synthetic-value'))
     except Exception as exc:
         outcome = 'REFUSED %s %s: %s' % (stage, type(exc).__name__, exc)
     else:
-        outcome = 'SAVED'
+        outcome = 'STATUS ' + state if stage == 'status' else 'SAVED'
 except BaseException:
     outcome = 'ERROR ' + traceback.format_exc()
 result.write_text(outcome, encoding='utf-8')
@@ -577,6 +585,14 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder():
         final = PyKeePass(str(vault), password='synthetic master')
         assert final.find_entries(title='Saved by a second editor', first=True).password == 'synthetic-second'
         assert final.find_entries(title='Saved by the broker again', first=True) is not None
+        # A program of the desktop user writes a merge record that claims success: merge-status refuses it.
+        operation = uuid.uuid4().hex
+        planted = folder / f'.vault.kdbx.akdbx-merge-{operation}'
+        planted.mkdir()
+        (planted / 'receipt.json').write_text(json.dumps({'operation_id': operation, 'state': 'saved', 'ok': True}))
+        outcome = save(own, 'status:' + operation)
+        assert outcome == ('REFUSED status ForeignReceipt: merge receipt not written by this broker account; '
+                           'do not infer success'), outcome
     finally:
         win32net.NetUserDel(None, broker.name)
         for path in (home, snapshots, shared):

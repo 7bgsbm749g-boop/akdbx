@@ -29,11 +29,22 @@ def file_identity(info):
     return info[4], info[8], info[9]
 
 
+class ForeignReceipt(SaveError):
+    """A merge bundle that the desktop user served by this broker could have written."""
+
+
 @security.vault_files()
-def read_merge_receipt(bundle, operation_id):
-    """Read a bounded receipt only from its private, correctly identified bundle."""
+def read_merge_receipt(bundle, operation_id, *, written_here=False):
+    """Read a bounded receipt only from its private, correctly identified bundle.
+
+    ``written_here``: the receipt is reported as this broker's result (merge-status), so a bundle
+    that the served desktop user owns or can change is refused (ForeignReceipt). The recovery scan
+    reads those too: they can only block use, and that user can delete them anyway.
+    """
     try:
-        with security.checked_handle(bundle, directory=True):
+        with security.checked_handle(bundle, directory=True) as handle:
+            if written_here and security.client_can_change(handle):
+                raise ForeignReceipt('merge receipt not written by this broker account; do not infer success')
             data, _ = security.read_private(Path(bundle) / 'receipt.json', limit=16384)
     except pywintypes.error as exc:
         if exc.winerror in {2, 3}:
@@ -377,11 +388,11 @@ class WindowsVaultStore:
     @security.vault_files()
     def shared_folder(self):
         """True when this broker serves another user and the vault folder is that user's (it owns the
-        folder or its access list names it): a vault saved there then gives that user full access, so
-        its editors and sync tools can still open and save the vault."""
+        folder or can change it): a vault saved there then gives that user full access, so its
+        editors and sync tools can still open and save the vault."""
         with security.checked_handle(self.path.parent, directory=True, private=False,
                                      access=ntsecuritycon.FILE_READ_ATTRIBUTES | win32con.READ_CONTROL) as handle:
-            return security.names_client(handle)
+            return security.client_can_change(handle)
 
     @staticmethod
     def _replace(source, destination):
@@ -410,14 +421,16 @@ class WindowsVaultStore:
                     if snapshot != self.expected:
                         raise SaveError('vault changed on disk; restart and unlock')
                     candidate = copy.deepcopy(vault)
-                    mutate(candidate)
+                    with security.broker_files():
+                        mutate(candidate)
                     encrypted = serialize_encrypted(candidate)
                     if len(encrypted) > 128 * 1024 * 1024:
                         raise SaveError('encrypted vault exceeds the Windows input budget; update not saved')
                     verified = open_encrypted(encrypted, candidate.password, candidate.keyfile)
                     verify(verified, retained)
                     if verify_candidate is not None:
-                        verify_candidate(verified)
+                        with security.broker_files():
+                            verify_candidate(verified)
                     identifier = secrets.token_hex(16)
                     prefix = '.' + self.path.name + '.akdbx-'
                     backup = self.path.parent / (prefix + 'backup-' + identifier)

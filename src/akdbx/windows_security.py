@@ -312,19 +312,24 @@ def guard_venv_launcher(launcher):
 
 
 @contextmanager
-def vault_files():
+def vault_files(trusted=True):
     """Check the vault, its folders, its key file and its akdbx files.
 
     A broker in its own account (``serve --client-sid``) keeps the vault where the desktop user
     put it: in this block, that user is trusted as the broker account is, so it may own these
     files and folders and have access to them. Outside it (the broker's own state, TLS key and
-    relay files), that user stays untrusted.
+    relay files), that user stays untrusted. ``broker_files()`` ends the trust for a nested block.
     """
-    token = _VAULT_FILES.set(True)
+    token = _VAULT_FILES.set(trusted)
     try:
         yield
     finally:
         _VAULT_FILES.reset(token)
+
+
+def broker_files():
+    """Inside vault_files(): code that may reach the broker's own state (callbacks, notifications)."""
+    return vault_files(False)
 
 
 def _trusted():
@@ -417,9 +422,9 @@ def pipe_owner(handle):
     return win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
 
 
-def names_client(handle):
+def client_can_change(handle):
     """True when this broker serves another user, and that user owns the file or folder of ``handle``
-    or an entry of its access list allows that user something."""
+    or an entry of its access list lets that user change it (an inherit-only entry does not)."""
     from .runtime import client_sid
     client = client_sid()
     if client is None:
@@ -431,8 +436,9 @@ def names_client(handle):
         return True
     acl = descriptor.GetSecurityDescriptorDacl()
     for index in range(acl.GetAceCount() if acl is not None else 0):
-        ace = acl.GetAce(index)
-        if ace[0][0] == win32security.ACCESS_ALLOWED_ACE_TYPE and win32security.ConvertSidToStringSid(ace[2]) == client:
+        (kind, flags), mask, sid = acl.GetAce(index)
+        if (kind == win32security.ACCESS_ALLOWED_ACE_TYPE and not flags & win32con.INHERIT_ONLY_ACE
+                and mask & (_MUTATIONS | FILE_ADD_SUBDIRECTORY) and win32security.ConvertSidToStringSid(sid) == client):
             return True
     return False
 
