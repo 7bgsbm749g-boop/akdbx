@@ -901,8 +901,10 @@ def resolve_unlock_origin(args) -> None:
     if args.command != 'serve':
         try:
             trusted = (client_trust.load() or {}).get('unlock_origin')
-        except client_trust.TrustError:
+        except client_trust.TrustError as exc:
             trusted = None  # The command that needs the broker refuses with the reason.
+            # Without --unlock-origin, an origin from elsewhere would be a guess (extension build or pack).
+            args.trust_error = None if args.unlock_origin else exc
     # The administrator's origin of an isolated broker comes before the variable, as its socket does.
     explicit = (args.unlock_origin or trusted or (None if relay else os.environ.get('AKDBX_UNLOCK_ORIGIN'))
                 or None)
@@ -1046,6 +1048,10 @@ def main(argv: list[str] | None = None) -> int:
                                  + repr(os.environ.get('AKDBX_BROKER_UID')))
     resolve_unlock_origin(args)
     if args.command == 'extension':
+        if args.extension_command in ('build', 'pack') and getattr(args, 'trust_error', None) is not None:
+            # Its confirm_origin is the origin to check at the first pairing: never a fallback.
+            print(f'isolated setup: {args.trust_error}', file=sys.stderr)
+            return 2
         return extension_host.run(args, args.socket, args.unlock_origin)
     # Setup passes --socket on to the commands it runs only when it was given.
     args.socket_explicit = args.socket is not None

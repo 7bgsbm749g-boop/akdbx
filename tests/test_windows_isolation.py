@@ -603,6 +603,9 @@ def test_the_installer_takes_the_trust_files_endpoint_and_refuses_another(monkey
     folder = tmp_path / 'same'
     folder.mkdir()
     assert _install_beside(monkeypatch, folder, None, socket=PIPE + '-capture')[0]
+    folder = tmp_path / 'case'
+    folder.mkdir()  # Windows pipe names do not depend on case.
+    assert _install_beside(monkeypatch, folder, None, socket=PIPE.replace('alice', 'Alice') + '-capture')[0]
 
 
 def test_without_a_trust_file_the_installer_needs_an_origin(monkeypatch, tmp_path):
@@ -635,3 +638,34 @@ def test_a_failed_program_files_lookup_refuses_instead_of_using_a_broker_of_this
         client_trust.load()
     with pytest.raises(client_trust.TrustError):
         cli.default_socket()
+
+
+# ----- review round 4 ----------------------------------------------------------------------------------
+
+
+def test_an_identity_lookup_failure_after_the_read_refuses_cleanly(monkeypatch, trust_file):
+    trust_file(broker_sid=OTHER_USER, pipe=PIPE)
+
+    def identity():
+        raise pywintypes.error(1312, 'GetTokenInformation', 'synthetic failure')
+    monkeypatch.setattr(security, 'current_identity', identity)
+    with pytest.raises(client_trust.TrustError, match='cannot find the trust file'):
+        client_trust.load()
+
+
+def test_extension_build_reports_a_wrong_trust_file_instead_of_a_guessed_origin(monkeypatch, tmp_path, capsys):
+    def load():
+        raise client_trust.TrustError('synthetic trust error')
+    monkeypatch.setattr(client_trust, 'load', load)
+    monkeypatch.delenv('AKDBX_UNLOCK_ORIGIN', raising=False)
+    monkeypatch.setattr(cli.extension_host, 'run', lambda *values: pytest.fail('the build ran'))
+    for command in ('build', 'pack'):
+        assert cli.main(['extension', command, '--output', str(tmp_path / 'out')]) == 2
+        assert capsys.readouterr().err == 'isolated setup: synthetic trust error\n'
+    seen = []
+    monkeypatch.setattr(cli.extension_host, 'run', lambda args, socket, origin: seen.append(origin) or 0)
+    # An origin given on the command line is the user's, not a guess.
+    assert cli.main(['--unlock-origin', 'https://box.example.test', 'extension', 'build', '--output',
+                     str(tmp_path / 'out')]) == 0
+    assert cli.main(['extension', 'info']) == 0
+    assert seen[0] == 'https://box.example.test' and len(seen) == 2

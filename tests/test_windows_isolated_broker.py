@@ -271,7 +271,9 @@ def test_the_desktop_user_reaches_its_broker_in_the_broker_account(isolated):
         rpc.connect(isolated.pipe, broker_sid=isolated.other.sid)
 
 
-def test_the_desktop_user_unlocks_and_searches_without_reading_the_vault(isolated):
+@pytest.fixture(scope='module')
+def unlocked(isolated):
+    """The desktop user unlocks the broker once on its unlock page, for every case that needs it."""
     url = urlsplit(isolated.status['unlock_url'])
     context = ssl.create_default_context()
     context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # The broker's certificate is its own.
@@ -283,6 +285,11 @@ def test_the_desktop_user_unlocks_and_searches_without_reading_the_vault(isolate
         assert connection.getresponse().status == 200
     finally:
         connection.close()
+    return isolated
+
+
+def test_the_desktop_user_unlocks_and_searches_without_reading_the_vault(unlocked):
+    isolated = unlocked
     search = subprocess.run([*CLI, 'search', 'example.test'], capture_output=True, text=True, timeout=30)
     assert search.returncode == 0, search.stderr + isolated.log()
     assert [entry['username'] for entry in json.loads(search.stdout)['entries']] == ['synthetic-user']
@@ -333,7 +340,8 @@ def _vault(isolated):
     return next(line.split(' ', 1)[1] for line in isolated.log().splitlines() if line.startswith('vault '))
 
 
-def test_a_desktop_user_without_administrator_rights_uses_the_broker(isolated, capsys):
+def test_a_desktop_user_without_administrator_rights_uses_the_broker(unlocked, capsys):
+    isolated = unlocked
     # The runner is an administrator; a standard desktop account has a token like this one. Every access check
     # on this thread (trust file, pipes, broker process, vault) uses it.
     vault, broker = _vault(isolated), win32process.GetProcessId(isolated.process)

@@ -103,7 +103,7 @@ def _load_windows() -> dict | None:
     from . import windows_security as security
     from .windows_rpc import capture_pipe
     try:
-        path = windows_path()
+        path, own = windows_path(), security.current_identity()[0]
     except Exception:
         # Never a fallback to a broker of this user: the trust file may exist.
         raise TrustError('cannot find the trust file of this user under Program Files') from None
@@ -132,7 +132,7 @@ def _load_windows() -> dict | None:
         security.account_sid(broker_sid)  # Canonical: the CLI compares it with the pipe owner's text.
     except ValueError:
         broker_sid = None
-    if broker_sid is None or broker_sid == security.current_identity()[0]:
+    if broker_sid is None or broker_sid == own:
         raise TrustError(f'{path}: broker_sid must be the SID of another user account (S-1-5-21-...)')
     try:
         capture = capture_pipe(pipe)  # It also checks the pipe name.

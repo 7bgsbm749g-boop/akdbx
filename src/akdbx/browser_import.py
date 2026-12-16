@@ -429,7 +429,8 @@ def install_host_windows(args):
     extension_id, allowed = host_identity(args)
     trusted_origin, trusted_pipe = _trusted_endpoint()
     # An isolated setup: the trust file decides the capture pipe and the origin, as on Linux.
-    if trusted_pipe is not None and args.socket and str(args.socket) != str(trusted_pipe):
+    # Windows pipe names do not depend on case.
+    if trusted_pipe is not None and args.socket and str(args.socket).lower() != str(trusted_pipe).lower():
         raise InstallError(f'the isolated setup uses the capture pipe {trusted_pipe}: omit --socket')
     if trusted_origin and args.origin and not _same_origin(args.origin, trusted_origin):
         raise InstallError(f'the isolated setup uses the origin {trusted_origin}: omit --origin')

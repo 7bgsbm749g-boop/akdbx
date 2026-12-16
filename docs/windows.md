@@ -179,8 +179,10 @@ Windows service with lock events, and `akdbx isolate` for Windows.
 - CI (`windows-isolated`) starts a real broker in a second local account with
   `--client-sid` of the runner's account, which unlocks and searches through the
   trust file's pipe. The same user without administrator rights (the token that
-  User Account Control gives a program) runs status, search and both browser
-  hosts, and cannot read the broker's memory or vault. A third account cannot
+  User Account Control gives a program) runs status and search, opens the
+  pipes as both browser hosts do (a ping through the extension host, the
+  capture pipe with its owner check), and cannot read the broker's memory or
+  vault. A third account cannot
   open the pipes, the desktop user cannot add an instance or ask for
   `GENERIC_WRITE`, and a pipe of the desktop user's left after the broker stops
   is refused.
@@ -689,7 +691,8 @@ a continuously retained pipe instance prevent endpoint replacement during a run.
 `card_delivery: "cdp-card-element-v1"`, `card_browser_configured`,
 `target_fill_delivery: "win32-char-v1"` and `target_fill_modes: ["username", "totp", "sms-code"]`.
 Linux and Windows list the same window operations: `fill --mode username`,
-`fill-totp` and `fill-sms-code`.
+`fill-totp` and `fill-sms-code`. A [broker in its own account](#broker-in-its-own-account-0790)
+refuses window pins, so its `target_fill_modes` is `[]`.
 
 DOM pins retain the actual elements, the native value setter and the document in
 an isolated world. The broker never resolves a replacement by selector at fill
