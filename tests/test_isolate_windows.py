@@ -2,6 +2,7 @@
 
 The real command runs in CI (tests/test_windows_isolated_broker.py, windows-isolated job).
 """
+import io
 import json
 import os
 from contextlib import contextmanager
@@ -265,6 +266,14 @@ class FakeHost:
 
     def names(self, folder):
         return os.listdir(folder)
+
+    def same_file(self, first, second):
+        # The file system of the test folder decides, as for the real host.
+        paths = [Path(first), Path(second)]
+        if any(path in self.links or not path.exists() for path in paths):
+            return False
+        one, two = (os.stat(path) for path in paths)
+        return (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino)
 
 
 @pytest.fixture
@@ -1071,6 +1080,42 @@ def test_a_key_file_in_other_capitals_keeps_its_entries(host, tmp_path):
     assert host.entries[keys][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
     assert host.entries[host.profile_dir][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
     assert record(host)['granted'] == granted
+
+
+def test_a_vault_whose_name_only_looks_like_the_recorded_one_is_a_new_vault(host, tmp_path):
+    # NTFS keeps the final sigma apart from the sigma (two files), though Python's upper() makes them equal.
+    sync = host.profile_dir / 'Sync'
+    one, two = sync / '\u03bc\u03b1\u03c3.kdbx', sync / '\u03bc\u03b1\u03c2.kdbx'
+    one.write_bytes(b'one')
+    two.write_bytes(b'two')
+    assert (sync / '\u039c\u0391\u03a3.kdbx').read_bytes() == b'one'  # the same file in capitals
+    make(host, tmp_path, vault=sync / '\u039c\u0391\u03a3.kdbx').execute()
+    assert record(host)['vault'] == str(sync / '\u039c\u0391\u03a3.kdbx')
+    make(host, tmp_path, vault=one, wheel=None).execute()  # the same file: the recorded spelling stays
+    assert record(host)['vault'] == str(sync / '\u039c\u0391\u03a3.kdbx')
+    make(host, tmp_path, vault=two, wheel=None).execute()  # another file: the broker moves to it
+    assert record(host)['vault'] == str(two) and str(two) in host.services['akdbx-alice']['command']
+
+
+def test_progress_to_a_file_in_the_system_code_page_names_any_path(host, tmp_path):
+    isolation = make(host, tmp_path)
+    isolation.out = io.TextIOWrapper(io.BytesIO(), encoding='cp1252')  # Python's stdout in a file or a pipe
+    isolation.say('give \u03bc\u03b1\u03c2.kdbx')
+    isolation.out.flush()
+    assert b'give \\u03bc\\u03b1\\u03c2.kdbx' in isolation.out.buffer.getvalue()
+
+
+def test_a_refused_relay_host_change_keeps_the_default_relay(host, tmp_path):
+    make(host, tmp_path).execute()  # the default relay: the record names no relay URL
+    host.relay.update(ok=False, error='this broker is registered with https://relay.example.test')
+    with pytest.raises(Refusal, match='registered with'):
+        make(host, tmp_path, relay_url='https://other.example.test', wheel=None).execute()
+    assert record(host)['relay_url'] is None
+    host.relay.update(ok=True, error=None)
+    host.calls.clear()
+    assert make(host, tmp_path, wheel=None).execute()['ok']  # no --relay-url: the default relay again
+    enable = next(call[1] for call in host.calls if call[0] == 'run_as' and 'enable' in call[1])
+    assert '--relay' not in enable
 
 
 def test_a_dry_run_says_that_it_cannot_see_a_relay_port_move(host, tmp_path):

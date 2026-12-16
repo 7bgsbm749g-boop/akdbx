@@ -677,6 +677,20 @@ class Host:
             raise ValueError('the file is too large')
         return bytes(data)
 
+    def same_file(self, first, second):
+        """True when both paths open the same file or folder (the volume and the file index: the file system's own
+        name rule); False when one is gone, a link, or cannot be opened."""
+        import pywintypes
+        import win32file
+        try:
+            with self.exact(first) as one, self.exact(second) as two:
+                if one is None or two is None:
+                    return False
+                ids = [win32file.GetFileInformationByHandle(handle) for handle in (one, two)]
+                return all(item[4] == ids[0][4] and item[8:10] == ids[0][8:10] for item in ids)
+        except pywintypes.error:
+            return False
+
     def is_directory(self, handle):
         import win32con
         import win32file
@@ -795,7 +809,9 @@ class WindowsIsolation:
     # -- output
     def say(self, text):
         if not self.args.json:
-            print(text, file=self.out, flush=True)
+            # A file or a pipe takes the system's code page: a character of a name outside it is shown as \uXXXX.
+            encoding = getattr(self.out, 'encoding', None) or 'utf-8'
+            print(text.encode(encoding, 'backslashreplace').decode(encoding), file=self.out, flush=True)
 
     def change(self, text, action=None):
         self.changes.append(text)
@@ -911,9 +927,11 @@ class WindowsIsolation:
         if not vault:
             raise Refusal('name the vault with --vault (akdbx setup saved none for this user)')
         self.vault = self.absolute(vault)
+        # One decision for the key file, the spelling and the transition: the same file in other capitals.
+        same_vault = record is not None and self.same_path(self.vault, record['vault'])
         if self.args.no_keyfile or asked_key is not None:
             self.keyfile = asked_key
-        elif record is not None and Path(record['vault']) == self.vault:
+        elif same_vault:
             self.keyfile = Path(record['keyfile']) if record.get('keyfile') else None
         else:
             saved_key = saved.get('keyfile') if same(saved.get('vault')) else None
@@ -921,13 +939,13 @@ class WindowsIsolation:
         if record is not None:
             # The same file in other capitals keeps the spelling of the earlier run: the service command, the install
             # and the record stay the same, and nothing restarts.
-            if self.same_path(self.vault, record['vault']):
+            if same_vault:
                 self.vault = Path(record['vault'])
             if self.keyfile is not None and record.get('keyfile') and self.same_path(self.keyfile, record['keyfile']):
                 self.keyfile = Path(record['keyfile'])
             # A new vault: the old one goes back first. A new key file alone: the vault and its akdbx files stay with
             # the broker (its merge records stay its own); the entries that the run no longer needs go (stale_entries).
-            self.transition = Path(record['vault']) != self.vault
+            self.transition = not same_vault
             self.fresh = bool(record.get('given_back'))
         self.relay_url = prior.get('relay_url')
         self.asked_relay = self.args.relay_url or self.relay_url
@@ -1203,11 +1221,10 @@ class WindowsIsolation:
         self.change(f'install akdbx for {self.account} in {self.lib} from {source}', install)
 
     # -- the vault, in place
-    @staticmethod
-    def same_path(first, second):
-        """Windows paths name the same file in any capitals (as the vault store compares names)."""
-        from .windows_store import fold_name
-        return fold_name(str(first)) == fold_name(str(second))
+    def same_path(self, first, second):
+        """The same file or folder, as the file system decides: in any capitals in a normal folder, but not in a
+        case-sensitive one, and not for names that only look alike. A path that is gone matches only its spelling."""
+        return str(first) == str(second) or self.host.same_file(first, second)
 
     def in_record(self, path, kind):
         return any(item_kind == kind and self.same_path(item_path, path) for item_path, item_kind in self.granted)
@@ -1293,12 +1310,12 @@ class WindowsIsolation:
 
         Found from the record on every run, so a run that stopped before it took them away leaves none behind.
         """
-        from .windows_store import fold_name
         keep = {path for path, kind in self.granted if kind in ('vault', 'vault-folder')} | self.needed_folders
         if self.keyfile is not None:
             keep.add(str(self.keyfile))
-        keep = {fold_name(path) for path in keep}  # the same file in other capitals is still needed
-        return [item for item in self.granted if item[1] in ('key', 'read-folder') and fold_name(item[0]) not in keep]
+        # The same file in other capitals is still needed.
+        return [item for item in self.granted
+                if item[1] in ('key', 'read-folder') and not any(self.same_path(item[0], path) for path in keep)]
 
     def drop_stale(self, items):
         for item in items:
@@ -1320,8 +1337,9 @@ class WindowsIsolation:
         argv = ['--socket', self.pipe, 'relay', 'enable']
         if self.asked_relay:
             argv += ['--relay', self.asked_relay]
-        if self.relay_url is None and self.asked_relay:
+        if self.relay_url is None and self.asked_relay and not self.origin:
             # The relay saves a first registration before its certificate: a retry without --relay-url resumes there.
+            # A registration that is there refuses another host, so a refused change keeps the relay of the record.
             self.relay_url = self.asked_relay
             self.save_record()
         result = self.account_command('cli', *argv, module=True, timeout=600)
