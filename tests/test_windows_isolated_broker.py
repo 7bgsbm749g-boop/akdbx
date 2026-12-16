@@ -240,6 +240,7 @@ def test_the_desktop_user_reaches_its_broker_in_the_broker_account(isolated):
     with rpc.connect(isolated.pipe, broker_sid=isolated.broker.sid) as connection:
         assert connection.peer is None
     # The broker account owns the pipe, so a check for any other owner refuses it.
+    win32pipe.WaitNamedPipe(isolated.pipe, 10000)
     with pytest.raises(PermissionError):
         rpc.connect(isolated.pipe, broker_sid=isolated.other.sid)
 
@@ -296,6 +297,8 @@ def test_the_browser_hosts_reach_the_broker_through_the_trust_file(isolated):
     assert str(capture) == isolated.pipe + rpc.CAPTURE_SUFFIX
     with rpc.connect(capture, capture=True, broker_sid=isolated.broker.sid) as connection:
         assert connection.peer is None
+    # The broker makes the next instance after it accepts a client: wait for it.
+    win32pipe.WaitNamedPipe(str(capture), 10000)
     with pytest.raises(PermissionError):
         rpc.connect(capture, capture=True, broker_sid=isolated.other.sid)
 
