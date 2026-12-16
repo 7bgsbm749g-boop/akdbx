@@ -105,6 +105,46 @@ for pipe in pipes:
 with open(result, 'w') as stream:
     stream.write(','.join(outcomes))
 '''
+# Run as the desktop user without administrator rights: the client checks of a standard account.
+CLIENT = r'''
+import ctypes, json, subprocess, sys, time, traceback
+result, broker_pid, vault = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+outcome = {}
+try:
+    import pywintypes, win32api, win32con, win32file, win32pipe, win32security
+    from akdbx import client_trust, extension_host, windows_rpc as rpc
+    from akdbx.protocol import receive_message, send_message
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    outcome['admin'] = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    outcome['privileges'] = [win32security.LookupPrivilegeName(None, luid)
+                             for luid, _ in win32security.GetTokenInformation(token, win32security.TokenPrivileges)]
+    for name, arguments in (('status', ['status']), ('search', ['search', 'example.test'])):
+        done = subprocess.run([sys.executable, '-m', 'akdbx.cli', *arguments], capture_output=True, text=True,
+                              timeout=30)
+        outcome[name] = [done.returncode, done.stdout, done.stderr]
+    with extension_host.connect_broker() as connection:
+        send_message(connection, {'action': 'ping'})
+        outcome['host'] = receive_message(connection, deadline=time.monotonic() + 10)['broker_own_account']
+    capture = client_trust.load()['capture_socket']
+    win32pipe.WaitNamedPipe(str(capture), 10000)
+    with rpc.connect(capture, capture=True, broker_sid=client_trust.windows_broker_sid()):
+        outcome['capture'] = 'owner checked'
+    try:
+        win32api.OpenProcess(0x0010, False, broker_pid).Close()  # PROCESS_VM_READ
+        outcome['memory'] = 'opened'
+    except pywintypes.error as exc:
+        outcome['memory'] = 'denied %d' % exc.winerror
+    try:
+        win32file.CreateFile(vault, win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None, win32con.OPEN_EXISTING, 0,
+                             None).Close()
+        outcome['vault'] = 'opened'
+    except pywintypes.error as exc:
+        outcome['vault'] = 'denied %d' % exc.winerror
+except BaseException:
+    outcome['error'] = traceback.format_exc()
+with open(result, 'w', encoding='utf-8') as stream:
+    json.dump(outcome, stream)
+'''
 
 
 class STARTUPINFOW(ctypes.Structure):
@@ -156,6 +196,29 @@ def _run_as(account, arguments, folder):
         raise ctypes.WinError(ctypes.get_last_error())
     win32api.CloseHandle(info.hThread)
     return pywintypes.HANDLE(info.hProcess)
+
+
+def _run_restricted(arguments, folder):
+    """Start a process as this user with the token that User Account Control gives a program: the
+    Administrators group only denies, no privilege but traverse checking, medium integrity."""
+    own = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_DUPLICATE | win32con.TOKEN_QUERY
+                                         | win32con.TOKEN_ASSIGN_PRIMARY | win32con.TOKEN_ADJUST_DEFAULT)
+    try:
+        administrators = win32security.ConvertStringSidToSid('S-1-5-32-544')
+        token = win32security.CreateRestrictedToken(own, win32security.DISABLE_MAX_PRIVILEGE, [(administrators, 0)],
+                                                    None, None)
+    finally:
+        own.Close()
+    try:
+        medium = win32security.ConvertStringSidToSid('S-1-16-8192')
+        win32security.SetTokenInformation(token, win32security.TokenIntegrityLevel, (medium, 0x20))  # SE_GROUP_INTEGRITY
+        process, thread, _, _ = win32process.CreateProcessAsUser(
+            token, None, subprocess.list2cmdline(arguments), None, None, False, win32con.CREATE_NO_WINDOW, None,
+            str(folder), win32process.STARTUPINFO())
+    finally:
+        token.Close()
+    thread.Close()
+    return process
 
 
 def _write_machine_file(path, data):
@@ -303,6 +366,31 @@ def test_the_browser_hosts_reach_the_broker_through_the_trust_file(isolated):
         rpc.connect(capture, capture=True, broker_sid=isolated.other.sid)
 
 
+def _vault(isolated):
+    return next(line.split(' ', 1)[1] for line in isolated.log().splitlines() if line.startswith('vault '))
+
+
+def test_a_desktop_user_without_administrator_rights_uses_the_broker(isolated):
+    # The runner is an administrator; a standard desktop account has a token like this one.
+    result = isolated.shared / 'client.json'
+    (isolated.shared / 'client.py').write_text(CLIENT, encoding='utf-8')
+    process = _run_restricted([sys.executable, str(isolated.shared / 'client.py'), str(result),
+                               str(win32process.GetProcessId(isolated.process)), _vault(isolated)], isolated.shared)
+    try:
+        assert win32event.WaitForSingleObject(process, 120000) == win32event.WAIT_OBJECT_0
+    finally:
+        _stop(process)
+        process.Close()
+    outcome = json.loads(result.read_text(encoding='utf-8'))
+    assert 'error' not in outcome, outcome['error'] + isolated.log()
+    assert outcome['admin'] is False and outcome['privileges'] == ['SeChangeNotifyPrivilege']
+    assert outcome['status'][0] == 0 and json.loads(outcome['status'][1])['broker_own_account'] is True, outcome
+    assert outcome['search'][0] == 0, outcome['search']
+    assert [entry['username'] for entry in json.loads(outcome['search'][1])['entries']] == ['synthetic-user']
+    assert outcome['host'] is True and outcome['capture'] == 'owner checked'
+    assert outcome['memory'] == 'denied 5' and outcome['vault'] == 'denied 5'
+
+
 def _drop_privileges():
     """Act as a desktop user without administrator privileges: disable the ones that pass access checks."""
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(),
@@ -321,9 +409,8 @@ def test_the_desktop_user_cannot_read_the_broker_memory_or_vault(isolated):
     with pytest.raises(pywintypes.error) as denied:
         win32api.OpenProcess(0x0010, False, win32process.GetProcessId(isolated.process))  # PROCESS_VM_READ
     assert denied.value.winerror == 5
-    vault = next(line.split(' ', 1)[1] for line in isolated.log().splitlines() if line.startswith('vault '))
     with pytest.raises(pywintypes.error) as denied:
-        win32file.CreateFile(vault, win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None, win32con.OPEN_EXISTING, 0,
+        win32file.CreateFile(_vault(isolated), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None, win32con.OPEN_EXISTING, 0,
                              None)
     assert denied.value.winerror == 5
 

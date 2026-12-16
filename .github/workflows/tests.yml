@@ -589,7 +589,7 @@ jobs:
         run: |
           [xml]$report = Get-Content (Join-Path $env:RUNNER_TEMP 'isolated.xml')
           $suite = $report.testsuites.testsuite
-          if ([int]$suite.tests -lt 5 -or [int]$suite.skipped -ne 0) { throw "isolated broker: $($suite.tests) cases, $($suite.skipped) skipped" }
+          if ([int]$suite.tests -lt 8 -or [int]$suite.skipped -ne 0) { throw "isolated broker: $($suite.tests) cases, $($suite.skipped) skipped" }
           "All $($suite.tests) isolated-broker cases ran without skips."
   windows-extension-browser:
     name: Windows extension in Edge and TOTP

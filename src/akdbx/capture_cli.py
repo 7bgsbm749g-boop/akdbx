@@ -2,6 +2,7 @@
 import json
 import sys
 import time
+from . import devtools_handoff
 from .android_route import READ_DELIVERY as ANDROID_READ_DELIVERY
 from .native_fields import READ_DELIVERY as NATIVE_READ_DELIVERY
 
@@ -118,6 +119,9 @@ def run(args, request):
                 caps.get('ok') is not True or type(caps.get('secret_sink_protocol')) is not int
                 or caps['secret_sink_protocol'] != SINK_PROTOCOL or not isinstance(caps.get('secret_sinks'), list)):
             print(json.dumps(dict(ok=False, error='broker lacks secret sink protocol 1; require broker 0.20.0 or newer; request not sent')))
+            return 1
+        if args.command == 'deliver-secret' and devtools_handoff.broker_refuses_sinks(caps):
+            print(json.dumps(dict(ok=False, error=devtools_handoff.WINDOWS_SINK_REFUSAL + '; request not sent')))
             return 1
         if args.command == 'deliver-secret' and caps.get('locked') is False and args.sink not in caps['secret_sinks']:
             print(json.dumps(dict(ok=False, error='unknown sink; status secret_sinks lists the configured sinks; request not sent')))

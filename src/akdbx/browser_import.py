@@ -440,7 +440,8 @@ def install_host_windows(args):
     ensure_private_directory(path.parent)
     raw = read_private_optional(path, limit=4096)
     existing = None if raw is None else _check_config(json.loads(raw))
-    if existing is not None and existing != config:
+    # With a trust file, a registration from before the isolated setup serves the same broker and origin.
+    if existing is not None and not _same_registration(existing, config):
         raise ValueError('a different private import configuration exists')
     ensure_private_directory(manifest.parent)
     created = []

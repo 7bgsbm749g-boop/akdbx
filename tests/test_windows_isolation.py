@@ -429,7 +429,8 @@ def test_the_isolated_broker_offers_only_the_extension_route(as_isolated):
 def test_a_broker_of_this_user_keeps_its_routes():
     status = Broker(None, object()).dispatch({'action': 'ping'})
     assert 'cdp' in status['fill_routes'] and status['default_fill_route'] == 'cdp'
-    assert devtools_handoff.windows_cdp_refusal({'action': 'pin-card-target', 'route': 'cdp'}, 'cdp') is None
+    assert devtools_handoff.windows_refusal({'action': 'pin-card-target', 'route': 'cdp'}, 'cdp') is None
+    assert devtools_handoff.windows_refusal({'action': 'deliver-secret'}, 'cdp') is None
 
 
 def test_the_cli_leaves_the_cdp_refusal_to_the_broker():
@@ -459,3 +460,123 @@ def test_the_sid_must_be_written_as_windows_writes_it(trust_file):
     own_padded = MACHINE + '-0' + OWN.rsplit('-', 1)[1]
     with pytest.raises(ValueError):
         security.valid_client_sid(own_padded)
+
+
+# ----- review round 2 ----------------------------------------------------------------------------------
+
+
+def test_a_locked_isolated_broker_refuses_secret_delivery_before_any_unlock_or_handle_use(monkeypatch, as_isolated):
+    broker = _locked_broker()
+    monkeypatch.setattr(broker.secrets, 'deliver', lambda request: pytest.fail('the delivery reached the sinks'))
+    response = broker.dispatch({'action': 'deliver-secret', 'sink_protocol': 1, 'sink': 'app-env',
+                                'field': 'client_secret', 'handle': 'h'})
+    assert response == {'ok': False, 'error': devtools_handoff.WINDOWS_SINK_REFUSAL + '; nothing written'}
+    assert 'windows_secret_sink_pipe' not in broker.dispatch({'action': 'ping'})
+
+
+def test_the_cli_shows_the_sink_refusal_before_its_sink_check(capsys):
+    from types import SimpleNamespace
+    from akdbx import capture_cli
+    sent = []
+
+    def request(payload):
+        sent.append(payload['action'])
+        return {'ok': True, 'locked': False, 'broker_own_account': True, 'secret_sink_protocol': 1,
+                'secret_sinks': []}
+    args = SimpleNamespace(command='deliver-secret', sink='app-env', field='client_secret', handle='h')
+    assert capture_cli.run(args, request) == 1
+    assert json.loads(capsys.readouterr().out) == {
+        'ok': False, 'error': devtools_handoff.WINDOWS_SINK_REFUSAL + '; request not sent'}
+    assert sent == ['ping']
+    assert not devtools_handoff.broker_refuses_sinks({'broker_own_account': True, 'windows_secret_sink_pipe': True})
+    assert not devtools_handoff.broker_refuses_sinks({'windows_secret_sink_pipe': True})
+
+
+def test_the_isolated_broker_shows_no_cdp_profile_slot_or_sink_pipe(as_isolated):
+    caps = {key: True for key in devtools_handoff.CDP_CONFIGURED}
+    caps.update(browser_profile_root='C:\\slots', browser_slots=['one'], browser_slots_live=['one'],
+                windows_secret_sink_pipe=True, fill_routes=['cdp', 'extension'], browser_slot_protocol=1)
+    status = devtools_handoff.restrict(caps)
+    assert all(status[key] is False for key in devtools_handoff.CDP_CONFIGURED)
+    assert not {'browser_profile_root', 'browser_slots', 'browser_slots_live', 'windows_secret_sink_pipe'} & set(status)
+    assert status['fill_routes'] == ['extension']
+
+
+def test_a_broker_of_this_user_keeps_its_cdp_profiles_and_sink_pipe():
+    caps = {'password_browser_configured': True, 'browser_slots': ['one'], 'windows_secret_sink_pipe': True}
+    assert devtools_handoff.restrict(dict(caps)) == caps
+
+
+def test_the_capture_registration_from_before_the_isolated_setup_still_counts(trust_file):
+    from akdbx import browser_import
+    trust_file(broker_sid=OTHER_USER, pipe=PIPE, unlock_origin='https://box.example.test')
+    old = {'extension_id': 'a' * 32, 'origin': 'https://old.example.test', 'socket': '\\\\.\\pipe\\akdbx-old-capture'}
+    new = {'extension_id': 'a' * 32, 'origin': 'https://box.example.test', 'socket': ''}
+    assert browser_import._same_registration(old, new)
+    assert not browser_import._same_registration(old, dict(new, extension_id='b' * 32))
+
+
+def _install_beside(monkeypatch, tmp_path, existing):
+    """install_host_windows for Edge beside ``existing`` (Chrome's saved registration); no registry change."""
+    import winreg
+    from types import SimpleNamespace
+    from akdbx import browser_import
+    config = tmp_path / 'browser-import.json'
+    config.write_text(json.dumps(existing), encoding='utf-8')
+    monkeypatch.setattr(browser_import, 'config_path', lambda browser='chrome': config)
+    monkeypatch.setattr(browser_import, 'windows_paths',
+                        lambda browser: {'manifest': tmp_path / 'host.json', 'key': 'Software\\akdbx-unused'})
+    monkeypatch.setattr(browser_import, 'host_executable', lambda: tmp_path / 'akdbx-browser-import.exe')
+    monkeypatch.setattr(browser_import, '_registered', lambda key: None)
+    monkeypatch.setattr(security, 'ensure_private_directory', lambda path: None)
+    monkeypatch.setattr(security, 'read_private_optional', lambda path, limit: Path(path).read_bytes())
+    monkeypatch.setattr(security, 'write_new', lambda path, data: Path(path).write_bytes(data))
+    keys = []
+
+    class Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+    monkeypatch.setattr(winreg, 'CreateKey', lambda root, key: keys.append(key) or Key())
+    monkeypatch.setattr(winreg, 'SetValueEx', lambda *values: None)
+    browser_import.install_host_windows(SimpleNamespace(extension_id='a' * 32, origin='https://box.example.test',
+                                                        browser='edge', socket=None))
+    return keys, json.loads(config.read_text(encoding='utf-8'))
+
+
+def test_a_second_browser_installs_beside_a_registration_from_before_the_isolated_setup(monkeypatch, tmp_path,
+                                                                                       trust_file):
+    trust_file(broker_sid=OTHER_USER, pipe=PIPE, unlock_origin='https://box.example.test')
+    old = {'extension_id': 'a' * 32, 'origin': 'https://old.example.test', 'socket': '\\\\.\\pipe\\akdbx-old-capture'}
+    keys, kept = _install_beside(monkeypatch, tmp_path, old)
+    assert keys == ['Software\\akdbx-unused'] and kept == old  # Registered; the shared file is unchanged.
+    (tmp_path / 'other').mkdir()
+    with pytest.raises(ValueError, match='different private import configuration'):
+        _install_beside(monkeypatch, tmp_path / 'other', dict(old, extension_id='b' * 32))
+
+
+def test_without_a_trust_file_a_second_browser_needs_the_same_registration(monkeypatch, tmp_path):
+    monkeypatch.setattr(client_trust, 'load', lambda: None)
+    old = {'extension_id': 'a' * 32, 'origin': 'https://old.example.test', 'socket': ''}
+    with pytest.raises(ValueError, match='different private import configuration'):
+        _install_beside(monkeypatch, tmp_path, old)
+
+
+def test_a_registration_with_another_origin_counts_only_with_a_trust_file(monkeypatch):
+    from akdbx import browser_import
+    monkeypatch.setattr(client_trust, 'load', lambda: None)
+    old = {'extension_id': 'a' * 32, 'origin': 'https://old.example.test', 'socket': ''}
+    assert not browser_import._same_registration(old, dict(old, origin='https://box.example.test'))
+
+
+def test_the_relay_command_reports_a_wrong_trust_file(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from akdbx import relay_cli
+
+    def load():
+        raise client_trust.TrustError('C:\\Program Files\\akdbx\\trust\\client.json is not valid JSON')
+    monkeypatch.setattr(client_trust, 'load', load)
+    assert relay_cli.run(SimpleNamespace(relay_command='status'), lambda: pytest.fail('request sent')) == 2
+    assert json.loads(capsys.readouterr().out)['error'].startswith('isolated setup: ')

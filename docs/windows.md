@@ -141,10 +141,25 @@ Windows service with lock events, and `akdbx isolate` for Windows.
   access: window pins, native field pins and Android devices over adb (as on
   Linux), and CDP pins. The CDP route needs your Chrome connection, which a pipe
   cannot pass yet, so the broker's default fill route is the extension route and
-  `akdbx status` does not list `cdp` in `fill_routes` or `sms_fill_routes`. It starts without the
+  `akdbx status` does not list `cdp` in `fill_routes` or `sms_fill_routes`, and
+  shows no CDP browser profile (`*_browser_configured` is false) or browser slot. It starts without the
   SSH agent (OpenSSH opens the agent pipe with more access than the desktop user
   gets) and refuses to start with `--secret-sinks` (the sink helper runs as the
-  desktop user).
+  desktop user); `deliver-secret` gets the same refusal before any unlock or
+  search handle use, and status has no `windows_secret_sink_pipe`.
+- The unlock page: the desktop user's browser must trust the broker's
+  certificate, and the key of the CA that signed it must stay out of that
+  user's reach. Make the CA and the certificate as the broker account
+  (`mkcert -install` there keeps `rootCA-key.pem` in that account's profile),
+  copy only the public `rootCA.pem` to the desktop user, and add it there with
+  `certutil -user -addstore Root rootCA.pem`. A loopback origin still protects
+  less than a relay origin: while the broker is stopped, a program of your
+  user can listen on its port, and it can show a trusted certificate if your
+  user can read the key of any CA that your browser trusts, for example from an
+  earlier `mkcert -install` as your user (remove it with `mkcert -uninstall`
+  and delete its `mkcert -CAROOT` folder). The relay origin of the broker
+  account (`serve --relay`, as `akdbx isolate` uses on Linux) has no loopback
+  port to take.
 - An administrator can take ownership of any file, pipe or process, so a program
   that runs elevated gets past this. The first account of a Windows computer is
   an administrator. If your desktop user is one, set User Account Control to
@@ -154,9 +169,12 @@ Windows service with lock events, and `akdbx isolate` for Windows.
 - The [memory block](../README.md#security-model) of 0.66.0 applies in the broker account as well.
 - CI (`windows-isolated`) starts a real broker in a second local account with
   `--client-sid` of the runner's account, which unlocks and searches through the
-  trust file's pipe. A third account cannot open the pipe, the desktop user
-  cannot add an instance or ask for `GENERIC_WRITE`, and a pipe of the desktop
-  user's left after the broker stops is refused.
+  trust file's pipe. The same user without administrator rights (the token that
+  User Account Control gives a program) runs status, search and both browser
+  hosts, and cannot read the broker's memory or vault. A third account cannot
+  open the pipes, the desktop user cannot add an instance or ask for
+  `GENERIC_WRITE`, and a pipe of the desktop user's left after the broker stops
+  is refused.
 
 ## Native desktop field pins
 
