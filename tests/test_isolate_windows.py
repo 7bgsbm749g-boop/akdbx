@@ -1,0 +1,556 @@
+"""`akdbx isolate` on Windows, with a fake host: no account, service, task or access entry of this computer changes.
+
+The real command runs in CI (tests/test_windows_isolated_broker.py, windows-isolated job).
+"""
+import json
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+if os.name != 'nt':
+    pytest.skip('Windows paths', allow_module_level=True)
+
+from akdbx import __version__, isolate_cli  # noqa: E402
+from akdbx.isolate_cli import Refusal  # noqa: E402
+from akdbx import isolate_windows as iso  # noqa: E402
+
+USER_SID = 'S-1-5-21-1-2-3-1001'
+ACCOUNT_SID = 'S-1-5-21-1-2-3-1002'
+OTHER_SID = 'S-1-5-21-1-2-3-1003'
+ORIGIN = 'https://abcdefghijkl.relay.test:8443'
+RUNNING, STOPPED = 4, 1
+
+
+class Handle:
+    def __init__(self, path):
+        self.path = Path(path)
+
+
+class FakeHost:
+    def __init__(self, root):
+        self.root = root
+        self.profile_dir = root / 'Users' / 'alice'
+        self.program = root / 'Program Files'
+        self.python = self.program / 'Python313' / 'python.exe'
+        for folder in (self.profile_dir / 'Sync', self.program / 'Python313' / 'Lib'):
+            folder.mkdir(parents=True)
+        self.python.write_text('')
+        self.elevated_token = True
+        self.users = {'PC\\alice': (USER_SID, 1)}
+        self.sid_names = {USER_SID: 'PC\\alice'}
+        self.profiles = {USER_SID: self.profile_dir}
+        self.accounts = {}
+        self.services = {}
+        self.task_info = {'enabled': True, 'running': True, 'user': 'PC\\alice'}
+        self.pipe_names = [f'akdbx-{USER_SID}-1']
+        self.private = {}
+        self.links = set()
+        self.owners = {}
+        self.entries = {}  # path -> {sid: (mask, inherit)}
+        self.sddl = {}
+        self.calls = []
+        self.machine_problems = {}
+        self.admin = False
+        self.always_notify = False
+        self.relay = {'ok': True, 'enabled': True, 'changed': True, 'origin': ORIGIN}
+        self.saved_origin = ORIGIN
+        self.location = ''
+        self.version = '3.13.1'
+        self.installed = None
+        self.start_state = RUNNING
+        self.log = b''
+
+    # who
+    def elevated(self):
+        return self.elevated_token
+
+    def current_user(self):
+        return 'PC\\alice'
+
+    def console_user(self):
+        return 'PC\\alice'
+
+    def lookup(self, name):
+        if name in self.users:
+            return self.users[name]
+        if name in self.accounts:
+            return self.accounts[name]['sid'], 1
+        return None
+
+    def user_name(self, sid):
+        return self.sid_names[sid]
+
+    def profile(self, sid):
+        return self.profiles.get(sid)
+
+    def is_administrator(self, user):
+        return self.admin
+
+    def uac_always_notify(self):
+        return self.always_notify
+
+    def program_files(self):
+        return self.program
+
+    # account
+    def account(self, name):
+        found = self.accounts.get(name)
+        return None if found is None else {'comment': found['comment'], 'sid': found['sid']}
+
+    def create_account(self, name, password, comment):
+        self.calls.append(('create_account', name))
+        self.accounts[name] = {'comment': comment, 'sid': ACCOUNT_SID, 'password': password}
+        self.sid_names[ACCOUNT_SID] = 'PC\\' + name
+        self.profiles[ACCOUNT_SID] = self.root / 'Users' / name
+
+    def set_password(self, name, password):
+        self.calls.append(('set_password', name))
+        self.accounts[name]['password'] = password
+
+    def grant_service_logon(self, sid):
+        self.calls.append(('logon_right', sid))
+
+    def hide_account(self, name):
+        self.calls.append(('hide', name))
+
+    # service
+    def service(self, name):
+        found = self.services.get(name)
+        return None if found is None else dict(found)
+
+    def write_service(self, name, *, display, description, command, account, password):
+        self.calls.append(('write_service', name))
+        assert password == self.accounts[account[2:]]['password']
+        state = self.services.get(name, {}).get('state', STOPPED)
+        self.services[name] = {'command': command, 'account': account, 'description': description, 'state': state,
+                               'password': password}
+
+    def set_service_password(self, name, account, password):
+        self.calls.append(('set_service_password', name))
+        self.services[name]['password'] = password
+
+    def service_state(self, name):
+        return self.services[name]['state']
+
+    def start_service(self, name):
+        self.calls.append(('start_service', name))
+        assert self.services[name]['password'] == self.accounts[name]['password']
+        self.services[name]['state'] = self.start_state
+
+    def stop_service(self, name, timeout=60):
+        self.calls.append(('stop_service', name))
+        self.services[name]['state'] = STOPPED
+
+    def delete_service(self, name):
+        self.calls.append(('delete_service', name))
+        del self.services[name]
+
+    # task
+    def task(self, name):
+        return None if self.task_info is None else dict(self.task_info)
+
+    def stop_task(self, name):
+        self.calls.append(('stop_task',))
+        self.task_info['running'] = False
+        self.pipe_names = [name for name in self.pipe_names if not name.startswith(f'akdbx-{USER_SID}-')]
+
+    def enable_task(self, name, enabled):
+        self.calls.append(('enable_task', enabled))
+        self.task_info['enabled'] = enabled
+
+    def run_task(self, name):
+        self.calls.append(('run_task',))
+        self.task_info['running'] = True
+
+    def pipes(self):
+        return list(self.pipe_names)
+
+    # commands
+    def run(self, argv, *, timeout=120):
+        argv = [str(part) for part in argv]
+        self.calls.append(('run', argv))
+        if argv[1:3] == ['-I', '-c']:
+            return iso.Completed(0, self.version + '\n')
+        if argv[1:5] == ['-I', '-m', 'pip', '--version']:
+            return iso.Completed(0, 'pip 25\n')
+        if 'install' in argv:
+            target = Path(argv[argv.index('--target') + 1])
+            target.mkdir(parents=True)
+            self.installed = __version__
+            return iso.Completed(0)
+        if 'import akdbx; print(akdbx.__version__)' in argv[4]:
+            return iso.Completed(0 if self.installed else 1, (self.installed or '') + '\n')
+        raise AssertionError(argv)
+
+    def run_as(self, account, password, argv, *, timeout=120):
+        argv = [str(part) for part in argv]
+        assert password == self.accounts[account]['password']
+        self.calls.append(('run_as', argv[4:]))
+        if 'akdbx.cli' in argv[4]:
+            assert argv[6:10] == ['--socket', '\\\\.\\pipe\\akdbx-alice', 'relay', 'enable']
+            return iso.Completed(0 if self.relay.get('ok') else 1, json.dumps(self.relay))
+        if 'RelayStore' in argv[4]:
+            return iso.Completed(0, self.saved_origin + '\n')
+        if 'check_location' in argv[4]:
+            if self.location is None:
+                return iso.Completed(1, '', 'Traceback\nPermissionError: no access\n')
+            return iso.Completed(0, self.location + '\n')
+        raise AssertionError(argv)
+
+    # files
+    def read_private(self, path, limit=65536):
+        if Path(path) in self.private:
+            return self.private[Path(path)]
+        raise FileNotFoundError(path)
+
+    def read_machine(self, path, limit=65536):
+        return Path(path).read_bytes()
+
+    def write_machine(self, path, text):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(text, encoding='utf-8')
+
+    def remove_machine(self, path):
+        Path(path).unlink()
+
+    def machine_problem(self, path, *, folders=()):
+        return self.machine_problems.get(Path(path))
+
+    @contextmanager
+    def exact(self, path, *, write=False):
+        path = Path(path)
+        yield None if path in self.links or not path.exists() else Handle(path)
+
+    def is_directory(self, handle):
+        return handle.path.is_dir()
+
+    def owner(self, handle):
+        return self.owners.get(handle.path, USER_SID)
+
+    def security(self, handle):
+        return self.sddl.get(handle.path, f'O:{USER_SID}D:(A;ID;FA;;;{USER_SID})')
+
+    def set_security(self, handle, sddl):
+        self.calls.append(('set_security', handle.path, sddl))
+        self.sddl[handle.path] = sddl
+        self.owners[handle.path] = sddl[2:sddl.index('D:')]
+        self.entries.pop(handle.path, None)
+
+    def change_entries(self, handle, sid, mask, inherit, *, grant=True):
+        self.calls.append(('grant' if grant else 'revoke', handle.path, mask, inherit))
+        entries = self.entries.setdefault(handle.path, {})
+        if grant:
+            entries[sid] = (mask, inherit)
+        else:
+            entries.pop(sid, None)
+        return True
+
+    def has_entry(self, handle, sid, mask):
+        found = self.entries.get(handle.path, {}).get(sid)
+        return found is not None and found[0] & mask == mask
+
+    def names(self, folder):
+        return os.listdir(folder)
+
+
+@pytest.fixture
+def host(tmp_path):
+    host = FakeHost(tmp_path)
+    vault = host.profile_dir / 'Sync' / 'vault.kdbx'
+    vault.write_bytes(b'kdbx')
+    (host.profile_dir / 'Sync' / '.vault.kdbx.akdbx.lock').write_text('')
+    backups = host.profile_dir / 'Sync' / '.vault.kdbx.akdbx-backups'
+    backups.mkdir()
+    (backups / 'one.kdbx').write_bytes(b'old')
+    (host.profile_dir / 'Sync' / 'notes.txt').write_text('')
+    host.vault = vault
+    return host
+
+
+def args(**values):
+    base = dict(user=None, vault=None, keyfile=None, no_keyfile=False, vault_place=None, access=None,
+                tailscale_name=None, tailnet_port=None, relay_url=None, ssh_agent=None, wheel=None, python=None,
+                undo=False, dry_run=False, json=False)
+    base.update(values)
+    return SimpleNamespace(**base)
+
+
+def make(host, tmp_path, **values):
+    wheel = tmp_path / f'akdbx-{__version__}-py3-none-any.whl'
+    wheel.write_bytes(b'wheel')
+    values.setdefault('vault', host.vault)
+    values.setdefault('python', host.python)
+    values.setdefault('wheel', wheel)
+    return iso.WindowsIsolation(args(**values), host=host, sleep=lambda seconds: None, out=open(os.devnull, 'w'))
+
+
+def record(host):
+    return json.loads((host.program / 'akdbx' / 'isolated' / f'{USER_SID}.json').read_text(encoding='utf-8'))
+
+
+def trust(host):
+    return json.loads((host.program / 'akdbx' / 'trust' / f'client-{USER_SID}.json').read_text(encoding='utf-8'))
+
+
+def test_a_run_creates_the_account_service_access_and_trust_file(host, tmp_path):
+    result = make(host, tmp_path, relay_url='https://relay.example.test').execute()
+    assert result['ok'] and result['origin'] == ORIGIN and result['account'] == 'akdbx-alice'
+    names = [call[0] for call in host.calls]
+    # The user's broker stops first; the account, the install, the access entries, the relay, the service.
+    assert names.index('enable_task') < names.index('stop_task') < names.index('create_account')
+    assert host.task_info == {'enabled': False, 'running': False, 'user': 'PC\\alice'}
+    assert ('logon_right', ACCOUNT_SID) in host.calls and ('hide', 'akdbx-alice') in host.calls
+    pip = next(call[1] for call in host.calls if call[0] == 'run' and 'install' in call[1])
+    assert pip[:3] == [str(host.python), '-I', '-m'] and pip[pip.index('--target') + 1].endswith('lib.new')
+    lib = host.program / 'akdbx' / 'akdbx-alice' / 'lib'
+    assert lib.is_dir() and not (lib.parent / 'lib.new').exists()
+    sync = host.profile_dir / 'Sync'
+    assert host.entries[host.profile_dir][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
+    assert host.entries[sync][ACCOUNT_SID] == (iso.MODIFY, iso.INHERIT)
+    assert host.entries[host.vault][ACCOUNT_SID] == (iso.MODIFY, 0)
+    for name in ('.vault.kdbx.akdbx.lock', '.vault.kdbx.akdbx-backups', '.vault.kdbx.akdbx-backups/one.kdbx'):
+        assert host.entries[sync / name][ACCOUNT_SID] == (iso.FULL, 0)
+    assert sync / 'notes.txt' not in host.entries  # only the folder's inherited entry reaches it
+    enable = next(call[1] for call in host.calls if call[0] == 'run_as' and 'enable' in call[1])
+    assert enable[-2:] == ['--relay', 'https://relay.example.test']
+    service = host.services['akdbx-alice']
+    assert service['account'] == '.\\akdbx-alice' and iso.SERVICE_MARKER in service['description']
+    assert service['command'] == iso.command_line(iso.service_argv(
+        host.python, lib, '\\\\.\\pipe\\akdbx-alice', host.vault, USER_SID))
+    assert service['state'] == RUNNING
+    assert trust(host) == {'version': 1, 'broker_sid': ACCOUNT_SID, 'pipe': '\\\\.\\pipe\\akdbx-alice',
+                           'unlock_origin': ORIGIN}
+    saved = record(host)
+    assert saved['completed'] and not saved['restart_pending'] and saved['task_before']['running']
+    assert saved['vault_sddl'] == f'O:{USER_SID}D:(A;ID;FA;;;{USER_SID})'
+    assert saved['relay_url'] == 'https://relay.example.test'
+    # The password is never written down.
+    assert host.accounts['akdbx-alice']['password'] not in json.dumps(saved) + json.dumps(result)
+    assert any('akdbx status' in line for line in result['next'])
+
+
+def test_the_service_runs_the_installed_akdbx_only():
+    argv = iso.service_argv(Path('C:/P/python.exe'), Path('C:/P/akdbx/akdbx-alice/lib'), '\\\\.\\pipe\\akdbx-alice',
+                            Path('C:/Users/alice/Sync/vault.kdbx'), USER_SID, Path('C:/Users/alice/key.keyx'))
+    assert argv[1:4] == ['-I', '-S', '-c'] and 'from akdbx.windows_service import main' in argv[4]
+    assert argv[5] == str(Path('C:/P/akdbx/akdbx-alice/lib'))
+    assert argv[6:] == ['--socket', '\\\\.\\pipe\\akdbx-alice', 'serve', str(Path('C:/Users/alice/Sync/vault.kdbx')),
+                        '--client-sid', USER_SID, '--relay', '--keyfile', str(Path('C:/Users/alice/key.keyx'))]
+
+
+def test_a_second_run_changes_and_restarts_nothing(host, tmp_path):
+    make(host, tmp_path).execute()
+    host.calls.clear()
+    host.relay['changed'] = False
+    result = make(host, tmp_path, wheel=None).execute()
+    assert result['ok']
+    names = [call[0] for call in host.calls]
+    assert 'stop_service' not in names and 'start_service' not in names and 'write_service' not in names
+    assert not any(call[0] == 'run' and 'install' in call[1] for call in host.calls)
+    assert not any(call[0] == 'grant' for call in host.calls)
+    # The new password reaches the service at once.
+    assert names.index('set_password') < names.index('set_service_password')
+
+
+def test_a_dry_run_shows_every_change_and_makes_none(host, tmp_path):
+    result = make(host, tmp_path, dry_run=True).execute()
+    assert result['ok'] and result['dry_run'] and result['origin'] == 'https://NEW-NAME.<relay>'
+    text = ' '.join(result['changes'])
+    for part in ('stop and disable', 'create the local account', 'install akdbx', 'access to', 'relay registration',
+                 'create the Windows service', 'write the trust file', 'start the service'):
+        assert part in text, part
+    assert not host.accounts and not host.services and not host.entries
+    assert host.task_info['enabled'] and not (host.program / 'akdbx').exists()
+
+
+@pytest.mark.parametrize('values, needle', [
+    (dict(vault_place='move'), 'later release'),
+    (dict(ssh_agent=True), 'SSH agent'),
+    (dict(access='tailscale'), 'Tailscale access cannot be isolated'),
+    (dict(user='PC\\nobody'), 'no user "PC\\\\nobody"'),
+])
+def test_unsupported_choices_are_refused_before_any_change(host, tmp_path, values, needle):
+    with pytest.raises(Refusal, match=needle):
+        make(host, tmp_path, **values).execute()
+    assert not host.accounts and not (host.program / 'akdbx').exists()
+    assert host.task_info['running']
+
+
+def test_only_an_administrator_may_run_it(host, tmp_path):
+    host.elevated_token = False
+    with pytest.raises(Refusal, match='as an administrator'):
+        make(host, tmp_path).execute()
+
+
+def test_a_vault_behind_a_link_is_refused_before_any_change(host, tmp_path):
+    host.links.add(host.vault)
+    with pytest.raises(Refusal, match='no link'):
+        make(host, tmp_path).execute()
+    assert not host.accounts
+
+
+def test_a_vault_in_the_user_folder_itself_is_refused(host, tmp_path):
+    vault = host.profile_dir / 'vault.kdbx'
+    vault.write_bytes(b'kdbx')
+    with pytest.raises(Refusal, match='folder of its own'):
+        make(host, tmp_path, vault=vault).execute()
+
+
+def test_a_python_that_others_can_change_is_refused(host, tmp_path):
+    host.machine_problems[host.python] = f'{host.python.parent} can be changed by an account other than the system'
+    with pytest.raises(Refusal, match='Python for all users'):
+        make(host, tmp_path).execute()
+    host.machine_problems.clear()
+    host.version = '3.10.4'
+    with pytest.raises(Refusal, match='needs Python 3.11'):
+        make(host, tmp_path).execute()
+
+
+@pytest.mark.parametrize('kind', ['account', 'service'])
+def test_an_account_or_service_that_isolate_did_not_make_is_refused(host, tmp_path, kind):
+    if kind == 'account':
+        host.accounts['akdbx-alice'] = {'comment': 'my own', 'sid': ACCOUNT_SID, 'password': 'x'}
+    else:
+        host.services['akdbx-alice'] = {'command': 'x', 'account': 'LocalSystem', 'description': 'mine',
+                                        'state': STOPPED}
+    with pytest.raises(Refusal, match='was not made by akdbx isolate'):
+        make(host, tmp_path).execute()
+    assert host.task_info['running']
+
+
+def test_a_broker_outside_the_logon_task_is_refused_before_any_change(host, tmp_path):
+    host.task_info['running'] = False
+    with pytest.raises(Refusal, match='outside its logon task'):
+        make(host, tmp_path).execute()
+    assert host.task_info['enabled'] and not host.accounts
+
+
+def test_another_users_logon_task_is_left_alone(host, tmp_path):
+    host.task_info = {'enabled': True, 'running': True, 'user': 'PC\\bob'}
+    host.pipe_names = []
+    result = make(host, tmp_path).execute()
+    assert result['ok'] and host.task_info['running'] and host.task_info['enabled']
+    assert any('belongs to PC\\bob' in note for note in result['notes'])
+
+
+def test_an_administrator_desktop_user_gets_the_uac_advice(host, tmp_path):
+    host.admin = True
+    notes = make(host, tmp_path).execute()['notes']
+    assert any('Always notify' in note for note in notes)
+    host.always_notify = True
+    notes = make(host, tmp_path).execute()['notes']
+    assert any('is an administrator' in note and 'Always notify' not in note for note in notes)
+
+
+def test_a_link_among_the_akdbx_files_stops_the_run_and_is_not_changed(host, tmp_path):
+    link = host.profile_dir / 'Sync' / '.vault.kdbx.akdbx-backups'
+    host.links.add(link)
+    with pytest.raises(Refusal, match='is a link'):
+        make(host, tmp_path).execute()
+    assert link not in host.entries and record(host)['granted']
+
+
+def test_a_relay_refusal_stops_the_run_with_a_record_that_undo_reverses(host, tmp_path):
+    host.relay = {'ok': False, 'error': 'synthetic relay refusal'}
+    isolation = make(host, tmp_path, json=True)
+    output = []
+    isolation.out = SimpleNamespace(write=output.append, flush=lambda: None)
+    assert iso.run(isolation.args, host=host, sleep=lambda seconds: None, out=isolation.out) == 2
+    result = json.loads(''.join(output))
+    assert 'synthetic relay refusal' in result['error'] and 'with --undo' in result['error']
+    assert 'akdbx-alice' not in host.services
+    assert make(host, tmp_path, undo=True).undo()['ok']
+    assert host.task_info == {'enabled': True, 'running': True, 'user': 'PC\\alice'}
+    assert all(not entries for entries in host.entries.values())
+
+
+def test_a_service_that_stops_at_its_start_shows_its_log(host, tmp_path):
+    host.start_state = STOPPED
+    host.private[host.root / 'Users' / 'akdbx-alice' / 'AppData' / 'Local' / 'akdbx' / 'service.log'] = \
+        b'akdbx service: the broker is starting\nrefusing to start: synthetic\n'
+    with pytest.raises(Refusal, match='stopped: akdbx service: the broker is starting | refusing to start: synthetic'):
+        make(host, tmp_path).execute()
+    assert record(host)['restart_pending']
+
+
+def test_the_broker_cannot_open_the_vault_stops_before_the_service(host, tmp_path):
+    host.location = None
+    with pytest.raises(Refusal, match='cannot open the vault or its key file: PermissionError: no access'):
+        make(host, tmp_path).execute()
+    assert 'akdbx-alice' not in host.services
+
+
+def test_a_relay_port_move_at_the_start_is_written_to_the_trust_file(host, tmp_path):
+    host.saved_origin = 'https://abcdefghijkl.relay.test:9443'
+    result = make(host, tmp_path).execute()
+    assert result['origin'] == host.saved_origin and trust(host)['unlock_origin'] == host.saved_origin
+
+
+def test_undo_gives_the_broker_back_to_the_user(host, tmp_path):
+    make(host, tmp_path).execute()
+    sync = host.profile_dir / 'Sync'
+    # The broker saved the vault and made a save record: both belong to its account.
+    host.owners[host.vault] = ACCOUNT_SID
+    record_file = sync / '.vault.kdbx.akdbx-commit-1.json'
+    record_file.write_text('{}')
+    host.owners[record_file] = ACCOUNT_SID
+    host.calls.clear()
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and 'akdbx-alice' not in host.services
+    assert not (host.program / 'akdbx' / 'trust' / f'client-{USER_SID}.json').exists()
+    assert not (host.program / 'akdbx' / 'isolated' / f'{USER_SID}.json').exists()
+    assert host.sddl[host.vault] == f'O:{USER_SID}D:(A;ID;FA;;;{USER_SID})'
+    assert host.sddl[record_file] == f'O:{USER_SID}D:P(A;;FA;;;{USER_SID})(A;;FA;;;S-1-5-18)'
+    assert all(ACCOUNT_SID not in entries for entries in host.entries.values())
+    assert host.task_info == {'enabled': True, 'running': True, 'user': 'PC\\alice'}
+    names = [call[0] for call in host.calls]
+    assert names.index('delete_service') < names.index('enable_task') < names.index('run_task')
+    assert any('net user akdbx-alice /delete' in line for line in result['next'])
+
+
+def test_undo_puts_back_a_trust_file_that_was_there_before(host, tmp_path):
+    path = host.program / 'akdbx' / 'trust' / f'client-{USER_SID}.json'
+    host.write_machine(path, '{"version": 1, "broker_sid": "S-1-5-21-9-9-9-1000", "pipe": "\\\\\\\\.\\\\pipe\\\\akdbx-x"}')
+    before = path.read_text(encoding='utf-8')
+    make(host, tmp_path).execute()
+    assert path.read_text(encoding='utf-8') != before
+    make(host, tmp_path, undo=True).undo()
+    assert path.read_text(encoding='utf-8') == before
+
+
+def test_undo_leaves_a_link_alone(host, tmp_path):
+    make(host, tmp_path).execute()
+    backups = host.profile_dir / 'Sync' / '.vault.kdbx.akdbx-backups'
+    host.links.add(backups)
+    host.owners[backups] = ACCOUNT_SID
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and backups not in host.sddl
+    assert any(str(backups) in note and 'left as it is' in note for note in result['notes'])
+
+
+def test_a_new_vault_gives_the_old_one_back_first(host, tmp_path):
+    make(host, tmp_path).execute()
+    other = host.profile_dir / 'Other'
+    other.mkdir()
+    (other / 'second.kdbx').write_bytes(b'kdbx')
+    make(host, tmp_path, vault=other / 'second.kdbx').execute()
+    assert ACCOUNT_SID not in host.entries[host.vault] and ACCOUNT_SID not in host.entries[host.profile_dir / 'Sync']
+    assert host.entries[other][ACCOUNT_SID] == (iso.MODIFY, iso.INHERIT)
+    assert record(host)['vault'] == str(other / 'second.kdbx')
+
+
+def test_names_that_do_not_fit_get_a_digest():
+    assert iso.account_name('Alice', USER_SID) == 'akdbx-alice'
+    for name in ('Alice Smith', 'a.b', 'averyveryverylongname'):
+        assert iso.account_name(name, USER_SID) == 'akdbx-' + iso.hashlib.sha256(USER_SID.encode()).hexdigest()[:12]
+
+
+def test_the_command_runs_the_windows_isolation_on_windows(monkeypatch):
+    seen = []
+    monkeypatch.setattr(iso, 'run', lambda parsed, **options: seen.append((parsed, options)) or 0)
+    parsed = args()
+    assert isolate_cli.run(parsed, platform='win32') == 0
+    assert seen == [(parsed, {})]

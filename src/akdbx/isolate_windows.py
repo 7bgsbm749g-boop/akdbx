@@ -1,0 +1,1450 @@
+r"""`akdbx isolate` on Windows: run a desktop user's broker in its own Windows account, as a service.
+
+Programs of the desktop user can stop a broker that runs as that user, change
+the files that start it, and start a fake broker with a fake unlock page. This
+command moves the broker into a local account that those programs cannot
+reach (docs/windows.md, "Broker in its own account"). As an administrator, it
+creates the account akdbx-USER, installs akdbx for it under Program Files
+(the release wheel, checked against SHA256SUMS, or --wheel) with a Python for
+all users, stops the user's own logon task, gives the account the vault in
+place (access entries), enables the account's relay registration, creates and
+starts the Windows service akdbx-USER, and writes the trust file that the
+user's CLI and browser hosts follow. `--undo` gives the broker back to the user.
+
+The command keeps a record of each change under Program Files (written before
+the change), so that `--undo` can reverse an interrupted run too. It changes
+access entries in the user's folder only through handles that it opened
+without following links, and only when the handle's final path is the path
+that it meant: a program of the user cannot point a change at another file.
+"""
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager, suppress
+from ctypes import wintypes as W
+from pathlib import Path
+
+from . import __version__
+from .isolate_cli import (EXTENSION_PAIRING, MIN_PYTHON, PYTHON_VERSION, RECORD_VERSION, RELEASE_URL, SUMS_LIMIT,
+                          WHEEL_LIMIT, Refusal)
+from .setup_cli import TASK_NAME
+
+ACCOUNT_PART = re.compile(r'[A-Za-z0-9-]{1,14}')
+ACCOUNT_MARKER = 'made by akdbx isolate'
+SERVICE_MARKER = 'made by akdbx isolate.'
+STATE_LIMIT = 64 * 1024
+START_TIMEOUT = 150  # the service's own start limit is longer; a relay start normally takes seconds
+STOP_TIMEOUT = 60
+TASK_STOP_CHECKS = 20  # half-second checks that the user's broker pipes are gone
+USER_START_CHECKS = 6
+PIPE_PREFIX = '\\\\.\\pipe\\'
+# The service and the commands of the broker account run the installed akdbx only: -I ignores the variables and
+# the user folders, -S leaves out the site-packages of the Python itself, and site.addsitedir adds the install
+# (with its .pth files, which pywin32 needs).
+BOOT = 'import site, sys; site.addsitedir(sys.argv.pop(1)); from akdbx.{module} import main; sys.exit(main())'
+SCRIPT = 'import site, sys; site.addsitedir(sys.argv.pop(1)); {code}'
+LOCATION = ('import sys; from akdbx import runtime, windows_security as security; '
+            'from akdbx.windows_store import WindowsVaultStore; runtime.set_client_sid(sys.argv[2])\n'
+            'with security.vault_files():\n'
+            '    problem = WindowsVaultStore(sys.argv[1]).check_location(sys.argv[3] if len(sys.argv) > 3 else None)\n'
+            'print(problem or "")')
+ORIGIN = ('from akdbx.relay import RelayStore; config = RelayStore().load(); '
+          'print(config.origin if config is not None and config.enabled else "")')
+# icacls rights: (RX) on the folders above the vault, M on the vault folder (inherited by new files) and the
+# vault, R on a key file, F on the vault's akdbx files.
+READ_EXECUTE = 0x001200A9
+READ = 0x00120089
+MODIFY = 0x001301BF
+FULL = 0x001F01FF
+INHERIT = 3  # objects and folders
+SYSTEM = 'S-1-5-18'
+TASK_RUNNING = 4
+NO_TASK = {'present': False, 'enabled': False, 'running': False}
+TAILSCALE_REFUSAL = (
+    'Tailscale access cannot be isolated on Windows: Tailscale Serve forwards the page to a loopback port, and a '
+    'program of your user can take that port while the broker is stopped. Use --access relay (the default here).')
+LOCAL_REFUSAL = (
+    'local access cannot be isolated: when the broker is stopped, a program of your user can serve a fake page on '
+    'its loopback port. Use --access relay (the default on Windows).')
+
+
+def account_name(user, sid):
+    """The broker account of ``user``: akdbx-USER, or akdbx- and a digest of the SID for a name that does not fit.
+
+    The name is also the service name and the pipe name, so it keeps to letters, digits and hyphens.
+    """
+    if ACCOUNT_PART.fullmatch(user):
+        return 'akdbx-' + user.lower()
+    return 'akdbx-' + hashlib.sha256(sid.encode()).hexdigest()[:12]
+
+
+def command_line(argv):
+    return subprocess.list2cmdline([str(part) for part in argv])
+
+
+def service_argv(python, lib, pipe, vault, client_sid, keyfile=None):
+    """The service's command line: the installed akdbx, the vault in place, the relay origin."""
+    argv = [str(python), '-I', '-S', '-c', BOOT.format(module='windows_service'), str(lib), '--socket', pipe,
+            'serve', str(vault), '--client-sid', client_sid, '--relay']
+    if keyfile is not None:
+        argv += ['--keyfile', str(keyfile)]
+    return argv
+
+
+class Paths:
+    """Program Files locations; a test points them into a temporary folder."""
+
+    def __init__(self, program_files):
+        self.root = Path(program_files) / 'akdbx'
+        self.trust_dir = self.root / 'trust'
+        self.records = self.root / 'isolated'
+
+    def trust(self, sid):
+        return self.trust_dir / f'client-{sid}.json'
+
+    def record(self, sid):
+        return self.records / f'{sid}.json'
+
+    def install(self, account):
+        return self.root / account
+
+
+class Completed:
+    def __init__(self, returncode, stdout='', stderr=''):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+# ----- the Windows calls ----------------------------------------------------
+
+class _STARTUPINFOW(ctypes.Structure):
+    _fields_ = [('cb', W.DWORD), ('lpReserved', W.LPWSTR), ('lpDesktop', W.LPWSTR), ('lpTitle', W.LPWSTR),
+                ('dwX', W.DWORD), ('dwY', W.DWORD), ('dwXSize', W.DWORD), ('dwYSize', W.DWORD),
+                ('dwXCountChars', W.DWORD), ('dwYCountChars', W.DWORD), ('dwFillAttribute', W.DWORD),
+                ('dwFlags', W.DWORD), ('wShowWindow', W.WORD), ('cbReserved2', W.WORD),
+                ('lpReserved2', ctypes.c_void_p), ('hStdInput', W.HANDLE), ('hStdOutput', W.HANDLE),
+                ('hStdError', W.HANDLE)]
+
+
+class _PROCESS_INFORMATION(ctypes.Structure):
+    _fields_ = [('hProcess', W.HANDLE), ('hThread', W.HANDLE), ('dwProcessId', W.DWORD), ('dwThreadId', W.DWORD)]
+
+
+@contextmanager
+def privileges(*names):
+    """Enable privileges of this administrator's token for a block; put back the earlier state after it."""
+    import win32api
+    import win32con
+    import win32security
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(),
+                                           win32con.TOKEN_ADJUST_PRIVILEGES | win32con.TOKEN_QUERY)
+    try:
+        wanted = [(win32security.LookupPrivilegeValue(None, name), win32security.SE_PRIVILEGE_ENABLED)
+                  for name in names]
+        previous = win32security.AdjustTokenPrivileges(token, False, wanted)
+        try:
+            yield
+        finally:
+            if previous:  # only the privileges that this call changed
+                win32security.AdjustTokenPrivileges(token, False, previous)
+    finally:
+        token.Close()
+
+
+class Host:
+    """The Windows calls of the command; a test replaces it."""
+
+    # -- who
+    def elevated(self):
+        import win32api
+        import win32con
+        import win32security
+        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+        try:
+            return bool(win32security.GetTokenInformation(token, win32security.TokenElevation))
+        finally:
+            token.Close()
+
+    def current_user(self):
+        from .windows_security import current_identity
+        return self.user_name(current_identity()[0])
+
+    def console_user(self):
+        """``DOMAIN\\name`` of the user at this computer's console, or None."""
+        import win32ts
+        session = win32ts.WTSGetActiveConsoleSessionId()
+        if session == 0xFFFFFFFF:
+            return None
+        try:
+            name = win32ts.WTSQuerySessionInformation(win32ts.WTS_CURRENT_SERVER_HANDLE, session,
+                                                      win32ts.WTSUserName)
+            domain = win32ts.WTSQuerySessionInformation(win32ts.WTS_CURRENT_SERVER_HANDLE, session,
+                                                        win32ts.WTSDomainName)
+        except Exception:
+            return None
+        return f'{domain}\\{name}' if name else None
+
+    def lookup(self, name):
+        """(SID, kind) of an account name, or None."""
+        import pywintypes
+        import win32security
+        try:
+            sid, _, kind = win32security.LookupAccountName(None, name)
+        except pywintypes.error:
+            return None
+        return win32security.ConvertSidToStringSid(sid), kind
+
+    def user_name(self, sid):
+        """``DOMAIN\\name`` of a SID."""
+        import win32security
+        name, domain, _ = win32security.LookupAccountSid(None, win32security.ConvertStringSidToSid(sid))
+        return f'{domain}\\{name}'
+
+    def profile(self, sid):
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\' + sid) as key:
+                value, _ = winreg.QueryValueEx(key, 'ProfileImagePath')
+        except OSError:
+            return None
+        return Path(os.path.expandvars(value))
+
+    def is_administrator(self, user):
+        import win32net
+        import win32security
+        admins = win32security.LookupAccountSid(None, win32security.ConvertStringSidToSid('S-1-5-32-544'))[0]
+        try:
+            return admins in win32net.NetUserGetLocalGroups(None, user, 1)  # LG_INCLUDE_INDIRECT
+        except Exception:
+            return False
+
+    def uac_always_notify(self):
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System') as key:
+                values = {name: winreg.QueryValueEx(key, name)[0]
+                          for name in ('EnableLUA', 'ConsentPromptBehaviorAdmin', 'PromptOnSecureDesktop')}
+        except OSError:
+            return False
+        return values == {'EnableLUA': 1, 'ConsentPromptBehaviorAdmin': 2, 'PromptOnSecureDesktop': 1}
+
+    def program_files(self):
+        from .windows_security import program_files
+        return program_files()
+
+    # -- the broker account
+    def account(self, name):
+        """{'comment', 'sid'} of a local account, or None."""
+        import pywintypes
+        import win32net
+        try:
+            info = win32net.NetUserGetInfo(None, name, 1)
+        except pywintypes.error as exc:
+            if exc.winerror == 2221:  # NERR_UserNotFound
+                return None
+            raise
+        found = self.lookup(name)
+        return {'comment': info.get('comment') or '', 'sid': found[0] if found else None}
+
+    def create_account(self, name, password, comment):
+        import pywintypes
+        import win32net
+        import win32netcon
+        import win32security
+        win32net.NetUserAdd(None, 1, {
+            'name': name, 'password': password, 'priv': win32netcon.USER_PRIV_USER, 'home_dir': None,
+            'comment': comment, 'script_path': None,
+            'flags': win32netcon.UF_SCRIPT | win32netcon.UF_DONT_EXPIRE_PASSWD | win32netcon.UF_PASSWD_CANT_CHANGE})
+        users = win32security.LookupAccountSid(None, win32security.ConvertStringSidToSid('S-1-5-32-545'))[0]
+        try:
+            win32net.NetLocalGroupAddMembers(None, users, 3, [{'domainandname': name}])
+        except pywintypes.error as exc:
+            if exc.winerror != 1378:  # ERROR_MEMBER_IN_ALIAS
+                raise
+
+    def set_password(self, name, password):
+        import win32net
+        win32net.NetUserSetInfo(None, name, 1003, {'password': password})
+
+    def grant_service_logon(self, sid):
+        import win32security
+        policy = win32security.LsaOpenPolicy(None, win32security.POLICY_ALL_ACCESS)
+        try:
+            win32security.LsaAddAccountRights(policy, win32security.ConvertStringSidToSid(sid),
+                                              ['SeServiceLogonRight'])
+        finally:
+            win32security.LsaClose(policy)
+
+    def hide_account(self, name):
+        import winreg
+        path = 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\SpecialAccounts\\UserList'
+        with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, 0)
+
+    # -- the service
+    @contextmanager
+    def _service(self, name, access):
+        import win32service
+        manager = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_ALL_ACCESS)
+        try:
+            handle = win32service.OpenService(manager, name, access)
+            try:
+                yield handle
+            finally:
+                win32service.CloseServiceHandle(handle)
+        finally:
+            win32service.CloseServiceHandle(manager)
+
+    def service(self, name):
+        """{'command', 'account', 'description', 'state'} of a service, or None."""
+        import pywintypes
+        import win32service
+        try:
+            with self._service(name, win32service.SERVICE_QUERY_CONFIG | win32service.SERVICE_QUERY_STATUS) as handle:
+                config = win32service.QueryServiceConfig(handle)
+                description = win32service.QueryServiceConfig2(handle, win32service.SERVICE_CONFIG_DESCRIPTION)
+                return {'command': config[3], 'account': config[7], 'description': description or '',
+                        'state': win32service.QueryServiceStatus(handle)[1]}
+        except pywintypes.error as exc:
+            if exc.winerror == 1060:  # ERROR_SERVICE_DOES_NOT_EXIST
+                return None
+            raise
+
+    def write_service(self, name, *, display, description, command, account, password):
+        import pywintypes
+        import win32service
+        manager = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_ALL_ACCESS)
+        try:
+            try:
+                handle = win32service.OpenService(manager, name, win32service.SERVICE_ALL_ACCESS)
+            except pywintypes.error as exc:
+                if exc.winerror != 1060:
+                    raise
+                handle = win32service.CreateService(
+                    manager, name, display, win32service.SERVICE_ALL_ACCESS, win32service.SERVICE_WIN32_OWN_PROCESS,
+                    win32service.SERVICE_AUTO_START, win32service.SERVICE_ERROR_NORMAL, command, None, 0, None,
+                    account, password)
+            else:
+                win32service.ChangeServiceConfig(
+                    handle, win32service.SERVICE_NO_CHANGE, win32service.SERVICE_AUTO_START,
+                    win32service.SERVICE_NO_CHANGE, command, None, 0, None, account, password, display)
+            try:
+                win32service.ChangeServiceConfig2(handle, win32service.SERVICE_CONFIG_DESCRIPTION, description)
+                # A crash restarts the broker; a refusal (the service reports it stopped) does not.
+                win32service.ChangeServiceConfig2(handle, win32service.SERVICE_CONFIG_FAILURE_ACTIONS, {
+                    'ResetPeriod': 86400, 'RebootMsg': None, 'Command': None,
+                    'Actions': [(win32service.SC_ACTION_RESTART, 10000)] * 3})
+            finally:
+                win32service.CloseServiceHandle(handle)
+        finally:
+            win32service.CloseServiceHandle(manager)
+
+    def set_service_password(self, name, account, password):
+        import win32service
+        with self._service(name, win32service.SERVICE_CHANGE_CONFIG) as handle:
+            win32service.ChangeServiceConfig(
+                handle, win32service.SERVICE_NO_CHANGE, win32service.SERVICE_NO_CHANGE,
+                win32service.SERVICE_NO_CHANGE, None, None, 0, None, account, password, None)
+
+    def service_state(self, name):
+        import win32service
+        with self._service(name, win32service.SERVICE_QUERY_STATUS) as handle:
+            return win32service.QueryServiceStatus(handle)[1]
+
+    def start_service(self, name):
+        import win32service
+        with self._service(name, win32service.SERVICE_START) as handle:
+            win32service.StartService(handle, None)
+
+    def stop_service(self, name, timeout=STOP_TIMEOUT):
+        import pywintypes
+        import win32service
+        with self._service(name, win32service.SERVICE_STOP | win32service.SERVICE_QUERY_STATUS) as handle:
+            if win32service.QueryServiceStatus(handle)[1] != win32service.SERVICE_STOPPED:
+                try:
+                    win32service.ControlService(handle, win32service.SERVICE_CONTROL_STOP)
+                except pywintypes.error as exc:
+                    if exc.winerror not in (1062, 1061):  # not started / cannot accept the control yet
+                        raise
+            deadline = time.monotonic() + timeout
+            while win32service.QueryServiceStatus(handle)[1] != win32service.SERVICE_STOPPED:
+                if time.monotonic() > deadline:
+                    raise Refusal(f'the service {name} did not stop within {timeout} seconds')
+                time.sleep(0.5)
+
+    def delete_service(self, name):
+        import win32service
+        with self._service(name, win32service.DELETE) as handle:
+            win32service.DeleteService(handle)
+
+    # -- the user's logon task
+    def _task(self, name):
+        import pythoncom
+        import pywintypes
+        import win32com.client
+        pythoncom.CoInitialize()
+        scheduler = win32com.client.Dispatch('Schedule.Service')
+        scheduler.Connect()
+        try:
+            return scheduler.GetFolder('\\').GetTask(name)
+        except pywintypes.com_error as exc:
+            if exc.hresult == -2147024894:  # 0x80070002: no such task
+                return None
+            raise
+
+    def task(self, name):
+        """{'enabled', 'running', 'user'} of a task in the root folder, or None."""
+        task = self._task(name)
+        if task is None:
+            return None
+        return {'enabled': bool(task.Enabled), 'running': task.State == TASK_RUNNING,
+                'user': str(task.Definition.Principal.UserId or '')}
+
+    def stop_task(self, name):
+        task = self._task(name)
+        if task is not None:
+            task.Stop(0)
+
+    def enable_task(self, name, enabled):
+        task = self._task(name)
+        if task is not None:
+            task.Enabled = enabled
+
+    def run_task(self, name):
+        self._task(name).Run(None)
+
+    def pipes(self):
+        try:
+            return os.listdir(PIPE_PREFIX)
+        except OSError:
+            return []
+
+    # -- commands
+    def run(self, argv, *, timeout=120):
+        return subprocess.run([str(part) for part in argv], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding='utf-8', errors='replace', timeout=timeout, check=False,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+    def run_as(self, account, password, argv, *, timeout=120):
+        """Run ``argv`` as the broker account (CreateProcessWithLogonW, with its profile); capture its output.
+
+        The output goes to files that this process opened, so the account needs no access to them.
+        """
+        import pywintypes
+        import win32api
+        import win32con
+        import win32event
+        import win32file
+        folder = tempfile.mkdtemp(prefix='akdbx-isolate-run-')
+        handles = []
+        try:
+            attributes = pywintypes.SECURITY_ATTRIBUTES()
+            attributes.bInheritHandle = True
+
+            def open_file(path, access, creation):
+                handle = win32file.CreateFile(path, access, win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
+                                              attributes, creation, 0, None)
+                handles.append(handle)
+                return handle
+            out = open_file(os.path.join(folder, 'out'), win32con.GENERIC_WRITE, win32con.CREATE_ALWAYS)
+            err = open_file(os.path.join(folder, 'err'), win32con.GENERIC_WRITE, win32con.CREATE_ALWAYS)
+            nul = open_file('NUL', win32con.GENERIC_READ, win32con.OPEN_EXISTING)
+            function = ctypes.WinDLL('advapi32', use_last_error=True).CreateProcessWithLogonW
+            function.argtypes = [W.LPCWSTR, W.LPCWSTR, W.LPCWSTR, W.DWORD, W.LPCWSTR, W.LPWSTR, W.DWORD,
+                                 ctypes.c_void_p, W.LPCWSTR, ctypes.POINTER(_STARTUPINFOW),
+                                 ctypes.POINTER(_PROCESS_INFORMATION)]
+            function.restype = W.BOOL
+            # STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES, hidden.
+            startup = _STARTUPINFOW(cb=ctypes.sizeof(_STARTUPINFOW), dwFlags=0x101, wShowWindow=0,
+                                    hStdInput=int(nul), hStdOutput=int(out), hStdError=int(err))
+            info = _PROCESS_INFORMATION()
+            command = ctypes.create_unicode_buffer(command_line(argv))
+            # LOGON_WITH_PROFILE; CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT.
+            if not function(account, '.', password, 1, None, command, 0x410, None,
+                            os.environ.get('SystemRoot', 'C:\\Windows'), ctypes.byref(startup), ctypes.byref(info)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            process = pywintypes.HANDLE(info.hProcess)
+            win32api.CloseHandle(info.hThread)
+            for handle in handles:
+                handle.Close()
+            handles.clear()
+            try:
+                if win32event.WaitForSingleObject(process, int(timeout * 1000)) != win32event.WAIT_OBJECT_0:
+                    win32api.TerminateProcess(process, 1)
+                    win32event.WaitForSingleObject(process, 10000)
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                code = win32process_exit_code(process)
+            finally:
+                process.Close()
+
+            def text(name):
+                with open(os.path.join(folder, name), 'rb') as stream:
+                    return stream.read(1 << 20).decode('utf-8', 'replace')
+            return Completed(code, text('out'), text('err'))
+        finally:
+            for handle in handles:
+                handle.Close()
+            shutil.rmtree(folder, ignore_errors=True)
+
+    # -- files
+    def read_private(self, path, limit=STATE_LIMIT):
+        """Read a file private to another account, as an administrator can with the backup privilege."""
+        import pywintypes
+        import win32con
+        import win32file
+        with privileges('SeBackupPrivilege'):
+            try:
+                handle = win32file.CreateFile(str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None,
+                                              win32con.OPEN_EXISTING, win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
+            except pywintypes.error as exc:
+                if exc.winerror in (2, 3):
+                    raise FileNotFoundError(str(path)) from None
+                raise
+        try:
+            data = win32file.ReadFile(handle, limit + 1)[1]
+        finally:
+            handle.Close()
+        if len(data) > limit:
+            raise ValueError(f'{path} is too large')
+        return bytes(data)
+
+    def read_machine(self, path, limit=STATE_LIMIT):
+        from .windows_security import read_machine_file
+        return read_machine_file(path, limit=limit)
+
+    def write_machine(self, path, text):
+        """Write a file under Program Files (it takes the folder's access list: administrators change it)."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + '.new')
+        temporary.write_text(text, encoding='utf-8')
+        os.replace(temporary, path)
+        self.read_machine(path)  # the file and its folders pass the checks of the CLI
+
+    def remove_machine(self, path):
+        Path(path).unlink()
+
+    def machine_problem(self, path, *, folders=()):
+        """Why ``path`` (and the named folders in it) could be changed by an ordinary account, or None."""
+        import pywintypes
+        import win32con
+        import win32file
+        import ntsecuritycon
+        from .windows_security import FILE_FLAG_OPEN_REPARSE_POINT, check_machine_acl
+        path = Path(os.path.abspath(path))
+        chain = [Path(path.anchor)]
+        for part in path.parts[1:]:
+            chain.append(chain[-1] / part)
+        # The folder of ``path`` and ``path`` itself let no ordinary account add or change anything; the folders
+        # above them may let one add a subfolder (C:\ does), which cannot replace them.
+        checks = [(item, index < len(chain) - 2, False) for index, item in enumerate(chain)]
+        checks += [(path.parent / name, False, True) for name in folders]
+        for item, ancestor, optional in checks:
+            try:
+                handle = win32file.CreateFile(
+                    str(item), ntsecuritycon.FILE_READ_ATTRIBUTES | win32con.READ_CONTROL,
+                    win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE, None, win32con.OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT | win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
+            except pywintypes.error as exc:
+                if optional and exc.winerror in (2, 3):
+                    continue
+                return f'{item} cannot be opened (Windows error {exc.winerror})'
+            try:
+                if win32file.GetFileInformationByHandle(handle)[0] & win32con.FILE_ATTRIBUTE_REPARSE_POINT:
+                    return f'{item} is a link'
+                check_machine_acl(handle, ancestor=ancestor)
+            except PermissionError:
+                return f'{item} can be changed by an account other than the system and administrators'
+            finally:
+                handle.Close()
+        return None
+
+    @contextmanager
+    def exact(self, path, *, write=False):
+        """A handle of ``path`` that follows no link, or None when the path is a link or leads elsewhere.
+
+        Opened with the backup (and, to write, restore) privilege: the files of another account too.
+        """
+        import pywintypes
+        import win32con
+        import win32file
+        from .windows_security import FILE_FLAG_OPEN_REPARSE_POINT
+        access = win32con.READ_CONTROL | (win32con.WRITE_DAC | win32con.WRITE_OWNER if write else 0) | 0x80
+        names = ('SeBackupPrivilege', 'SeRestorePrivilege', 'SeTakeOwnershipPrivilege') if write else \
+            ('SeBackupPrivilege',)
+        with privileges(*names):
+            try:
+                handle = win32file.CreateFile(
+                    str(path), access, win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE,
+                    None, win32con.OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT | win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
+            except pywintypes.error as exc:
+                if exc.winerror in (2, 3):
+                    yield None
+                    return
+                raise
+            try:
+                info = win32file.GetFileInformationByHandle(handle)
+                final = win32file.GetFinalPathNameByHandle(handle, 0)
+                if final.startswith('\\\\?\\') and not final.startswith('\\\\?\\UNC\\'):
+                    final = final[4:]
+                same = os.path.normcase(final) == os.path.normcase(os.path.abspath(path))
+                if info[0] & win32con.FILE_ATTRIBUTE_REPARSE_POINT or not same:
+                    yield None
+                else:
+                    yield handle
+            finally:
+                handle.Close()
+
+    def is_directory(self, handle):
+        import win32con
+        import win32file
+        return bool(win32file.GetFileInformationByHandle(handle)[0] & win32con.FILE_ATTRIBUTE_DIRECTORY)
+
+    def owner(self, handle):
+        import win32security
+        descriptor = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
+                                                   win32security.OWNER_SECURITY_INFORMATION)
+        return win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
+
+    def security(self, handle):
+        """The owner and access list of a handle, as SDDL."""
+        import win32security
+        what = win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION
+        descriptor = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT, what)
+        return win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+            descriptor, win32security.SDDL_REVISION_1, what)
+
+    def set_security(self, handle, sddl):
+        import win32security
+        descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, 1)
+        protected = descriptor.GetSecurityDescriptorControl()[0] & win32security.SE_DACL_PROTECTED
+        what = (win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION
+                | (win32security.PROTECTED_DACL_SECURITY_INFORMATION if protected
+                   else win32security.UNPROTECTED_DACL_SECURITY_INFORMATION))
+        win32security.SetSecurityInfo(handle, win32security.SE_FILE_OBJECT, what,
+                                      descriptor.GetSecurityDescriptorOwner(), None,
+                                      descriptor.GetSecurityDescriptorDacl(), None)
+
+    def change_entries(self, handle, sid, mask, inherit, *, grant=True):
+        """Grant ``sid`` the rights (merged with its entries), or take away all its explicit entries."""
+        import win32security
+        descriptor = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
+                                                   win32security.DACL_SECURITY_INFORMATION)
+        acl = descriptor.GetSecurityDescriptorDacl()
+        if acl is None:
+            return False
+        trustee = {'TrusteeForm': win32security.TRUSTEE_IS_SID, 'TrusteeType': win32security.TRUSTEE_IS_USER,
+                   'Identifier': win32security.ConvertStringSidToSid(sid)}
+        if not grant and not any(win32security.ConvertSidToStringSid(acl.GetAce(index)[2]) == sid
+                                 and not acl.GetAce(index)[0][1] & win32security.INHERITED_ACE
+                                 for index in range(acl.GetAceCount())):
+            return False
+        changed = acl.SetEntriesInAcl([{
+            'AccessPermissions': mask if grant else 0,
+            'AccessMode': win32security.GRANT_ACCESS if grant else win32security.REVOKE_ACCESS,
+            'Inheritance': inherit, 'Trustee': trustee}])
+        win32security.SetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
+                                      win32security.DACL_SECURITY_INFORMATION, None, None, changed, None)
+        return True
+
+    def has_entry(self, handle, sid, mask):
+        """``sid`` has an explicit entry with at least ``mask``."""
+        import win32security
+        acl = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
+                                            win32security.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
+        if acl is None:
+            return False
+        for index in range(acl.GetAceCount()):
+            (kind, flags), rights, who = acl.GetAce(index)[:3]
+            if (kind == win32security.ACCESS_ALLOWED_ACE_TYPE and not flags & win32security.INHERITED_ACE
+                    and win32security.ConvertSidToStringSid(who) == sid and rights & mask == mask):
+                return True
+        return False
+
+    def names(self, folder):
+        """The names in a folder (with the backup privilege: also a folder private to another account)."""
+        with privileges('SeBackupPrivilege'):
+            return os.listdir(folder)
+
+
+def win32process_exit_code(process):
+    import win32process
+    return win32process.GetExitCodeProcess(process)
+
+
+def default_python():
+    """The Python of this command, when it is not the copy in a virtual environment."""
+    return Path(getattr(sys, '_base_executable', None) or sys.executable)
+
+
+# ----- the run --------------------------------------------------------------
+
+class WindowsIsolation:
+    def __init__(self, args, *, host=None, paths=None, sleep=time.sleep, fetch=None, out=sys.stdout):
+        self.args, self.host = args, host or Host()
+        self.paths = paths
+        self.sleep, self.out = sleep, out
+        self.fetch = fetch or self._fetch
+        self.dry = bool(args.dry_run)
+        self.changes, self.notes, self.next = [], [], []
+        self.recorded = self.transition = self.restart_pending = self.completed = self.fresh = False
+        self.install_needed = False
+        self.previous = None
+        self.task_before = dict(NO_TASK)
+        self.task_now = dict(NO_TASK)
+        self.trust_before = None
+        self.granted = []
+        self.vault_sddl = None
+        self.password = None
+        self.account_sid = None
+        self.origin = None
+        self.wheel_path = self.workdir = None
+        self.python_version = None
+        self.installed_with = None
+
+    # -- output
+    def say(self, text):
+        if not self.args.json:
+            print(text, file=self.out, flush=True)
+
+    def change(self, text, action=None):
+        self.changes.append(text)
+        self.say(('would ' if self.dry else '') + text)
+        if action is not None and not self.dry:
+            return action()
+        return None
+
+    def note(self, text):
+        self.notes.append(text)
+        self.say('note: ' + text)
+
+    # -- who and what
+    def resolve(self):
+        if not self.host.elevated():
+            raise Refusal('run akdbx isolate as an administrator: in a terminal that you opened with "Run as '
+                          'administrator"')
+        if self.paths is None:
+            self.paths = Paths(self.host.program_files())
+        name = self.args.user or self.host.console_user() or self.host.current_user()
+        found = self.host.lookup(name)
+        if found is None:
+            raise Refusal(f'no user "{name}"')
+        self.user_sid, kind = found
+        from .windows_security import account_sid
+        try:
+            account_sid(self.user_sid)
+        except ValueError:
+            raise Refusal(f'{name} is not a user account') from None
+        if kind != 1:  # SidTypeUser
+            raise Refusal(f'{name} is not a user account')
+        self.user = self.host.user_name(self.user_sid)
+        self.short = self.user.split('\\')[-1]
+        self.profile = self.host.profile(self.user_sid)
+        if self.profile is None:
+            raise Refusal(f'{self.user} has no profile on this computer: log on as {self.user} once, then run this '
+                          'again')
+        self.account = account_name(self.short, self.user_sid)
+        self.service_name = self.account
+        self.pipe = PIPE_PREFIX + self.account
+        self.install_dir = self.paths.install(self.account)
+        self.lib = self.install_dir / 'lib'
+
+    def absolute(self, value):
+        text = str(value)
+        if text == '~' or text.startswith(('~/', '~\\')):
+            text = str(self.profile) + text[1:]
+        return Path(os.path.normpath(os.path.abspath(text)))
+
+    def saved_answers(self):
+        path = self.profile / 'AppData' / 'Local' / 'akdbx' / 'setup.json'
+        try:
+            value = json.loads(self.host.read_private(path))
+        except FileNotFoundError:
+            return {}
+        except Exception as exc:  # also pywintypes.error
+            self.note(f'the saved setup answers in {path} are not used ({exc})')
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def load_record(self):
+        path = self.paths.record(self.user_sid)
+        try:
+            data = self.host.read_machine(path)
+        except FileNotFoundError:
+            return None
+        except (PermissionError, ValueError):
+            raise Refusal(f'{path} and its folders must belong to the system or Administrators, and no other '
+                          'account may change them') from None
+        try:
+            record = json.loads(data)
+        except ValueError:
+            record = None
+        if not isinstance(record, dict) or record.get('version') != RECORD_VERSION or record.get('os') != 'windows':
+            raise Refusal(f'{path} is not a record of this version of akdbx isolate')
+        return record
+
+    def settings(self):
+        record = self.previous = self.load_record()
+        self.recorded = record is not None
+        prior = record or {}
+        saved = self.saved_answers()
+        if self.args.vault_place == 'move':
+            raise Refusal('--vault-place move comes in a later release on Windows; keep (the default) gives the '
+                          'broker account access to the vault in place')
+        if self.args.ssh_agent:
+            raise Refusal('the SSH agent of a broker in its own account comes in a later release on Windows')
+        if self.args.access == 'tailscale' or self.args.tailscale_name or self.args.tailnet_port:
+            raise Refusal(TAILSCALE_REFUSAL)
+        if saved.get('access') in {'local', 'tailscale'} and record is None:
+            self.note(f'akdbx setup chose {saved["access"]} access; the isolated broker uses the relay')
+        self.place, self.access = 'keep', 'relay'
+
+        def same(saved_vault):
+            return saved_vault and self.absolute(saved_vault) == self.vault
+        asked_key = None if self.args.no_keyfile else (self.absolute(self.args.keyfile) if self.args.keyfile
+                                                         else None)
+        vault = self.args.vault or prior.get('vault') or saved.get('vault')
+        if not vault:
+            raise Refusal('name the vault with --vault (akdbx setup saved none for this user)')
+        self.vault = self.absolute(vault)
+        if self.args.no_keyfile or asked_key is not None:
+            self.keyfile = asked_key
+        elif record is not None and Path(record['vault']) == self.vault:
+            self.keyfile = Path(record['keyfile']) if record.get('keyfile') else None
+        else:
+            saved_key = saved.get('keyfile') if same(saved.get('vault')) else None
+            self.keyfile = self.absolute(saved_key) if saved_key else None
+        if record is not None:
+            old = (Path(record['vault']), Path(record['keyfile']) if record.get('keyfile') else None)
+            self.transition = (self.vault, self.keyfile) != old
+            self.fresh = bool(record.get('given_back'))
+        self.relay_url = prior.get('relay_url')
+        self.asked_relay = self.args.relay_url or self.relay_url
+        self.python_choice = Path(self.args.python or prior.get('python') or default_python())
+        self.installed_with = prior.get('installed_with')
+        self.origin = prior.get('origin')
+
+    # -- checks before the first change
+    def check_file(self, path, what):
+        with self.host.exact(path) as handle:
+            if handle is None:
+                raise Refusal(f'{path} must be the {what} itself: no link, and no link in a folder above it '
+                              '(use its real path)')
+            if self.host.is_directory(handle):
+                raise Refusal(f'{path} is a folder, not the {what}')
+
+    def check_marks(self):
+        account = self.host.account(self.account)
+        if account is not None and ACCOUNT_MARKER not in account['comment']:
+            raise Refusal(f'the account {self.account} exists and was not made by akdbx isolate')
+        service = self.host.service(self.service_name)
+        if service is not None and SERVICE_MARKER not in service['description']:
+            raise Refusal(f'the service {self.service_name} exists and was not made by akdbx isolate')
+        return account, service
+
+    def check_python(self):
+        python = Path(os.path.abspath(self.python_choice))
+        problem = self.host.machine_problem(python, folders=('Lib', 'DLLs'))
+        if problem:
+            raise Refusal(f'{problem}. The broker account runs this Python: use a Python for all users, installed '
+                          'in a folder that only administrators can change (for example under Program Files), '
+                          'with --python')
+        result = self.host.run([python, '-I', '-c', PYTHON_VERSION], timeout=60)
+        version = result.stdout.strip() if result.returncode == 0 else None
+        try:
+            new_enough = tuple(int(part) for part in version.split('.')[:2]) >= MIN_PYTHON
+        except (AttributeError, ValueError):
+            new_enough = False
+        if not new_enough:
+            raise Refusal(f'{python} is Python {version or "of an unknown version"}; akdbx needs Python 3.11 or '
+                          'newer: name one with --python')
+        if self.host.run([python, '-I', '-m', 'pip', '--version'], timeout=60).returncode != 0:
+            raise Refusal(f'{python} has no pip; install Python with pip, or name another one with --python')
+        self.python, self.python_version = python, version
+
+    def installed_version(self):
+        if not self.lib.is_dir():
+            return None
+        result = self.host.run([self.python, '-I', '-S', '-c',
+                                SCRIPT.format(code='import akdbx; print(akdbx.__version__)'), self.lib], timeout=60)
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    def _fetch(self, url, limit):
+        import urllib.request
+        with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 - a fixed https URL
+            data = response.read(limit + 1)
+        if len(data) > limit:
+            raise Refusal(f'{url} is larger than expected')
+        return data
+
+    def release_wheel(self, folder):
+        name = f'akdbx-{__version__}-py3-none-any.whl'
+        sums = self.fetch(RELEASE_URL.format(version=__version__, name='SHA256SUMS'), SUMS_LIMIT).decode()
+        expected = next((line.split()[0] for line in sums.splitlines()
+                         if len(line.split()) == 2 and line.split()[1].lstrip('*') == name), None)
+        if not expected or not re.fullmatch(r'[0-9a-f]{64}', expected):
+            raise Refusal(f'the release SHA256SUMS of {__version__} names no {name}')
+        data = self.fetch(RELEASE_URL.format(version=__version__, name=name), WHEEL_LIMIT)
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise Refusal(f'the downloaded {name} does not match the release SHA256SUMS; nothing was installed')
+        path = Path(folder) / name
+        path.write_bytes(data)
+        return path
+
+    def plan_install(self):
+        self.check_python()
+        wanted = [str(self.python), self.python_version]
+        rebuild = self.installed_with != wanted
+        if self.args.wheel is None and not rebuild and self.installed_version() == __version__:
+            return
+        if self.args.wheel is not None:
+            self.wheel_path = self.absolute(self.args.wheel)
+            if not self.wheel_path.is_file():
+                raise Refusal(f'{self.wheel_path} is not a file')
+        elif not self.dry:
+            self.workdir = tempfile.mkdtemp(prefix='akdbx-isolate-')
+            self.wheel_path = self.release_wheel(self.workdir)
+        self.install_needed = True
+
+    def user_pipes(self):
+        prefix = f'akdbx-{self.user_sid}-'
+        return sorted(name for name in self.host.pipes() if name.startswith(prefix))
+
+    def task_state(self):
+        task = self.host.task(TASK_NAME)
+        if task is None:
+            return dict(NO_TASK)
+        owner = task['user']
+        mine = owner and (owner == self.user_sid or owner.lower() in {self.user.lower(), self.short.lower()})
+        if not mine:
+            self.note(f'the logon task {TASK_NAME} belongs to {owner or "another user"}, not {self.user}; it is left '
+                      'as it is')
+            return dict(NO_TASK)
+        return {'present': True, 'enabled': task['enabled'], 'running': task['running']}
+
+    def preflight(self):
+        self.check_marks()
+        self.check_file(self.vault, 'vault')
+        if self.vault.parent == self.profile or self.vault.parent == Path(self.vault.anchor):
+            raise Refusal(f'{self.vault}: put the vault in a folder of its own (the broker account gets change access '
+                          'to the vault folder), not in your user folder or a drive root')
+        if self.keyfile is not None:
+            self.check_file(self.keyfile, 'key file')
+        self.plan_install()
+        self.task_now = self.task_state()
+        if self.user_pipes() and not self.task_now['running']:
+            raise Refusal(f'{self.user} runs a broker outside its logon task ({", ".join(self.user_pipes())}): stop '
+                          'it first (Ctrl-C locks it), then run this again')
+        if self.host.is_administrator(self.user):
+            advice = ('your desktop user is an administrator, and a program that runs elevated gets past the broker '
+                      'account. Use a standard account for daily work if you can')
+            if not self.host.uac_always_notify():
+                advice += ', and set User Account Control to "Always notify" (the top position)'
+            self.note(advice + '.')
+
+    def cleanup(self):
+        if self.workdir is not None:
+            shutil.rmtree(self.workdir, ignore_errors=True)
+            self.workdir = None
+
+    # -- the record
+    def record(self):
+        return {'version': RECORD_VERSION, 'os': 'windows', 'user': self.user, 'user_sid': self.user_sid,
+                'account': self.account, 'account_sid': self.account_sid, 'service': self.service_name,
+                'pipe': self.pipe, 'vault': str(self.vault), 'keyfile': str(self.keyfile) if self.keyfile else None,
+                'vault_place': self.place, 'access': self.access, 'origin': self.origin, 'relay_url': self.relay_url,
+                'python': str(self.python_choice), 'installed_with': self.installed_with,
+                'task_before': self.task_before, 'trust_before': self.trust_before, 'granted': self.granted,
+                'vault_sddl': self.vault_sddl, 'restart_pending': self.restart_pending,
+                'completed': self.completed}
+
+    def save_record(self):
+        if not self.dry:
+            self.host.write_machine(self.paths.record(self.user_sid), json.dumps(self.record(), indent=2) + '\n')
+            self.recorded = True
+
+    def read_trust(self):
+        path = self.paths.trust(self.user_sid)
+        try:
+            return self.host.read_machine(path).decode('utf-8-sig')
+        except FileNotFoundError:
+            return None
+        except (PermissionError, ValueError, UnicodeError):
+            raise Refusal(f'{path} is not a trust file that akdbx can read; remove it first') from None
+
+    def begin_record(self):
+        previous = self.previous or {}
+        self.task_before = previous.get('task_before') or self.task_now
+        self.trust_before = previous['trust_before'] if 'trust_before' in previous else self.read_trust()
+        self.restart_pending = bool(previous.get('restart_pending'))
+        self.account_sid = previous.get('account_sid')
+        if not self.fresh:
+            self.completed = bool(previous.get('completed'))
+        if not (self.transition or self.fresh):
+            self.granted = [list(item) for item in previous.get('granted', [])]
+            self.vault_sddl = previous.get('vault_sddl')
+        self.save_record()
+
+    # -- steps
+    def stop_own_broker(self):
+        state = self.task_now
+        if not state['present'] or not (state['enabled'] or state['running']):
+            return
+
+        def stop():
+            if state['enabled']:
+                self.host.enable_task(TASK_NAME, False)
+            if state['running']:
+                self.host.stop_task(TASK_NAME)
+            for _ in range(TASK_STOP_CHECKS):
+                if not self.user_pipes():
+                    return
+                self.sleep(0.5)
+            raise Refusal(f'{self.user} still runs a broker ({", ".join(self.user_pipes())}) after its logon task '
+                          'stopped: stop it (Ctrl-C locks it), then run this again')
+        self.change(f"stop and disable {self.user}'s own broker (the logon task {TASK_NAME})", stop)
+
+    def ensure_account(self):
+        existing = self.host.account(self.account)
+        self.password = 'Aa1!' + secrets.token_urlsafe(32)
+        comment = f'akdbx broker of {self.user} ({ACCOUNT_MARKER})'
+        if existing is None:
+            self.change(f'create the local account {self.account} (a random password that is not kept; it is '
+                        'hidden from the sign-in screen)',
+                        lambda: self.host.create_account(self.account, self.password, comment))
+        else:
+            # A new random password for each run: the service and the commands below are the only ones that use it.
+            if not self.dry:
+                self.host.set_password(self.account, self.password)
+                if self.host.service(self.service_name) is not None:
+                    self.host.set_service_password(self.service_name, '.\\' + self.account, self.password)
+        if self.dry:
+            found = self.host.lookup(self.account)
+            self.account_sid = found[0] if found else None
+            return
+        self.account_sid = self.host.lookup(self.account)[0]
+        self.save_record()
+        self.host.grant_service_logon(self.account_sid)
+        self.host.hide_account(self.account)
+
+    def install(self):
+        if not self.install_needed:
+            return
+        source = str(self.wheel_path) if self.args.wheel else \
+            f'the {__version__} release wheel (checked against SHA256SUMS)'
+
+        def install():
+            self.install_dir.mkdir(parents=True, exist_ok=True)
+            fresh = self.install_dir / 'lib.new'
+            shutil.rmtree(fresh, ignore_errors=True)
+            pip = [self.python, '-I', '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input',
+                   '--no-warn-script-location', '--target', fresh, self.wheel_path]
+            result = self.host.run(pip, timeout=900)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or '').strip()[-400:] or f'exit status {result.returncode}'
+                raise Refusal(f'pip could not install akdbx: {detail}')
+            service = self.host.service(self.service_name)
+            if service is not None and service['state'] != 1:  # SERVICE_STOPPED
+                self.host.stop_service(self.service_name)
+            old = self.install_dir / 'lib.old'
+            shutil.rmtree(old, ignore_errors=True)
+            if self.lib.exists():
+                os.replace(self.lib, old)
+            os.replace(fresh, self.lib)
+            shutil.rmtree(old, ignore_errors=True)
+            problem = self.host.machine_problem(self.lib)
+            if problem:
+                raise Refusal(f'{problem}: the install must be in folders that only administrators can change')
+            self.installed_with = [str(self.python), self.python_version]
+        self.restart_pending = True
+        self.save_record()
+        self.change(f'install akdbx for {self.account} in {self.lib} from {source}', install)
+
+    # -- the vault, in place
+    def grant(self, path, mask, inherit, kind):
+        """Give the broker account ``mask`` on ``path``; the record names the entry before it changes."""
+        item = [str(path), kind]
+        if item not in self.granted:
+            self.granted.append(item)
+            self.save_record()
+        with self.host.exact(path, write=True) as handle:
+            if handle is None:
+                raise Refusal(f'{path} is a link or leads to another place; nothing was changed there')
+            if self.host.has_entry(handle, self.account_sid, mask):
+                return False
+            self.host.change_entries(handle, self.account_sid, mask, inherit)
+            return True
+
+    def read_folders(self, target):
+        """The folders above ``target`` that the broker account needs to read: from the user's folder down, or
+        (outside it) those that belong to the user."""
+        folders = list(reversed(Path(target).parents))[1:]  # not the drive root
+        try:
+            Path(target).relative_to(self.profile)
+        except ValueError:
+            mine = []
+            for folder in folders:
+                with self.host.exact(folder) as handle:
+                    if handle is not None and self.host.owner(handle) == self.user_sid:
+                        mine.append(folder)
+            return mine
+        return [folder for folder in folders if folder == self.profile or self.profile in folder.parents]
+
+    def akdbx_items(self, folder, vault_name):
+        prefix = ('.' + vault_name + '.akdbx').lower()
+        return [folder / name for name in self.host.names(folder) if name.lower().startswith(prefix)]
+
+    def grant_tree(self, path, kind):
+        changed = self.grant(path, FULL, 0, kind)
+        with self.host.exact(path) as handle:
+            directory = handle is not None and self.host.is_directory(handle)
+        if directory:
+            for name in self.host.names(path):
+                changed = self.grant_tree(path / name, kind + '-child') or changed
+        return changed
+
+    def keep_vault(self):
+        folder = self.vault.parent
+        with self.host.exact(self.vault) as handle:
+            if handle is None:
+                raise Refusal(f'{self.vault} is a link or leads to another place')
+            if self.vault_sddl is None and self.host.owner(handle) == self.user_sid:
+                # --undo puts it back: a save by the broker replaces the file and its access list.
+                self.vault_sddl = self.host.security(handle)
+                self.save_record()
+        for item in self.read_folders(folder):
+            self.grant(item, READ_EXECUTE, 0, 'read-folder')
+        self.grant(folder, MODIFY, INHERIT, 'vault-folder')
+        if self.grant(self.vault, MODIFY, 0, 'vault'):
+            self.restart_pending = True
+        for item in self.akdbx_items(folder, self.vault.name):
+            self.grant_tree(item, 'akdbx')
+        if self.keyfile is not None:
+            for item in self.read_folders(self.keyfile.parent) + [self.keyfile.parent]:
+                if [str(item), 'vault-folder'] not in self.granted:
+                    self.grant(item, READ_EXECUTE, 0, 'read-folder')
+            if self.grant(self.keyfile, READ, 0, 'key'):
+                self.restart_pending = True
+
+    # -- the broker account's commands
+    def account_command(self, code_or_module, *argv, module=False, timeout=120):
+        code = BOOT.format(module=code_or_module) if module else SCRIPT.format(code=code_or_module)
+        return self.host.run_as(self.account, self.password, [self.python, '-I', '-S', '-c', code, self.lib, *argv],
+                                timeout=timeout)
+
+    def relay_origin(self):
+        argv = ['--socket', self.pipe, 'relay', 'enable']
+        if self.asked_relay:
+            argv += ['--relay', self.asked_relay]
+        result = self.account_command('cli', *argv, module=True, timeout=600)
+        try:
+            value = json.loads(result.stdout)
+        except ValueError:
+            value = {}
+        if result.returncode != 0 or not value.get('ok') or not str(value.get('origin', '')).startswith('https://'):
+            raise Refusal('the broker account could not enable its relay: '
+                          + (value.get('error') or (result.stderr or '').strip()[-300:] or 'no answer'))
+        if value.get('changed', True):
+            self.restart_pending = True
+        self.relay_url = self.asked_relay
+        return value['origin']
+
+    def follow_relay_origin(self):
+        """Take the relay origin that the broker account saved: a broker moves to the relay's new port at its start."""
+        result = self.account_command(ORIGIN, timeout=60)
+        origin = result.stdout.strip() if result.returncode == 0 else ''
+        if not origin.startswith('https://') or origin == self.origin:
+            return False
+        self.origin = origin
+        self.write_trust()
+        self.save_record()
+        return True
+
+    def location_problem(self):
+        argv = [str(self.vault), self.user_sid] + ([str(self.keyfile)] if self.keyfile is not None else [])
+        result = self.account_command(LOCATION, *argv, timeout=60)
+        if result.returncode != 0:
+            lines = (result.stderr or '').strip().splitlines()
+            return 'open', (lines[-1] if lines else 'no answer')
+        text = result.stdout.strip()
+        return ('save', text) if text else None
+
+    # -- service and trust
+    def trust_text(self):
+        return json.dumps({'version': 1, 'broker_sid': self.account_sid, 'pipe': self.pipe,
+                           'unlock_origin': self.origin}, indent=2) + '\n'
+
+    def write_trust(self):
+        path, text = self.paths.trust(self.user_sid), self.trust_text()
+        try:
+            if self.host.read_machine(path).decode('utf-8-sig') == text:
+                return
+        except FileNotFoundError:
+            pass
+        except (PermissionError, ValueError, UnicodeError):
+            pass
+        self.change(f'write the trust file {path}', lambda: self.host.write_machine(path, text))
+
+    def write_service(self):
+        command = command_line(service_argv(self.python, self.lib, self.pipe, self.vault, self.user_sid,
+                                            self.keyfile))
+        current = self.host.service(self.service_name)
+        if current is not None and current['command'] == command:
+            return
+        self.restart_pending = True
+        self.save_record()
+        self.change(f'{"change" if current else "create"} the Windows service {self.service_name} (it runs as '
+                    f'{self.account} and starts with the computer)', lambda: self.host.write_service(
+                        self.service_name, display=f'akdbx broker of {self.user}',
+                        description=(f'akdbx broker of {self.user}, {SERVICE_MARKER} Run akdbx isolate again to '
+                                     'change it, or with --undo to remove it.'),
+                        command=command, account='.\\' + self.account, password=self.password))
+
+    def service_log(self):
+        profile = self.host.profile(self.account_sid) if self.account_sid else None
+        if profile is None:
+            return ''
+        try:
+            text = self.host.read_private(profile / 'AppData' / 'Local' / 'akdbx' / 'service.log', 1 << 20)
+        except Exception:
+            return ''
+        lines = text.decode('utf-8', 'replace').strip().splitlines()
+        return ' | '.join(lines[-5:])
+
+    def start(self):
+        state = self.host.service_state(self.service_name)
+        if state != 1 and self.restart_pending:
+            self.host.stop_service(self.service_name)
+            state = 1
+        if state == 1:
+            self.host.start_service(self.service_name)
+        deadline = time.monotonic() + START_TIMEOUT
+        while True:
+            state = self.host.service_state(self.service_name)
+            if state == 4:  # SERVICE_RUNNING: the broker's pipe answers (windows_service reports it then)
+                return
+            if state == 1:
+                log = self.service_log()
+                raise Refusal(f'the service {self.service_name} stopped' + (f': {log}' if log else '')
+                              + f' (see {self.account}\'s %LOCALAPPDATA%\\akdbx\\service.log)')
+            if time.monotonic() > deadline:
+                raise Refusal(f'the service {self.service_name} did not start within {START_TIMEOUT} seconds')
+            self.sleep(0.5)
+
+    def check_from_user(self):
+        """The broker answers on its pipe: as the desktop user, when this administrator is that user."""
+        from .windows_security import current_identity
+        if current_identity()[0] != self.user_sid:
+            return None
+        from .protocol import receive_message, send_message
+        from .windows_rpc import connect
+        with connect(Path(self.pipe), broker_sid=self.account_sid) as connection:
+            send_message(connection, {'action': 'ping'})
+            return receive_message(connection, deadline=time.monotonic() + 10)
+
+    def execute(self):
+        self.resolve()
+        self.settings()
+        self.preflight()
+        if self.transition and not self.fresh:
+            self.change(f'stop {self.service_name} and give {self.previous["vault"]} back as it was (the vault or '
+                        'key file changes)', lambda: self.release(self.previous))
+        self.begin_record()
+        try:
+            self.stop_own_broker()
+            self.ensure_account()
+            self.install()
+            self.change(f'give {self.account} access to {self.vault} in place (access entries) and its akdbx files',
+                        self.keep_vault)
+            if self.dry:
+                self.change(f'enable the relay registration of {self.account}')
+                self.origin = self.origin or 'https://NEW-NAME.<relay>'
+            else:
+                self.origin = self.change(f'enable the relay registration of {self.account}', self.relay_origin)
+                problem = self.location_problem()
+                if problem and problem[0] == 'open':
+                    raise Refusal(f'the broker account cannot open the vault or its key file: {problem[1]}')
+                if problem:
+                    self.note(f'the broker can open the vault but not save it: {problem[1]}')
+            self.write_service()
+            self.write_trust()
+        finally:
+            self.save_record()
+        verb = 'restart' if self.restart_pending else 'start'
+        self.change(f'{verb} the service {self.service_name}', self.start)
+        status = None
+        if not self.dry:
+            self.restart_pending = False
+            self.follow_relay_origin()
+            try:
+                status = self.check_from_user()
+            except Exception as exc:  # the service runs; the check is a courtesy
+                self.note(f'the broker runs, but this check could not reach it ({exc})')
+            first = not self.completed
+            self.completed = True
+            self.save_record()
+        else:
+            first = not self.completed
+        self.next_steps(first)
+        return {'ok': True, 'dry_run': self.dry, 'user': self.user, 'account': self.account,
+                'service': self.service_name, 'pipe': self.pipe, 'vault': str(self.vault), 'vault_place': self.place,
+                'access': self.access, 'origin': self.origin, 'status': status, 'changes': self.changes,
+                'notes': self.notes, 'next': self.next}
+
+    def next_steps(self, first):
+        if first or (self.previous or {}).get('origin') != self.origin:
+            self.next.append(f'The page now opens at {self.origin}. Forget the old address: it is no longer used.')
+        self.next.append("If the unlock link later fails because the relay moved the broker to a new port, run this "
+                         "command again: it writes the broker's new address to the trust file.")
+        self.next.append(f"As {self.user}, run 'akdbx status' to get the unlock link, then unlock the vault.")
+        if first:
+            self.next.append(EXTENSION_PAIRING.format(who='the isolated broker'))
+            self.next.append(f'If you installed the extension\'s launcher with --socket, run as {self.user}: '
+                             f'akdbx --socket {self.pipe} extension refresh')
+            self.next.append('Pins use the browser extension route: CDP pins, window pins, native field pins and '
+                             'Android devices over adb are not available with a broker in its own account on '
+                             'Windows, and neither are its SSH agent and secret sinks yet.')
+            self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
+                             'your own broker: add them there.')
+            self.next.append('Merge and admission sources and snapshot folders outside the vault folder need access '
+                             f'for {self.account} (docs/windows.md, "Broker in its own account").')
+        for line in self.next:
+            self.say('next: ' + line)
+
+    # -- giving the vault back
+    def release(self, record):
+        if self.host.service(record['service']) is not None:
+            self.host.stop_service(record['service'])
+        self.give_back(record)
+
+    def give_back(self, record):
+        """Take the broker account's access entries away, and give the files that it made back to the user."""
+        account_sid, user_sid = record.get('account_sid'), record['user_sid']
+        if not account_sid:
+            return
+        private = f'O:{user_sid}D:P(A;;FA;;;{user_sid})(A;;FA;;;{SYSTEM})'
+        private_folder = f'O:{user_sid}D:P(A;OICI;FA;;;{user_sid})(A;OICI;FA;;;{SYSTEM})'
+
+        def back(path, before=None, *, tree=False):
+            with self.host.exact(path, write=True) as handle:
+                if handle is None:
+                    self.note(f'{path} is left as it is (it is gone, a link, or leads to another place)')
+                    return
+                directory = self.host.is_directory(handle)
+                if self.host.owner(handle) == account_sid:
+                    self.host.set_security(handle, before or (private_folder if directory else private))
+                else:
+                    self.host.change_entries(handle, account_sid, 0, 0, grant=False)
+            if tree and directory:
+                for name in self.host.names(path):
+                    back(Path(path) / name, tree=True)
+        vault = Path(record['vault'])
+        done = set()
+        for path_text, kind in reversed(record.get('granted', [])):
+            if kind.endswith('-child') or path_text in done:
+                continue
+            done.add(path_text)
+            path = Path(path_text)
+            if kind == 'vault':
+                back(path, record.get('vault_sddl'))
+            elif kind == 'akdbx':
+                back(path, tree=True)
+            else:
+                with self.host.exact(path, write=True) as handle:
+                    if handle is None:
+                        self.note(f'{path} is left as it is (it is gone, a link, or leads to another place)')
+                        continue
+                    self.host.change_entries(handle, account_sid, 0, 0, grant=False)
+        # Files that the broker made after the run: its backups and save and merge records.
+        with suppress(OSError):
+            for item in self.akdbx_items(vault.parent, vault.name):
+                if str(item) not in done:
+                    back(item, tree=True)
+
+    # -- undo
+    def undo(self):
+        self.resolve()
+        path = self.paths.record(self.user_sid)
+        record = self.load_record()
+        if record is None:
+            raise Refusal(f'{self.user} has no isolated broker (no {path})')
+        self.recorded = True
+        service = self.host.service(record['service'])
+        if service is not None:
+            if SERVICE_MARKER not in service['description']:
+                raise Refusal(f'the service {record["service"]} was not made by akdbx isolate')
+
+            def remove():
+                self.host.stop_service(record['service'])
+                self.host.delete_service(record['service'])
+            self.change(f'stop and remove the service {record["service"]}', remove)
+        trust = self.paths.trust(self.user_sid)
+        if record.get('trust_before') is not None:
+            self.change(f'put the earlier trust file {trust} back',
+                        lambda: self.host.write_machine(trust, record['trust_before']))
+        elif trust.exists():
+            self.change(f'remove the trust file {trust}', lambda: self.host.remove_machine(trust))
+        if not record.get('given_back'):
+            self.change(f'give {record["vault"]} and its akdbx files back to {self.user}, and take the access '
+                        f'entries of {record["account"]} away', lambda: self.give_back(record))
+            record['given_back'] = True
+            if not self.dry:
+                self.host.write_machine(path, json.dumps(record, indent=2) + '\n')
+        task = record.get('task_before') or NO_TASK
+        if task.get('enabled'):
+            self.change(f"enable {self.user}'s own broker (the logon task {TASK_NAME})",
+                        lambda: self.host.enable_task(TASK_NAME, True))
+        if task.get('running'):
+            def run():
+                self.host.run_task(TASK_NAME)
+                for _ in range(USER_START_CHECKS):
+                    self.sleep(0.5)
+                    state = self.host.task(TASK_NAME)
+                    if state is None or not state['running']:
+                        raise Refusal(f"{self.user}'s own broker did not keep running after its start: run akdbx "
+                                      'serve as that user to see why, fix it, and run --undo again')
+            self.change(f"start {self.user}'s own broker (the logon task {TASK_NAME})", run)
+        self.change(f'remove the record {path}', lambda: self.host.remove_machine(path))
+        self.next.append(f"As {self.user}, run 'akdbx status' to check that your own broker answers.")
+        self.next.append(EXTENSION_PAIRING.format(who='your own broker'))
+        self.next.append("If you installed the browser extension's launcher with --socket, run akdbx --socket "
+                         "YOUR_BROKER_PIPE extension refresh again.")
+        self.next.append(f'The account {record["account"]} and {self.install_dir} stay. To remove them, as an '
+                         f'administrator: net user {record["account"]} /delete, then delete {self.install_dir} and '
+                         f'C:\\Users\\{record["account"]}')
+        for line in self.next:
+            self.say('next: ' + line)
+        return {'ok': True, 'dry_run': self.dry, 'undone': True, 'user': self.user, 'changes': self.changes,
+                'notes': self.notes, 'next': self.next}
+
+
+def run(args, **options):
+    isolation = WindowsIsolation(args, **options)
+    try:
+        result = isolation.undo() if args.undo else isolation.execute()
+        code = 0
+    except Exception as exc:  # Refusal, OSError, pywintypes.error, subprocess errors
+        code = 2 if isinstance(exc, Refusal) else 1
+        error = str(exc) if code == 2 else f'{type(exc).__name__}: {exc}'
+        if isolation.recorded and not isolation.dry:
+            error += ('. Run --undo again after the fix.' if args.undo else
+                      '. Fix this and run akdbx isolate again, or run it with --undo to give the broker back.')
+        result = {'ok': False, 'error': error, 'changes': isolation.changes, 'notes': isolation.notes}
+        isolation.say(f'akdbx isolate: {error}')
+    finally:
+        isolation.cleanup()
+    if args.json:
+        print(json.dumps(result), file=isolation.out)
+    return code
