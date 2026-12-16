@@ -75,7 +75,8 @@ Serve and the [browser native host for authenticator capture](#authenticator-cap
   path budget. Recovery scans stop at 10,000 matching vault artifacts;
   unrelated files do not consume this budget.
 - The broker, CLI, browser and target app must run as the same Windows user in
-  the same desktop session. Run normally, without elevation. Secure desktop/UAC
+  the same desktop session, except a
+  [broker in its own account](#broker-in-its-own-account-0790). Run normally, without elevation. Secure desktop/UAC
   prompts and apps at a higher integrity level are not supported. Services
   without an interactive desktop cannot fill applications.
 - Windows CI exercises Adyen, Computop and Stripe processor frames with Edge CDP.
@@ -89,6 +90,59 @@ Serve and the [browser native host for authenticator capture](#authenticator-cap
   0.52.0 ([visibility checks](../README.md#visibility-checks-what-they-stop)).
   Pairing is held in memory only: a
   browser or broker restart needs a new pairing with the master password.
+
+## Broker in its own account (0.79.0)
+
+A program that runs as your Windows user can stop a broker of that user, change
+the files that start it, and start a fake broker that shows a fake unlock page.
+A broker in its own Windows account stops this, as on Linux
+([Broker in its own account](../README.md#broker-in-its-own-account-linux-0730)):
+programs of your user cannot open its process, its files or its pipes. 0.79.0
+adds the pipe and trust-file parts. Later releases add the vault in place, a
+Windows service with lock events, and `akdbx isolate` for Windows.
+
+- `akdbx serve --client-sid SID` (env `AKDBX_CLIENT_SID`), run as the broker
+  account, serves the desktop user with that SID (`whoami /user` shows it). The
+  SID must name another user account on this computer. The broker's pipes (RPC
+  and authenticator capture) then let in only that user, the broker account and
+  SYSTEM. The desktop user gets read and write only (`0x12008B`), not
+  `FILE_APPEND_DATA`, which on a pipe is the right to create an instance: no
+  program of that user can add an instance of the broker's pipe and answer its
+  clients while the broker runs. The pipe's access list is the identity check;
+  the broker does not compare the client's desktop session.
+- An administrator writes `%ProgramFiles%\akdbx\trust\client-SID.json` for the
+  desktop user (SID is that user's):
+  `{"version": 1, "broker_sid": "BROKER_SID", "pipe": "\\\\.\\pipe\\akdbx-NAME", "unlock_origin": "https://..."}`.
+  The file and every folder above it must belong to SYSTEM, Administrators or
+  TrustedInstaller, and no other account may change them (only adding a
+  subfolder is allowed, as on `C:\`). akdbx finds Program Files with the
+  known-folder API, not the `ProgramFiles` variable. The CLI and the browser
+  extension and capture hosts of that user then use that pipe (the capture
+  pipe is its name plus `-capture`) and that unlock origin, and check on each
+  connection that the broker account owns the pipe. A pipe that a program of
+  your user created while the broker was stopped belongs to your user: the CLI
+  refuses it and sends nothing. While the file is there, the CLI uses only that
+  broker (Windows has no `--broker-uid`). Without it, the CLI works as before.
+- A broker in its own account refuses, with a clear message and before any vault
+  access: window pins, native field pins and Android devices over adb (as on
+  Linux), and CDP pins. The CDP route needs your Chrome connection, which a pipe
+  cannot pass yet; use the browser extension route (`--route extension`, or
+  start the broker with `--default-fill-route extension`). It starts without the
+  SSH agent (OpenSSH opens the agent pipe with more access than the desktop user
+  gets) and refuses to start with `--secret-sinks` (the sink helper runs as the
+  desktop user).
+- An administrator can take ownership of any file, pipe or process, so a program
+  that runs elevated gets past this. The first account of a Windows computer is
+  an administrator. If your desktop user is one, set User Account Control to
+  "Always notify" (the top position), so that no program can use the
+  auto-elevation of Windows tools to become administrator without a prompt on
+  the secure desktop; a standard account for daily work is better.
+- The [memory block](../README.md#security-model) of 0.66.0 applies in the broker account as well.
+- CI (`windows-isolated`) starts a real broker in a second local account with
+  `--client-sid` of the runner's account, which unlocks and searches through the
+  trust file's pipe. A third account cannot open the pipe, the desktop user
+  cannot add an instance or ask for `GENERIC_WRITE`, and a pipe of the desktop
+  user's left after the broker stops is refused.
 
 ## Native desktop field pins
 

@@ -519,7 +519,7 @@ jobs:
           AKDBX_TEST_EXTENSION_BROWSER: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
         # addons-linter runs only in the Linux Firefox job; the archive it checks has the same bytes on every
         # platform (test_the_signed_upload_is_the_release_firefox_zip_at_the_build_version).
-        run: python -m pytest -q -rs tests/test_vault_lock.py::test_windows_receives_session_and_power_messages tests/test_vault_lock.py::test_windows_suspend_waits_until_the_broker_has_locked tests/test_vault_lock.py::test_windows_lock_helper_keeps_the_user_site tests/test_protocol.py tests/test_windows_target.py tests/test_native_fields.py tests/test_windows_unlock.py tests/test_windows_native.py tests/test_windows_sinks.py tests/test_windows_browser.py tests/test_windows_chromium.py tests/test_windows_merge.py tests/test_windows_unlock_keys.py tests/test_extension_route.py tests/test_firefox_signing.py tests/test_ssh_agent.py tests/test_memory_guard.py tests/test_fill_log.py --deselect tests/test_memory_guard.py::test_linux_same_user_process_cannot_read_broker_memory --deselect tests/test_fill_log.py::test_a_generated_password_fill_names_the_staged_entry --deselect tests/test_ssh_agent.py::test_agent_socket_is_private_and_removed_on_stop --deselect tests/test_ssh_agent.py::test_env_prints_the_agent_endpoint --deselect tests/test_firefox_signing.py::test_mozillas_add_on_validator_accepts_the_archive_that_the_release_signs --basetemp="$env:LOCALAPPDATA/akdbx-tests" --junitxml="$env:RUNNER_TEMP/akdbx-windows.xml"
+        run: python -m pytest -q -rs tests/test_vault_lock.py::test_windows_receives_session_and_power_messages tests/test_vault_lock.py::test_windows_suspend_waits_until_the_broker_has_locked tests/test_vault_lock.py::test_windows_lock_helper_keeps_the_user_site tests/test_protocol.py tests/test_windows_target.py tests/test_native_fields.py tests/test_windows_unlock.py tests/test_windows_native.py tests/test_windows_sinks.py tests/test_windows_browser.py tests/test_windows_chromium.py tests/test_windows_merge.py tests/test_windows_unlock_keys.py tests/test_extension_route.py tests/test_firefox_signing.py tests/test_ssh_agent.py tests/test_memory_guard.py tests/test_fill_log.py tests/test_windows_isolation.py --deselect tests/test_memory_guard.py::test_linux_same_user_process_cannot_read_broker_memory --deselect tests/test_fill_log.py::test_a_generated_password_fill_names_the_staged_entry --deselect tests/test_ssh_agent.py::test_agent_socket_is_private_and_removed_on_stop --deselect tests/test_ssh_agent.py::test_env_prints_the_agent_endpoint --deselect tests/test_firefox_signing.py::test_mozillas_add_on_validator_accepts_the_archive_that_the_release_signs --basetemp="$env:LOCALAPPDATA/akdbx-tests" --junitxml="$env:RUNNER_TEMP/akdbx-windows.xml"
       - name: Windows Edge CDP, processor frames and SMS delivery
         env:
           AKDBX_TEST_BROWSER: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
@@ -567,6 +567,30 @@ jobs:
             ${{ runner.temp }}/akdbx-windows.xml
             ${{ runner.temp }}/edge-cdp.xml
             ${{ runner.temp }}/qr-capture.xml
+  windows-isolated:
+    # A real broker in its own account: the job creates local accounts and writes the trust file under
+    # Program Files, which only a disposable runner may do.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[test]'
+      - name: Broker in a second account, the desktop user and a third account
+        env:
+          AKDBX_TEST_WINDOWS_ISOLATED: '1'
+        run: python -m pytest -q -rs tests/test_windows_isolated_broker.py --basetemp="$env:LOCALAPPDATA/akdbx-isolated" --junitxml="$env:RUNNER_TEMP/isolated.xml"
+      - name: Require every isolated-broker case to run
+        shell: pwsh
+        run: |
+          [xml]$report = Get-Content (Join-Path $env:RUNNER_TEMP 'isolated.xml')
+          $suite = $report.testsuites.testsuite
+          if ([int]$suite.tests -lt 5 -or [int]$suite.skipped -ne 0) { throw "isolated broker: $($suite.tests) cases, $($suite.skipped) skipped" }
+          "All $($suite.tests) isolated-broker cases ran without skips."
   windows-extension-browser:
     name: Windows extension in Edge and TOTP
     runs-on: windows-latest

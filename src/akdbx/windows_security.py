@@ -4,6 +4,7 @@ from ctypes import wintypes
 from pathlib import Path
 import ctypes
 import os
+import re
 import secrets
 
 import win32api
@@ -18,6 +19,17 @@ TRUSTED_INSTALLER = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478
 FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 MOVEFILE_WRITE_THROUGH = 0x8
 MACHINE_OWNERS = frozenset({'S-1-5-18', 'S-1-5-32-544', TRUSTED_INSTALLER})
+# A local or domain account: the only kind of SID that a broker in its own account serves or runs as.
+ACCOUNT_SID = re.compile(r'S-1-5-21(?:-[0-9]{1,10}){4}')
+# What the desktop user may do on the pipes of a broker in its own account: SYNCHRONIZE, READ_CONTROL,
+# FILE_READ_ATTRIBUTES, FILE_READ_EA, FILE_WRITE_DATA and FILE_READ_DATA. Not FILE_APPEND_DATA: on a
+# pipe it is FILE_CREATE_PIPE_INSTANCE, so no program of that user can add a server instance of the
+# broker's pipe name and answer the broker's clients.
+PIPE_CLIENT_ACCESS = 0x0012008B
+FILE_WRITE_DATA = 0x2
+# Every right that changes a file or folder, its links or its security, except FILE_ADD_SUBDIRECTORY.
+_MUTATIONS = 0x10000000 | 0x40000000 | 0x000D0152
+FILE_ADD_SUBDIRECTORY = 0x4
 
 
 @contextmanager
@@ -308,6 +320,46 @@ def private_attributes(*, directory=False):
     return attributes
 
 
+def valid_client_sid(value):
+    """The SID of another user account on this computer, else ValueError."""
+    if not isinstance(value, str) or not ACCOUNT_SID.fullmatch(value) or value == current_identity()[0]:
+        raise ValueError('the client SID must name another Windows user account (S-1-5-21-...)')
+    try:
+        _, _, kind = win32security.LookupAccountSid(None, win32security.ConvertStringSidToSid(value))
+    except pywintypes.error:
+        raise ValueError('the client SID names no account that this computer knows') from None
+    if kind != win32security.SidTypeUser:
+        raise ValueError('the client SID must name a user account, not a group')
+    return value
+
+
+def pipe_attributes(client_sid=None):
+    """A broker pipe: this account and SYSTEM; a broker in its own account adds its desktop user.
+
+    That user gets PIPE_CLIENT_ACCESS only, so it can connect, read and write, but
+    not create another instance of the pipe or change its access list.
+    """
+    if client_sid is None:
+        return private_attributes()
+    sid = current_identity()[0]
+    descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f'O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;0x{PIPE_CLIENT_ACCESS:x};;;{client_sid})', 1)
+    attributes = pywintypes.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = descriptor
+    attributes.bInheritHandle = False
+    return attributes
+
+
+def pipe_owner(handle):
+    """The SID that owns the pipe of ``handle``: the account that created its first instance.
+
+    A program of an ordinary account can only make itself the owner of what it creates.
+    """
+    descriptor = win32security.GetSecurityInfo(handle, win32security.SE_KERNEL_OBJECT,
+                                               win32security.OWNER_SECURITY_INFORMATION)
+    return win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
+
+
 def check_acl(handle, *, private=True):
     descriptor = win32security.GetSecurityInfo(
         handle, win32security.SE_FILE_OBJECT,
@@ -336,12 +388,13 @@ def check_acl(handle, *, private=True):
             raise PermissionError('Windows path grants unsafe access to another user')
 
 
-def check_machine_acl(handle):
+def check_machine_acl(handle, *, ancestor=False):
     """Require a system-owned object that no ordinary account can change.
 
     This is the Windows form of "owned by root and not writable by others".
     The current user is not trusted here: a per-machine program must not be
-    replaceable from the broker's own account.
+    replaceable from the broker's own account. An ``ancestor`` folder may let
+    other accounts add subfolders (C:\\ does): that cannot replace a child.
     """
     descriptor = win32security.GetSecurityInfo(
         handle, win32security.SE_FILE_OBJECT,
@@ -361,8 +414,65 @@ def check_machine_acl(handle):
             continue
         # Generic write/all, delete, DACL/owner changes, and every file or
         # directory write right, including adding a file or a subdirectory.
-        if ace[1] & (0x10000000 | 0x40000000 | 0x000D0156):
+        if ace[1] & (_MUTATIONS | (0 if ancestor else FILE_ADD_SUBDIRECTORY)):
             raise PermissionError('Windows program can be changed by an ordinary account')
+
+
+def program_files():
+    """The Program Files folder, from the known-folder API (not a variable that a program can set)."""
+    from win32comext.shell import shell, shellcon
+    return Path(shell.SHGetKnownFolderPath(shellcon.FOLDERID_ProgramFiles))
+
+
+def read_machine_file(path, *, limit):
+    """Read a small file that only the system and administrators can change.
+
+    The Windows form of a root-owned file in root-owned folders: the file must
+    pass check_machine_acl, and each folder from the drive root down must be
+    owned by the system or administrators and let no other account change it
+    (adding a subfolder is allowed, as on C:\\). Every folder stays open
+    without delete sharing while the file is read, so none can be renamed or
+    replaced. A missing file or folder raises FileNotFoundError.
+    """
+    path = Path(os.path.abspath(path))
+    if path.drive.startswith('\\\\') or ':' in str(path)[2:]:
+        raise PermissionError('use a local Windows volume without alternate data streams')
+    held = []
+    try:
+        component = Path(path.anchor)
+        parts = path.parts[1:]
+        for index, part in enumerate(('', *parts)):
+            if part:
+                component /= part
+            last = index == len(parts)
+            try:
+                handle = win32file.CreateFile(
+                    str(component),
+                    (win32con.GENERIC_READ if last else ntsecuritycon.FILE_READ_ATTRIBUTES) | win32con.READ_CONTROL,
+                    win32con.FILE_SHARE_READ, None, win32con.OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT | (0 if last else win32con.FILE_FLAG_BACKUP_SEMANTICS), None)
+            except pywintypes.error as exc:
+                if exc.winerror in {2, 3}:  # file or path not found
+                    raise FileNotFoundError(str(component)) from None
+                if exc.winerror == 5:  # also a folder in place of the file
+                    raise PermissionError(f'{component} cannot be opened for reading') from None
+                raise
+            held.append(handle)
+            info = win32file.GetFileInformationByHandle(handle)
+            if (info[0] & win32con.FILE_ATTRIBUTE_REPARSE_POINT
+                    or bool(info[0] & win32con.FILE_ATTRIBUTE_DIRECTORY) == last or last and info[7] != 1):
+                raise PermissionError('Windows paths must be regular, unlinked files or directories')
+            check_machine_acl(handle, ancestor=not last)
+        size = info[5] * 2**32 + info[6]
+        if size > limit:
+            raise ValueError('the file is too large')
+        _, data = win32file.ReadFile(held[-1], size + 1)
+        if len(data) != size:
+            raise OSError('the file changed during the read')
+        return bytes(data)
+    finally:
+        for handle in reversed(held):
+            handle.Close()
 
 
 def _open_checked_handle(path, *, directory=False, private=True, access=None, creation=win32con.OPEN_EXISTING):

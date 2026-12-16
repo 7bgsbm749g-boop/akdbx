@@ -52,6 +52,9 @@ WINDOW_REFUSAL = 'autofill not started: window pins are not available with a bro
 NATIVE_REFUSAL = 'autofill not started: native field pins are not available with a broker in its own account'
 ANDROID_REFUSAL = ('autofill not started: Android devices over adb are not available with a broker in its own '
                    'account')
+# Windows has no descriptor passing on a pipe: a CDP pin of a broker in its own account is refused (browser_slots).
+WINDOWS_CDP_REFUSAL = ('autofill not started: CDP pins are not yet available with a broker in its own account on '
+                       'Windows')
 # CLI refusals before any request is sent.
 OLD_BROKER = ('the broker runs in its own account and lacks CDP handoff protocol 1; require broker 0.77.0 or '
               'newer; request not sent')
@@ -110,8 +113,9 @@ def restrict(caps: dict) -> dict:
 
 
 def own_account(caps: dict) -> bool:
-    """CLI side: the broker runs in its own account (only such a broker names the handoff protocol)."""
-    return type(caps.get('cdp_handoff_protocol')) is int
+    """CLI side: the broker runs in its own account (only such a broker names the handoff protocol, or,
+    on Windows, broker_own_account)."""
+    return type(caps.get('cdp_handoff_protocol')) is int or caps.get('broker_own_account') is True
 
 
 def accepts_from(peer_uid: int) -> bool:
@@ -237,9 +241,14 @@ class PassedDevTools:
 
 
 def capabilities(broker) -> dict:
-    """For a broker in its own account: the handoff protocol and the profile that each pin request uses."""
+    """For a broker in its own account: the handoff protocol and the profile that each pin request uses.
+
+    A Windows broker in its own account takes no browser connection: it says only that it runs in its own account.
+    """
     if not serves_another_user():
         return {}
+    if os.name == 'nt':
+        return {'broker_own_account': True}
     sources = {'pin-password-target': broker.passwords.profile, 'list-password-frames': broker.passwords.profile,
                'pin-card-target': broker.card_targets.profile, 'capture-page-shape': broker.card_targets.profile,
                'pin-identity-target': broker.identity_targets.profile, 'pin-code-target': broker.code_targets.profile}

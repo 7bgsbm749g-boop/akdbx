@@ -1141,9 +1141,10 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
                 from .macos import peer_credentials
                 if peer_credentials(connection)[1] != os.getuid():
                     return
-            elif serves_another_user():
+            elif os.name != 'nt' and serves_another_user():
                 # Any local user can reach the socket of a broker in its own account; only the
-                # desktop user it serves (and the broker account) gets a byte read.
+                # desktop user it serves (and the broker account) gets a byte read. On Windows the
+                # pipe's access list admits only those accounts and SYSTEM (windows_rpc).
                 peer = _linux_peer_uid(connection)
                 if not peer_allowed(peer):
                     return

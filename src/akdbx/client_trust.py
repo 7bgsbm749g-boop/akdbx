@@ -1,4 +1,4 @@
-"""Linux: how the CLI of a desktop user finds a broker that runs in its own account.
+r"""How the CLI of a desktop user finds a broker that runs in its own account.
 
 In the isolated setup the broker runs as a separate system user, so programs
 of the desktop user cannot read its memory, change its files or replace it.
@@ -17,6 +17,18 @@ broker. When the file is there, it decides the broker UID, the socket and the
 unlock origin; only an explicit ``--socket``, ``--broker-uid`` or
 ``--unlock-origin`` option changes them. The CLI still checks that the peer of
 the socket is the broker UID on each connection.
+
+Windows: an administrator writes
+``%ProgramFiles%\akdbx\trust\client-<SID>.json`` for the desktop user with
+that SID:
+
+    {"version": 1, "broker_sid": "S-1-5-21-...-1005", "pipe": "\\\\.\\pipe\\akdbx-alice",
+     "unlock_origin": "https://box.example.ts.net"}
+
+The file must pass the machine checks (owned by the system or administrators,
+and no other account may change it or any folder above it). The capture pipe
+is the pipe name plus ``-capture``. The CLI checks on each connection that the
+broker account owns the pipe.
 """
 from __future__ import annotations
 
@@ -76,8 +88,68 @@ def native_host_broker_uid() -> int:
     return os.getuid() if trusted is None else trusted['broker_uid']
 
 
+def windows_path() -> Path:
+    from .windows_security import current_identity, program_files
+    return program_files() / 'akdbx' / 'trust' / f'client-{current_identity()[0]}.json'
+
+
+def windows_broker_sid() -> str | None:
+    """Windows: the broker account of an isolated setup, or None (a broker of this user)."""
+    trusted = load()
+    return None if trusted is None else trusted['broker_sid']
+
+
+def _load_windows() -> dict | None:
+    from . import windows_security as security
+    from .windows_rpc import capture_pipe
+    path = windows_path()
+    try:
+        data = security.read_machine_file(path, limit=MAX_SIZE)
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        raise TrustError(f'{path} and every folder above it must belong to the system or Administrators, and no '
+                         'other account may change them') from None
+    except ValueError:
+        raise TrustError(f'{path} is too large') from None
+    except Exception:
+        raise TrustError(f'cannot read {path} safely') from None
+    try:
+        value = json.loads(data.decode('utf-8'))
+    except (UnicodeError, ValueError):
+        raise TrustError(f'{path} is not valid JSON') from None
+    if (not isinstance(value, dict) or set(value) - {'version', 'broker_sid', 'pipe', 'unlock_origin'}
+            or value.get('version') != VERSION):
+        raise TrustError(f'{path} needs version {VERSION} and only broker_sid, pipe and unlock_origin')
+    broker_sid, pipe = value.get('broker_sid'), value.get('pipe')
+    if (not isinstance(broker_sid, str) or not security.ACCOUNT_SID.fullmatch(broker_sid)
+            or broker_sid == security.current_identity()[0]):
+        raise TrustError(f'{path}: broker_sid must be the SID of another user account (S-1-5-21-...)')
+    try:
+        capture = capture_pipe(pipe)  # It also checks the pipe name.
+    except (TypeError, ValueError):
+        raise TrustError(f'{path}: pipe must be a \\\\.\\pipe\\akdbx-NAME pipe') from None
+    return {'broker_sid': broker_sid, 'socket': Path(pipe), 'unlock_origin': _origin(path, value),
+            'capture_socket': capture}
+
+
+def _origin(path, value: dict):
+    origin = value.get('unlock_origin')
+    if origin is not None:
+        # The same rule as the CLI's check of each unlock link.
+        from .cli import _validate_unlock_url
+        try:
+            _validate_unlock_url(origin.rstrip('/') + '/totp?token=configuration-check', origin)
+        except Exception:
+            raise TrustError(f'{path}: unlock_origin must be an https origin without path, query or '
+                             'credentials') from None
+    return origin
+
+
 def load(uid: int | None = None) -> dict | None:
     """The broker that the administrator set for this user, or None when there is no trust file."""
+    if os.name == 'nt':
+        return _load_windows()
     if sys.platform != 'linux':
         return None
     uid = os.getuid() if uid is None else uid
@@ -101,7 +173,7 @@ def load(uid: int | None = None) -> dict | None:
             or value.get('version') != VERSION):
         raise TrustError(f'{path} needs version {VERSION} and only broker_uid, socket, capture_socket and '
                          'unlock_origin')
-    broker_uid, socket_path, origin = value.get('broker_uid'), value.get('socket'), value.get('unlock_origin')
+    broker_uid, socket_path = value.get('broker_uid'), value.get('socket')
     if type(broker_uid) is not int or broker_uid <= 0 or broker_uid == uid:
         raise TrustError(f'{path}: broker_uid must be the UID of another, non-root account')
     from .cli import default_unlock_socket
@@ -111,13 +183,6 @@ def load(uid: int | None = None) -> dict | None:
                 not isinstance(item, str) or not item.startswith('/') or '\0' in item
                 or item.rsplit('/', 1)[-1] in {'', '.', '..'}):
             raise TrustError(f'{path}: {name} must be an absolute path of a socket file')
-    if origin is not None:
-        # The same rule as the CLI's check of each unlock link.
-        from .cli import _validate_unlock_url
-        try:
-            _validate_unlock_url(origin.rstrip('/') + '/totp?token=configuration-check', origin)
-        except Exception:
-            raise TrustError(f'{path}: unlock_origin must be an https origin without path, query or '
-                             'credentials') from None
+    origin = _origin(path, value)
     return {'broker_uid': broker_uid, 'socket': Path(socket_path), 'unlock_origin': origin,
             'capture_socket': Path(capture) if capture else default_unlock_socket(Path(socket_path))}

@@ -1,0 +1,353 @@
+"""Windows broker in its own account (serve --client-sid): pipe access, owner check and trust file.
+
+These run as one account. tests/test_windows_isolated_broker.py starts a real broker
+as a second account (GitHub Actions only).
+"""
+import json
+import socket
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+if sys.platform != 'win32':
+    pytest.skip('native Windows APIs required', allow_module_level=True)
+
+import pywintypes
+import win32api
+import win32con
+import win32file
+import win32pipe
+import win32security
+
+from akdbx import (browser_slots, broker as broker_module, cli, client_trust, devtools_handoff, runtime,
+                   windows_rpc as rpc, windows_security as security)
+from akdbx.broker import Broker
+from akdbx.protocol import receive_message, send_message
+from akdbx.secrets_capture import SecretCaptures
+from akdbx.sink_helper import SinkError
+
+OWN = security.current_identity()[0]
+# A user account that exists on every Windows computer: the built-in Administrator (RID 500) of this machine
+# (a local account's SID is the machine's prefix and a RID).
+MACHINE = OWN.rsplit('-', 1)[0]
+OTHER_USER = MACHINE + '-500'
+
+
+def _sddl_attributes(sddl):
+    attributes = pywintypes.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, 1)
+    attributes.bInheritHandle = False
+    return attributes
+
+
+def _pipe(sddl):
+    name = rpc.PREFIX + 'akdbx-test-' + uuid.uuid4().hex
+    handle = win32pipe.CreateNamedPipe(
+        name, win32pipe.PIPE_ACCESS_DUPLEX | 0x00080000,
+        win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_READMODE_BYTE | win32pipe.PIPE_WAIT | 0x8,
+        4, 65536, 65536, 1000, _sddl_attributes(sddl))
+    return name, handle
+
+
+def _echo(handle, received):
+    """Serve one client: read one framed request and answer it."""
+    try:
+        win32pipe.ConnectNamedPipe(handle, None)
+    except pywintypes.error as exc:
+        if exc.winerror != 535:
+            return
+    try:
+        _, header = win32file.ReadFile(handle, 4)
+        _, body = win32file.ReadFile(handle, int.from_bytes(header, 'big'))
+        received.append(json.loads(body))
+        answer = json.dumps({'ok': True}).encode()
+        win32file.WriteFile(handle, len(answer).to_bytes(4, 'big') + answer)
+    except pywintypes.error:
+        pass
+
+
+@pytest.fixture
+def as_isolated(monkeypatch):
+    """This process acts as a broker in its own account that serves another user."""
+    monkeypatch.setattr(runtime, '_client_sid', OTHER_USER)
+    return OTHER_USER
+
+
+# ----- pipe access ------------------------------------------------------------------------------------
+
+
+def test_the_desktop_user_gets_read_and_write_but_not_a_new_instance():
+    descriptor = security.pipe_attributes(OTHER_USER).SECURITY_DESCRIPTOR
+    assert win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner()) == OWN
+    dacl = descriptor.GetSecurityDescriptorDacl()
+    aces = {win32security.ConvertSidToStringSid(dacl.GetAce(i)[2]): dacl.GetAce(i)[1] for i in range(dacl.GetAceCount())}
+    assert aces == {OWN: 0x1F01FF, 'S-1-5-18': 0x1F01FF, OTHER_USER: security.PIPE_CLIENT_ACCESS}
+    assert not security.PIPE_CLIENT_ACCESS & 0x4  # FILE_APPEND_DATA is FILE_CREATE_PIPE_INSTANCE on a pipe
+    control, _ = descriptor.GetSecurityDescriptorControl()
+    assert control & win32security.SE_DACL_PROTECTED
+    # A broker of the desktop user keeps its private pipe.
+    plain = security.pipe_attributes(None).SECURITY_DESCRIPTOR.GetSecurityDescriptorDacl()
+    assert {win32security.ConvertSidToStringSid(plain.GetAce(i)[2]) for i in range(plain.GetAceCount())} == {
+        OWN, 'S-1-5-18'}
+
+
+def test_an_account_with_the_client_access_connects_but_cannot_add_an_instance_or_ask_for_generic_write():
+    # This account plays the desktop user: it has only PIPE_CLIENT_ACCESS on a pipe that it owns.
+    name, handle = _pipe(f'O:{OWN}D:P(A;;FA;;;SY)(A;;0x{security.PIPE_CLIENT_ACCESS:x};;;{OWN})')
+    received = []
+    server = threading.Thread(target=_echo, args=(handle, received))
+    server.start()
+    try:
+        with rpc.connect(name, broker_sid=OWN) as client:
+            send_message(client, {'action': 'ping'})
+            assert receive_message(client, deadline=time.monotonic() + 5) == {'ok': True}
+        server.join(5)
+        assert received == [{'action': 'ping'}]
+        # No program of the desktop user can add a server instance of the broker's pipe name.
+        with pytest.raises(pywintypes.error) as refused:
+            win32pipe.CreateNamedPipe(name, win32pipe.PIPE_ACCESS_DUPLEX,
+                                      win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_WAIT, 4, 65536, 65536, 1000, None)
+        assert refused.value.winerror == 5
+        # GENERIC_WRITE asks for FILE_APPEND_DATA as well: the CLI asks for FILE_WRITE_DATA.
+        with pytest.raises(pywintypes.error) as denied:
+            win32file.CreateFile(name, win32con.GENERIC_READ | win32con.GENERIC_WRITE, 0, None,
+                                 win32con.OPEN_EXISTING, 0, None)
+        assert denied.value.winerror == 5
+    finally:
+        handle.Close()
+        server.join(5)
+
+
+def test_the_cli_refuses_a_pipe_that_the_broker_account_does_not_own():
+    # A pipe that a program of this user made while the broker was stopped.
+    name, handle = _pipe(f'O:{OWN}D:P(A;;FA;;;{OWN})(A;;FA;;;SY)')
+    received = []
+    server = threading.Thread(target=_echo, args=(handle, received))
+    server.start()
+    try:
+        with pytest.raises(PermissionError, match='does not belong to the broker account'):
+            rpc.connect(name, broker_sid=OTHER_USER)
+        server.join(5)
+        assert received == []  # Nothing was sent to it.
+    finally:
+        handle.Close()
+        server.join(5)
+
+
+def test_an_isolated_broker_takes_clients_that_the_access_list_admits(monkeypatch, as_isolated):
+    def same_user_check(*_args, **_kwargs):
+        raise AssertionError('a broker in its own account has no same-user peer')
+    monkeypatch.setattr(rpc, 'verify_peer', same_user_check)
+    name = rpc.PREFIX + 'akdbx-test-' + uuid.uuid4().hex
+    pending = rpc.new_pipe(name, first=True)
+    descriptor = win32security.GetSecurityInfo(pending, win32security.SE_KERNEL_OBJECT,
+                                               win32security.DACL_SECURITY_INFORMATION)
+    dacl = descriptor.GetSecurityDescriptorDacl()
+    assert OTHER_USER in {win32security.ConvertSidToStringSid(dacl.GetAce(i)[2]) for i in range(dacl.GetAceCount())}
+    stop, peers = threading.Event(), []
+
+    def on_connection(connection):
+        peers.append(connection.peer)
+        with connection:
+            send_message(connection, receive_message(connection, deadline=time.monotonic() + 5))
+
+    accept = threading.Thread(target=rpc.accept_connections, args=(name, pending, on_connection, stop))
+    accept.start()
+    try:
+        with rpc.connect(name, broker_sid=OWN) as client:
+            send_message(client, {'action': 'ping'})
+            assert receive_message(client, deadline=time.monotonic() + 5) == {'action': 'ping'}
+        assert peers == [None]
+    finally:
+        stop.set()
+        accept.join(5)
+
+
+def test_the_isolated_broker_answers_ping_without_a_linux_peer_check(monkeypatch, as_isolated):
+    def linux_only(_connection):
+        raise AssertionError('Windows has no SO_PEERCRED')
+    monkeypatch.setattr(broker_module, '_linux_peer_uid', linux_only)
+    client, server = socket.socketpair()
+    with client:
+        worker = threading.Thread(target=broker_module._serve_connection, args=(server, Broker(None, object())))
+        worker.start()
+        send_message(client, {'action': 'ping'})
+        response = receive_message(client, deadline=time.monotonic() + 10)
+        worker.join(10)
+    assert response['ok'] is True
+    assert response['broker_own_account'] is True and 'cdp_handoff_protocol' not in response
+    assert response['target_fill_modes'] == [] and response['native_field_supported'] is False
+    assert devtools_handoff.own_account(response)
+
+
+# ----- client SID --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('value', [OWN, 'S-1-5-18', 'S-1-5-32-544', MACHINE + '-513', MACHINE + '-987654',
+                                   'S-1-5-21-1-2-3', 'not a sid', ''])
+def test_the_client_sid_must_name_another_user_account(value):
+    with pytest.raises(ValueError):
+        security.valid_client_sid(value)
+
+
+def test_another_local_user_is_a_valid_client():
+    assert security.valid_client_sid(OTHER_USER) == OTHER_USER
+
+
+def test_serve_refuses_an_invalid_client_sid_before_it_starts(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(runtime, '_client_sid', None)
+    pipe = rpc.PREFIX + 'akdbx-test-' + uuid.uuid4().hex
+    assert cli.main(['--socket', pipe, 'serve', str(tmp_path / 'unused.kdbx'), '--client-sid', OWN]) == 2
+    assert '--client-sid: the client SID must name another Windows user account' in capsys.readouterr().err
+    assert runtime.client_sid() is None
+
+
+def test_serve_refuses_a_client_uid_on_windows(monkeypatch, tmp_path, capsys):
+    pipe = rpc.PREFIX + 'akdbx-test-' + uuid.uuid4().hex
+    assert cli.main(['--socket', pipe, 'serve', str(tmp_path / 'unused.kdbx'), '--client-uid', '1000']) == 2
+    assert '--client-uid:' in capsys.readouterr().err
+
+
+# ----- routes ------------------------------------------------------------------------------------------
+
+
+def test_cdp_pins_are_refused_with_a_message_that_the_cli_shows(as_isolated):
+    with pytest.raises(browser_slots.SlotError) as refused:
+        browser_slots.select({'action': 'pin-password-target'}, Path('C:/profile'), None)
+    assert str(refused.value) == devtools_handoff.WINDOWS_CDP_REFUSAL
+    with pytest.raises(browser_slots.SlotError, match='CDP pins are not yet available'):
+        browser_slots.select({'action': 'pin-card-target', browser_slots.FIELD: 'slot1'}, None,
+                             browser_slots.BrowserSlots(Path('C:/slots')))
+    assert browser_slots.valid_message(devtools_handoff.WINDOWS_CDP_REFUSAL)
+    assert devtools_handoff.refusal('pin-target')['error'] == devtools_handoff.WINDOW_REFUSAL
+    assert devtools_handoff.refusal('android-pin')['error'] == devtools_handoff.ANDROID_REFUSAL
+
+
+def test_a_broker_of_this_user_keeps_its_cdp_pins():
+    assert runtime.client_sid() is None
+    request, profile, slot = browser_slots.select({'action': 'pin-password-target'}, Path('C:/profile'), None)
+    assert profile == Path('C:/profile') and slot is None
+
+
+def test_the_cli_lists_no_slots_for_a_windows_broker_in_its_own_account():
+    caps = {'broker_own_account': True, 'browser_profile_root': 'C:\\slots'}
+    assert browser_slots.client_status(caps, None) == {}
+
+
+def test_secret_sinks_are_refused_with_the_reason(as_isolated, tmp_path):
+    with pytest.raises(SinkError, match='not yet available with a broker in its own account on Windows'):
+        SecretCaptures(object(), tmp_path / 'sinks.json')
+
+
+# ----- trust file --------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def trust_file(monkeypatch, tmp_path):
+    """A trust file read without the machine checks (they have their own tests below)."""
+    path = tmp_path / 'client.json'
+    monkeypatch.setattr(client_trust, 'windows_path', lambda: path)
+    monkeypatch.setattr(security, 'read_machine_file', lambda target, limit: Path(target).read_bytes())
+
+    def write(**value):
+        path.write_text(json.dumps({'version': 1, **value}), encoding='utf-8')
+    return write
+
+
+PIPE = '\\\\.\\pipe\\akdbx-alice'
+
+
+def test_the_trust_file_names_the_broker_account_pipe_and_origin(trust_file):
+    trust_file(broker_sid=OTHER_USER, pipe=PIPE, unlock_origin='https://box.example.test')
+    assert client_trust.load() == {'broker_sid': OTHER_USER, 'socket': Path(PIPE),
+                                   'unlock_origin': 'https://box.example.test',
+                                   'capture_socket': Path(PIPE + '-capture')}
+    assert client_trust.windows_broker_sid() == OTHER_USER
+    assert cli.default_socket() == Path(PIPE)
+
+
+@pytest.mark.parametrize('value', [
+    dict(broker_sid=OWN, pipe=PIPE), dict(broker_sid='S-1-5-18', pipe=PIPE), dict(broker_sid=1001, pipe=PIPE),
+    dict(broker_sid=OTHER_USER, pipe='\\\\.\\pipe\\other'), dict(broker_sid=OTHER_USER, pipe=PIPE + '-capture'),
+    dict(broker_sid=OTHER_USER, pipe='\\\\server\\pipe\\akdbx-alice'), dict(broker_sid=OTHER_USER),
+    dict(broker_sid=OTHER_USER, pipe=PIPE, unlock_origin='http://box.example.test'),
+    dict(broker_sid=OTHER_USER, pipe=PIPE, socket=PIPE), dict(broker_sid=OTHER_USER, pipe=PIPE, version=2)])
+def test_a_wrong_trust_file_is_refused_not_guessed(trust_file, value):
+    trust_file(**value)
+    with pytest.raises(client_trust.TrustError):
+        client_trust.load()
+
+
+def test_without_a_trust_file_the_cli_uses_its_own_broker(monkeypatch):
+    absent = security.program_files() / ('akdbx-absent-' + uuid.uuid4().hex) / 'trust' / 'client.json'
+    monkeypatch.setattr(client_trust, 'windows_path', lambda: absent)
+    assert client_trust.load() is None and client_trust.windows_broker_sid() is None
+    assert cli.default_socket() == rpc.default_pipe()
+
+
+def test_the_cli_checks_the_trusted_broker_account_on_each_request(monkeypatch, trust_file):
+    trust_file(broker_sid=OTHER_USER, pipe=PIPE)
+    seen = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def settimeout(self, _):
+            pass
+
+    def connect(path, *, capture=False, broker_sid=None):
+        seen.append((str(path), broker_sid))
+        raise FileNotFoundError()
+    monkeypatch.setattr(rpc, 'connect', connect)
+    with pytest.raises(FileNotFoundError):
+        cli.request(Path(PIPE), {'action': 'ping'})
+    assert seen == [(PIPE, OTHER_USER)]
+
+
+def test_the_trust_file_origin_is_the_cli_origin(trust_file, monkeypatch):
+    monkeypatch.delenv('AKDBX_UNLOCK_ORIGIN', raising=False)
+    trust_file(broker_sid=OTHER_USER, pipe=PIPE, unlock_origin='https://box.example.test')
+    args = cli.parser().parse_args(['status'])
+    cli.resolve_unlock_origin(args)
+    assert args.unlock_origin == 'https://box.example.test'
+
+
+def test_the_trust_file_must_be_the_machines(monkeypatch, tmp_path):
+    # This user owns its temporary folder: a program of this user could point the CLI at its own pipe.
+    path = tmp_path / 'client.json'
+    path.write_text(json.dumps({'version': 1, 'broker_sid': OTHER_USER, 'pipe': PIPE}), encoding='utf-8')
+    monkeypatch.setattr(client_trust, 'windows_path', lambda: path)
+    with pytest.raises(client_trust.TrustError, match='must belong to the system or Administrators'):
+        client_trust.load()
+
+
+def test_the_trust_file_is_under_program_files():
+    path = client_trust.windows_path()
+    assert path.parent.parent.parent == security.program_files()
+    assert path.parts[-3:] == ('akdbx', 'trust', f'client-{OWN}.json')
+
+
+def test_a_machine_file_is_read_through_its_held_folders():
+    hosts = Path(win32api.GetSystemDirectory()) / 'drivers' / 'etc' / 'hosts'
+    assert security.read_machine_file(hosts, limit=1 << 20) == hosts.read_bytes()
+    with pytest.raises(ValueError):
+        security.read_machine_file(hosts, limit=1)
+    with pytest.raises(FileNotFoundError):
+        security.read_machine_file(hosts.parent / ('absent-' + uuid.uuid4().hex), limit=4096)
+    with pytest.raises(PermissionError):
+        security.read_machine_file(hosts.parent, limit=4096)  # A folder in place of the file.
+
+
+def test_a_users_file_or_folder_is_not_a_machine_file(tmp_path):
+    path = tmp_path / 'client.json'
+    path.write_bytes(b'{}')
+    with pytest.raises(PermissionError):
+        security.read_machine_file(path, limit=4096)

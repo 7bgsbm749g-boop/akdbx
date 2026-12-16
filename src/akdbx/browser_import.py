@@ -165,7 +165,9 @@ def _capture_windows(message, config, parsed):
     import time
     from urllib.parse import parse_qs
     from .protocol import receive_message, send_message
-    from .windows_rpc import capture_pipe, connect, default_pipe
+    from .cli import default_socket
+    from .client_trust import windows_broker_sid
+    from .windows_rpc import capture_pipe, connect
     query = parse_qs(parsed.query, strict_parsing=True)
     if set(query) != {'token'} or len(query['token']) != 1:
         raise ValueError
@@ -173,9 +175,10 @@ def _capture_windows(message, config, parsed):
                    payloads=message['payloads'])
     if len(json.dumps(request, separators=(',', ':')).encode()) > MAX_NATIVE_MESSAGE:
         raise ValueError
-    # connect() refuses a pipe server of another user or desktop session.
-    pipe = _check_config(config)['socket'] or capture_pipe(default_pipe())
-    with connect(Path(pipe), capture=True) as connection:
+    # connect() refuses a pipe server of another user or desktop session, or, in an isolated
+    # setup, a pipe that the broker account does not own.
+    pipe = _check_config(config)['socket'] or capture_pipe(default_socket())
+    with connect(Path(pipe), capture=True, broker_sid=windows_broker_sid()) as connection:
         connection.settimeout(10)
         send_message(connection, request)
         if receive_message(connection, deadline=time.monotonic() + 10) != RECEIPT:

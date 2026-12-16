@@ -16,6 +16,8 @@ if os.name != 'nt':
 SOCKET_PROBE_TIMEOUT = 0.2
 # The desktop user that a broker in its own account serves (Linux, ``serve --client-uid``).
 _client_uid: int | None = None
+# Windows (``serve --client-sid``): the SID of that desktop user. Its pipes grant it read and write only.
+_client_sid: str | None = None
 # A runtime folder of such a broker: other users may pass through it to the sockets, but
 # not list or change it. Each socket then checks its peer's UID.
 SHARED_LEAF_MODE = 0o711
@@ -34,8 +36,24 @@ def client_uid() -> int:
     return os.getuid() if _client_uid is None else _client_uid
 
 
+def set_client_sid(sid: str | None) -> None:
+    """Windows: serve another user's desktop; this process runs in the broker's own account."""
+    global _client_sid
+    if sid is not None:
+        if os.name != 'nt':
+            raise ValueError('the client SID is a Windows option; use --client-uid on Linux')
+        from .windows_security import valid_client_sid
+        sid = valid_client_sid(sid)
+    _client_sid = sid
+
+
+def client_sid() -> str | None:
+    """Windows: the SID of the desktop user that this broker in its own account serves, or None."""
+    return _client_sid
+
+
 def serves_another_user() -> bool:
-    return _client_uid is not None
+    return _client_uid is not None or _client_sid is not None
 
 
 def peer_allowed(uid: int) -> bool:

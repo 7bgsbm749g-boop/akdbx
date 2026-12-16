@@ -39,8 +39,8 @@ MESSAGES = re.compile(
     r'|browser slot applies only to the cdp route; omit --browser-slot with --route extension'
     r'|browser slot not running: slot[1-9][0-9]? has no verified Chrome on a local X display; start the slot and pin again'
     r'|browser slot window pins need Linux X11'
-    # Not a slot refusal, but the same kind of fixed text for every CDP pin (0.77.0).
-    r'|' + re.escape(devtools_handoff.MISSING))
+    # Not slot refusals, but the same kind of fixed text for every CDP pin (0.77.0, 0.79.0).
+    r'|' + re.escape(devtools_handoff.MISSING) + r'|' + re.escape(devtools_handoff.WINDOWS_CDP_REFUSAL))
 
 
 class SlotError(Exception):
@@ -190,6 +190,8 @@ def select(request: dict, profile, slots: BrowserSlots | None):
     With a root, a request must name a slot: the broker never guesses. Without
     one, a slot request is refused and the single operator profile is used.
     """
+    if os.name == 'nt' and serves_another_user():
+        raise SlotError(devtools_handoff.WINDOWS_CDP_REFUSAL)
     if FIELD not in request:
         if slots is not None:
             raise slots.required()
@@ -240,7 +242,9 @@ def client_status(caps: dict, broker_uid) -> dict:
     DevToolsActivePort as a pin would (no connection).
     """
     root = caps.get('browser_profile_root')
-    if not devtools_handoff.own_account(caps) or not isinstance(root, str) or not os.path.isabs(root):
+    # Only a broker that takes the CLI's browser connection (Linux) uses the slots that this CLI checks.
+    if (type(caps.get('cdp_handoff_protocol')) is not int or not isinstance(root, str)
+            or not os.path.isabs(root)):
         return {}
     from .browser_password import endpoint
     slots = BrowserSlots(root)
