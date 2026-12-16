@@ -193,7 +193,9 @@ with your session. A later release adds `akdbx isolate` for Windows.
   a vault.
 - Run the broker as a Windows service (0.81.0). It then starts with the
   computer, and it locks the vault when a session of your user locks or ends,
-  and before the computer sleeps. A service has no window, so no window hook
+  and when the computer goes to sleep and wakes again (before sleep it waits
+  up to 25 seconds for the lock, but Windows can sleep after about 2 seconds;
+  the lock on waking covers that). A service has no window, so no window hook
   of a program of your user can reach the broker account. As an
   administrator, install Python for all users and akdbx in folders that only
   administrators can change (a program of your user that could change them

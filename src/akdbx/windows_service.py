@@ -34,10 +34,12 @@ class Events:
         self._requests = queue.SimpleQueue()
         # False when Windows refused the suspend and resume callback (suspend_resume_events).
         self.power_registered = None
+        self.listening = threading.Event()
 
-    def request_lock(self, wait=False):
+    def request_lock(self, wait=False, session=None):
+        """Ask for a lock; with ``session``, only if it is a session of the served user (served_session)."""
         done = threading.Event()
-        self._requests.put(done)
+        self._requests.put((done, session))
         if wait:
             done.wait(WAIT_FOR_LOCK)
 
@@ -45,13 +47,17 @@ class Events:
         """The lock-watch source of a broker in a service (desktop_lock._windows_service)."""
         # As for logind: signals-only means that a suspend may not wait for the lock.
         ready('signals-only' if self.power_registered is False else 'listening')
+        self.listening.set()
         while not stop.is_set():
             try:
-                done = self._requests.get(timeout=0.5)
+                done, session = self._requests.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
-                lock()
+                # The session's user is read here, not in the control handler: an account lookup
+                # can wait for a domain controller, and the handler must answer other controls.
+                if session is None or served_session(session):
+                    lock()
             finally:
                 done.set()
 
@@ -90,8 +96,7 @@ def handle(control, event_type, data, events=None):
         if event_type in (WTS_SESSION_LOCK, WTS_SESSION_LOGOFF):
             # pywin32 passes the WTSSESSION_NOTIFICATION as (session ID,).
             session = data[0] if isinstance(data, tuple) else data
-            if not isinstance(session, int) or served_session(session):
-                events.request_lock()
+            events.request_lock(session=session if isinstance(session, int) else None)
     elif control == win32service.SERVICE_CONTROL_POWEREVENT:
         if event_type in (PBT_APMSUSPEND, PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC):
             # Windows waits for this answer before it suspends: hold it until the broker has locked.
@@ -175,8 +180,8 @@ def command_line(argv):
     return argv
 
 
-def run(argv, stop):
-    """Run the broker until ``stop``; return its exit status."""
+def run(argv, stop, started=None):
+    """Run the broker until ``stop``; return its exit status. ``started`` runs once its pipe listens."""
     from . import cli, runtime, windows_security as security
     folder = _local_app_data() / 'akdbx'
     security.ensure_private_directory(folder)
@@ -189,7 +194,7 @@ def run(argv, stop):
             except ValueError as exc:
                 print(f'akdbx service: {exc}', file=log)
                 return 2
-            runtime.set_service_stop(stop)
+            runtime.set_service_stop(stop, started)
             with suspend_resume_events() as registered:
                 if not registered:
                     print('akdbx service: Windows refused the suspend and resume callback; on a Modern Standby '
@@ -215,6 +220,37 @@ def _service_class(argv):
         def __init__(self, args):
             super().__init__(args)
             self.stop = threading.Event()
+            self.status = threading.Lock()
+            self.starting = True
+
+        def started(self):
+            """The broker's pipe listens: report the service as running (once)."""
+            EVENTS.listening.wait(10)
+            with self.status:
+                if self.starting:
+                    self.starting = False
+                    self.ReportServiceStatus(win32service.SERVICE_RUNNING)
+
+        def SvcRun(self):
+            # Start pending until the broker listens, so that a failed start is reported as one.
+            self.ReportServiceStatus(win32service.SERVICE_START_PENDING, waitHint=15000)
+            finished = threading.Event()
+
+            def progress():
+                while not finished.wait(5):
+                    with self.status:
+                        if not self.starting:
+                            return
+                        # A relay refresh can take tens of seconds: show that the start goes on.
+                        self.ReportServiceStatus(win32service.SERVICE_START_PENDING, waitHint=15000)
+            threading.Thread(target=progress, daemon=True, name='akdbx-service-start').start()
+            try:
+                self.SvcDoRun()
+            finally:
+                finished.set()
+                with self.status:
+                    self.starting = False
+            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
 
         def GetAcceptedControls(self):
             return (super().GetAcceptedControls() | win32service.SERVICE_ACCEPT_SESSIONCHANGE
@@ -231,7 +267,7 @@ def _service_class(argv):
             return handle(control, event_type, data)
 
         def SvcDoRun(self):
-            status = run(argv, self.stop)
+            status = run(argv, self.stop, self.started)
             if status:
                 # The service control manager records a failure; the log says why.
                 raise RuntimeError(f'akdbx serve ended with exit status {status}; see %LOCALAPPDATA%\\akdbx\\'

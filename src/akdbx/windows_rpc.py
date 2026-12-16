@@ -284,6 +284,9 @@ def serve(path, broker, stop=None):
         try:
             # Restored card-save results go out only when the endpoint is ready.
             broker.resume_notifications()
+            # A Windows service reports itself running only now (windows_service).
+            from .runtime import service_started
+            service_started()
         except BaseException:
             pending.Close()
             raise

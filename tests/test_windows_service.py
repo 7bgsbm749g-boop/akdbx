@@ -33,8 +33,8 @@ class Requests:
     def __init__(self):
         self.made = []
 
-    def request_lock(self, wait=False):
-        self.made.append(wait)
+    def request_lock(self, wait=False, session=None):
+        self.made.append((wait, session))
 
 
 @pytest.fixture
@@ -48,30 +48,45 @@ def _own_session_has_a_user():
     return bool(win32ts.WTSQuerySessionInformation(None, SESSION, win32ts.WTSUserName))
 
 
+def _locks_for(session):
+    """Run the service's lock watch for one session request; True when the broker locked."""
+    events, stop, locked = windows_service.Events(), threading.Event(), []
+    listener = threading.Thread(target=events.listen, args=(lambda: locked.append(True), stop, lambda state: None))
+    listener.start()
+    try:
+        events.request_lock(wait=True, session=session)
+    finally:
+        stop.set()
+        listener.join(5)
+    return bool(locked)
+
+
 @pytest.mark.parametrize('event', [windows_service.WTS_SESSION_LOCK, windows_service.WTS_SESSION_LOGOFF])
-def test_a_lock_or_logoff_of_the_served_users_session_locks(client, event):
+def test_a_lock_or_logoff_of_a_session_asks_the_lock_watch(event):
+    requests = Requests()
+    assert windows_service.handle(CHANGE, event, (SESSION,), requests) == 0
+    windows_service.handle(CHANGE, event, SESSION, requests)
+    windows_service.handle(CHANGE, event, None, requests)
+    # The handler reads no session user: the lock watch does, so other controls are not held up.
+    assert requests.made == [(False, SESSION), (False, SESSION), (False, None)]
+
+
+def test_only_a_session_of_the_served_user_locks(client):
     if not _own_session_has_a_user():
         pytest.skip('this process runs in a session without a user')
     # A broker of this user (no --client-sid) serves this account.
     client(None)
-    requests = Requests()
-    assert windows_service.handle(CHANGE, event, (SESSION,), requests) == 0
-    assert requests.made == [False]
+    assert _locks_for(SESSION)
     # A broker in its own account that serves another user ignores a session of this account.
     client(OTHER_USER)
-    requests = Requests()
-    windows_service.handle(CHANGE, event, (SESSION,), requests)
-    assert requests.made == []
+    assert not _locks_for(SESSION)
 
 
 def test_a_session_whose_user_is_unknown_locks(client):
     client(OTHER_USER)
-    requests = Requests()
     # No such session: its user cannot be read, so the lock is the safe answer.
-    windows_service.handle(CHANGE, windows_service.WTS_SESSION_LOCK, (987654,), requests)
-    windows_service.handle(CHANGE, windows_service.WTS_SESSION_LOCK, 987654, requests)
-    windows_service.handle(CHANGE, windows_service.WTS_SESSION_LOCK, None, requests)
-    assert requests.made == [False, False, False]
+    assert _locks_for(987654)
+    assert _locks_for(None)
 
 
 def test_other_session_events_do_not_lock(client):
@@ -90,7 +105,7 @@ def test_sleep_waits_for_the_lock_and_resume_locks(client):
     for event in (windows_service.PBT_APMSUSPEND, windows_service.PBT_APMRESUMESUSPEND,
                   windows_service.PBT_APMRESUMEAUTOMATIC):
         windows_service.handle(POWER, event, None, requests)
-    assert requests.made == [True, False, False]
+    assert requests.made == [(True, None), (False, None), (False, None)]
 
 
 def test_a_suspend_returns_once_the_broker_has_locked():
@@ -158,7 +173,7 @@ def test_the_power_callback_answers_as_the_power_control():
     callback = windows_service.power_callback(requests)
     for kind in (windows_service.PBT_APMSUSPEND, windows_service.PBT_APMRESUMEAUTOMATIC, 10):
         assert callback(None, kind, None) == 0
-    assert requests.made == [True, False]
+    assert requests.made == [(True, None), (False, None)]
 
 
 def test_the_service_registers_for_suspend_and_resume_callbacks():
@@ -177,3 +192,49 @@ def test_a_refused_suspend_registration_shows_as_signals_only(monkeypatch):
     stop.set()
     events.listen(lambda: None, stop, states.append)
     assert states == ['signals-only']
+
+
+def _service(monkeypatch, run):
+    """A BrokerService without the service control manager: its status reports are recorded."""
+    events = windows_service.Events()
+    events.listening.set()
+    monkeypatch.setattr(windows_service, 'EVENTS', events)
+    monkeypatch.setattr(windows_service, 'run', run)
+    service = object.__new__(windows_service._service_class(['serve']))
+    service.stop, service.status, service.starting = threading.Event(), threading.Lock(), True
+    service.reports = []
+    service.ReportServiceStatus = lambda state, **options: service.reports.append(state)
+    return service
+
+
+def test_the_service_reports_running_only_once_the_broker_listens(monkeypatch):
+    def run(argv, stop, started):
+        assert service.reports == [win32service.SERVICE_START_PENDING]
+        started()
+        started()
+        return 0
+    service = _service(monkeypatch, run)
+    service.SvcRun()
+    assert service.reports == [win32service.SERVICE_START_PENDING, win32service.SERVICE_RUNNING,
+                               win32service.SERVICE_STOP_PENDING]
+
+
+def test_a_failed_start_is_never_reported_as_running(monkeypatch):
+    service = _service(monkeypatch, lambda argv, stop, started: 2)
+    with pytest.raises(RuntimeError, match='exit status 2'):
+        service.SvcRun()
+    assert win32service.SERVICE_RUNNING not in service.reports
+
+
+def test_the_broker_pipe_tells_the_service_when_it_listens(monkeypatch):
+    from akdbx import windows_rpc as rpc
+    calls, stop = [], threading.Event()
+    stop.set()
+    monkeypatch.setattr(runtime, '_service_started', lambda: calls.append(True))
+    monkeypatch.setattr(runtime, '_client_sid', None)
+    closable = SimpleNamespace(close=lambda: None)
+    broker = SimpleNamespace(resume_notifications=lambda: calls.append('resumed'), extension=closable,
+                             unlock_notifications=closable, card_save_notifications=closable,
+                             write_notifications=closable, pairing_notifications=closable)
+    rpc.serve(rpc.PREFIX + 'akdbx-service-test-' + os.urandom(4).hex(), broker, stop)
+    assert calls == ['resumed', True]

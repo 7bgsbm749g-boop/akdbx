@@ -631,6 +631,23 @@ def _service_state(service):
     return win32service.QueryServiceStatus(service)[1]
 
 
+def _read_with_backup_privilege(path):
+    """Read a file private to another account, as an administrator can with the backup privilege."""
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(),
+                                           win32con.TOKEN_ADJUST_PRIVILEGES | win32con.TOKEN_QUERY)
+    try:
+        backup = win32security.LookupPrivilegeValue(None, win32security.SE_BACKUP_NAME)
+        win32security.AdjustTokenPrivileges(token, False, [(backup, win32security.SE_PRIVILEGE_ENABLED)])
+    finally:
+        token.Close()
+    handle = win32file.CreateFile(str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None,
+                                  win32con.OPEN_EXISTING, win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
+    try:
+        return win32file.ReadFile(handle, 1 << 20)[1].decode('utf-8', 'replace')
+    finally:
+        handle.Close()
+
+
 def test_a_windows_service_runs_the_broker_and_locks_with_the_desktop_session():
     tag, own = uuid.uuid4().hex[:6], security.current_identity()[0]
     shared = Path(os.environ['SystemDrive'] + '\\') / ('akdbx-service-' + tag)
@@ -703,15 +720,26 @@ def test_a_windows_service_runs_the_broker_and_locks_with_the_desktop_session():
         while _ping(pipe, broker.sid)['locked'] is not True:
             assert time.monotonic() < deadline, 'the broker did not lock with the session'
             time.sleep(0.5)
-        # A stop of the service ends the broker and its pipe.
+        # A stop of the service ends the broker and its pipes.
+        pipes = (pipe, pipe + rpc.CAPTURE_SUFFIX)
+        for name in pipes:
+            win32pipe.WaitNamedPipe(name, 10000)
         win32service.ControlService(service, win32service.SERVICE_CONTROL_STOP)
         deadline = time.monotonic() + 60
         while _service_state(service) != win32service.SERVICE_STOPPED:
             assert time.monotonic() < deadline, 'the service did not stop'
             time.sleep(0.5)
         assert win32service.QueryServiceStatus(service)[3] == 0  # dwWin32ExitCode
-        with pytest.raises(pywintypes.error):
-            win32pipe.WaitNamedPipe(pipe, 1000)
+        for name in pipes:
+            with pytest.raises(pywintypes.error) as gone:
+                win32pipe.WaitNamedPipe(name, 1000)
+            assert gone.value.winerror == 2, (name, gone.value)  # ERROR_FILE_NOT_FOUND, not a busy pipe
+        # The service log tells how to get the link and never holds it. (Its text stays out of the report.)
+        log = _read_with_backup_privilege(base.parent / 'akdbx' / 'service.log')
+        names_status = "Vault locked. Run 'akdbx status' to get the private unlock link." in log
+        holds_link = url.query in log or status['unlock_url'] in log
+        assert names_status, 'the service log does not name akdbx status'
+        assert not holds_link, 'the service log holds the unlock link'
     finally:
         if service is not None:
             if _service_state(service) != win32service.SERVICE_STOPPED:
