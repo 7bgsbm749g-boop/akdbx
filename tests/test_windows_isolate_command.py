@@ -241,15 +241,14 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     # undo leaves both access lists as they were.
     profile, local = Path(os.environ['USERPROFILE']), Path(os.environ['LOCALAPPDATA'])
     above = {path: _sddl(path) for path in (profile, local)}
-    # akdbx setup's answers name the desktop user's Chrome profile for the CDP route; the broker never opens it.
-    lab = security.ensure_private_directory(local / ('akdbx-isolate-cdp-' + uuid.uuid4().hex[:6]))
-    chrome_profile = lab / 'synthetic-profile'
-    answers = local / 'akdbx' / 'setup.json'
+    lab, answers = local / ('akdbx-isolate-cdp-' + uuid.uuid4().hex[:6]), local / 'akdbx' / 'setup.json'
     answers_before = answers.read_bytes() if answers.exists() else None
-    security.ensure_private_directory(answers.parent)
-    security.replace_private(answers, json.dumps({'cdp_profile': str(chrome_profile), 'browsers': []}).encode())
     started = time.monotonic()
     try:
+        # akdbx setup's answers name the desktop user's Chrome profile for the CDP route; the broker never opens it.
+        chrome_profile = security.ensure_private_directory(lab) / 'synthetic-profile'
+        security.ensure_private_directory(answers.parent)
+        security.replace_private(answers, json.dumps({'cdp_profile': str(chrome_profile), 'browsers': []}).encode())
         with _progress(record, started):
             result = _isolate('--vault', vault, '--no-keyfile', '--wheel', os.environ['AKDBX_TEST_WHEEL'],
                               '--python', os.environ['AKDBX_TEST_PYTHON'], '--relay-url', relay.url, '--ssh-agent')
@@ -350,10 +349,13 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
             assert _acl(_sddl(path)) == _acl(sddl), path
     finally:
         _mark(started, 'clean-up')
-        if answers_before is None:
-            answers.unlink(missing_ok=True)
-        else:
-            security.replace_private(answers, answers_before)
+        try:
+            if answers_before is None:
+                answers.unlink(missing_ok=True)
+            else:
+                security.replace_private(answers, answers_before)
+        except Exception as exc:  # the other clean-up steps still run
+            print(f'could not put back {answers}: {exc!r}', file=sys.stderr)
         shutil.rmtree(lab, ignore_errors=True)
         subprocess.run(['certutil', '-delstore', 'Root', 'fake relay control CA'], capture_output=True)
         HOSTS.write_bytes(hosts_before)

@@ -81,6 +81,9 @@ WINDOWS_OLD_BROKER = ('the broker runs in its own account and lacks CDP handoff 
 PROFILE_REFUSAL = ('browser connection not made: the CDP profile or its DevToolsActivePort is missing or fails the '
                    'checks of this user (start Chrome with umask 077 and --remote-debugging-port=0); '
                    'request not sent')
+WINDOWS_PROFILE_REFUSAL = ('browser connection not made: the CDP profile or its DevToolsActivePort is missing or fails '
+                           'the checks of this user (start Chrome as you with --user-data-dir set to that private '
+                           'profile and --remote-debugging-port=0); request not sent')
 PORT_REFUSAL = ('browser connection not made: the DevTools port does not answer, or it is not a port of this '
                 'user; request not sent')
 
@@ -125,6 +128,18 @@ def windows_refusal(request: dict):
     if os.name != 'nt' or not serves_another_user() or request.get('action') != 'deliver-secret':
         return None
     return {'ok': False, 'error': WINDOWS_SINK_REFUSAL + '; nothing written'}
+
+
+def windows_default_route(default_route, *configured):
+    """``default_route``, but ``extension`` for a Windows broker in its own account with no CDP profile or slot root.
+
+    ``configured``: its password and card profiles and its slot root. A service command written by hand (docs/windows.md)
+    names none of them, and 0.79.0-0.83.0 sent its pins to the extension; akdbx isolate names its route.
+    """
+    if (os.name == 'nt' and serves_another_user() and default_route == 'cdp'
+            and all(value is None for value in configured)):
+        return 'extension'
+    return default_route
 
 
 def broker_refuses_cdp(caps: dict) -> bool:
@@ -387,7 +402,7 @@ def connect(profile, action, broker_uid) -> tuple[socket.socket, str]:
         parts = urlsplit(endpoint(profile, writers=() if broker_uid is None else (broker_uid,)))
         port, path = parts.port, parts.path
     except Exception:
-        raise Unavailable(PROFILE_REFUSAL) from None
+        raise Unavailable(WINDOWS_PROFILE_REFUSAL if os.name == 'nt' else PROFILE_REFUSAL) from None
     connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         connection.settimeout(2)

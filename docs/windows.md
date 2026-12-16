@@ -325,9 +325,11 @@ by hand.
   server side, does the WebSocket handshake and writes each value to Chrome
   itself. The CLI never reads or writes that socket. The broker account
   cannot open your processes, so the check of the server side's owner is
-  your CLI's. A CLI older than 0.84.0 gets the broker's "browser connection
-  missing" refusal, and a CLI of 0.84.0 refuses a CDP pin to an older
-  isolated broker before it sends it. Its SSH agent
+  your CLI's. A CLI older than 0.84.0 sends no connection: the broker
+  refuses the pin ("browser connection missing ... CLI 0.84.0 or newer"),
+  and the card and identity commands of such a CLI show that refusal only as
+  an unconfirmed outcome. Update the CLI. A CLI of 0.84.0 refuses a CDP pin
+  to an older isolated broker before it sends it. Its SSH agent
   (`--ssh-agent`, 0.83.0) gives the desktop user write access to the agent pipe
   only, because Windows OpenSSH asks for it (see `akdbx isolate` above). It
   refuses to start with `--secret-sinks` (the sink helper runs as the

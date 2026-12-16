@@ -1165,6 +1165,12 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         import pywintypes
         from .windows_target import WindowsTyper
         from .windows_unlock import start_windows_unlock_server
+        route = devtools_handoff.windows_default_route(args.default_fill_route, args.password_browser_profile,
+                                                      args.card_browser_profile, args.browser_profile_root)
+        if route != args.default_fill_route:
+            print('a broker in its own account on Windows with no CDP profile fills web pages over the extension '
+                  'route by default', file=sys.stderr)
+            args.default_fill_route = route
         try:
             state = (args.notification_state.expanduser() if args.notification_state is not None
                      else default_notification_state(args.socket))

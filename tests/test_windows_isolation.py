@@ -252,6 +252,21 @@ def test_serve_refuses_a_client_uid_on_windows(monkeypatch, tmp_path, capsys):
 # ----- routes ------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize('route, configured, isolated, expected', [
+    ('cdp', (None, None, None), True, 'extension'),
+    ('extension', (None, None, None), True, 'extension'),
+    ('cdp', ('C:/cdp', None, None), True, 'cdp'),
+    ('cdp', (None, 'C:/cdp', None), True, 'cdp'),
+    ('cdp', (None, None, 'C:/slots'), True, 'cdp'),
+    ('cdp', (None, None, None), False, 'cdp'),
+])
+def test_a_service_command_without_a_cdp_profile_keeps_the_extension_route(monkeypatch, route, configured, isolated,
+                                                                            expected):
+    # The manual service commands of docs/windows.md name no route or profile; 0.79.0-0.83.0 used the extension.
+    monkeypatch.setattr(runtime, '_client_sid', OTHER_USER if isolated else None)
+    assert devtools_handoff.windows_default_route(route, *configured) == expected
+
+
 def test_a_cdp_pin_without_a_lent_socket_names_the_missing_connection(as_isolated):
     with pytest.raises(browser_slots.SlotError) as refused:
         browser_slots.select({'action': 'pin-password-target'}, Path('C:/profile'), None)
@@ -827,6 +842,14 @@ def test_a_handle_that_no_isolated_broker_took_is_refused(monkeypatch):
     assert response == broker_module.CONNECTION_ERROR
 
 
+def test_a_missing_windows_cdp_profile_names_the_windows_start_of_chrome(monkeypatch, tmp_path):
+    monkeypatch.setattr(client_trust, 'windows_broker_sid', lambda: OTHER_USER)
+    caps = {'cdp_handoff_protocol': 1, 'cdp_handoff_profiles': {'pin-password-target': str(tmp_path / 'none')}}
+    with pytest.raises(devtools_handoff.Unavailable) as refused:
+        devtools_handoff.client_handoff(None, caps, {'action': 'pin-password-target'}, 'cdp')
+    assert str(refused.value) == devtools_handoff.WINDOWS_PROFILE_REFUSAL and 'umask' not in str(refused.value)
+
+
 def test_the_broker_checks_the_lent_socket(as_isolated):
     from akdbx.target import TargetError
     client, server = _tcp_pair()
@@ -842,21 +865,37 @@ def test_the_broker_checks_the_lent_socket(as_isolated):
             devtools_handoff.checked_socket(socket.socket().detach())  # not connected
 
 
-def test_the_cli_lends_its_checked_chrome_socket_and_the_isolated_broker_pins_and_fills_over_it(monkeypatch):
-    """One account plays both sides: the CLI lends to the broker account (here this account) over a real pipe."""
+@pytest.mark.parametrize('slot', [None, 'option', 'variable'])
+def test_the_cli_lends_its_checked_chrome_socket_and_the_isolated_broker_pins_and_fills_over_it(monkeypatch, slot):
+    """One account plays both sides: the CLI lends to the broker account (here this account) over a real pipe.
+
+    With a slot root, the slot that the command names (--browser-slot or AGENT_DESKTOP_SLOT) gets the pin and the
+    fill, and the other slot's Chrome gets no connection.
+    """
     import os
     import shutil
+    from types import SimpleNamespace
     from akdbx import cdp_peer
     from fake_devtools import FRAME, PAGE, PATH, TOP, DevTools
     from test_broker import Entry, RecordingTyper, Vault
     monkeypatch.setattr(runtime, '_client_sid', OWN)
     monkeypatch.setattr(client_trust, 'windows_broker_sid', lambda: OWN)
     monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)
-    profile = security.ensure_private_directory(Path(os.environ['LOCALAPPDATA']) / ('akdbx-cdp-' + uuid.uuid4().hex))
+    root = security.ensure_private_directory(Path(os.environ['LOCALAPPDATA']) / ('akdbx-cdp-' + uuid.uuid4().hex))
+    other = DevTools()
+    if slot is None:
+        profile = root
+        broker = Broker(Vault([Entry(url=TOP)]), RecordingTyper(), password_browser_profile=profile,
+                        card_browser_profile=profile)
+    else:
+        profile = security.ensure_private_directory(root / 'slot2')
+        (security.ensure_private_directory(root / 'slot1') / 'DevToolsActivePort').write_bytes(
+            f'{other.port}\n{PATH}\n'.encode())
+        broker = Broker(Vault([Entry(url=TOP)]), RecordingTyper(), browser_profile_root=root)
+        if slot == 'variable':
+            monkeypatch.setenv('AGENT_DESKTOP_SLOT', 'slot2')
     chrome = DevTools()
     pipe = rpc.PREFIX + 'akdbx-test-' + uuid.uuid4().hex
-    broker = Broker(Vault([Entry(url=TOP)]), RecordingTyper(), password_browser_profile=profile,
-                    card_browser_profile=profile)
     stop = threading.Event()
     serving = threading.Thread(target=rpc.serve, args=(pipe, broker, stop), daemon=True)
     lends = []
@@ -879,9 +918,17 @@ def test_the_cli_lends_its_checked_chrome_socket_and_the_isolated_broker_pins_an
                 break
             except FileNotFoundError:
                 time.sleep(0.05)
-        assert caps['cdp_handoff_protocol'] == 1 and caps['cdp_handoff_profiles']['pin-password-target'] == str(profile)
+        assert caps['cdp_handoff_protocol'] == 1
         payload = dict(action='pin-password-target', password_protocol=1, page_id=PAGE, frame_id=FRAME, top_url=TOP,
                        selector='#password', mode='password')
+        if slot is None:
+            assert caps['cdp_handoff_profiles']['pin-password-target'] == str(profile)
+        else:
+            assert caps['browser_profile_root'] == str(root)
+            fields, refusal = browser_slots.request_field(
+                SimpleNamespace(browser_slot='slot2' if slot == 'option' else None), caps, 'cdp')
+            assert refusal is None and fields == {browser_slots.FIELD: 'slot2'}
+            payload.update(fields)
         before = _aces()
         handoff = devtools_handoff.client_handoff(None, caps, payload, 'cdp')
         assert payload['route'] == 'cdp' and payload['devtools_path'] == PATH and checked == [None]
@@ -896,8 +943,10 @@ def test_the_cli_lends_its_checked_chrome_socket_and_the_isolated_broker_pins_an
         # One connection, made and checked by the CLI; the broker wrote every byte on it.
         assert chrome.accepted == 1 and [value[2] for value in chrome.page.delivered] == [Entry.password]
         assert chrome.before_handshake[0].startswith(b'GET ' + PATH.encode() + b' HTTP/1.1\r\n')
+        assert other.accepted == 0 and not other.page.delivered
     finally:
         stop.set()
         serving.join(10)
         chrome.close()
-        shutil.rmtree(profile, ignore_errors=True)
+        other.close()
+        shutil.rmtree(root, ignore_errors=True)
