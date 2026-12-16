@@ -919,6 +919,12 @@ class WindowsIsolation:
             saved_key = saved.get('keyfile') if same(saved.get('vault')) else None
             self.keyfile = self.absolute(saved_key) if saved_key else None
         if record is not None:
+            # The same file in other capitals keeps the spelling of the earlier run: the service command, the install
+            # and the record stay the same, and nothing restarts.
+            if self.same_path(self.vault, record['vault']):
+                self.vault = Path(record['vault'])
+            if self.keyfile is not None and record.get('keyfile') and self.same_path(self.keyfile, record['keyfile']):
+                self.keyfile = Path(record['keyfile'])
             # A new vault: the old one goes back first. A new key file alone: the vault and its akdbx files stay with
             # the broker (its merge records stay its own); the entries that the run no longer needs go (stale_entries).
             self.transition = Path(record['vault']) != self.vault
@@ -927,6 +933,8 @@ class WindowsIsolation:
         self.asked_relay = self.args.relay_url or self.relay_url
         self.python_choice = (self.absolute(self.args.python) if self.args.python
                               else Path(prior.get('python') or default_python()))
+        if prior.get('python') and self.same_path(self.python_choice, prior['python']):
+            self.python_choice = Path(prior['python'])
         self.installed_with = prior.get('installed_with')
         self.origin = prior.get('origin')
 
@@ -1312,6 +1320,10 @@ class WindowsIsolation:
         argv = ['--socket', self.pipe, 'relay', 'enable']
         if self.asked_relay:
             argv += ['--relay', self.asked_relay]
+        if self.relay_url is None and self.asked_relay:
+            # The relay saves a first registration before its certificate: a retry without --relay-url resumes there.
+            self.relay_url = self.asked_relay
+            self.save_record()
         result = self.account_command('cli', *argv, module=True, timeout=600)
         try:
             value = json.loads(result.stdout)

@@ -1055,10 +1055,18 @@ def test_a_key_file_in_other_capitals_keeps_its_entries(host, tmp_path):
     keys.mkdir()
     (keys / 'one.keyx').write_bytes(b'key')
     make(host, tmp_path, keyfile=keys / 'one.keyx').execute()
-    granted = record(host)['granted']
-    other = Path(str(host.profile_dir).upper()) / 'KEYS' / 'ONE.KEYX'  # the same file to Windows
-    result = make(host, tmp_path, keyfile=other, wheel=None).execute()
-    assert not any('no longer need' in change for change in result['changes']), result['changes']
+    granted, service = record(host)['granted'], dict(host.services['akdbx-alice'])
+    # The same files to Windows: the vault, the key file and the Python in capitals.
+    other = Path(str(host.profile_dir).upper()) / 'KEYS' / 'ONE.KEYX'
+    host.relay['changed'] = False
+    host.calls.clear()
+    result = make(host, tmp_path, keyfile=other, vault=Path(str(host.vault).upper()),
+                  python=Path(str(host.python).upper()), wheel=None).execute()
+    assert result['changes'] == [], result['changes']
+    names = [call[0] for call in host.calls]
+    assert not {'write_service', 'stop_service', 'start_service'} & set(names), names
+    assert not any(call[0] == 'run' and 'install' in call[1] for call in host.calls)
+    assert host.services['akdbx-alice']['command'] == service['command']
     assert host.entries[keys / 'one.keyx'][ACCOUNT_SID] == (iso.READ, 0)
     assert host.entries[keys][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
     assert host.entries[host.profile_dir][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
@@ -1090,3 +1098,15 @@ def test_a_logon_task_made_after_the_first_run_is_given_back_by_undo(host, tmp_p
     assert not host.task_info['enabled']
     make(host, tmp_path, undo=True).undo()
     assert host.task_info['enabled'] and host.task_info['running']
+
+
+def test_a_first_relay_registration_that_stopped_is_resumed_at_the_same_relay(host, tmp_path):
+    host.relay.update(ok=False, error='the certificate request failed')
+    with pytest.raises(Refusal, match='certificate request failed'):
+        make(host, tmp_path, relay_url='https://relay.example.test').execute()
+    assert record(host)['relay_url'] == 'https://relay.example.test'
+    host.relay.update(ok=True, error=None)
+    host.calls.clear()
+    assert make(host, tmp_path, wheel=None).execute()['ok']  # no --relay-url this time
+    enable = next(call[1] for call in host.calls if call[0] == 'run_as' and 'enable' in call[1])
+    assert enable[-2:] == ['--relay', 'https://relay.example.test']
