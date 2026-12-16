@@ -117,6 +117,24 @@ def _sddl(path):
         win32security.SDDL_REVISION_1, what)
 
 
+def _acl(text):
+    """An SDDL without the auto-inherited mark (AI): Windows sets it on a folder when it passes an inheritable entry
+    to the files below (and takes it away again); it is not an entry, and the entries must be the same."""
+    head, _, dacl = text.partition('D:')
+    flags, paren, entries = dacl.partition('(')
+    return head + 'D:' + flags.replace('AI', '') + paren + entries
+
+
+def _delete_profile(account):
+    """Remove the account's profile as Windows does (its folder and its registry entry); a folder walk is slow."""
+    import ctypes
+    try:
+        sid = win32security.ConvertSidToStringSid(win32security.LookupAccountName(None, account)[0])
+    except Exception:
+        return
+    ctypes.WinDLL('userenv').DeleteProfileW(sid, None, None)
+
+
 def _mark(started, text):
     print(f'[{time.monotonic() - started:7.1f} s] {text}', flush=True)
 
@@ -168,7 +186,7 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     paths = (folder, vault, backups, backups / 'old.kdbx')
     # An elevated administrator's new files can belong to the Administrators group: undo keeps each owner.
     owners = {path: _entries(path)[0] for path in paths}
-    lists = {path: _sddl(path) for path in paths}
+    lists = {path: _acl(_sddl(path)) for path in paths}
     # The user's own folders above the vault: the read entry on the profile folder reaches no file below it, and
     # undo leaves both access lists as they were.
     profile, local = Path(os.environ['USERPROFILE']), Path(os.environ['LOCALAPPDATA'])
@@ -232,11 +250,11 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         for path in paths:
             owner, sids = _entries(path)
             assert owner == owners[path] and account_sid not in sids, (path, owner, sids)
-            assert _sddl(path) == lists[path], path
+            assert _acl(_sddl(path)) == lists[path], path
         from pykeepass import PyKeePass
         assert PyKeePass(str(vault), password=PASSWORD).find_groups(name='isolate saved', first=True) is not None
         for path, sddl in above.items():
-            assert _sddl(path) == sddl, path
+            assert _acl(_sddl(path)) == _acl(sddl), path
     finally:
         _mark(started, 'clean-up')
         subprocess.run(['certutil', '-delstore', 'Root', 'fake relay control CA'], capture_output=True)
@@ -246,11 +264,14 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         if record.exists() or _service(account) is not None:
             subprocess.run([sys.executable, '-m', 'akdbx.cli', 'isolate', '--undo'], capture_output=True, timeout=300)
             _mark(started, 'undo of the clean-up done')
+        _delete_profile(account)
         try:
             win32net.NetUserDel(None, account)
         except Exception:
             pass
         for path in (program / account, Path(os.environ['SystemDrive'] + '\\') / 'Users' / account, folder):
+            if not path.exists():
+                continue
             subprocess.run(['takeown', '/F', str(path), '/R', '/D', 'Y'], capture_output=True)
             subprocess.run(['icacls', str(path), '/grant', '*S-1-5-32-544:F', '/T', '/C', '/Q'], capture_output=True)
             shutil.rmtree(path, ignore_errors=True)
