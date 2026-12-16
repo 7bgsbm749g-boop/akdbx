@@ -579,20 +579,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -e '.[test]'
-      # akdbx isolate needs a Python for all users in a folder that only administrators can change.
+      # akdbx isolate needs a Python for all users in a folder that only administrators can change: a copy of
+      # this Python, made before anything is installed in it, takes the access list of Program Files.
       - name: Python for all users
         shell: pwsh
         run: |
-          $installer = Join-Path $env:RUNNER_TEMP 'python-3.13.1-amd64.exe'
-          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.13.1/python-3.13.1-amd64.exe' -OutFile $installer
-          Start-Process -Wait -FilePath $installer -ArgumentList '/quiet', 'InstallAllUsers=1', 'PrependPath=0', 'Include_test=0', 'Include_launcher=0', 'Shortcuts=0', 'TargetDir=C:\Program Files\Python313'
-          & 'C:\Program Files\Python313\python.exe' -I -m pip --version
-          python -m pip wheel . --no-deps -w (Join-Path $env:RUNNER_TEMP 'akdbx-wheel')
+          Copy-Item -Recurse -Path $env:pythonLocation -Destination 'C:\Program Files\Python311'
+          & 'C:\Program Files\Python311\python.exe' -I -m pip --version
+      - run: python -m pip install -e '.[test]'
+      - run: python -m pip wheel . --no-deps -w (Join-Path $env:RUNNER_TEMP 'akdbx-wheel')
       - name: Broker in a second account, the desktop user and a third account; a vault in the desktop user's folder; a broker in a Windows service; akdbx isolate and --undo
         env:
           AKDBX_TEST_WINDOWS_ISOLATED: '1'
-          AKDBX_TEST_PYTHON: 'C:\Program Files\Python313\python.exe'
+          AKDBX_TEST_PYTHON: 'C:\Program Files\Python311\python.exe'
         run: |
           $env:AKDBX_TEST_WHEEL = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'akdbx-wheel') -Filter 'akdbx-*.whl').FullName
           python -m pytest -q -rs tests/test_windows_isolated_broker.py tests/test_windows_isolate_command.py --basetemp="$env:LOCALAPPDATA/akdbx-isolated" --junitxml="$env:RUNNER_TEMP/isolated.xml"
