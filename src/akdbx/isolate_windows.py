@@ -920,7 +920,7 @@ class WindowsIsolation:
         self.place, self.access = 'keep', 'relay'
 
         def same(saved_vault):
-            return saved_vault and self.absolute(saved_vault) == self.vault
+            return saved_vault and self.same_path(self.absolute(saved_vault), self.vault)
         asked_key = None if self.args.no_keyfile else (self.absolute(self.args.keyfile) if self.args.keyfile
                                                          else None)
         vault = self.args.vault or prior.get('vault') or saved.get('vault')

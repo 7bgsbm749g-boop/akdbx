@@ -1097,6 +1097,21 @@ def test_a_vault_whose_name_only_looks_like_the_recorded_one_is_a_new_vault(host
     assert record(host)['vault'] == str(two) and str(two) in host.services['akdbx-alice']['command']
 
 
+def test_a_saved_key_file_goes_only_with_its_own_vault(host, tmp_path):
+    # NTFS keeps the Kelvin sign apart from k (two files), though Python's Path equality makes them equal.
+    sync = host.profile_dir / 'Sync'
+    saved, other, key = sync / '\u212a.kdbx', sync / 'k.kdbx', sync / 'one.keyx'
+    for path, data in ((saved, b'one'), (other, b'two'), (key, b'key')):
+        path.write_bytes(data)
+    assert saved.read_bytes() == b'one'
+    host.private[host.profile_dir / 'AppData' / 'Local' / 'akdbx' / 'setup.json'] = json.dumps(
+        {'vault': str(saved), 'keyfile': str(key)}).encode()
+    make(host, tmp_path, vault=other).execute()  # the other vault: akdbx setup saved no key file for it
+    assert record(host).get('keyfile') is None
+    make(host, tmp_path, vault=saved, wheel=None).execute()  # the saved vault takes its saved key file
+    assert record(host)['keyfile'] == str(key)
+
+
 def test_progress_to_a_file_in_the_system_code_page_names_any_path(host, tmp_path):
     isolation = make(host, tmp_path)
     isolation.out = io.TextIOWrapper(io.BytesIO(), encoding='cp1252')  # Python's stdout in a file or a pipe
