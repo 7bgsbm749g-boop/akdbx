@@ -55,9 +55,9 @@ def _users_folder(tmp_path, *extra):
     return _folder(tmp_path / ('vault-' + uuid.uuid4().hex[:8]), ('FA', OTHER_USER), *extra)
 
 
-def _quick_vault(path):
+def _quick_vault(path, keyfile=None):
     """A small vault with a fast key function, written as an editor writes it: the folder's entries apply."""
-    vault = create_database(io.BytesIO(), password=MASTER)
+    vault = create_database(io.BytesIO(), password=MASTER, keyfile=None if keyfile is None else str(keyfile))
     params = vault.kdbx.header.value.dynamic_header.kdf_parameters.data.dict
     params['I'].value, params['M'].value = 1, 1024 * 1024
     vault.add_entry(vault.root_group, 'Saved by the editor', 'synthetic', 'synthetic-editor')
@@ -192,6 +192,32 @@ def test_a_merge_in_the_served_users_folder_keeps_the_vault_open_to_that_user(tm
     assert not list(folder.glob('*.replace'))
     status = broker.dispatch({'action': 'merge-status', 'operation_id': result['operation_id']})
     assert status['state'] == 'saved', status
+
+
+def test_a_key_file_and_a_merge_source_in_other_folders_of_the_served_user_work(tmp_path, serving):
+    # docs/windows.md: a key file and a merge source may be outside the vault folder, in folders of the user.
+    key = _users_folder(tmp_path) / 'vault.key'
+    key.write_bytes(b'synthetic key file of the served user\n')
+    folder = _users_folder(tmp_path)
+    target = _quick_vault(folder / 'vault.kdbx', key)
+    source = _users_folder(tmp_path) / 'incoming.kdbx'
+    shutil.copyfile(target, source)
+    incoming = PyKeePass(str(source), password=MASTER, keyfile=str(key))
+    incoming.add_entry(incoming.root_group, 'Incoming only', 'synthetic', 'synthetic-value')
+    incoming.save()
+    for path in (key, source):
+        assert OTHER_USER in _security(path)[0] and OTHER_USER in _security(path.parent)[0], path
+    assert WindowsVaultStore(target).check_location(key) is None
+    opened = open_vault_with_password(target, MASTER, key)
+    opened._akdbx_store.commit(opened, lambda c: c.add_entry(c.root_group, 'Saved by the broker', 'synthetic', 'synthetic-value'))
+    broker = Broker(open_vault_with_password(target, MASTER, key), object())
+    result = broker.dispatch({'action': 'merge', 'source': str(source), 'operation_id': uuid.uuid4().hex})
+    assert result['ok'] and result['state'] == 'saved', (result.get('error'), result)
+    assert result['source_sha256'] == hashlib.sha256(source.read_bytes()).hexdigest()
+    merged = PyKeePass(str(target), password=MASTER, keyfile=str(key))
+    for title in ('Saved by the editor', 'Saved by the broker', 'Incoming only'):
+        assert merged.find_entries(title=title, first=True) is not None, title
+    assert _security(target)[0] == {OWN: FULL, SYSTEM: FULL, OTHER_USER: FULL}
 
 
 def test_only_a_broker_that_serves_another_user_shares_a_file(not_serving, monkeypatch):

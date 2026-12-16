@@ -164,9 +164,10 @@ folder. Later releases add a Windows service with lock events, and
   A key file needs `icacls KEY_FILE /grant 'akdbx-broker:R'`, and so does
   each merge or admission source (`merge SOURCE`, `admit SOURCE`); when one of
   them is outside the vault folder, also give `(RX)` on each folder above it,
-  as above. If you bound a snapshot folder (`admit --snapshot-dir`), also run
-  `icacls SNAPSHOT_FOLDER /grant 'akdbx-broker:F' /T`, and give read access to
-  each folder above it as above. `M` on the vault includes the delete right
+  as above. For a snapshot folder (`admit --snapshot-dir`), one that you bound
+  before or one that you will give to your first `admit`, also run
+  `icacls SNAPSHOT_FOLDER /grant 'akdbx-broker:F' /T` before the broker uses
+  it, and give read access to each folder above it as above. `M` on the vault includes the delete right
   that a save needs to replace it.
   A broker with `--client-sid` then accepts your user as the owner of the
   vault, its folders and these files, and accepts access entries for your

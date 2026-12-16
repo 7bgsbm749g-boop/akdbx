@@ -179,7 +179,7 @@ class WindowsMergeManager(MergeManager):
                 # A broker in its own account names the source's digest only after it opened the source as
                 # a vault (below): its client must not learn the digest of the broker's own key or state files.
                 receipt.update(target_sha256=_digest(previous),
-                               **({} if serves_another_user() else {'source_sha256': _digest(incoming)}))
+                               **({} if serves_another_user() else {'source_sha256': source_snapshot[-1]}))
                 current_open_started = time.monotonic()
                 if refresh_target:
                     receipt.update(broker_sha256=_digest(broker_image), target_refreshed=stale)
@@ -198,7 +198,7 @@ class WindowsMergeManager(MergeManager):
                     other = _open(incoming, self.broker.vault)
                 except Exception:
                     raise MergeError('source cannot be opened with broker credentials; different source credentials are unsupported') from None
-                receipt['source_sha256'] = _digest(incoming)
+                receipt['source_sha256'] = source_snapshot[-1]  # read_snapshot's digest of these bytes
                 originals = (*originals, other)
                 if admitting:
                     opened = time.monotonic()
