@@ -122,8 +122,11 @@ def _load_windows() -> dict | None:
             or value.get('version') != VERSION):
         raise TrustError(f'{path} needs version {VERSION} and only broker_sid, pipe and unlock_origin')
     broker_sid, pipe = value.get('broker_sid'), value.get('pipe')
-    if (not isinstance(broker_sid, str) or not security.ACCOUNT_SID.fullmatch(broker_sid)
-            or broker_sid == security.current_identity()[0]):
+    try:
+        security.account_sid(broker_sid)  # Canonical: the CLI compares it with the pipe owner's text.
+    except ValueError:
+        broker_sid = None
+    if broker_sid is None or broker_sid == security.current_identity()[0]:
         raise TrustError(f'{path}: broker_sid must be the SID of another user account (S-1-5-21-...)')
     try:
         capture = capture_pipe(pipe)  # It also checks the pipe name.

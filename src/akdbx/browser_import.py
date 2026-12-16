@@ -87,7 +87,7 @@ class InstallError(ValueError):
 
 
 def _trusted_endpoint():
-    """Linux isolated setup: the administrator's unlock origin and capture socket, else (None, None)."""
+    """Isolated setup: the administrator's unlock origin and capture socket or pipe, else (None, None)."""
     from . import client_trust
     trusted = client_trust.load()
     if trusted is None:
@@ -126,7 +126,9 @@ def capture(message, config):
     if parsed.path != '/totp' or len(private_url) > 4096:
         raise ValueError
     if os.name == 'nt':
-        return _capture_windows(message, config, parsed)
+        # With a trust file, its capture pipe; else the registration's pipe, else the default one.
+        return _capture_windows(message, socket_path if _trusted_endpoint()[1] is not None
+                                else _check_config(config)['socket'] or None, parsed)
     from .cli import _validate_socket_path, _peer_credentials
     from .client_trust import native_host_broker_uid
     from .runtime import anchored_socket_path
@@ -160,7 +162,7 @@ def capture(message, config):
         os.close(directory)
 
 
-def _capture_windows(message, config, parsed):
+def _capture_windows(message, pipe, parsed):
     """Send one capture to the broker's capture pipe, never a URL chosen by a webpage."""
     import time
     from urllib.parse import parse_qs
@@ -177,7 +179,7 @@ def _capture_windows(message, config, parsed):
         raise ValueError
     # connect() refuses a pipe server of another user or desktop session, or, in an isolated
     # setup, a pipe that the broker account does not own.
-    pipe = _check_config(config)['socket'] or capture_pipe(default_socket())
+    pipe = pipe or capture_pipe(default_socket())
     with connect(Path(pipe), capture=True, broker_sid=windows_broker_sid()) as connection:
         connection.settimeout(10)
         send_message(connection, request)

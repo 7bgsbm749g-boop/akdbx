@@ -169,7 +169,8 @@ class Broker:
         self.writes = WriteManager(self)
         self.cards = CardManager(self)
         # The extension route sits next to CDP; the operator picks the default.
-        self.extension = ExtensionHub(self, default_route=default_fill_route)
+        # A Windows broker in its own account has no CDP route yet: its pins go to the extension.
+        self.extension = ExtensionHub(self, default_route=devtools_handoff.windows_default_route(default_fill_route))
         from .mobile import Mobile
         self.mobile = Mobile(self)
         self.android = AndroidTargets(android_devices_path, clock=clock)
@@ -456,7 +457,8 @@ class Broker:
 
     def _dispatch_request(self, request: dict, *, delivery_ready=None) -> dict:
         action = request.get("action")
-        refused = devtools_handoff.refusal(action)
+        refused = (devtools_handoff.refusal(action)
+                   or devtools_handoff.windows_cdp_refusal(request, self.extension.default_route))
         if refused is not None:
             return refused
         if action == 'subscribe-card-save':

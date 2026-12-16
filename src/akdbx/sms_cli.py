@@ -282,7 +282,8 @@ def run(args, request):
             refusal = None
             if args.resolved_route == 'extension':
                 refusal = _extension_code_refusal(caps)
-            elif caps.get('locked') is False and caps.get('code_browser_configured') is not True:
+            elif (caps.get('locked') is False and caps.get('code_browser_configured') is not True
+                  and not devtools_handoff.broker_refuses_cdp(caps)):
                 refusal = 'broker has no browser profile for code fills; request not sent'
             if refusal is not None:
                 print(json.dumps(dict(ok=False, error=refusal)))

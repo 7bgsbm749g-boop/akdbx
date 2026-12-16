@@ -320,12 +320,32 @@ def private_attributes(*, directory=False):
     return attributes
 
 
+def account_sid(value):
+    """``value`` when it is the canonical text of a local or domain account SID, else ValueError.
+
+    Windows reads other spellings of the same SID (leading zeros); a comparison of text needs one.
+    """
+    if not isinstance(value, str) or not ACCOUNT_SID.fullmatch(value):
+        raise ValueError('not an account SID (S-1-5-21-...)')
+    try:
+        sid = win32security.ConvertStringSidToSid(value)
+    except pywintypes.error:
+        raise ValueError('not an account SID (S-1-5-21-...)') from None
+    if win32security.ConvertSidToStringSid(sid) != value:
+        raise ValueError('write the account SID as Windows does (whoami /user)')
+    return sid
+
+
 def valid_client_sid(value):
     """The SID of another user account on this computer, else ValueError."""
-    if not isinstance(value, str) or not ACCOUNT_SID.fullmatch(value) or value == current_identity()[0]:
+    try:
+        sid = account_sid(value)
+    except ValueError:
+        sid = None
+    if sid is None or value == current_identity()[0]:
         raise ValueError('the client SID must name another Windows user account (S-1-5-21-...)')
     try:
-        _, _, kind = win32security.LookupAccountSid(None, win32security.ConvertStringSidToSid(value))
+        _, _, kind = win32security.LookupAccountSid(None, sid)
     except pywintypes.error:
         raise ValueError('the client SID names no account that this computer knows') from None
     if kind != win32security.SidTypeUser:

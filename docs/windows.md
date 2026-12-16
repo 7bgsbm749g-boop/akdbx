@@ -97,15 +97,25 @@ A program that runs as your Windows user can stop a broker of that user, change
 the files that start it, and start a fake broker that shows a fake unlock page.
 A broker in its own Windows account stops this, as on Linux
 ([Broker in its own account](../README.md#broker-in-its-own-account-linux-0730)):
-programs of your user cannot open its process, its files or its pipes. 0.79.0
+programs of your user cannot open its process or its files, and they can use
+its pipes only as clients. 0.79.0
 adds the pipe and trust-file parts. Later releases add the vault in place, a
 Windows service with lock events, and `akdbx isolate` for Windows.
 
 - `akdbx serve --client-sid SID` (env `AKDBX_CLIENT_SID`), run as the broker
-  account, serves the desktop user with that SID (`whoami /user` shows it). The
-  SID must name another user account on this computer. The broker's pipes (RPC
-  and authenticator capture) then let in only that user, the broker account and
-  SYSTEM. The desktop user gets read and write only (`0x12008B`), not
+  account, serves the desktop user with that SID (`whoami /user` shows it; write
+  it as Windows does). The SID must name another user account on this computer.
+  Give the broker a fixed pipe name: the default name has the broker account's
+  session number, which can change. For example, as the broker account, with a
+  vault, TLS certificate and key in that account's own folders:
+
+  ```powershell
+  akdbx --socket \\.\pipe\akdbx-alice serve "$env:LOCALAPPDATA\akdbx\vault.kdbx" `
+    --tls-cert CERT.pem --tls-key KEY.pem --client-sid S-1-5-21-...-1001
+  ```
+
+  The broker's pipes (RPC and authenticator capture) then let in only that user,
+  the broker account and SYSTEM. The desktop user gets read and write only (`0x12008B`), not
   `FILE_APPEND_DATA`, which on a pipe is the right to create an instance: no
   program of that user can add an instance of the broker's pipe and answer its
   clients while the broker runs. The pipe's access list is the identity check;
@@ -123,11 +133,15 @@ Windows service with lock events, and `akdbx isolate` for Windows.
   your user created while the broker was stopped belongs to your user: the CLI
   refuses it and sends nothing. While the file is there, the CLI uses only that
   broker (Windows has no `--broker-uid`). Without it, the CLI works as before.
+  An extension launcher that was installed with an explicit `--socket` keeps
+  that pipe, as on Linux: update it with
+  `akdbx --socket \\.\pipe\akdbx-NAME extension refresh`. The capture host
+  uses the trust file's capture pipe, whatever its registration names.
 - A broker in its own account refuses, with a clear message and before any vault
   access: window pins, native field pins and Android devices over adb (as on
   Linux), and CDP pins. The CDP route needs your Chrome connection, which a pipe
-  cannot pass yet; use the browser extension route (`--route extension`, or
-  start the broker with `--default-fill-route extension`). It starts without the
+  cannot pass yet, so the broker's default fill route is the extension route and
+  `akdbx status` does not list `cdp` in `fill_routes` or `sms_fill_routes`. It starts without the
   SSH agent (OpenSSH opens the agent pipe with more access than the desktop user
   gets) and refuses to start with `--secret-sinks` (the sink helper runs as the
   desktop user).
@@ -409,7 +423,9 @@ accepts one message type, which stages one captured setup for private review.
 It never returns a key, cannot unlock the vault, and is not part of the agent
 RPC. Like the RPC pipe, it accepts only clients of this Windows user and
 desktop session, and the host connects only to a pipe server of the same user
-and session.
+and session. A [broker in its own account](#broker-in-its-own-account-0790)
+admits its desktop user by the pipe's access list instead, and the host checks
+that the broker account owns the pipe.
 
 Build the extension, load it unpacked, then register the host for one browser
 with its extension ID and the broker's unlock origin:
@@ -627,7 +643,9 @@ The default endpoint is `\\.\pipe\akdbx-USER_SID-SESSION_ID`. `--socket` accepts
 custom local `\\.\pipe\akdbx-NAME` endpoint for isolated tests. Remote named pipes
 are refused. The pipe DACL restricts access to the user and SYSTEM, remote clients
 are disabled, and each peer's user/session is checked from its native PID before
-RPC data is sent or dispatched. Clients use identification-level security to avoid
+RPC data is sent or dispatched (a
+[broker in its own account](#broker-in-its-own-account-0790) uses its pipe's
+access list and the pipe owner instead). Clients use identification-level security to avoid
 granting a malicious pipe server impersonation rights. A first-instance check and
 a continuously retained pipe instance prevent endpoint replacement during a run.
 `--broker-uid` applies only to Linux and is rejected by the Windows client.

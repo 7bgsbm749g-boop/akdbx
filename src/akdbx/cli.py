@@ -1147,6 +1147,11 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         import pywintypes
         from .windows_target import WindowsTyper
         from .windows_unlock import start_windows_unlock_server
+        if devtools_handoff.windows_default_route(args.default_fill_route) != args.default_fill_route:
+            # CDP pins need the desktop user's Chrome connection, which a pipe cannot pass yet.
+            print('a broker in its own account on Windows fills web pages over the extension route; the default '
+                  'fill route is extension', file=sys.stderr)
+            args.default_fill_route = 'extension'
         try:
             state = (args.notification_state.expanduser() if args.notification_state is not None
                      else default_notification_state(args.socket))
@@ -1621,6 +1626,7 @@ def _command(args, *, blank_entry: bool) -> int:
                     print(json.dumps({'ok': False, 'error': 'broker lacks DOM password delivery; target request not sent'}))
                     return 1
                 if (os.name == 'nt' and capabilities.get('password_browser_configured') is False and not extension_route
+                        and not devtools_handoff.broker_refuses_cdp(capabilities)
                         and not (args.command == 'fill-generated' and capabilities.get('android_generated_password') is True
                                  and capabilities.get('android_devices_configured') is True)
                         and not (args.command in {'fill', 'fill-generated'}

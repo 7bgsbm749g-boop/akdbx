@@ -194,6 +194,7 @@ def run(args, request):
                            else caps.get('extension_paired') is True)
         if (os.name == 'nt' and args.command in {'pin-card-target', 'fill-card'}
                 and caps.get('card_browser_configured') is False and not extension_ready
+                and not devtools_handoff.broker_refuses_cdp(caps)
                 and not (args.command == 'fill-card' and caps.get('android_devices_configured') is True
                          and 'card' in caps.get('android_fill_modes', []))
                 and not (args.command == 'fill-card' and type(caps.get('native_field_protocol')) is int

@@ -37,10 +37,12 @@ import win32file
 import win32net
 import win32netcon
 import win32pipe
+import win32process
 import win32security
 
 import akdbx
-from akdbx import client_trust, windows_rpc as rpc, windows_security as security
+from akdbx import client_trust, extension_host, windows_rpc as rpc, windows_security as security
+from akdbx.protocol import receive_message, send_message
 
 CLI = [sys.executable, '-m', 'akdbx.cli']
 # Run as the broker account: make a vault and TLS files that only it can read, then serve.
@@ -81,6 +83,7 @@ try:
     security.write_new(base / 'key.pem', key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                                            serialization.NoEncryption()))
     print('broker account', security.current_identity()[0])
+    print('vault', base / 'vault.kdbx')
     print('exit', cli.main(['--socket', pipe, '--unlock-origin', origin, 'serve', str(base / 'vault.kdbx'),
                             '--tls-cert', str(base / 'cert.pem'), '--tls-key', str(base / 'key.pem'),
                             '--client-sid', client]))
@@ -88,17 +91,19 @@ except BaseException:
     traceback.print_exc()
     raise
 '''
-# Run as the third account: open the broker pipe as a client would.
+# Run as the third account: open each broker pipe as a client would.
 PROBE = r'''
 import sys, pywintypes, win32con, win32file
-pipe, result = sys.argv[1], sys.argv[2]
-try:
-    win32file.CreateFile(pipe, win32con.GENERIC_READ | 0x2, 0, None, win32con.OPEN_EXISTING, 0, None).Close()
-    outcome = 'opened'
-except pywintypes.error as exc:
-    outcome = 'denied %d' % exc.winerror
+result, pipes = sys.argv[1], sys.argv[2:]
+outcomes = []
+for pipe in pipes:
+    try:
+        win32file.CreateFile(pipe, win32con.GENERIC_READ | 0x2, 0, None, win32con.OPEN_EXISTING, 0, None).Close()
+        outcomes.append('opened')
+    except pywintypes.error as exc:
+        outcomes.append('denied %d' % exc.winerror)
 with open(result, 'w') as stream:
-    stream.write(outcome)
+    stream.write(','.join(outcomes))
 '''
 
 
@@ -270,16 +275,54 @@ def test_the_desktop_user_cannot_add_a_pipe_instance_or_ask_for_generic_write(is
     assert denied.value.winerror == 5
 
 
-def test_a_third_account_cannot_open_the_broker_pipe(isolated):
+def test_a_third_account_cannot_open_the_broker_pipes(isolated):
     result = isolated.shared / 'probe.txt'
-    process = _run_as(isolated.other, [sys.executable, str(isolated.shared / 'probe.py'), isolated.pipe, str(result)],
-                      isolated.shared)
+    process = _run_as(isolated.other, [sys.executable, str(isolated.shared / 'probe.py'), str(result), isolated.pipe,
+                                       isolated.pipe + rpc.CAPTURE_SUFFIX], isolated.shared)
     try:
         assert win32event.WaitForSingleObject(process, 60000) == win32event.WAIT_OBJECT_0
     finally:
         _stop(process)
         process.Close()
-    assert result.read_text() == 'denied 5'
+    assert result.read_text() == 'denied 5,denied 5'
+
+
+def test_the_browser_hosts_reach_the_broker_through_the_trust_file(isolated):
+    # The extension host (no --socket) and the capture host's pipe, as the desktop user.
+    with extension_host.connect_broker() as connection:
+        send_message(connection, {'action': 'ping'})
+        assert receive_message(connection, deadline=time.monotonic() + 10)['broker_own_account'] is True
+    capture = client_trust.load()['capture_socket']
+    assert str(capture) == isolated.pipe + rpc.CAPTURE_SUFFIX
+    with rpc.connect(capture, capture=True, broker_sid=isolated.broker.sid) as connection:
+        assert connection.peer is None
+    with pytest.raises(PermissionError):
+        rpc.connect(capture, capture=True, broker_sid=isolated.other.sid)
+
+
+def _drop_privileges():
+    """Act as a desktop user without administrator privileges: disable the ones that pass access checks."""
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(),
+                                           win32con.TOKEN_ADJUST_PRIVILEGES | win32con.TOKEN_QUERY)
+    try:
+        changes = []
+        for name in ('SeDebugPrivilege', 'SeBackupPrivilege', 'SeRestorePrivilege', 'SeTakeOwnershipPrivilege'):
+            changes.append((win32security.LookupPrivilegeValue(None, name), 0))
+        win32security.AdjustTokenPrivileges(token, False, changes)
+    finally:
+        token.Close()
+
+
+def test_the_desktop_user_cannot_read_the_broker_memory_or_vault(isolated):
+    _drop_privileges()
+    with pytest.raises(pywintypes.error) as denied:
+        win32api.OpenProcess(0x0010, False, win32process.GetProcessId(isolated.process))  # PROCESS_VM_READ
+    assert denied.value.winerror == 5
+    vault = next(line.split(' ', 1)[1] for line in isolated.log().splitlines() if line.startswith('vault '))
+    with pytest.raises(pywintypes.error) as denied:
+        win32file.CreateFile(vault, win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None, win32con.OPEN_EXISTING, 0,
+                             None)
+    assert denied.value.winerror == 5
 
 
 def test_a_pipe_left_by_a_program_of_the_desktop_user_is_refused(isolated):

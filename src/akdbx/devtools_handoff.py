@@ -96,10 +96,33 @@ def refusal(action):
     return {'ok': False, 'error': REFUSED[action], **({'delivery': 'not-started'} if action in NOT_STARTED else {})}
 
 
+def windows_cdp_refusal(request: dict, default_route):
+    """A Windows broker in its own account: the fixed refusal of a CDP pin request, or None.
+
+    The broker answers it before the session, as ``refusal``: a locked broker does not ask
+    for an unlock first. Extension pins and other requests pass.
+    """
+    if (os.name != 'nt' or not serves_another_user() or request.get('action') not in ACTIONS
+            or route(request, default_route) != 'cdp'):
+        return None
+    return {'ok': False, 'error': WINDOWS_CDP_REFUSAL}
+
+
+def windows_default_route(default_route):
+    """A Windows broker in its own account fills web pages only over the extension route; else ``default_route``."""
+    return 'extension' if os.name == 'nt' and serves_another_user() else default_route
+
+
+def broker_refuses_cdp(caps: dict) -> bool:
+    """CLI side: a Windows broker in its own account, which refuses CDP pins itself with WINDOWS_CDP_REFUSAL."""
+    return caps.get('broker_own_account') is True and type(caps.get('cdp_handoff_protocol')) is not int
+
+
 def restrict(caps: dict) -> dict:
     """A broker in its own account does not offer the window, native field and Android (adb) routes that it refuses.
 
     The Android credential provider (`mobile`, HTTPS pairing) does not use adb and stays as it is.
+    On Windows it does not offer the CDP route either.
     """
     if not serves_another_user():
         return caps
@@ -107,8 +130,11 @@ def restrict(caps: dict) -> dict:
                 android_fill_modes=[], android_webview_modes=[], android_devices_configured=False,
                 android_managed_emulators=False, android_generated_password=False, android_pending_totp=False)
     caps.pop('target_slot_protocol', None)
+    refused = {'native', 'window', *(('cdp',) if os.name == 'nt' else ())}
     if isinstance(caps.get('sms_fill_routes'), list):
-        caps['sms_fill_routes'] = [route for route in caps['sms_fill_routes'] if route not in {'native', 'window'}]
+        caps['sms_fill_routes'] = [route for route in caps['sms_fill_routes'] if route not in refused]
+    if os.name == 'nt' and isinstance(caps.get('fill_routes'), list):
+        caps['fill_routes'] = [route for route in caps['fill_routes'] if route != 'cdp']
     return caps
 
 

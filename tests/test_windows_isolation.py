@@ -351,3 +351,111 @@ def test_a_users_file_or_folder_is_not_a_machine_file(tmp_path):
     path.write_bytes(b'{}')
     with pytest.raises(PermissionError):
         security.read_machine_file(path, limit=4096)
+
+
+# ----- review round 1 ----------------------------------------------------------------------------------
+
+
+def test_the_capture_host_uses_the_trust_files_capture_pipe_over_its_registration(monkeypatch, trust_file):
+    from akdbx import browser_import
+    trust_file(broker_sid=OTHER_USER, pipe=PIPE, unlock_origin='https://box.example.test')
+    seen = []
+
+    def connect(path, *, capture=False, broker_sid=None):
+        seen.append((str(path), capture, broker_sid))
+        raise FileNotFoundError()
+    monkeypatch.setattr(rpc, 'connect', connect)
+    # Registered with its own pipe before the isolated setup.
+    config = {'extension_id': 'a' * 32, 'origin': 'https://old.example.test',
+              'socket': '\\\\.\\pipe\\akdbx-old-capture'}
+    message = {'private_url': 'https://box.example.test/totp?token=synthetic', 'source_url': 'https://example.test/',
+               'payloads': []}
+    with pytest.raises(FileNotFoundError):
+        browser_import.capture(message, config)
+    assert seen == [(PIPE + '-capture', True, OTHER_USER)]
+
+
+def test_without_a_trust_file_the_capture_host_keeps_its_registered_pipe(monkeypatch):
+    from akdbx import browser_import
+    monkeypatch.setattr(client_trust, 'load', lambda: None)
+    seen = []
+
+    def connect(path, *, capture=False, broker_sid=None):
+        seen.append((str(path), broker_sid))
+        raise FileNotFoundError()
+    monkeypatch.setattr(rpc, 'connect', connect)
+    message = {'private_url': 'https://box.example.test/totp?token=synthetic', 'source_url': 'https://example.test/',
+               'payloads': []}
+    for registered, expected in (('\\\\.\\pipe\\akdbx-old-capture', '\\\\.\\pipe\\akdbx-old-capture'),
+                                 ('', str(rpc.capture_pipe(rpc.default_pipe())))):
+        with pytest.raises(FileNotFoundError):
+            browser_import.capture(message, {'extension_id': 'a' * 32, 'origin': 'https://box.example.test',
+                                             'socket': registered})
+        assert seen.pop() == (expected, None)
+
+
+def _locked_broker():
+    broker = Broker(None, object())
+    assert broker.locked
+    return broker
+
+
+@pytest.mark.parametrize('request_', [
+    {'action': 'pin-password-target', 'url': 'https://example.test/', 'handle': 'h'},
+    {'action': 'pin-password-target', 'route': 'cdp', 'url': 'https://example.test/', 'handle': 'h'},
+    {'action': 'list-password-frames', 'route': 'cdp'},
+    {'action': 'pin-card-target', 'route': 'cdp'},
+    {'action': 'pin-identity-target', 'route': 'cdp'},
+    {'action': 'pin-code-target', 'route': 'cdp'},
+    {'action': 'capture-page-shape'}])
+def test_a_locked_isolated_broker_refuses_cdp_pins_before_any_unlock(as_isolated, request_):
+    broker = _locked_broker()
+    response = broker.dispatch(dict(request_))
+    if 'route' not in request_ and request_['action'] != 'capture-page-shape':
+        # Without a route the pin goes to the extension, the isolated broker's default.
+        assert response.get('error') != devtools_handoff.WINDOWS_CDP_REFUSAL
+    else:
+        assert response == {'ok': False, 'error': devtools_handoff.WINDOWS_CDP_REFUSAL}
+
+
+def test_the_isolated_broker_offers_only_the_extension_route(as_isolated):
+    broker = _locked_broker()
+    status = broker.dispatch({'action': 'ping'})
+    assert status['default_fill_route'] == 'extension' and status['fill_routes'] == ['extension']
+    assert 'cdp' not in status['sms_fill_routes'] and status['sms_fill_routes'] == ['extension']
+    assert broker.extension.default_route == 'extension'
+
+
+def test_a_broker_of_this_user_keeps_its_routes():
+    status = Broker(None, object()).dispatch({'action': 'ping'})
+    assert 'cdp' in status['fill_routes'] and status['default_fill_route'] == 'cdp'
+    assert devtools_handoff.windows_cdp_refusal({'action': 'pin-card-target', 'route': 'cdp'}, 'cdp') is None
+
+
+def test_the_cli_leaves_the_cdp_refusal_to_the_broker():
+    assert devtools_handoff.broker_refuses_cdp({'broker_own_account': True})
+    assert not devtools_handoff.broker_refuses_cdp({'broker_own_account': True, 'cdp_handoff_protocol': 1})
+    assert not devtools_handoff.broker_refuses_cdp({})
+
+
+def test_ssh_commands_say_why_the_isolated_broker_has_no_agent():
+    from akdbx import ssh_cli
+    caps = {'ok': True, 'ssh_agent_protocol': ssh_cli.AGENT_PROTOCOL, 'ssh_agent': False, 'broker_own_account': True}
+    _, error = ssh_cli._agent(lambda _payload: caps)
+    assert error == {'ok': False, 'error': 'the SSH agent is not yet available with a broker in its own account on '
+                                           'Windows'}
+    _, error = ssh_cli._agent(lambda _payload: dict(caps, broker_own_account=False))
+    assert 'restart it with' in error['error']
+
+
+def test_the_sid_must_be_written_as_windows_writes_it(trust_file):
+    padded = MACHINE + '-0500'  # The same account as OTHER_USER, with a leading zero in its RID.
+    assert win32security.ConvertSidToStringSid(win32security.ConvertStringSidToSid(padded)) == OTHER_USER
+    with pytest.raises(ValueError):
+        security.valid_client_sid(padded)
+    trust_file(broker_sid=padded, pipe=PIPE)
+    with pytest.raises(client_trust.TrustError):
+        client_trust.load()
+    own_padded = MACHINE + '-0' + OWN.rsplit('-', 1)[1]
+    with pytest.raises(ValueError):
+        security.valid_client_sid(own_padded)
