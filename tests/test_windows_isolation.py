@@ -31,10 +31,11 @@ from akdbx.secrets_capture import SecretCaptures
 from akdbx.sink_helper import SinkError
 
 OWN = security.current_identity()[0]
-# A user account that exists on every Windows computer: the built-in Administrator (RID 500) of this machine
-# (a local account's SID is the machine's prefix and a RID).
+# A user account that exists on every Windows computer and is not this one: the built-in Administrator (RID 500),
+# or Guest (RID 501) where this user is RID 500, as on GitHub's Windows runners. A local account's SID is the
+# machine's prefix and a RID.
 MACHINE = OWN.rsplit('-', 1)[0]
-OTHER_USER = MACHINE + '-500'
+OTHER_USER = next(MACHINE + rid for rid in ('-500', '-501') if MACHINE + rid != OWN)
 
 
 def _sddl_attributes(sddl):
@@ -450,7 +451,7 @@ def test_ssh_commands_say_why_the_isolated_broker_has_no_agent():
 
 
 def test_the_sid_must_be_written_as_windows_writes_it(trust_file):
-    padded = MACHINE + '-0500'  # The same account as OTHER_USER, with a leading zero in its RID.
+    padded = MACHINE + '-0' + OTHER_USER.rsplit('-', 1)[1]  # OTHER_USER with a leading zero in its RID.
     assert win32security.ConvertSidToStringSid(win32security.ConvertStringSidToSid(padded)) == OTHER_USER
     with pytest.raises(ValueError):
         security.valid_client_sid(padded)
