@@ -1291,11 +1291,19 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         except (OSError, ValueError, RuntimeError):
             print('could not start the SSH agent endpoint; check that no other broker uses it and that its '
                   'folder is private; the broker runs without it', file=sys.stderr)
-    print(f"Broker ready at {args.socket}; Ctrl-C locks it.", file=sys.stderr)
+    from .runtime import service_stop
+    stop = service_stop()
+    if stop is None:
+        # A Windows service says so once its pipe listens (windows_service).
+        print(f"Broker ready at {args.socket}; Ctrl-C locks it.", file=sys.stderr)
     try:
         from .desktop_lock import watch_locks
         with watch_locks(broker):
-            serve(args.socket, broker)
+            if stop is None:
+                serve(args.socket, broker)
+            else:
+                # A Windows service (windows_service) ends the broker with its stop event.
+                serve(args.socket, broker, stop)
     except KeyboardInterrupt:
         print("\nBroker locked.", file=sys.stderr)
     finally:

@@ -99,9 +99,9 @@ A broker in its own Windows account stops this, as on Linux
 ([Broker in its own account](../README.md#broker-in-its-own-account-linux-0730)):
 programs of your user cannot open its process or its files, and they can use
 its pipes only as clients. 0.79.0
-adds the pipe and trust-file parts, and 0.80.0 lets the vault stay in your
-folder. Later releases add a Windows service with lock events, and
-`akdbx isolate` for Windows.
+adds the pipe and trust-file parts, 0.80.0 lets the vault stay in your
+folder, and 0.81.0 runs the broker as a Windows service that locks the vault
+with your session. A later release adds `akdbx isolate` for Windows.
 
 - `akdbx serve --client-sid SID` (env `AKDBX_CLIENT_SID`), run as the broker
   account, serves the desktop user with that SID (`whoami /user` shows it; write
@@ -191,6 +191,44 @@ folder. Later releases add a Windows service with lock events, and
   "merge receipt not written by this broker account; do not infer success".
   A failed merge names the source's SHA-256 only after the broker opened it as
   a vault.
+- Run the broker as a Windows service (0.81.0). It then starts with the
+  computer, and it locks the vault when a session of your user locks or ends,
+  and when the computer goes to sleep and wakes again (before sleep it waits
+  up to 25 seconds for the lock, but Windows can sleep after about 2 seconds;
+  the lock on waking covers that). A service has no window, so no window hook
+  of a program of your user can reach the broker account. As an
+  administrator, install Python for all users and akdbx in folders that only
+  administrators can change (a program of your user that could change them
+  would run its code as the broker account), and use that `python.exe`, not
+  the `python.exe` of a virtual environment (it starts a second process).
+  Give the broker account the **Log on as a service** right (the Services
+  console gives it when you set the account on the **Log On** tab, or use
+  Local Security Policy). Then create the service with the broker's command
+  line after `-m akdbx.windows_service`. Give absolute paths: a service starts
+  in `C:\Windows\System32`. The broker account must be able to open the
+  vault, certificate and key; for example, in its own folder:
+
+  ```powershell
+  $python = 'C:\Program Files\Python313\python.exe'
+  $state = 'C:\Users\akdbx-broker\AppData\Local\akdbx'
+  New-Service -Name akdbx-alice -StartupType Automatic -Credential .\akdbx-broker -BinaryPathName (
+    "`"$python`" -E -P -m akdbx.windows_service --socket \\.\pipe\akdbx-alice serve `"$state\vault.kdbx`" " +
+    "--tls-cert `"$state\cert.pem`" --tls-key `"$state\key.pem`" --client-sid S-1-5-21-...-1001")
+  Start-Service akdbx-alice
+  ```
+
+  The service runs only `serve`. It adds `--no-print-unlock-link` (get the
+  link with `akdbx status`) and writes the broker's messages to
+  `%LOCALAPPDATA%\akdbx\service.log` of the broker account. It locks the
+  vault when a session of the user of `--client-sid` locks or ends, and when
+  it cannot read the user of the session; a lock of another user's session
+  does not lock it. To read the user of another user's session, the broker
+  account needs the Query Information permission of Remote Desktop Services;
+  without it, a lock of any other session also locks the vault. `akdbx status`
+  then shows `"lock_event_sources": {"windows_service": "listening"}`, or
+  `signals-only` when Windows refused the suspend callback that Modern Standby
+  computers need (the service log says so; session locks still lock the
+  vault). `Stop-Service` ends the broker.
 - In an isolated setup the relay settings belong to the broker account: run
   `akdbx relay enable` or `relay rotate` as that account. After a rotation or
   another origin change, an administrator writes the new origin into

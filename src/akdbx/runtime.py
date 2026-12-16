@@ -18,6 +18,10 @@ SOCKET_PROBE_TIMEOUT = 0.2
 _client_uid: int | None = None
 # Windows (``serve --client-sid``): the SID of that desktop user. Its pipes grant it read and write only.
 _client_sid: str | None = None
+# Windows: set while the broker runs as a Windows service (windows_service); the service stops it,
+# and learns from the second when the broker's pipe listens.
+_service_stop = None
+_service_started = None
 # A runtime folder of such a broker: other users may pass through it to the sockets, but
 # not list or change it. Each socket then checks its peer's UID.
 SHARED_LEAF_MODE = 0o711
@@ -50,6 +54,26 @@ def set_client_sid(sid: str | None) -> None:
 def client_sid() -> str | None:
     """Windows: the SID of the desktop user that this broker in its own account serves, or None."""
     return _client_sid
+
+
+def set_service_stop(stop, started=None) -> None:
+    """Windows: this broker runs as a Windows service, which sets ``stop`` (a threading.Event) to end it.
+
+    ``started`` is called once the broker's pipe listens (windows_rpc.serve).
+    """
+    global _service_stop, _service_started
+    _service_stop, _service_started = stop, started
+
+
+def service_started() -> None:
+    """Windows: tell the service that runs this broker, if any, that the broker's pipe listens."""
+    if _service_started is not None:
+        _service_started()
+
+
+def service_stop():
+    """The stop event of the Windows service that runs this broker, or None."""
+    return _service_stop
 
 
 def serves_another_user() -> bool:

@@ -42,6 +42,8 @@ import win32netcon
 import win32pipe
 import win32process
 import win32security
+import win32service
+import win32ts
 
 import akdbx
 from akdbx import cli, client_trust, extension_host, windows_rpc as rpc, windows_security as security
@@ -51,7 +53,7 @@ CLI = [sys.executable, '-m', 'akdbx.cli']
 ADMINISTRATORS = win32security.ConvertStringSidToSid('S-1-5-32-544')
 # Run as the broker account: make a vault and TLS files that only it can read, then serve.
 LAUNCH = r'''
-import io, ipaddress, os, sys, traceback, uuid
+import io, ipaddress, json, os, sys, traceback, uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -88,9 +90,13 @@ try:
                                                            serialization.NoEncryption()))
     print('broker account', security.current_identity()[0])
     print('vault', base / 'vault.kdbx')
-    print('exit', cli.main(['--socket', pipe, '--unlock-origin', origin, 'serve', str(base / 'vault.kdbx'),
-                            '--tls-cert', str(base / 'cert.pem'), '--tls-key', str(base / 'key.pem'),
-                            '--client-sid', client]))
+    if pipe == 'prepare':
+        # A Windows service runs the broker with these files (test_a_windows_service_runs_the_broker...).
+        (shared / 'prepared.json').write_text(json.dumps({'base': str(base)}), encoding='utf-8')
+    else:
+        print('exit', cli.main(['--socket', pipe, '--unlock-origin', origin, 'serve', str(base / 'vault.kdbx'),
+                                '--tls-cert', str(base / 'cert.pem'), '--tls-key', str(base / 'key.pem'),
+                                '--client-sid', client]))
 except BaseException:
     traceback.print_exc()
     raise
@@ -597,3 +603,159 @@ def test_a_broker_account_saves_the_vault_in_the_desktop_users_folder():
         win32net.NetUserDel(None, broker.name)
         for path in (home, snapshots, shared):
             _remove_tree(path)
+
+
+# A broker in a Windows service (0.81.0) -------------------------------------------------------------
+# Last in this file: it locks the runner's desktop session.
+
+
+def _service_logon_right(sid, grant):
+    policy = win32security.LsaOpenPolicy(None, win32security.POLICY_ALL_ACCESS)
+    try:
+        if grant:
+            win32security.LsaAddAccountRights(policy, win32security.ConvertStringSidToSid(sid), ['SeServiceLogonRight'])
+        else:
+            win32security.LsaRemoveAccountRights(policy, win32security.ConvertStringSidToSid(sid), True, [])
+    finally:
+        win32security.LsaClose(policy)
+
+
+def _ping(pipe, broker_sid):
+    win32pipe.WaitNamedPipe(pipe, 10000)
+    with rpc.connect(pipe, broker_sid=broker_sid) as connection:
+        send_message(connection, {'action': 'ping'})
+        return receive_message(connection, deadline=time.monotonic() + 10)
+
+
+def _service_state(service):
+    return win32service.QueryServiceStatus(service)[1]
+
+
+def _read_with_backup_privilege(path):
+    """Read a file private to another account, as an administrator can with the backup privilege."""
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(),
+                                           win32con.TOKEN_ADJUST_PRIVILEGES | win32con.TOKEN_QUERY)
+    try:
+        backup = win32security.LookupPrivilegeValue(None, win32security.SE_BACKUP_NAME)
+        previous = win32security.AdjustTokenPrivileges(token, False, [(backup, win32security.SE_PRIVILEGE_ENABLED)])
+        try:
+            handle = win32file.CreateFile(str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None,
+                                          win32con.OPEN_EXISTING, win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
+        finally:
+            # The rest of this test process keeps the privileges it had (previous lists only changed ones).
+            if previous:
+                win32security.AdjustTokenPrivileges(token, False, previous)
+    finally:
+        token.Close()
+    try:
+        return win32file.ReadFile(handle, 1 << 20)[1].decode('utf-8', 'replace')
+    finally:
+        handle.Close()
+
+
+def test_a_windows_service_runs_the_broker_and_locks_with_the_desktop_session():
+    tag, own = uuid.uuid4().hex[:6], security.current_identity()[0]
+    shared = Path(os.environ['SystemDrive'] + '\\') / ('akdbx-service-' + tag)
+    win32file.CreateDirectory(str(shared), _attributes('D:P(A;OICI;FA;;;WD)'))
+    (shared / 'launch.py').write_text(LAUNCH, encoding='utf-8')
+    subprocess.run(['icacls', str(Path(akdbx.__file__).parents[1]), '/grant', '*S-1-5-32-545:(OI)(CI)RX', '/T', '/Q'],
+                   check=True, capture_output=True)
+    broker = _add_user('akdbxs' + tag)
+    name, pipe = 'akdbx-test-' + tag, rpc.PREFIX + 'akdbx-service-' + tag
+    with socket.socket() as reservation:
+        reservation.bind(('127.0.0.1', 0))
+        origin = f'https://127.0.0.1:{reservation.getsockname()[1]}'
+    manager = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_ALL_ACCESS)
+    service = None
+    try:
+        # The broker account makes its vault and TLS files in its own folder.
+        process = _run_as(broker, [sys.executable, str(shared / 'launch.py'), str(shared), 'prepare', origin, own],
+                          shared)
+        try:
+            assert win32event.WaitForSingleObject(process, 120000) == win32event.WAIT_OBJECT_0, 'no prepared files'
+        finally:
+            _stop(process)
+            process.Close()
+        base = Path(json.loads((shared / 'prepared.json').read_text(encoding='utf-8'))['base'])
+        _service_logon_right(broker.sid, True)
+        command = subprocess.list2cmdline([
+            sys.executable, '-E', '-P', '-m', 'akdbx.windows_service', '--socket', pipe, '--unlock-origin', origin,
+            'serve', str(base / 'vault.kdbx'), '--tls-cert', str(base / 'cert.pem'), '--tls-key', str(base / 'key.pem'),
+            '--client-sid', own])
+        service = win32service.CreateService(
+            manager, name, name, win32service.SERVICE_ALL_ACCESS, win32service.SERVICE_WIN32_OWN_PROCESS,
+            win32service.SERVICE_DEMAND_START, win32service.SERVICE_ERROR_NORMAL, command, None, 0, None,
+            '.\\' + broker.name, broker.password)
+        win32service.StartService(service, None)
+        deadline = time.monotonic() + 90
+        while True:
+            state = _service_state(service)
+            assert state != win32service.SERVICE_STOPPED, f'the service stopped: {win32service.QueryServiceStatus(service)}'
+            if state == win32service.SERVICE_RUNNING:
+                try:
+                    status = _ping(pipe, broker.sid)
+                    # The lock watch starts beside the pipe: wait until it listens.
+                    if status['lock_event_sources'].get('windows_service') != 'starting':
+                        break
+                except (OSError, pywintypes.error):
+                    pass
+            assert time.monotonic() < deadline, 'the service did not answer'
+            time.sleep(0.5)
+        # The pipe belongs to the broker account; the service has no window helper.
+        assert status['broker_own_account'] is True and status['locked'] is True
+        assert status['lock_event_sources'] == {'windows_service': 'listening'}, status['lock_event_sources']
+        url = urlsplit(status['unlock_url'])
+        context = ssl.create_default_context()
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # The broker's certificate is its own.
+        connection = HTTPSConnection(url.hostname, url.port, context=context, timeout=10)
+        try:
+            connection.request('POST', url.path + '?' + url.query, urlencode({'password': 'synthetic master'}),
+                               {'Content-Type': 'application/x-www-form-urlencoded',
+                                'Origin': f'{url.scheme}://{url.netloc}'})
+            assert connection.getresponse().status == 200
+        finally:
+            connection.close()
+        assert _ping(pipe, broker.sid)['locked'] is False
+        # The runner's session is the desktop user's: when it locks, Windows tells the service, and the
+        # broker locks the vault.
+        session = win32ts.ProcessIdToSessionId(os.getpid())
+        assert session != 0, 'the runner has no desktop session to lock'
+        assert ctypes.windll.user32.LockWorkStation(), ctypes.WinError()
+        deadline = time.monotonic() + 30
+        while _ping(pipe, broker.sid)['locked'] is not True:
+            assert time.monotonic() < deadline, 'the broker did not lock with the session'
+            time.sleep(0.5)
+        # A stop of the service ends the broker and its pipes.
+        pipes = (pipe, pipe + rpc.CAPTURE_SUFFIX)
+        for name in pipes:
+            win32pipe.WaitNamedPipe(name, 10000)
+        win32service.ControlService(service, win32service.SERVICE_CONTROL_STOP)
+        deadline = time.monotonic() + 60
+        while _service_state(service) != win32service.SERVICE_STOPPED:
+            assert time.monotonic() < deadline, 'the service did not stop'
+            time.sleep(0.5)
+        assert win32service.QueryServiceStatus(service)[3] == 0  # dwWin32ExitCode
+        for name in pipes:
+            with pytest.raises(pywintypes.error) as gone:
+                win32pipe.WaitNamedPipe(name, 1000)
+            assert gone.value.winerror == 2, (name, gone.value)  # ERROR_FILE_NOT_FOUND, not a busy pipe
+        # The service log tells how to get the link and never holds it. (Its text stays out of the report.)
+        log = _read_with_backup_privilege(base.parent / 'akdbx' / 'service.log')
+        names_status = ("Vault locked. Run 'akdbx status' to get the private unlock link." in log
+                        and 'akdbx service: the broker is ready; Stop-Service ends it.' in log
+                        and 'Ctrl-C' not in log)
+        holds_link = url.query in log or status['unlock_url'] in log
+        assert names_status, 'the service log does not name akdbx status'
+        assert not holds_link, 'the service log holds the unlock link'
+    finally:
+        if service is not None:
+            if _service_state(service) != win32service.SERVICE_STOPPED:
+                with contextlib.suppress(pywintypes.error):
+                    win32service.ControlService(service, win32service.SERVICE_CONTROL_STOP)
+            win32service.DeleteService(service)
+            win32service.CloseServiceHandle(service)
+        win32service.CloseServiceHandle(manager)
+        with contextlib.suppress(pywintypes.error):
+            _service_logon_right(broker.sid, False)
+        win32net.NetUserDel(None, broker.name)
+        _remove_tree(shared)
