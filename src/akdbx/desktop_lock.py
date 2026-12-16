@@ -182,6 +182,13 @@ def _windows(lock, stop, ready):
             proc.kill()
 
 
+def _windows_service(lock, stop, ready):
+    # A broker in a Windows service has no window: the service control handler passes the
+    # session and power events (windows_service.handle).
+    from .windows_service import EVENTS
+    EVENTS.listen(lock, stop, ready)
+
+
 def _macos(lock, stop, ready):
     # Cocoa's main run loop must remain free to dispatch notifications.
     helper = os.path.join(os.path.dirname(__file__), 'macos_lock_helper.py')
@@ -232,7 +239,9 @@ def watch_locks(broker):
                       file=sys.stderr, flush=True)
             stop.wait(5)
 
-    sources = [_windows] if os.name == 'nt' else [_macos] if sys.platform == 'darwin' else [_logind]
+    from .runtime import service_stop
+    sources = ([_windows_service] if os.name == 'nt' and service_stop() is not None else [_windows] if os.name == 'nt'
+               else [_macos] if sys.platform == 'darwin' else [_logind])
     if _logind in sources and os.environ.get('WAYLAND_DISPLAY') and (
             os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') or 'hyprland' in os.environ.get('XDG_CURRENT_DESKTOP', '').lower()):
         sources.append(_hyprland)

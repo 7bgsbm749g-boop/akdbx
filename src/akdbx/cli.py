@@ -1294,8 +1294,10 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
     print(f"Broker ready at {args.socket}; Ctrl-C locks it.", file=sys.stderr)
     try:
         from .desktop_lock import watch_locks
+        from .runtime import service_stop
         with watch_locks(broker):
-            serve(args.socket, broker)
+            # A Windows service (windows_service) ends the broker with its stop event.
+            serve(args.socket, broker, service_stop())
     except KeyboardInterrupt:
         print("\nBroker locked.", file=sys.stderr)
     finally:

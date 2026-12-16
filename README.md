@@ -427,7 +427,7 @@ This prevents accidental disclosure into chat, command output, logs, process arg
 
 ### Broker in its own account (Linux, 0.73.0)
 
-Windows (0.79.0; the vault in place from 0.80.0): see [docs/windows.md](docs/windows.md#broker-in-its-own-account-0790).
+Windows (0.79.0; the vault in place from 0.80.0, a Windows service from 0.81.0): see [docs/windows.md](docs/windows.md#broker-in-its-own-account-0790).
 
 A program that runs as your OS user can stop a broker of that user, change the files that start it, and start
 a fake broker that shows a fake unlock page. To stop this, run the broker in its own system account. Programs of
@@ -839,7 +839,8 @@ remain available after a fresh unlock until their original expiry. Get the new l
 `akdbx status`. Unlocking the desktop leaves the vault locked.
 
 On macOS the login session reports screen lock, sleep and wake (`lock_event_sources.macos`).
-On Windows the broker listens for session-lock and suspend/resume messages in its desktop session.
+On Windows the broker listens for session-lock and suspend/resume messages in its desktop session; a broker in a
+Windows service (0.81.0) gets them from Windows for the sessions of the user it serves (`lock_event_sources.windows_service`).
 On Linux it listens to systemd-logind through `/usr/bin/gdbus` for the user's session lock and system sleep. With `systemd-inhibit` installed and logind's
 sleep-delay permission, the broker holds a bounded delay while it locks. It also locks on resume.
 On Hyprland it also subscribes directly to the compositor's lock notification. Run the broker with
