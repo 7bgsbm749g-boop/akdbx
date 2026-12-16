@@ -118,6 +118,9 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
     hosts_before = HOSTS.read_bytes()
     HOSTS.write_bytes(hosts_before.rstrip(b'\r\n') + f'\r\n127.0.0.1 relay.{DOMAIN}\r\n'.encode())
     subprocess.run(['certutil', '-addstore', 'Root', str(ca)], check=True, capture_output=True)
+    paths = (folder, vault, backups, backups / 'old.kdbx')
+    # An elevated administrator's new files can belong to the Administrators group: undo keeps each owner.
+    owners = {path: _entries(path)[0] for path in paths}
     try:
         result = _isolate('--vault', vault, '--no-keyfile', '--wheel', os.environ['AKDBX_TEST_WHEEL'],
                           '--python', os.environ['AKDBX_TEST_PYTHON'], '--relay-url', relay.url)
@@ -130,7 +133,7 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
                          'unlock_origin': origin}
         assert result['status']['broker_own_account'] is True and result['status']['locked'] is True
         # The access entries of the broker account; the user's earlier backup too.
-        for path in (folder, vault, backups, backups / 'old.kdbx'):
+        for path in paths:
             assert account_sid in _entries(path)[1], path
         # The desktop user's CLI follows the trust file; the page opens through the relay.
         status = _status()
@@ -154,9 +157,9 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         undone = _isolate('--undo')
         assert undone['undone'] and _service(account) is None
         assert not trust.exists() and not record.exists()
-        for path in (folder, vault, backups, backups / 'old.kdbx'):
+        for path in paths:
             owner, sids = _entries(path)
-            assert owner == own and account_sid not in sids, (path, owner, sids)
+            assert owner == owners[path] and account_sid not in sids, (path, owner, sids)
     finally:
         subprocess.run(['certutil', '-delstore', 'Root', 'fake relay control CA'], capture_output=True)
         HOSTS.write_bytes(hosts_before)
