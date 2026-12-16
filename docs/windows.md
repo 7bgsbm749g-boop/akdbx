@@ -129,9 +129,11 @@ by hand.
   also an interrupted one: it removes the service and the trust file (or puts
   back the one that was there), takes the account's access entries away,
   gives the files that the broker made (a saved vault, backups, save and
-  merge records) back to your user (a saved vault gets its earlier owner and
-  access list), and enables and starts your logon task again. The account and
-  the install stay. It changes access entries in your folder only through
+  merge records, and admission snapshots in the snapshot folder that the
+  vault's locator binds) back to your user (a saved vault gets its earlier
+  owner and access list), and enables and starts your logon task again when
+  it is still yours. An access entry that the account had before the run
+  stays. The account and the install stay. It changes access entries in your folder only through
   handles that follow no link and lead to the path that it means, so a
   program of your user cannot point a change at another file.
   - The Python must be installed for all users in a folder that only

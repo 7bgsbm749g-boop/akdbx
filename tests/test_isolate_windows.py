@@ -62,6 +62,7 @@ class FakeHost:
         self.installed = None
         self.start_state = RUNNING
         self.log = b''
+        self.pipe = '\\\\.\\pipe\\akdbx-alice'
 
     # who
     def elevated(self):
@@ -190,7 +191,7 @@ class FakeHost:
         assert password == self.accounts[account]['password']
         self.calls.append(('run_as', argv[4:]))
         if 'akdbx.cli' in argv[4]:
-            assert argv[6:10] == ['--socket', '\\\\.\\pipe\\akdbx-alice', 'relay', 'enable']
+            assert argv[6:10] == ['--socket', self.pipe, 'relay', 'enable']
             return iso.Completed(0 if self.relay.get('ok') else 1, json.dumps(self.relay))
         if 'RelayStore' in argv[4]:
             return iso.Completed(0, self.saved_origin + '\n')
@@ -209,9 +210,8 @@ class FakeHost:
     def read_machine(self, path, limit=65536):
         return Path(path).read_bytes()
 
-    def write_machine(self, path, text):
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_text(text, encoding='utf-8')
+    def write_machine(self, path, data):
+        iso.write_file(path, data)
 
     def remove_machine(self, path):
         Path(path).unlink()
@@ -220,9 +220,15 @@ class FakeHost:
         return self.machine_problems.get(Path(path))
 
     @contextmanager
-    def exact(self, path, *, write=False):
+    def exact(self, path, *, write=False, read=False):
         path = Path(path)
         yield None if path in self.links or not path.exists() else Handle(path)
+
+    def read_handle(self, handle, limit):
+        data = handle.path.read_bytes()
+        if len(data) > limit:
+            raise ValueError('the file is too large')
+        return data
 
     def is_directory(self, handle):
         return handle.path.is_dir()
@@ -351,6 +357,8 @@ def test_a_second_run_changes_and_restarts_nothing(host, tmp_path):
     assert 'stop_service' not in names and 'start_service' not in names and 'write_service' not in names
     assert not any(call[0] == 'run' and 'install' in call[1] for call in host.calls)
     assert not any(call[0] == 'grant' for call in host.calls)
+    assert not any('trust file' in change for change in result['changes']), result['changes']
+    assert b'\r' not in (host.program / 'akdbx' / 'trust' / f'client-{USER_SID}.json').read_bytes()
     # The new password reaches the service at once.
     assert names.index('set_password') < names.index('set_service_password')
 
@@ -544,7 +552,8 @@ def test_a_new_vault_gives_the_old_one_back_first(host, tmp_path):
 
 def test_names_that_do_not_fit_get_a_digest():
     assert iso.account_name('Alice', USER_SID) == 'akdbx-alice'
-    for name in ('Alice Smith', 'a.b', 'averyveryverylongname'):
+    # dev-capture would give the pipe akdbx-dev-capture, which ends like a capture pipe.
+    for name in ('Alice Smith', 'a.b', 'averyveryverylongname', 'dev-capture', 'Dev-Capture'):
         assert iso.account_name(name, USER_SID) == 'akdbx-' + iso.hashlib.sha256(USER_SID.encode()).hexdigest()[:12]
 
 
@@ -645,3 +654,135 @@ def test_nothing_to_take_away_and_no_list_change_nothing():
     inherited = INHERITED_SDDL.replace('D:AI', f'D:AI(A;ID;FA;;;{ACCOUNT_SID})')
     assert iso.entries_after(_descriptor(inherited), ACCOUNT_SID, 0, 0, grant=False) is None
     assert iso.entries_after(_descriptor('D:NO_ACCESS_CONTROL'), ACCOUNT_SID, iso.READ, 0) is None
+
+
+def test_undo_deletes_the_service_with_the_delete_right(monkeypatch):
+    # pywin32 has no win32service.DELETE: the right is win32con.DELETE.
+    import win32con
+    import win32service
+    seen = []
+    monkeypatch.setattr(win32service, 'OpenSCManager', lambda *argv: 'manager')
+    monkeypatch.setattr(win32service, 'OpenService', lambda manager, name, access: seen.append((name, access)) or 'x')
+    monkeypatch.setattr(win32service, 'DeleteService', lambda handle: seen.append('deleted'))
+    monkeypatch.setattr(win32service, 'CloseServiceHandle', lambda handle: None)
+    iso.Host().delete_service('akdbx-alice')
+    assert seen == [('akdbx-alice', win32con.DELETE), 'deleted']
+
+
+def test_thousands_of_backups_keep_the_record_small_and_undo_gives_all_back(host, tmp_path):
+    sync = host.profile_dir / 'Sync'
+    names = [f'.vault.kdbx.akdbx-backup-{index:032x}' for index in range(1000)]
+    names += [f'.vault.kdbx.akdbx-commit-{index:032x}.json' for index in range(1000)]
+    for name in names:
+        (sync / name).write_bytes(b'')
+    make(host, tmp_path).execute()
+    assert all(host.entries[sync / name][ACCOUNT_SID] == (iso.FULL, 0) for name in names)
+    path = host.program / 'akdbx' / 'isolated' / f'{USER_SID}.json'
+    assert path.stat().st_size < 8192
+    make(host, tmp_path, undo=True).undo()
+    assert all(ACCOUNT_SID not in entries for entries in host.entries.values())
+
+
+def test_the_broker_of_another_user_with_the_same_short_name_is_left_alone(host, tmp_path):
+    # A local alice and a domain alice: the second one gets a name from its SID.
+    theirs = f'akdbx broker of CORP\\alice (S-1-5-21-7-7-7-1001, {iso.ACCOUNT_MARKER})'
+    host.accounts['akdbx-alice'] = {'comment': theirs, 'sid': OTHER_SID, 'password': 'x'}
+    host.services['akdbx-alice'] = {'command': 'theirs', 'account': '.\\akdbx-alice', 'state': RUNNING,
+                                    'description': 'akdbx broker of CORP\\alice, ' + iso.SERVICE_MARKER}
+    name = iso.digest_name(USER_SID)
+    host.pipe = '\\\\.\\pipe\\' + name
+    result = make(host, tmp_path).execute()
+    assert result['ok'] and result['account'] == name and trust(host)['pipe'] == host.pipe
+    assert host.services['akdbx-alice']['command'] == 'theirs' and host.accounts['akdbx-alice']['password'] == 'x'
+    assert USER_SID in host.accounts[name]['comment']
+    assert make(host, tmp_path).execute()['account'] == name
+
+
+def test_undo_gives_back_the_admission_snapshots_in_the_bound_folder(host, tmp_path):
+    sync, snapshots = host.profile_dir / 'Sync', host.profile_dir / 'Snapshots'
+    snapshots.mkdir()
+    make(host, tmp_path).execute()
+    # The account got access to the folder by hand (docs/windows.md); the broker bound it and admitted a snapshot.
+    host.entries[snapshots] = {ACCOUNT_SID: (iso.FULL, iso.INHERIT)}
+    (sync / '.vault.kdbx.akdbx-admission.json').write_text(
+        json.dumps({'snapshot_directory': str(snapshots), 'policy': 'windows-admission-v1'}))
+    bundle = snapshots / '.vault.kdbx.akdbx-merge-1'
+    bundle.mkdir()
+    (bundle / 'target.kdbx').write_bytes(b'kdbx')
+    host.owners[bundle] = host.owners[bundle / 'target.kdbx'] = ACCOUNT_SID
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok']
+    assert host.sddl[bundle] == f'O:{USER_SID}D:P(A;OICI;FA;;;{USER_SID})(A;OICI;FA;;;S-1-5-18)'
+    assert host.owners[bundle / 'target.kdbx'] == USER_SID
+    # The folder itself keeps its owner and access list; only the account's entry goes.
+    assert ACCOUNT_SID not in host.entries[snapshots] and snapshots not in host.sddl
+
+
+def test_undo_puts_back_an_administrator_owned_vault_as_it_was(host, tmp_path):
+    before = f'O:BAD:(A;ID;FA;;;BA)(A;ID;FA;;;SY)(A;ID;FA;;;{USER_SID})'
+    host.owners[host.vault], host.sddl[host.vault] = 'S-1-5-32-544', before
+    make(host, tmp_path).execute()
+    host.owners[host.vault] = ACCOUNT_SID  # the broker saved the vault
+    make(host, tmp_path, undo=True).undo()
+    assert host.sddl[host.vault] == before
+
+
+def test_undo_puts_back_a_utf16_trust_file_byte_for_byte(host, tmp_path):
+    # Windows PowerShell 5.1 redirection (>) writes UTF-16 with a byte order mark (docs/windows.md).
+    path = host.program / 'akdbx' / 'trust' / f'client-{USER_SID}.json'
+    data = ('\ufeff{"version": 1, "broker_sid": "S-1-5-21-9-9-9-1000", "pipe": "\\\\.\\pipe\\akdbx-x"}\r\n'
+            .encode('utf-16-le'))
+    iso.write_file(path, data)
+    make(host, tmp_path).execute()
+    assert trust(host)['pipe'] == '\\\\.\\pipe\\akdbx-alice'
+    make(host, tmp_path, undo=True).undo()
+    assert path.read_bytes() == data
+
+
+def test_an_entry_that_the_account_had_before_stays_after_undo(host, tmp_path):
+    # The account stays after an undo; an administrator gave it access for something else.
+    host.entries[host.profile_dir] = {ACCOUNT_SID: (iso.READ_EXECUTE, 0)}
+    make(host, tmp_path).execute()
+    assert [str(host.profile_dir), 'read-folder'] not in record(host)['granted']
+    make(host, tmp_path, undo=True).undo()
+    assert host.entries[host.profile_dir][ACCOUNT_SID] == (iso.READ_EXECUTE, 0)
+    assert ACCOUNT_SID not in host.entries[host.profile_dir / 'Sync']
+
+
+def test_undo_leaves_a_logon_task_that_now_belongs_to_another_user(host, tmp_path):
+    make(host, tmp_path).execute()
+    host.task_info = {'enabled': True, 'running': False, 'user': 'PC\\bob'}  # bob ran akdbx setup since
+    host.calls.clear()
+    result = make(host, tmp_path, undo=True).undo()
+    assert result['ok'] and not any(call[0] in ('enable_task', 'run_task') for call in host.calls)
+    assert host.task_info == {'enabled': True, 'running': False, 'user': 'PC\\bob'}
+    assert any('now belongs to another user' in note for note in result['notes'])
+
+
+def test_a_service_made_before_its_mark_is_finished_by_the_next_run_and_undo(host, tmp_path):
+    make(host, tmp_path).execute()
+    host.services['akdbx-alice']['description'] = ''  # the run stopped after CreateService, before the mark
+    assert make(host, tmp_path).execute()['ok']
+    assert iso.SERVICE_MARKER in host.services['akdbx-alice']['description']
+    host.services['akdbx-alice']['description'] = ''
+    assert make(host, tmp_path, undo=True).undo()['ok'] and 'akdbx-alice' not in host.services
+
+
+def test_a_relative_python_is_saved_as_its_full_path(host, tmp_path, monkeypatch):
+    monkeypatch.chdir(host.python.parent)
+    make(host, tmp_path, python=Path('python.exe')).execute()
+    assert record(host)['python'] == str(host.python)
+
+
+def test_undo_keeps_its_record_when_it_cannot_list_the_vault_folder(host, tmp_path):
+    make(host, tmp_path).execute()
+    sync, names = host.profile_dir / 'Sync', host.names
+
+    def refuse(folder):
+        if Path(folder) == sync:
+            raise PermissionError(5, 'Access is denied', str(folder))
+        return names(folder)
+    host.names = refuse
+    with pytest.raises(PermissionError):
+        make(host, tmp_path, undo=True).undo()
+    assert (host.program / 'akdbx' / 'isolated' / f'{USER_SID}.json').exists()

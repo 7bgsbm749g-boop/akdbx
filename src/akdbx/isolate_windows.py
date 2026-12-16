@@ -19,6 +19,7 @@ that it meant: a program of the user cannot point a change at another file.
 """
 from __future__ import annotations
 
+import base64
 import ctypes
 import hashlib
 import json
@@ -30,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from ctypes import wintypes as W
 from pathlib import Path
 
@@ -74,19 +75,36 @@ NO_TASK = {'present': False, 'enabled': False, 'running': False}
 TAILSCALE_REFUSAL = (
     'Tailscale access cannot be isolated on Windows: Tailscale Serve forwards the page to a loopback port, and a '
     'program of your user can take that port while the broker is stopped. Use --access relay (the default here).')
-LOCAL_REFUSAL = (
-    'local access cannot be isolated: when the broker is stopped, a program of your user can serve a fake page on '
-    'its loopback port. Use --access relay (the default on Windows).')
 
 
 def account_name(user, sid):
     """The broker account of ``user``: akdbx-USER, or akdbx- and a digest of the SID for a name that does not fit.
 
-    The name is also the service name and the pipe name, so it keeps to letters, digits and hyphens.
+    The name is also the service name and the pipe name, so it keeps to letters, digits and hyphens, and it does
+    not end like the broker's capture pipe.
     """
-    if ACCOUNT_PART.fullmatch(user):
+    if ACCOUNT_PART.fullmatch(user) and not user.lower().endswith('-capture'):
         return 'akdbx-' + user.lower()
+    return digest_name(sid)
+
+
+def ours(service, record):
+    """The service has the mark, or the command line that the record wrote before it created the service."""
+    return SERVICE_MARKER in service['description'] or bool(
+        record and record.get('service_command') and service['command'] == record['service_command'])
+
+
+def digest_name(sid):
     return 'akdbx-' + hashlib.sha256(sid.encode()).hexdigest()[:12]
+
+
+def write_file(path, data):
+    """Replace a file with these bytes (text as UTF-8, as it is: no newline translation)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + '.new')
+    temporary.write_bytes(data if isinstance(data, bytes) else data.encode('utf-8'))
+    os.replace(temporary, path)
 
 
 def command_line(argv):
@@ -415,8 +433,9 @@ class Host:
                 time.sleep(0.5)
 
     def delete_service(self, name):
+        import win32con
         import win32service
-        with self._service(name, win32service.DELETE) as handle:
+        with self._service(name, win32con.DELETE) as handle:  # win32service has no DELETE
             win32service.DeleteService(handle)
 
     # -- the user's logon task
@@ -555,13 +574,9 @@ class Host:
         from .windows_security import read_machine_file
         return read_machine_file(path, limit=limit)
 
-    def write_machine(self, path, text):
+    def write_machine(self, path, data):
         """Write a file under Program Files (it takes the folder's access list: administrators change it)."""
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + '.new')
-        temporary.write_text(text, encoding='utf-8')
-        os.replace(temporary, path)
+        write_file(path, data)
         self.read_machine(path)  # the file and its folders pass the checks of the CLI
 
     def remove_machine(self, path):
@@ -603,16 +618,18 @@ class Host:
         return None
 
     @contextmanager
-    def exact(self, path, *, write=False):
+    def exact(self, path, *, write=False, read=False):
         """A handle of ``path`` that follows no link, or None when the path is a link or leads elsewhere.
 
-        Opened with the backup (and, to write, restore) privilege: the files of another account too.
+        Opened with the backup (and, to write, restore) privilege: the files of another account too. ``read``
+        also opens it to read the file's data.
         """
         import pywintypes
         import win32con
         import win32file
         from .windows_security import FILE_FLAG_OPEN_REPARSE_POINT
-        access = win32con.READ_CONTROL | (win32con.WRITE_DAC | win32con.WRITE_OWNER if write else 0) | 0x80
+        access = (win32con.READ_CONTROL | (win32con.WRITE_DAC | win32con.WRITE_OWNER if write else 0) | 0x80
+                  | (win32con.GENERIC_READ if read else 0))
         names = ('SeBackupPrivilege', 'SeRestorePrivilege', 'SeTakeOwnershipPrivilege') if write else \
             ('SeBackupPrivilege',)
         with privileges(*names):
@@ -638,6 +655,13 @@ class Host:
                     yield handle
             finally:
                 handle.Close()
+
+    def read_handle(self, handle, limit):
+        import win32file
+        data = win32file.ReadFile(handle, limit + 1)[1]
+        if len(data) > limit:
+            raise ValueError('the file is too large')
+        return bytes(data)
 
     def is_directory(self, handle):
         import win32con
@@ -742,6 +766,7 @@ class WindowsIsolation:
         self.trust_before = None
         self.granted = []
         self.vault_sddl = None
+        self.service_command = None
         self.password = None
         self.account_sid = None
         self.origin = None
@@ -791,6 +816,10 @@ class WindowsIsolation:
             raise Refusal(f'{self.user} has no profile on this computer: log on as {self.user} once, then run this '
                           'again')
         self.account = account_name(self.short, self.user_sid)
+        existing = self.host.account(self.account)
+        if existing is not None and ACCOUNT_MARKER in existing['comment'] and self.user_sid not in existing['comment']:
+            # The broker of another desktop user with the same short name (a local and a domain account).
+            self.account = digest_name(self.user_sid)
         self.service_name = self.account
         self.pipe = PIPE_PREFIX + self.account
         self.install_dir = self.paths.install(self.account)
@@ -867,7 +896,8 @@ class WindowsIsolation:
             self.fresh = bool(record.get('given_back'))
         self.relay_url = prior.get('relay_url')
         self.asked_relay = self.args.relay_url or self.relay_url
-        self.python_choice = Path(self.args.python or prior.get('python') or default_python())
+        self.python_choice = (self.absolute(self.args.python) if self.args.python
+                              else Path(prior.get('python') or default_python()))
         self.installed_with = prior.get('installed_with')
         self.origin = prior.get('origin')
 
@@ -885,7 +915,7 @@ class WindowsIsolation:
         if account is not None and ACCOUNT_MARKER not in account['comment']:
             raise Refusal(f'the account {self.account} exists and was not made by akdbx isolate')
         service = self.host.service(self.service_name)
-        if service is not None and SERVICE_MARKER not in service['description']:
+        if service is not None and not ours(service, self.previous):
             raise Refusal(f'the service {self.service_name} exists and was not made by akdbx isolate')
         return account, service
 
@@ -957,13 +987,15 @@ class WindowsIsolation:
         prefix = f'akdbx-{self.user_sid}-'
         return sorted(name for name in self.host.pipes() if name.startswith(prefix))
 
+    def task_is_mine(self, owner):
+        return bool(owner) and (owner == self.user_sid or owner.lower() in {self.user.lower(), self.short.lower()})
+
     def task_state(self):
         task = self.host.task(TASK_NAME)
         if task is None:
             return dict(NO_TASK)
         owner = task['user']
-        mine = owner and (owner == self.user_sid or owner.lower() in {self.user.lower(), self.short.lower()})
-        if not mine:
+        if not self.task_is_mine(owner):
             self.note(f'the logon task {TASK_NAME} belongs to {owner or "another user"}, not {self.user}; it is left '
                       'as it is')
             return dict(NO_TASK)
@@ -1002,27 +1034,33 @@ class WindowsIsolation:
                 'vault_place': self.place, 'access': self.access, 'origin': self.origin, 'relay_url': self.relay_url,
                 'python': str(self.python_choice), 'installed_with': self.installed_with,
                 'task_before': self.task_before, 'trust_before': self.trust_before, 'granted': self.granted,
+                'service_command': self.service_command,
                 'vault_sddl': self.vault_sddl, 'restart_pending': self.restart_pending,
                 'completed': self.completed}
 
     def save_record(self):
         if not self.dry:
-            self.host.write_machine(self.paths.record(self.user_sid), json.dumps(self.record(), indent=2) + '\n')
+            data = (json.dumps(self.record(), indent=2) + '\n').encode('utf-8')
+            if len(data) > STATE_LIMIT:  # checked before the last readable record is replaced
+                raise Refusal(f'the record of this run would be larger than {STATE_LIMIT} bytes; nothing more changes')
+            self.host.write_machine(self.paths.record(self.user_sid), data)
             self.recorded = True
 
     def read_trust(self):
+        """The earlier trust file, as base64 of its bytes (UTF-8 or UTF-16: undo puts back the same bytes)."""
         path = self.paths.trust(self.user_sid)
         try:
-            return self.host.read_machine(path).decode('utf-8-sig')
+            return base64.b64encode(self.host.read_machine(path)).decode('ascii')
         except FileNotFoundError:
             return None
-        except (PermissionError, ValueError, UnicodeError):
+        except (PermissionError, ValueError):
             raise Refusal(f'{path} is not a trust file that akdbx can read; remove it first') from None
 
     def begin_record(self):
         previous = self.previous or {}
         self.task_before = previous.get('task_before') or self.task_now
         self.trust_before = previous['trust_before'] if 'trust_before' in previous else self.read_trust()
+        self.service_command = previous.get('service_command')
         self.restart_pending = bool(previous.get('restart_pending'))
         self.account_sid = previous.get('account_sid')
         if not self.fresh:
@@ -1054,7 +1092,7 @@ class WindowsIsolation:
     def ensure_account(self):
         existing = self.host.account(self.account)
         self.password = 'Aa1!' + secrets.token_urlsafe(32)
-        comment = f'akdbx broker of {self.user} ({ACCOUNT_MARKER})'
+        comment = f'akdbx broker of {self.user} ({self.user_sid}, {ACCOUNT_MARKER})'
         if existing is None:
             self.change(f'create the local account {self.account} (a random password that is not kept; it is '
                         'hidden from the sign-in screen)',
@@ -1108,17 +1146,21 @@ class WindowsIsolation:
         self.change(f'install akdbx for {self.account} in {self.lib} from {source}', install)
 
     # -- the vault, in place
-    def grant(self, path, mask, inherit, kind):
-        """Give the broker account ``mask`` on ``path``; the record names the entry before it changes."""
+    def grant(self, path, mask, inherit, kind, *, record=True):
+        """Give the broker account ``mask`` on ``path``; the record names the entry before it changes.
+
+        An entry that the account had before (not from a run of this command) is left alone, also by undo. The
+        vault's akdbx files are not named one by one (there can be thousands of backups): undo finds them all.
+        """
         item = [str(path), kind]
-        if item not in self.granted:
-            self.granted.append(item)
-            self.save_record()
         with self.host.exact(path, write=True) as handle:
             if handle is None:
                 raise Refusal(f'{path} is a link or leads to another place; nothing was changed there')
             if self.host.has_entry(handle, self.account_sid, mask):
                 return False
+            if record and item not in self.granted:
+                self.granted.append(item)
+                self.save_record()
             self.host.change_entries(handle, self.account_sid, mask, inherit)
             return True
 
@@ -1141,13 +1183,13 @@ class WindowsIsolation:
         prefix = ('.' + vault_name + '.akdbx').lower()
         return [folder / name for name in self.host.names(folder) if name.lower().startswith(prefix)]
 
-    def grant_tree(self, path, kind):
-        changed = self.grant(path, FULL, 0, kind)
+    def grant_tree(self, path):
+        changed = self.grant(path, FULL, 0, 'akdbx', record=False)
         with self.host.exact(path) as handle:
             directory = handle is not None and self.host.is_directory(handle)
         if directory:
             for name in self.host.names(path):
-                changed = self.grant_tree(path / name, kind + '-child') or changed
+                changed = self.grant_tree(path / name) or changed
         return changed
 
     def keep_vault(self):
@@ -1155,7 +1197,7 @@ class WindowsIsolation:
         with self.host.exact(self.vault) as handle:
             if handle is None:
                 raise Refusal(f'{self.vault} is a link or leads to another place')
-            if self.vault_sddl is None and self.host.owner(handle) == self.user_sid:
+            if self.vault_sddl is None and self.host.owner(handle) != self.account_sid:
                 # --undo puts it back: a save by the broker replaces the file and its access list.
                 self.vault_sddl = self.host.security(handle)
                 self.save_record()
@@ -1165,7 +1207,7 @@ class WindowsIsolation:
         if self.grant(self.vault, MODIFY, 0, 'vault'):
             self.restart_pending = True
         for item in self.akdbx_items(folder, self.vault.name):
-            self.grant_tree(item, 'akdbx')
+            self.grant_tree(item)
         if self.keyfile is not None:
             for item in self.read_folders(self.keyfile.parent) + [self.keyfile.parent]:
                 if [str(item), 'vault-folder'] not in self.granted:
@@ -1236,9 +1278,10 @@ class WindowsIsolation:
         command = command_line(service_argv(self.python, self.lib, self.pipe, self.vault, self.user_sid,
                                             self.keyfile))
         current = self.host.service(self.service_name)
-        if current is not None and current['command'] == command:
+        if current is not None and current['command'] == command and SERVICE_MARKER in current['description']:
             return
         self.restart_pending = True
+        self.service_command = command
         self.save_record()
         self.change(f'{"change" if current else "create"} the Windows service {self.service_name} (it runs as '
                     f'{self.account} and starts with the computer)', lambda: self.host.write_service(
@@ -1388,25 +1431,51 @@ class WindowsIsolation:
         vault = Path(record['vault'])
         done = set()
         for path_text, kind in reversed(record.get('granted', [])):
-            if kind.endswith('-child') or path_text in done:
+            if path_text in done:
                 continue
             done.add(path_text)
             path = Path(path_text)
             if kind == 'vault':
                 back(path, record.get('vault_sddl'))
-            elif kind == 'akdbx':
-                back(path, tree=True)
             else:
                 with self.host.exact(path, write=True) as handle:
                     if handle is None:
                         self.note(f'{path} is left as it is (it is gone, a link, or leads to another place)')
                         continue
                     self.host.change_entries(handle, account_sid, 0, 0, grant=False)
-        # Files that the broker made after the run: its backups and save and merge records.
-        with suppress(OSError):
-            for item in self.akdbx_items(vault.parent, vault.name):
+        # The vault's akdbx files (backups, save and merge records, the snapshot locator), also those that the
+        # broker made after the run, and the admission bundles in the snapshot folder that the locator binds.
+        bound = self.snapshot_folder(vault)
+        for folder in [vault.parent] + ([bound] if bound is not None else []):
+            try:
+                items = self.akdbx_items(folder, vault.name)
+            except FileNotFoundError:
+                continue
+            for item in items:
                 if str(item) not in done:
                     back(item, tree=True)
+        if bound is not None:
+            # Only the account's entries: the folder keeps its owner.
+            with self.host.exact(bound, write=True) as handle:
+                if handle is not None:
+                    self.host.change_entries(handle, account_sid, 0, 0, grant=False)
+
+    def snapshot_folder(self, vault):
+        """The admission snapshot folder that the vault's locator binds (outside the vault folder), or None."""
+        locator = vault.parent / ('.' + vault.name + '.akdbx-admission.json')
+        try:
+            with self.host.exact(locator, read=True) as handle:
+                if handle is None:
+                    return None
+                value = json.loads(self.host.read_handle(handle, 4096))
+            folder = Path(value['snapshot_directory'])
+        except Exception as exc:  # also pywintypes.error
+            self.note(f'the snapshot folder that {locator} names is left as it is ({exc})')
+            return None
+        if (not folder.is_absolute() or not folder.drive or folder.drive.startswith('\\\\') or '..' in folder.parts
+                or folder == vault.parent):
+            return None
+        return folder
 
     # -- undo
     def undo(self):
@@ -1418,7 +1487,7 @@ class WindowsIsolation:
         self.recorded = True
         service = self.host.service(record['service'])
         if service is not None:
-            if SERVICE_MARKER not in service['description']:
+            if not ours(service, record):
                 raise Refusal(f'the service {record["service"]} was not made by akdbx isolate')
 
             def remove():
@@ -1428,7 +1497,7 @@ class WindowsIsolation:
         trust = self.paths.trust(self.user_sid)
         if record.get('trust_before') is not None:
             self.change(f'put the earlier trust file {trust} back',
-                        lambda: self.host.write_machine(trust, record['trust_before']))
+                        lambda: self.host.write_machine(trust, base64.b64decode(record['trust_before'])))
         elif trust.exists():
             self.change(f'remove the trust file {trust}', lambda: self.host.remove_machine(trust))
         if not record.get('given_back'):
@@ -1438,6 +1507,12 @@ class WindowsIsolation:
             if not self.dry:
                 self.host.write_machine(path, json.dumps(record, indent=2) + '\n')
         task = record.get('task_before') or NO_TASK
+        if task.get('enabled') or task.get('running'):
+            now = self.host.task(TASK_NAME)
+            if now is None or not self.task_is_mine(now['user']):
+                self.note(f"{self.user}'s logon task {TASK_NAME} is gone or now belongs to another user; it is left as "
+                          f'it is (as {self.user}, akdbx setup makes it again)')
+                task = NO_TASK
         if task.get('enabled'):
             self.change(f"enable {self.user}'s own broker (the logon task {TASK_NAME})",
                         lambda: self.host.enable_task(TASK_NAME, True))

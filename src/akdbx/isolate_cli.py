@@ -91,7 +91,8 @@ def add_parser(commands):
                                'access, so KeePassXC and sync tools keep working; move: the broker account gets its '
                                'own copy in its home, and your file is no longer used until --undo copies it back'))
     command.add_argument('--access', choices=ACCESS,
-                         help='how the unlock page is reached (default: the one akdbx setup saved; local is refused)')
+                         help=('how the unlock page is reached (default: the one akdbx setup saved; local is refused); '
+                               'Windows: relay only, whatever akdbx setup saved'))
     command.add_argument('--tailscale-name', help="this computer's MagicDNS name, for example node.tailnet.ts.net")
     command.add_argument('--tailnet-port', type=int, help='tailnet HTTPS port of the page (default 9443)')
     command.add_argument('--relay-url', help='relay control URL for the relay registration of the broker account')

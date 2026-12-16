@@ -172,7 +172,8 @@ def test_isolate_and_undo_on_a_real_windows_computer(tmp_path):
         _mark(started, 'unlocked through the relay')
         # A second run with nothing new changes nothing (a dry run shows it).
         again = _isolate('--dry-run')
-        assert not any('install' in change or 'create' in change for change in again['changes']), again['changes']
+        assert not any(word in change for change in again['changes'] for word in ('install', 'create', 'trust file')), \
+            again['changes']
         _mark(started, 'second run checked')
         undone = _isolate('--undo')
         _mark(started, 'undo done')
