@@ -71,7 +71,7 @@ ANDROID_REFUSAL = ('autofill not started: Android devices over adb are not avail
 # A Windows broker in its own account of 0.79.0 to 0.83.0 refuses a CDP pin so (browser_slots.MESSAGES).
 WINDOWS_CDP_REFUSAL = ('autofill not started: CDP pins are not yet available with a broker in its own account on '
                        'Windows')
-# The Windows sink helper runs as the desktop user, which a broker in its own account cannot check yet.
+# A Windows broker in its own account of 0.79.0 to 0.84.0 refuses secret sinks so (capture_cli for those brokers).
 WINDOWS_SINK_REFUSAL = 'secret sinks are not yet available with a broker in its own account on Windows'
 # CLI refusals before any request is sent.
 OLD_BROKER = ('the broker runs in its own account and lacks CDP handoff protocol 1; require broker 0.77.0 or '
@@ -119,17 +119,6 @@ def refusal(action):
     return {'ok': False, 'error': REFUSED[action], **({'delivery': 'not-started'} if action in NOT_STARTED else {})}
 
 
-def windows_refusal(request: dict):
-    """A Windows broker in its own account: the fixed refusal of a secret delivery, or None.
-
-    The broker answers it before the session, as ``refusal``: a locked broker does not ask
-    for an unlock first, and no search handle is used.
-    """
-    if os.name != 'nt' or not serves_another_user() or request.get('action') != 'deliver-secret':
-        return None
-    return {'ok': False, 'error': WINDOWS_SINK_REFUSAL + '; nothing written'}
-
-
 def windows_default_route(default_route, *configured):
     """``default_route``, but ``extension`` for a Windows broker in its own account with no CDP profile or slot root.
 
@@ -149,7 +138,8 @@ def broker_refuses_cdp(caps: dict) -> bool:
 
 
 def broker_refuses_sinks(caps: dict) -> bool:
-    """CLI side: a Windows broker in its own account without the sink pipe, which refuses deliveries."""
+    """CLI side: a Windows broker in its own account without the sink pipe (0.79.0 to 0.84.0), which refuses
+    deliveries."""
     return caps.get('broker_own_account') is True and caps.get('windows_secret_sink_pipe') is not True
 
 
@@ -157,7 +147,6 @@ def restrict(caps: dict) -> dict:
     """A broker in its own account does not offer the window, native field and Android (adb) routes that it refuses.
 
     The Android credential provider (`mobile`, HTTPS pairing) does not use adb and stays as it is.
-    On Windows it does not offer secret sinks either.
     """
     if not serves_another_user():
         return caps
@@ -167,8 +156,6 @@ def restrict(caps: dict) -> dict:
     caps.pop('target_slot_protocol', None)
     if isinstance(caps.get('sms_fill_routes'), list):
         caps['sms_fill_routes'] = [route for route in caps['sms_fill_routes'] if route not in {'native', 'window'}]
-    if os.name == 'nt':
-        caps.pop('windows_secret_sink_pipe', None)
     return caps
 
 

@@ -98,6 +98,12 @@ def add_parser(commands):
     command.add_argument('--relay-url', help='relay control URL for the relay registration of the broker account')
     command.add_argument('--ssh-agent', action='store_true', default=None, help='the broker also serves its SSH agent')
     command.add_argument('--no-ssh-agent', action='store_false', dest='ssh_agent')
+    command.add_argument('--secret-sinks', type=Path, default=None, metavar='FILE',
+                         help=('Windows: the sink configuration of your secret sink helper (docs/secret-sinks.md); '
+                               'the broker account gets a copy that only administrators can change (default: the '
+                               "last run's)"))
+    command.add_argument('--no-secret-sinks', action='store_const', const=False, dest='secret_sinks',
+                         help='Windows: the broker has no secret sinks')
     command.add_argument('--wheel', type=Path, help='install this akdbx wheel instead of the release wheel')
     command.add_argument('--python', type=Path,
                          help=('root-owned Python for the install (default: the last run\'s, else /usr/bin/python3); '
@@ -564,6 +570,12 @@ class Isolation:
         except (Refusal, OSError, ValueError) as exc:
             self.note(f'the saved setup answers in {path} are not used ({exc})')
             return {}
+
+    def windows_options(self):
+        """Refuse the options of akdbx isolate on Windows, for a run and for --undo."""
+        if getattr(self.args, 'secret_sinks', None) is not None:
+            raise Refusal('--secret-sinks and --no-secret-sinks are Windows options: on Linux the broker account takes '
+                          'its sinks from serve --secret-sinks and the root helper (docs/secret-sinks.md)')
 
     def settings(self):
         record = self.previous = self.load_record()
@@ -1211,6 +1223,7 @@ class Isolation:
         self.release_vault(record)
 
     def execute(self):
+        self.windows_options()
         self.resolve()
         self.own_code_note()
         self.settings()
@@ -1333,6 +1346,7 @@ class Isolation:
 
     # -- undo
     def undo(self):
+        self.windows_options()
         self.resolve()
         path = self.paths.record(self.user.pw_uid)
         record = self.load_record()

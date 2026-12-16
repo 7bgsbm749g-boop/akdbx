@@ -293,9 +293,10 @@ def test_the_cli_lists_no_slots_for_a_windows_broker_in_its_own_account():
     assert browser_slots.client_status(caps, None) == {}
 
 
-def test_secret_sinks_are_refused_with_the_reason(as_isolated, tmp_path):
-    with pytest.raises(SinkError, match='not yet available with a broker in its own account on Windows'):
-        SecretCaptures(object(), tmp_path / 'sinks.json')
+def test_an_isolated_broker_reads_its_sink_configuration(as_isolated, tmp_path):
+    # 0.79.0 to 0.84.0 refused --secret-sinks here; now the configuration's own checks apply (test_windows_sinks).
+    with pytest.raises(SinkError, match='invalid or unreadable private Windows sink configuration'):
+        SecretCaptures(object(), tmp_path / 'missing.json')
 
 
 # ----- trust file --------------------------------------------------------------------------------------
@@ -482,7 +483,6 @@ def test_the_isolated_broker_offers_the_cdp_route(as_isolated):
 def test_a_broker_of_this_user_keeps_its_routes():
     status = Broker(None, object()).dispatch({'action': 'ping'})
     assert 'cdp' in status['fill_routes'] and status['default_fill_route'] == 'cdp'
-    assert devtools_handoff.windows_refusal({'action': 'deliver-secret'}) is None
 
 
 def test_the_cli_leaves_the_cdp_refusal_to_the_broker():
@@ -519,16 +519,19 @@ def test_the_sid_must_be_written_as_windows_writes_it(trust_file):
 # ----- review round 2 ----------------------------------------------------------------------------------
 
 
-def test_a_locked_isolated_broker_refuses_secret_delivery_before_any_unlock_or_handle_use(monkeypatch, as_isolated):
+def test_an_isolated_broker_takes_secret_deliveries_to_its_sinks(monkeypatch, as_isolated):
     broker = _locked_broker()
-    monkeypatch.setattr(broker.secrets, 'deliver', lambda request: pytest.fail('the delivery reached the sinks'))
+    asked = []
+    monkeypatch.setattr(broker.secrets, 'deliver', lambda request: asked.append(request['sink']) or {'ok': True})
     response = broker.dispatch({'action': 'deliver-secret', 'sink_protocol': 1, 'sink': 'app-env',
                                 'field': 'client_secret', 'handle': 'h'})
-    assert response == {'ok': False, 'error': devtools_handoff.WINDOWS_SINK_REFUSAL + '; nothing written'}
-    assert 'windows_secret_sink_pipe' not in broker.dispatch({'action': 'ping'})
+    # The locked vault answers, not the refusal of 0.79.0 to 0.84.0; the unlocked delivery is in test_windows_sinks.
+    assert response == {'ok': False, 'error': 'vault locked'} and asked == []
+    assert broker.dispatch({'action': 'ping'})['windows_secret_sink_pipe'] is True
 
 
-def test_the_cli_shows_the_sink_refusal_before_its_sink_check(capsys):
+def test_the_cli_shows_the_sink_refusal_of_an_older_isolated_broker_before_its_sink_check(capsys):
+    # A broker in its own account of 0.79.0 to 0.84.0 says so with no windows_secret_sink_pipe.
     from types import SimpleNamespace
     from akdbx import capture_cli
     sent = []
@@ -546,7 +549,7 @@ def test_the_cli_shows_the_sink_refusal_before_its_sink_check(capsys):
     assert not devtools_handoff.broker_refuses_sinks({'windows_secret_sink_pipe': True})
 
 
-def test_the_isolated_broker_shows_its_cdp_profiles_and_slots_but_no_sink_pipe(as_isolated):
+def test_the_isolated_broker_shows_its_cdp_profiles_slots_and_sink_pipe(as_isolated):
     configured = ('password_browser_configured', 'card_browser_configured', 'identity_browser_configured',
                   'code_browser_configured')
     caps = {key: True for key in configured}
@@ -555,7 +558,7 @@ def test_the_isolated_broker_shows_its_cdp_profiles_and_slots_but_no_sink_pipe(a
     status = devtools_handoff.restrict(caps)
     assert all(status[key] is True for key in configured)
     assert status['browser_profile_root'] == 'C:\\slots' and status['browser_slots'] == ['one']
-    assert 'windows_secret_sink_pipe' not in status and status['fill_routes'] == ['cdp', 'extension']
+    assert status['windows_secret_sink_pipe'] is True and status['fill_routes'] == ['cdp', 'extension']
 
 
 def test_a_broker_of_this_user_keeps_its_cdp_profiles_and_sink_pipe():

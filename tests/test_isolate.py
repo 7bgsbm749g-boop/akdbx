@@ -414,6 +414,8 @@ def _undo(system):
     (dict(access='tailscale'), 'needs --tailscale-name'),
     (dict(access='tailscale', tailscale_name='node.tailnet.ts.net', tailnet_port=0), 'from 1 to 65535'),
     (dict(access='tailscale', tailscale_name='node.tailnet.ts.net', tailnet_port=70000), 'from 1 to 65535'),
+    (dict(access='relay', secret_sinks=Path('/home/alice/sinks.json')), 'are Windows options'),
+    (dict(access='relay', secret_sinks=False), 'are Windows options'),
 ])
 def test_refusals_change_nothing(system, values, needle):
     isolation = system.make(vault=system.vault, **values)
@@ -421,6 +423,14 @@ def test_refusals_change_nothing(system, values, needle):
         isolation.execute()
     assert isolation.changes == [] and system.grants == [] and system.chowns == []
     assert not system.paths.etc.exists() and not system.paths.units.exists()
+
+
+@pytest.mark.parametrize('sinks', [Path('/home/alice/sinks.json'), False])
+def test_undo_refuses_the_windows_sink_options(system, sinks):
+    isolation = system.make(undo=True, secret_sinks=sinks)
+    with pytest.raises(Refusal, match='are Windows options'):
+        isolation.undo()
+    assert isolation.changes == []
 
 
 def test_only_root_on_linux_may_run_it(system):

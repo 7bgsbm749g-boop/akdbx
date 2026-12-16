@@ -39,6 +39,7 @@ from . import __version__
 from .isolate_cli import (EXTENSION_PAIRING, MIN_PYTHON, PYTHON_VERSION, RECORD_VERSION, RELEASE_URL, SUMS_LIMIT,
                           WHEEL_LIMIT, Refusal)
 from .setup_cli import MARKER as SETUP_MARKER, TASK_NAME
+from .sink_helper import MAX_CONFIG as SINKS_LIMIT, SinkError
 from .ssh_agent import WINDOWS_SUFFIX as AGENT_SUFFIX
 
 ACCOUNT_PART = re.compile(r'[A-Za-z0-9-]{1,14}')
@@ -55,11 +56,12 @@ PIPE_PREFIX = '\\\\.\\pipe\\'
 # (with its .pth files, which pywin32 needs).
 ICACLS = Path(os.environ.get('SystemRoot', 'C:\\Windows')) / 'System32' / 'icacls.exe'
 BOOT = 'import site, sys; site.addsitedir(sys.argv.pop(1)); from akdbx.{module} import main; sys.exit(main())'
-# The service's command decides the SSH agent and the CDP profiles: a machine-wide AKDBX_SSH_AGENT,
-# AKDBX_SSH_AGENT_SOCKET or browser profile variable (defaults of akdbx serve for a broker that you start) must not
-# turn the agent on, move its pipe, or add a profile or slot root (a root and a profile together stop the broker).
+# The service's command decides the SSH agent, the CDP profiles and the secret sinks: a machine-wide AKDBX_SSH_AGENT,
+# AKDBX_SSH_AGENT_SOCKET, browser profile or AKDBX_SECRET_SINKS variable (defaults of akdbx serve for a broker that
+# you start) must not turn the agent on, move its pipe, add a profile or slot root (a root and a profile together
+# stop the broker), or give the broker sinks after --no-secret-sinks.
 SERVICE_ENV = ('AKDBX_SSH_AGENT', 'AKDBX_SSH_AGENT_SOCKET', 'AKDBX_BROWSER_PROFILE_ROOT',
-               'AKDBX_PASSWORD_BROWSER_PROFILE', 'AKDBX_CARD_BROWSER_PROFILE')
+               'AKDBX_PASSWORD_BROWSER_PROFILE', 'AKDBX_CARD_BROWSER_PROFILE', 'AKDBX_SECRET_SINKS')
 SERVICE_BOOT = ('import os, site, sys; [os.environ.pop(name, None) for name in ' + repr(SERVICE_ENV) + ']; '
                 'site.addsitedir(sys.argv.pop(1)); from akdbx.windows_service import main; sys.exit(main())')
 SCRIPT = 'import site, sys; site.addsitedir(sys.argv.pop(1)); {code}'
@@ -137,17 +139,21 @@ def wheel_version(path):
     return found.group(1) if found else None
 
 
-def has_cdp_route(version):
-    """A broker in its own account on Windows of this version takes the CLI's Chrome connection (0.84.0); an
-    unknown version counts as this akdbx."""
+def at_least(version, wanted):
+    """An akdbx of ``version`` is ``wanted`` (a tuple) or newer; an unknown version counts as this akdbx."""
     found = re.match(r'(\d+)\.(\d+)\.(\d+)', version or '')
-    return not found or tuple(map(int, found.groups())) >= (0, 84, 0)
+    return not found or tuple(map(int, found.groups())) >= wanted
+
+
+def has_cdp_route(version):
+    """A broker in its own account on Windows of this version takes the CLI's Chrome connection (0.84.0)."""
+    return at_least(version, (0, 84, 0))
 
 
 def service_argv(python, lib, pipe, vault, client_sid, keyfile=None, ssh_agent=False, agent_pipe=None, *,
-                 cdp_profile=None, default_route='extension'):
+                 cdp_profile=None, default_route='extension', sinks=None):
     """The service's command line: the installed akdbx, the vault in place, the relay origin, the fill routes, the
-    SSH agent (at ``agent_pipe`` when its default name is taken)."""
+    SSH agent (at ``agent_pipe`` when its default name is taken), the copy of the sink configuration (``sinks``)."""
     argv = [str(python), '-I', '-S', '-c', SERVICE_BOOT, str(lib), '--socket', pipe,
             'serve', str(vault), '--client-sid', client_sid, '--relay', '--default-fill-route', default_route]
     if cdp_profile is not None:
@@ -157,7 +163,14 @@ def service_argv(python, lib, pipe, vault, client_sid, keyfile=None, ssh_agent=F
         argv += ['--keyfile', str(keyfile)]
     if ssh_agent:
         argv += ['--ssh-agent'] + (['--ssh-agent-socket', agent_pipe] if agent_pipe else [])
+    if sinks is not None:
+        argv += ['--secret-sinks', str(sinks)]
     return argv
+
+
+# The broker account's copy of the user's sink configuration, in its install folder: administrators change it, the
+# broker account reads it (serve --secret-sinks; windows_security.check_acl trusts both).
+SINKS_NAME = 'sinks.json'
 
 
 class Paths:
@@ -631,6 +644,18 @@ class Host:
     def remove_machine(self, path):
         Path(path).unlink()
 
+    def write_account_file(self, path, data, sid):
+        """Replace a file that SYSTEM and administrators change and the account ``sid`` only reads (its access
+        list is set before the file takes its name)."""
+        path = Path(path)
+        temporary = path.with_name(path.name + '.new')
+        temporary.write_bytes(data)
+        with self.exact(temporary, write=True) as handle:
+            if handle is None:
+                raise PermissionError(f'{temporary} is a link')
+            self.set_security(handle, f'O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{sid})')
+        os.replace(temporary, path)
+
     def machine_problem(self, path, *, folders=()):
         """Why ``path`` (and the named folders in it) could be changed by an ordinary account, or None."""
         import pywintypes
@@ -827,6 +852,7 @@ class WindowsIsolation:
         self.applied_routes = None  # [CDP profile, default route] of the last run whose service started
         self.broker_version = None  # of the akdbx that this run leaves installed (plan_install)
         self.relay_changed = self.ssh_agent = self.agent_failed = False
+        self.sinks_source = self.sinks_data = self.sinks_shown = None  # the user's sink configuration and its bytes
         self.cdp_profile, self.default_route = None, 'extension'
         self.needed_folders = set()
         self.install_needed = False
@@ -999,6 +1025,12 @@ class WindowsIsolation:
         self.agent_pipe = self.pipe + AGENT_SUFFIX
         if self.host.service(self.account + AGENT_SUFFIX) is not None:
             self.agent_pipe = PIPE_PREFIX + digest_name(self.user_sid) + AGENT_SUFFIX
+        # The secret sinks: --secret-sinks FILE, else the last run's file; --no-secret-sinks removes them.
+        sinks = self.args.secret_sinks
+        if sinks is None:
+            sinks = prior.get('secret_sinks')
+            sinks = Path(sinks) if isinstance(sinks, str) and os.path.isabs(sinks) else None
+        self.sinks_source = self.absolute(sinks) if sinks else None
         # The CDP route, as on Linux: the user's CLI connects to the Chrome of this profile and lends that connection
         # to the broker, which never opens the profile itself. The extension stays the default route when setup
         # paired it.
@@ -1081,6 +1113,25 @@ class WindowsIsolation:
         path.write_bytes(data)
         return path
 
+    def read_sinks(self):
+        """The bytes of the user's sink configuration, checked as the helper and the broker check them."""
+        from .windows_sinks import parse_config
+        try:
+            data = self.host.read_private(self.sinks_source, limit=SINKS_LIMIT)
+        except FileNotFoundError:
+            raise Refusal(f'{self.sinks_source} does not exist: give the sink configuration of your secret sink '
+                          'helper (docs/secret-sinks.md), or --no-secret-sinks') from None
+        except (OSError, ValueError) as exc:
+            raise Refusal(f'{self.sinks_source} could not be read: {exc}') from None
+        try:
+            config = parse_config(data)
+        except SinkError as exc:
+            raise Refusal(f'{self.sinks_source}: {exc}') from None
+        # The copy decides what the broker delivers where: the change names it, for the administrator to check.
+        self.sinks_shown = ', '.join(f"{name} ({spec['field']} to {spec['path']})"
+                                     for name, spec in sorted(config['sinks'].items())) or 'none'
+        return data
+
     def plan_install(self):
         # Without --wheel the run leaves this akdbx installed: the release wheel, or the install that has it.
         self.broker_version = __version__ if self.args.wheel is None else wheel_version(self.absolute(self.args.wheel))
@@ -1127,7 +1178,14 @@ class WindowsIsolation:
                           'to the vault folder), not in your user folder or a drive root')
         if self.keyfile is not None:
             self.check_file(self.keyfile, 'key file')
+        if self.sinks_source is not None:
+            self.sinks_data = self.read_sinks()
         self.plan_install()
+        if self.sinks_data is not None and not at_least(self.broker_version, (0, 85, 0)):
+            # 0.79.0 to 0.84.0 refuse --secret-sinks in their own account: the service would not start.
+            raise Refusal(f'the broker that this run installs ({self.broker_version}) has no secret sinks in its own '
+                          'account: they need akdbx 0.85.0 or newer. Use a newer --wheel, or --no-secret-sinks to '
+                          'install this wheel without them')
         self.task_now = self.task_state()
         if self.user_pipes() and not self.task_now['running']:
             raise Refusal(f'{self.user} runs a broker outside its logon task ({", ".join(self.user_pipes())}): stop '
@@ -1150,7 +1208,8 @@ class WindowsIsolation:
                 'account': self.account, 'account_sid': self.account_sid, 'service': self.service_name,
                 'pipe': self.pipe, 'vault': str(self.vault), 'keyfile': str(self.keyfile) if self.keyfile else None,
                 'vault_place': self.place, 'access': self.access, 'origin': self.origin, 'relay_url': self.relay_url,
-                'ssh_agent': self.ssh_agent, 'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None,
+                'ssh_agent': self.ssh_agent, 'secret_sinks': str(self.sinks_source) if self.sinks_source else None,
+                'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None,
                 'default_route': self.default_route, 'applied_routes': self.applied_routes,
                 'python': str(self.python_choice),
                 'installed_with': self.installed_with,
@@ -1458,11 +1517,35 @@ class WindowsIsolation:
             pass
         self.change(f'write the trust file {path}', lambda: self.host.write_machine(path, text))
 
+    @property
+    def sinks_copy(self):
+        return self.install_dir / SINKS_NAME
+
+    def write_sinks(self):
+        """The broker account's copy of the user's sink configuration; a new copy restarts the broker."""
+        path = self.sinks_copy
+        try:
+            current = self.host.read_private(path, limit=SINKS_LIMIT)
+        except FileNotFoundError:
+            current = None
+        if self.sinks_data is None:
+            if current is not None:  # the service command loses --secret-sinks: write_service restarts it
+                self.change(f'remove the broker\'s sink configuration {path}', lambda: self.host.remove_machine(path))
+            return
+        if current == self.sinks_data:
+            return
+        self.restart_pending = True
+        self.save_record()
+        self.change(f'copy {self.sinks_source} to {path} for {self.account} (administrators change it, the broker '
+                    f'reads it); its sinks: {self.sinks_shown}',
+                    lambda: self.host.write_account_file(path, self.sinks_data, self.account_sid))
+
     def write_service(self):
         moved = self.agent_pipe if self.agent_pipe != self.pipe + AGENT_SUFFIX else None
         command = command_line(service_argv(self.python, self.lib, self.pipe, self.vault, self.user_sid,
                                             self.keyfile, self.ssh_agent, moved, cdp_profile=self.cdp_profile,
-                                            default_route=self.default_route))
+                                            default_route=self.default_route,
+                                            sinks=self.sinks_copy if self.sinks_data is not None else None))
         current = self.host.service(self.service_name)
         if current is not None and current['command'] == command and SERVICE_MARKER in current['description']:
             return
@@ -1555,6 +1638,7 @@ class WindowsIsolation:
                     raise Refusal(f'the broker account cannot open the vault or its key file: {problem[1]}')
                 if problem:
                     self.note(f'the broker can open the vault but not save it: {problem[1]}')
+            self.write_sinks()
             self.write_service()
             self.write_trust()
         finally:
@@ -1603,6 +1687,12 @@ class WindowsIsolation:
         self.next.append("If the unlock link later fails because the relay moved the broker to a new port, run this "
                          "command again: it writes the broker's new address to the trust file.")
         self.next.append(f"As {self.user}, run 'akdbx status' to get the unlock link, then unlock the vault.")
+        if self.sinks_data is not None:
+            self.next.append(f'As {self.user}, in your desktop session, keep your secret sink helper running (akdbx '
+                             f'0.85.0 or newer): python -m akdbx.windows_sinks "{self.sinks_source}". Start it if it '
+                             'is not running (a second helper cannot take the pipe of the first); it lets the broker '
+                             f'account deliver. After each change of {self.sinks_source}, run this command again and '
+                             'restart the helper.')
         if self.ssh_agent and not self.agent_failed:
             self.next.append(f'Use SSH_AUTH_SOCK={self.agent_pipe} for ssh and Git with the Windows OpenSSH client: '
                              "'akdbx ssh env --shell powershell' prints it, and 'akdbx ssh git-setup' signs commits.")
@@ -1628,8 +1718,7 @@ class WindowsIsolation:
                           + 'Your akdbx CLI connects to that Chrome and lends the connection to the broker, so run '
                             'akdbx 0.84.0 or newer as you.')
             self.next.append(routes + ' Window pins, native field pins and Android devices over adb are not '
-                                      'available with a broker in its own account on Windows, and neither are its '
-                                      'secret sinks yet.')
+                                      'available with a broker in its own account on Windows.')
         if first:
             self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
                              'your own broker: add them there.')
@@ -1776,6 +1865,10 @@ class WindowsIsolation:
                         raise Refusal(f"{self.user}'s own broker did not keep running after its start: run akdbx "
                                       'serve as that user to see why, fix it, and run --undo again')
             self.change(f"start {self.user}'s own broker (the logon task {TASK_NAME})", run)
+        copy = self.paths.install(record['account']) / SINKS_NAME
+        # Only a copy that this user's run made: an account that it made (its SID), not another user's broker.
+        if record.get('account_sid') and not self.others_broker(record['account']) and copy.exists():
+            self.change(f'remove the broker\'s sink configuration {copy}', lambda: self.host.remove_machine(copy))
         self.change(f'remove the record {path}', lambda: self.host.remove_machine(path))
         self.next.append(f"As {self.user}, run 'akdbx status' to check that your own broker answers.")
         self.next.append(EXTENSION_PAIRING.format(who='your own broker'))

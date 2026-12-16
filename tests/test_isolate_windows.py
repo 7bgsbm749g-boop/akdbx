@@ -221,6 +221,13 @@ class FakeHost:
 
     def remove_machine(self, path):
         Path(path).unlink()
+        self.private.pop(Path(path), None)
+
+    def write_account_file(self, path, data, sid):
+        self.calls.append(('write_account_file', Path(path), sid))
+        iso.write_file(path, data)
+        self.private[Path(path)] = data
+        self.sddl[Path(path)] = f'O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{sid})'
 
     def machine_problem(self, path, *, folders=()):
         return self.machine_problems.get(Path(path))
@@ -293,7 +300,7 @@ def host(tmp_path):
 def args(**values):
     base = dict(user=None, vault=None, keyfile=None, no_keyfile=False, vault_place=None, access=None,
                 tailscale_name=None, tailnet_port=None, relay_url=None, ssh_agent=None, wheel=None, python=None,
-                undo=False, dry_run=False, json=False)
+                undo=False, dry_run=False, json=False, secret_sinks=None)
     base.update(values)
     return SimpleNamespace(**base)
 
@@ -463,20 +470,21 @@ def test_the_service_command_alone_decides_the_ssh_agent_and_the_cdp_profiles(tm
         'import os, sys\n'
         'def main():\n'
         '    print([os.environ.get(name) for name in ("AKDBX_SSH_AGENT", "AKDBX_SSH_AGENT_SOCKET", '
-        '"AKDBX_BROWSER_PROFILE_ROOT", "AKDBX_PASSWORD_BROWSER_PROFILE", "AKDBX_CARD_BROWSER_PROFILE")], '
-        'sys.argv[1:])\n'
+        '"AKDBX_BROWSER_PROFILE_ROOT", "AKDBX_PASSWORD_BROWSER_PROFILE", "AKDBX_CARD_BROWSER_PROFILE", '
+        '"AKDBX_SECRET_SINKS")], sys.argv[1:])\n'
         '    return 0\n')
-    for agent in (False, True):
+    for agent, sinks in ((False, None), (True, 'C:\\Program Files\\akdbx\\akdbx-alice\\sinks.json')):
         argv = iso.service_argv(sys.executable, lib, '\\\\.\\pipe\\akdbx-alice', 'C:\\v.kdbx', USER_SID,
-                                ssh_agent=agent)
+                                ssh_agent=agent, sinks=sinks)
         env = dict(os.environ, AKDBX_SSH_AGENT='1', AKDBX_SSH_AGENT_SOCKET='\\\\.\\pipe\\akdbx-elsewhere',
                    AKDBX_BROWSER_PROFILE_ROOT='C:\\slots', AKDBX_PASSWORD_BROWSER_PROFILE='C:\\other',
-                   AKDBX_CARD_BROWSER_PROFILE='C:\\other')
+                   AKDBX_CARD_BROWSER_PROFILE='C:\\other', AKDBX_SECRET_SINKS='C:\\other\\sinks.json')
         # The command line as the Service Control Manager starts it.
         result = subprocess.run(iso.command_line(argv), capture_output=True, text=True, env=env, timeout=60)
-        expected = ['--socket', '\\\\.\\pipe\\akdbx-alice', 'serve', 'C:\\v.kdbx', '--client-sid', USER_SID,
-                    '--relay', '--default-fill-route', 'extension'] + (['--ssh-agent'] if agent else [])
-        assert result.stdout.strip() == f'{[None] * 5} {expected}', (result.stdout, result.stderr)
+        expected = (['--socket', '\\\\.\\pipe\\akdbx-alice', 'serve', 'C:\\v.kdbx', '--client-sid', USER_SID,
+                     '--relay', '--default-fill-route', 'extension'] + (['--ssh-agent'] if agent else [])
+                    + (['--secret-sinks', sinks] if sinks else []))
+        assert result.stdout.strip() == f'{[None] * 6} {expected}', (result.stdout, result.stderr)
 
 
 def test_the_ssh_agent_answer_of_akdbx_setup_is_used(host, tmp_path):
@@ -1041,6 +1049,10 @@ def test_a_run_that_stopped_before_its_account_leaves_the_broker_of_another_user
         make(host, tmp_path).execute()
     del host.create_account
     assert record(host)['account'] == 'akdbx-alice' and not record(host)['account_sid']
+    # The other user's broker has secret sinks: their copy stays.
+    theirs_copy = host.program / 'akdbx' / 'akdbx-alice' / 'sinks.json'
+    theirs_copy.parent.mkdir(parents=True, exist_ok=True)
+    theirs_copy.write_bytes(b'{"theirs": true}')
     # The domain alice gets the name meanwhile.
     theirs = f'akdbx broker of CORP\\alice (S-1-5-21-7-7-7-1001, {iso.ACCOUNT_MARKER})'
     host.accounts['akdbx-alice'] = {'comment': theirs, 'sid': OTHER_SID, 'password': 'x'}
@@ -1062,6 +1074,7 @@ def test_a_run_that_stopped_before_its_account_leaves_the_broker_of_another_user
     assert result['ok'] and host.services['akdbx-alice']['command'] == 'theirs'
     assert host.services['akdbx-alice']['state'] == RUNNING and ('stop_service', 'akdbx-alice') not in host.calls
     assert host.accounts['akdbx-alice']['password'] == 'x'
+    assert theirs_copy.read_bytes() == b'{"theirs": true}'
 
 
 def test_a_run_leaves_room_in_its_record_for_undo(host, tmp_path):
@@ -1274,7 +1287,8 @@ def test_the_cdp_profile_of_akdbx_setup_reaches_the_service_and_the_next_steps(h
     routes = [step for step in result['next'] if step.startswith('Pins use')]
     assert len(routes) == 1 and routes[0].startswith(f'Pins use the CDP route by default, with the Chrome of {profile}.')
     assert 'lends the connection to the broker, so run akdbx 0.84.0 or newer as you.' in routes[0]
-    assert 'neither are its secret sinks yet' in routes[0] and 'CDP pins' not in routes[0]
+    # 0.85.0: the broker account delivers to the secret sinks too, so the route step no longer names them.
+    assert 'secret sinks' not in routes[0] and 'CDP pins' not in routes[0]
     # The same answers again: nothing changes, and the routes are not repeated.
     host.relay['changed'] = False
     again = make(host, tmp_path, wheel=None).execute()
@@ -1365,3 +1379,94 @@ def test_an_earlier_broker_without_routes_gets_the_cdp_route_and_says_so(host, t
     result = make(host, tmp_path, wheel=None).execute()
     assert any(change.startswith('change the Windows service') for change in result['changes']), result['changes']
     assert any(step.startswith('Pins use the CDP route by default') for step in result['next']), result['next']
+
+
+# ----- secret sinks (0.85.0) ----------------------------------------------------------------------------
+
+
+def _sinks(host):
+    path = host.profile_dir / 'AppData' / 'Local' / 'akdbx' / 'sinks.json'
+    data = json.dumps({'version': 1, 'helper_pipe': '\\\\.\\pipe\\akdbx-alice-sinks', 'sinks': {'app-env': {
+        'entry_origin': 'https://example.test', 'field': 'client_secret',
+        'path': str(host.profile_dir / 'service' / 'app.env'), 'key': 'CLIENT_SECRET'}}}).encode()
+    host.private[path] = data
+    return path, data
+
+
+def test_the_sink_configuration_of_the_helper_reaches_the_broker_account(host, tmp_path):
+    source, data = _sinks(host)
+    result = make(host, tmp_path, secret_sinks=source).execute()
+    copy = host.program / 'akdbx' / 'akdbx-alice' / 'sinks.json'
+    # A copy that administrators change and the broker account only reads; the service command names it.
+    assert copy.read_bytes() == data and ('write_account_file', copy, ACCOUNT_SID) in host.calls
+    # The run names what the copy delivers where, for the administrator who runs it.
+    service_file = host.profile_dir / 'service' / 'app.env'
+    assert any(change.startswith('copy ') and change.endswith(f'its sinks: app-env (client_secret to {service_file})')
+               for change in result['changes']), result['changes']
+    assert host.sddl[copy] == f'O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{ACCOUNT_SID})'
+    command = host.services['akdbx-alice']['command']
+    assert command.endswith(' --secret-sinks ' + iso.command_line([copy])), command
+    assert record(host)['secret_sinks'] == str(source)
+    helper = [step for step in result['next'] if 'akdbx.windows_sinks' in step]
+    assert len(helper) == 1 and f'python -m akdbx.windows_sinks "{source}"' in helper[0]
+    # A rerun names the helper too: start it only if it is not running.
+    assert 'Start it if it is not running' in helper[0]
+    assert not any('secret sinks yet' in step for step in result['next'])
+    # A run with nothing new keeps them and changes nothing; it names the helper again (an earlier run may have
+    # stopped after the copy, before the broker started).
+    host.relay['changed'] = False
+    again = make(host, tmp_path, wheel=None).execute()
+    assert again['changes'] == [] and helper == [step for step in again['next'] if 'akdbx.windows_sinks' in step]
+    # A changed file: a new copy, and the broker restarts to read it.
+    changed = data.replace(b'CLIENT_SECRET', b'APP_SECRET')
+    host.private[source] = changed
+    third = make(host, tmp_path, wheel=None).execute()
+    assert copy.read_bytes() == changed
+    assert [change.split(' ')[0] for change in third['changes']] == ['copy', 'restart'], third['changes']
+    # --no-secret-sinks takes them away.
+    off = make(host, tmp_path, wheel=None, secret_sinks=False).execute()
+    assert not copy.exists() and '--secret-sinks' not in host.services['akdbx-alice']['command']
+    assert any(change.startswith("remove the broker's sink configuration") for change in off['changes'])
+    assert record(host)['secret_sinks'] is None
+
+
+def test_undo_removes_the_brokers_copy_of_the_sink_configuration(host, tmp_path):
+    source, _ = _sinks(host)
+    make(host, tmp_path, secret_sinks=source).execute()
+    copy = host.program / 'akdbx' / 'akdbx-alice' / 'sinks.json'
+    assert copy.exists()
+    undone = make(host, tmp_path, undo=True).undo()
+    assert undone['ok'] and not copy.exists()
+    assert any(change.startswith("remove the broker's sink configuration") for change in undone['changes'])
+
+
+@pytest.mark.parametrize('content, needle', [
+    (None, 'does not exist'),
+    (b'{"version": 2}', 'invalid or unreadable private Windows sink configuration'),
+    (b'not json', 'invalid or unreadable private Windows sink configuration'),
+])
+def test_a_sink_configuration_that_fails_its_checks_changes_nothing(host, tmp_path, content, needle):
+    source, _ = _sinks(host)
+    if content is None:
+        del host.private[source]
+    else:
+        host.private[source] = content
+    with pytest.raises(Refusal, match=needle):
+        make(host, tmp_path, secret_sinks=source).execute()
+    assert 'akdbx-alice' not in host.services and not (host.program / 'akdbx' / 'akdbx-alice' / 'sinks.json').exists()
+
+
+def test_an_older_wheel_with_secret_sinks_changes_nothing_and_says_why(host, tmp_path):
+    source, _ = _sinks(host)
+    old = _old_wheel(tmp_path, '0.84.0')
+    with pytest.raises(Refusal, match=r'installs \(0\.84\.0\) has no secret sinks .* --no-secret-sinks'):
+        make(host, tmp_path, wheel=old, secret_sinks=source).execute()
+    assert 'akdbx-alice' not in host.services and not (host.program / 'akdbx' / 'akdbx-alice' / 'sinks.json').exists()
+    # Kept from an earlier run: the same refusal before the old wheel stops the broker; without sinks it installs.
+    make(host, tmp_path, secret_sinks=source).execute()
+    command = host.services['akdbx-alice']['command']
+    with pytest.raises(Refusal, match='has no secret sinks'):
+        make(host, tmp_path, wheel=old).execute()
+    assert host.services['akdbx-alice']['command'] == command
+    result = make(host, tmp_path, wheel=old, secret_sinks=False).execute()
+    assert result['ok'] and '--secret-sinks' not in host.services['akdbx-alice']['command']

@@ -28,6 +28,14 @@ def local_path(value):
 def load_config(path):
     try:
         data, _ = security.read_private(local_path(str(path)), limit=sinks.MAX_CONFIG)
+    except Exception:
+        raise sinks.SinkError('invalid or unreadable private Windows sink configuration') from None
+    return parse_config(data)
+
+
+def parse_config(data):
+    """The sink configuration in these bytes (akdbx isolate checks the user's file with it before it copies it)."""
+    try:
         raw = json.loads(data.decode('utf-8'))
         if (not isinstance(raw, dict) or set(raw) != {'version', 'helper_pipe', 'sinks'}
                 or type(raw['version']) is not int or raw['version'] != 1
@@ -86,7 +94,10 @@ def write(sink, value):
 def handle(connection, config):
     with connection:
         try:
-            security.require_same_integrity(connection.peer)
+            if connection.peer is not None:
+                # Without a broker in its own account: a broker of this user, session and integrity level. With
+                # one, the pipe's access list lets in only this user and the broker account (serve).
+                security.require_same_integrity(connection.peer)
             request = receive_message(connection, deadline=time.monotonic() + 5)
             if (not isinstance(request, dict) or set(request) != {'sink_protocol', 'sink', 'digest', 'value'}
                     or type(request['sink_protocol']) is not int or request['sink_protocol'] != sinks.PROTOCOL):
@@ -103,8 +114,13 @@ def handle(connection, config):
 
 
 def deliver(config, sink, value):
-    with rpc.connect(config['helper_pipe']) as connection:
-        security.require_same_integrity(connection.peer)
+    from .runtime import client_sid
+    # A broker in its own account cannot open its desktop user's processes: the helper's pipe must belong to that
+    # user (a program of another account cannot make that user its owner).
+    owner = client_sid()
+    with rpc.connect(config['helper_pipe'], broker_sid=owner) as connection:
+        if owner is None:
+            security.require_same_integrity(connection.peer)
         send_message(connection, dict(sink_protocol=sinks.PROTOCOL, sink=sink['name'],
                                       digest=sinks.sink_digest(sink), value=value))
         reply = receive_message(connection, deadline=time.monotonic() + 5)
@@ -114,8 +130,16 @@ def deliver(config, sink, value):
 
 
 def serve(config, stop=None):
+    """Serve the helper pipe. With an isolated setup (its trust file names the broker account), that account may
+    connect too: a broker in its own account delivers through this helper of its desktop user."""
+    from .client_trust import TrustError, windows_broker_sid
+    try:
+        broker = windows_broker_sid()
+    except TrustError:
+        raise sinks.SinkError('the trust file of the isolated setup fails its checks') from None
     pipe = config['helper_pipe']
-    rpc.accept_connections(pipe, rpc.new_pipe(pipe, first=True), lambda conn: handle(conn, config), stop)
+    rpc.accept_connections(pipe, rpc.new_pipe(pipe, first=True, client=broker), lambda conn: handle(conn, config),
+                           stop, client=broker)
 
 
 def main():
