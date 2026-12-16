@@ -427,6 +427,16 @@ def test_the_ssh_agent_is_added_kept_and_removed(host, tmp_path):
     assert not any('SSH_AUTH_SOCK' in step for step in result['next'])
 
 
+def test_an_agent_pipe_name_that_an_older_broker_holds_is_not_used(host, tmp_path):
+    # akdbx 0.82.0 named the broker of a user alice-ssh akdbx-alice-ssh: its pipe is alice's default agent pipe.
+    host.services['akdbx-alice-ssh'] = {'state': RUNNING, 'command': 'older', 'description': iso.SERVICE_MARKER}
+    result = make(host, tmp_path, ssh_agent=True).execute()
+    moved = '\\\\.\\pipe\\' + iso.digest_name(USER_SID) + '-ssh'
+    assert result['ssh_auth_sock'] == moved and any(moved in step for step in result['next'])
+    assert host.services['akdbx-alice']['command'].endswith(f' --ssh-agent --ssh-agent-socket {moved}')
+    assert host.services['akdbx-alice-ssh']['command'] == 'older'
+
+
 def test_an_ssh_agent_that_did_not_start_is_not_recommended(host, tmp_path, monkeypatch):
     isolation = make(host, tmp_path, ssh_agent=True)
     monkeypatch.setattr(isolation, 'check_from_user', lambda: {'ok': True, 'ssh_agent': False})

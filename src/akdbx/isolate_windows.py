@@ -122,14 +122,15 @@ def command_line(argv):
     return subprocess.list2cmdline([str(part) for part in argv])
 
 
-def service_argv(python, lib, pipe, vault, client_sid, keyfile=None, ssh_agent=False):
-    """The service's command line: the installed akdbx, the vault in place, the relay origin, the SSH agent."""
+def service_argv(python, lib, pipe, vault, client_sid, keyfile=None, ssh_agent=False, agent_pipe=None):
+    """The service's command line: the installed akdbx, the vault in place, the relay origin, the SSH agent (at
+    ``agent_pipe`` when its default name is taken)."""
     argv = [str(python), '-I', '-S', '-c', SERVICE_BOOT, str(lib), '--socket', pipe,
             'serve', str(vault), '--client-sid', client_sid, '--relay']
     if keyfile is not None:
         argv += ['--keyfile', str(keyfile)]
     if ssh_agent:
-        argv += ['--ssh-agent']
+        argv += ['--ssh-agent'] + (['--ssh-agent-socket', agent_pipe] if agent_pipe else [])
     return argv
 
 
@@ -964,6 +965,11 @@ class WindowsIsolation:
         # As on Linux: --ssh-agent or --no-ssh-agent, else the last run, else what akdbx setup saved.
         ssh = self.args.ssh_agent
         self.ssh_agent = bool(ssh if ssh is not None else prior.get('ssh_agent', saved.get('ssh_agent')))
+        # The agent pipe is the broker's pipe name plus -ssh. akdbx 0.82.0 could name another user's broker
+        # USER-ssh, whose pipe has that name: then the agent takes a name from the SID digest, which no account has.
+        self.agent_pipe = self.pipe + AGENT_SUFFIX
+        if self.host.service(self.account + AGENT_SUFFIX) is not None:
+            self.agent_pipe = PIPE_PREFIX + digest_name(self.user_sid) + AGENT_SUFFIX
 
     # -- checks before the first change
     def check_file(self, path, what):
@@ -1404,8 +1410,9 @@ class WindowsIsolation:
         self.change(f'write the trust file {path}', lambda: self.host.write_machine(path, text))
 
     def write_service(self):
+        moved = self.agent_pipe if self.agent_pipe != self.pipe + AGENT_SUFFIX else None
         command = command_line(service_argv(self.python, self.lib, self.pipe, self.vault, self.user_sid,
-                                            self.keyfile, self.ssh_agent))
+                                            self.keyfile, self.ssh_agent, moved))
         current = self.host.service(self.service_name)
         if current is not None and current['command'] == command and SERVICE_MARKER in current['description']:
             return
@@ -1531,10 +1538,6 @@ class WindowsIsolation:
                 'ssh_auth_sock': self.agent_pipe if self.ssh_agent and not self.agent_failed else None,
                 'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
 
-    @property
-    def agent_pipe(self):
-        """The broker's SSH agent pipe (ssh_agent.default_endpoint of its pipe)."""
-        return self.pipe + AGENT_SUFFIX
 
     def next_steps(self, first):
         if first or (self.previous or {}).get('origin') != self.origin:
