@@ -3,7 +3,8 @@
 Each fill that an agent asks for over the broker socket (password, TOTP, card,
 identity, texted code, generated password, captured secret, Android sign-in)
 adds one line: when, which entry and site, the route, and whether it was
-filled. The line never holds a secret. An agent opens a fill session at the
+filled. A delivery to a paired Android phone (mobile.py) adds a line too, with
+no session. The line never holds a secret. An agent opens a fill session at the
 start of a task and names it on its fills (AKDBX_FILL_SESSION); at the end it
 reads the session's fills and the fills that named no session, and tells the
 user about any fill it did not ask for.

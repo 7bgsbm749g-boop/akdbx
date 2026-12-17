@@ -1,4 +1,5 @@
 """Real loopback TLS and KDBX, synthetic device and relying party."""
+import functools
 import hashlib
 from http.client import HTTPSConnection
 import json
@@ -15,10 +16,11 @@ from fido2.server import Fido2Server
 from fido2.webauthn import PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity
 from pykeepass import PyKeePass
 
-from akdbx import mobile, passkeys as pk
+from akdbx import android_attestation, mobile, passkeys as pk
 from akdbx.broker import Broker
 from akdbx.broker_identity import Identity
 from akdbx.local_https import start_local_unlock_server
+from test_android_attestation import Phone
 from test_broker import RecordingTyper
 from test_local_https import free_port, post
 from test_windows_unlock import certificates  # noqa: F401
@@ -29,6 +31,9 @@ WEB = 'https://login.example.com'
 APP = 'android:apk-key-hash:' + pk.b64url(hashlib.sha256(b'test certificate').digest())
 
 
+KEY = {'level': 'TEE', 'boot': 'verified', 'locked': True}
+
+
 class Device:
     def __init__(self, broker, server, cert):
         self.broker, self.server, self.cert = broker, server, cert
@@ -37,6 +42,12 @@ class Device:
                                                      serialization.PublicFormat.SubjectPublicKeyInfo)
         self.public = pk.b64url(public)
         self.code = hashlib.sha256(mobile.DOMAIN + server.context.mobile_tls_key + public).hexdigest()[:32]
+        # The key's attestation from a synthetic root that the broker trusts in these tests.
+        self.phone = Phone()
+        challenge = hashlib.sha256(mobile.DOMAIN + server.context.mobile_tls_key).digest()
+        self.chain = [pk.b64url(c) for c in self.phone.chain(self.key, challenge)]
+        broker.mobile.attest = functools.partial(android_attestation.describe, roots=self.phone.roots,
+                                                 apps=self.phone.apps)
 
     def pair(self, *, register=False, passwords=False):
         receipt = self.broker.dispatch(dict(action='android-pair', device=self.code,
@@ -44,9 +55,13 @@ class Device:
         url = urlsplit(receipt['pairing_url'])
         return url.path + '?' + url.query
 
-    def approve(self, path, password=MASTER):
-        return post(self.server.server_port, self.cert, path, urlencode(dict(password=password, confirmed='yes')),
+    def approve(self, path, password=MASTER, attest=True):
+        code = post(self.server.server_port, self.cert, path, urlencode(dict(password=password, confirmed='yes')),
                     urlsplit(self.server.local_origin).netloc, self.server.local_origin)[0]
+        if code == 200 and attest:
+            # The app's first call after an approval: the status with the key's attestation.
+            assert self.call(kind='status', attestation=self.chain)['key'] == KEY
+        return code
 
     def send(self, body, headers=None):
         conn = HTTPSConnection('localhost', self.server.server_port,
@@ -95,7 +110,7 @@ def test_enrollment_grants_replay_and_lock(device):
     path = d.pair()
     assert d.approve(path, 'wrong') == 401
     assert d.approve(path) == 200 and d.approve(path) == 404
-    assert d.call(kind='status') == dict(ok=True, register=False, passwords=False)
+    assert d.call(kind='status') == dict(ok=True, register=False, passwords=False, key=KEY)
     assert d.call(kind='password', origin=WEB) == mobile.DENIED
     assert d.approve(d.pair(passwords=True)) == 200
     body = d.signed(dict(kind='password', origin=WEB))
@@ -215,6 +230,14 @@ def test_android_keystore_to_loopback_broker(device):
     def run(*args):
         subprocess.run([adb, *args], timeout=15, check=True, stdout=subprocess.DEVNULL)
 
+    # The lab's key needs no unlock (instrumentation cannot unlock it) and the emulator's attestation has its own
+    # root: the broker side accepts both here, and checks the rest of the chain.
+    def lab(chain, public, challenge):
+        top = android_attestation.x509.load_der_x509_certificate(chain[-1])
+        return android_attestation.describe(chain, public, challenge, apps=None, need_user=False,
+                                            roots={hashlib.sha256(android_attestation._spki(top)).hexdigest()},
+                                            levels={0: 'software', **android_attestation.LEVELS})
+    d.broker.mobile.attest = lab
     run('reverse', '--no-rebind', endpoint, endpoint)
     try:
         with subprocess.Popen([adb, 'shell', 'am', 'instrument', '-w', '-e', 'case', 'broker',
@@ -232,6 +255,45 @@ def test_android_keystore_to_loopback_broker(device):
         pytest.fail('Android lab did not confirm the selected synthetic login')
     finally:
         run('reverse', '--remove', endpoint)
+
+
+def test_a_grant_answers_only_after_the_attestation_of_its_key(device):
+    d = device
+    assert d.approve(d.pair(passwords=True), attest=False) == 200
+    # Nothing runs before the attestation: no lookup, and no status without it.
+    assert d.call(kind='password', origin=WEB) == mobile.DENIED
+    assert d.call(kind='password', origin=WEB, attestation=d.chain) == mobile.DENIED
+    assert d.call(kind='status') == mobile.DENIED
+    # A chain of another key, or a key that works without the user's unlock, gets the reason.
+    other = pk.new_key()
+    challenge = hashlib.sha256(mobile.DOMAIN + d.server.context.mobile_tls_key).digest()
+    reply = d.call(kind='status', attestation=[pk.b64url(c) for c in d.phone.chain(other, challenge)])
+    assert reply == dict(ok=False, error='attestation: the attestation describes another key')
+    weak = [pk.b64url(c) for c in d.phone.chain(d.key, challenge, user=False, timeout=None)]
+    assert d.call(kind='status', attestation=weak)['error'] == "attestation: the key can be used without the user's unlock"
+    assert d.call(kind='status', attestation=d.chain) == dict(ok=True, register=False, passwords=True, key=KEY)
+    assert d.call(kind='password', origin=WEB)['choices']
+    # A new approval of the same device needs a new attestation.
+    assert d.approve(d.pair(passwords=True), attest=False) == 200
+    assert d.call(kind='password', origin=WEB) == mobile.DENIED
+
+
+def test_each_delivery_to_the_phone_adds_a_fill_log_line(device):
+    d = device
+    assert d.approve(d.pair(passwords=True)) == 200
+    request = dict(kind='password', origin=WEB)
+    selection = next(c['selection'] for c in d.call(**request)['choices'] if c['username'] == 'mobile-test')
+    assert not d.broker.fill_log.lines  # the account list delivers nothing
+    assert d.call(**request, selection=selection)['password'] == 'test-password'
+    line = dict(d.broker.fill_log.lines[-1])
+    assert 'test-password' not in json.dumps(line)
+    assert line['action'] == 'android-phone' and line['route'] == mobile.PHONE_ROUTE
+    assert line['outcome'] == 'filled' and line['mode'] == 'password' and line['session'] is None
+    assert line['entry'] == {'title': 'Mobile test', 'site': WEB} and line['target_site'] == WEB
+    # The review of fills that named no session shows it.
+    review = d.broker.dispatch({'action': 'fill-session-start', 'label': 'check'})
+    ended = d.broker.dispatch({'action': 'fill-session-end', 'fill_session': review['fill_session']})
+    assert any(item['route'] == mobile.PHONE_ROUTE and item['session'] is None for item in ended['lines'])
 
 
 def test_selection_invalid_after_same_metadata_revision(device):

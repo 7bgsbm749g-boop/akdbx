@@ -13,7 +13,8 @@ import androidx.credentials.CredentialManager
 class MainActivity : Screen() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        home()
+        home(if (Remote.upgrade(this)) "Pair this phone again: AKDBX now keeps a device key that each use " +
+            "unlocks with your biometric or screen lock, and the broker checks it." else "")
     }
 
     private fun home(message: String = "") {
@@ -111,7 +112,7 @@ class MainActivity : Screen() {
         button("Cancel") { home() }
     }
 
-    private fun check(remote: Remote) {
+    private fun check(remote: Remote) = unlockKey("Check pairing", remote.origin) {
         work("Checking pairing", "No active approval. Check the broker address and pair again after a lock or restart.",
             { remote.check() }) { reply ->
             remote.save(this, reply)

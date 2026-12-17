@@ -5,6 +5,12 @@ signing key. The device pins that TLS key on every subsequent connection.
 Only the local CLI can create a pairing link. The private page authorizes
 the provider to verify Android caller identity and user presence, like the
 desktop extension does for a browser. No client can download a vault here.
+
+The first signed call after the approval must carry the attestation of the
+device key (android_attestation): the key is in the phone's secure hardware,
+needs the user's biometric or screen lock for each use, and belongs to the
+official app. Until it does, the grant answers nothing. Each password, code
+or passkey sign-in that the phone receives adds a line to the fill log.
 """
 from __future__ import annotations
 
@@ -17,7 +23,7 @@ import secrets
 import threading
 from types import SimpleNamespace
 
-from . import passkeys as pk, totp
+from . import android_attestation, passkeys as pk, totp
 from .broker_identity import canonical_origin
 from .passkey_window import _usable
 from .versions import live_entries
@@ -28,6 +34,8 @@ DOMAIN = b'akdbx-android-v1\0'
 DEVICE = re.compile('[0-9a-f]{32}')
 MAX_BODY = 96 * 1024
 DENIED = {'ok': False}
+# The fill log's route for a delivery to a paired phone: the phone asked for it, not a CLI request.
+PHONE_ROUTE = 'android-phone'
 
 
 def _options(request):
@@ -65,6 +73,7 @@ class Mobile:
         self.lock = threading.Lock()
         self.pending = {}
         self.grants = {}
+        self.attest = android_attestation.describe
 
     def control(self, request):
         device = request.get('device')
@@ -85,7 +94,7 @@ class Mobile:
                 return dict(ok=False, error='too many pending Android pairings')
             token = secrets.token_urlsafe(32)
             self.pending[token] = SimpleNamespace(device=device, until=now + 600, challenges={}, creates={},
-                                                   key=secrets.token_bytes(32), selections={},
+                                                   key=secrets.token_bytes(32), selections={}, attested=None,
                                                    passwords=request.get('passwords') is True,
                                                    register=request.get('register') is True)
         return dict(ok=True, device=device, pairing_url=base + PAIR + '?token=' + token)
@@ -146,6 +155,21 @@ class Mobile:
             with self.lock:
                 if grant.challenges.pop(request.pop('nonce'), 0) <= self.broker.clock():
                     return DENIED
+            chain = request.pop('attestation', None)
+            if grant.attested is None:
+                # Only a status call with the key's attestation runs before the key is attested.
+                if request.get('kind') != 'status' or not isinstance(chain, list) or len(chain) > 16:
+                    return DENIED
+                try:
+                    attested = self.attest([pk.unb64url(item) for item in chain], public,
+                                           hashlib.sha256(DOMAIN + tls_key).digest())
+                except android_attestation.Refused as exc:
+                    # The phone proved the paired key: it may learn why the key is refused (an older app).
+                    return dict(ok=False, error=f'attestation: {exc}')
+                with self.lock:
+                    if self.grants.get(device) is not grant:
+                        return DENIED
+                    grant.attested = attested
             def operation():
                 with self.lock:
                     if self.grants.get(device) is not grant:
@@ -159,7 +183,7 @@ class Mobile:
     def _perform(self, grant, request):
         kind = request['kind']
         if kind == 'status':
-            return dict(ok=True, passwords=grant.passwords, register=grant.register)
+            return dict(ok=True, passwords=grant.passwords, register=grant.register, key=grant.attested)
         selected = request.pop('selection', None)
         if kind in ('get', 'create'):
             parsed, site = _options(request)
@@ -225,14 +249,27 @@ class Mobile:
             elif hmac.compare_digest(selected, ref):
                 grant.selections.pop(lookup)
                 if kind == 'password':
-                    return dict(ok=True, username=name, password=entry.password)
-                if kind == 'totp':
-                    return dict(ok=True, code=totp.code_at(totp.read_configuration(entry), self.broker.wall_clock()))
-                result = pk.assertion(cred.rp_id, request['origin'], parsed['challenge'], cred.credential_id,
-                                      cred.private_key_pem, cred.user_handle, be=cred.be, bs=cred.bs,
-                                      client_hash=pk.unb64url(request['hash']) if 'hash' in request else None)
-                return dict(ok=True, credential=result)
+                    reply = dict(ok=True, username=name, password=entry.password)
+                elif kind == 'totp':
+                    reply = dict(ok=True, code=totp.code_at(totp.read_configuration(entry), self.broker.wall_clock()))
+                else:
+                    result = pk.assertion(cred.rp_id, request['origin'], parsed['challenge'], cred.credential_id,
+                                          cred.private_key_pem, cred.user_handle, be=cred.be, bs=cred.bs,
+                                          client_hash=pk.unb64url(request['hash']) if 'hash' in request else None)
+                    reply = dict(ok=True, credential=result)
+                self._log(kind, entry, site)
+                return reply
         return dict(ok=True, choices=choices) if selected is None else DENIED
+
+
+    def _log(self, kind, entry, site):
+        """The fill log line of a delivery to the phone; it names no fill session."""
+        log = getattr(self.broker, 'fill_log', None)
+        if log is None:
+            return
+        log.begin({})
+        log.record('android-phone', {'target_url': site}, {'ok': True, 'android_delivery': PHONE_ROUTE},
+                   {'entries': [entry], 'mode': 'passkey' if kind == 'get' else kind}, None)
 
 
 def handle_mobile(handler, state):

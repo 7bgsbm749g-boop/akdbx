@@ -1,6 +1,11 @@
 package org.akdbx.provider
 
 import android.app.Activity
+import android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import android.hardware.biometrics.BiometricPrompt
+import android.os.CancellationSignal
+import android.os.SystemClock
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Typeface
@@ -12,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 import java.util.concurrent.Executors
 
@@ -20,6 +26,11 @@ private val tasks = Executors.newSingleThreadExecutor()
 abstract class Screen : Activity() {
     private lateinit var column: LinearLayout
     private var version = 0
+    private val unlock = CancellationSignal()
+    // A biometric or screen lock prompt is open: the activity stops while the screen lock is shown.
+    protected var prompting = false
+    // When the user last unlocked the device key (elapsedRealtime), 0 before.
+    private var unlockedAt = 0L
     private val Int.dp get() = (this * resources.displayMetrics.density).toInt()
 
     override fun attachBaseContext(base: Context) {
@@ -99,6 +110,12 @@ abstract class Screen : Activity() {
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         isSaveEnabled = false
         filterTouchesWhenObscured = true
+        if (secret) {
+            // Keep the password from accessibility services that do not declare themselves as tools for it,
+            // and from the keyboard's learning.
+            setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
+            imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
         setTextColor(getColor(R.color.text_primary))
         setHintTextColor(getColor(R.color.text_secondary))
         column.addView(this)
@@ -115,9 +132,34 @@ abstract class Screen : Activity() {
             val result = runCatching(task)
             runOnUiThread {
                 if (isDestroyed || isFinishing || current != version) return@runOnUiThread
-                result.fold(done) { refused(failure) }
+                result.fold(done) { refused((it as? Refusal)?.message ?: failure) }
             }
         }
+    }
+
+    /** Ask for the biometric or screen lock that unlocks the device key, then run [then]. */
+    fun unlockKey(title: String, subtitle: String, then: () -> Unit) {
+        // The unlock lasts AUTH_SECONDS; ask again shortly before it ends.
+        if (unlockedAt != 0L && SystemClock.elapsedRealtime() - unlockedAt < (AUTH_SECONDS - 10) * 1000L) return then()
+        prompting = true
+        BiometricPrompt.Builder(this).setTitle(title).setSubtitle(subtitle)
+            .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
+            .build().authenticate(unlock, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    prompting = false
+                    unlockedAt = SystemClock.elapsedRealtime()
+                    if (!isFinishing && !isDestroyed) then()
+                }
+                override fun onAuthenticationError(code: Int, message: CharSequence) {
+                    prompting = false
+                    if (!isFinishing && !isDestroyed) refused(message.toString())
+                }
+            })
+    }
+
+    override fun onDestroy() {
+        unlock.cancel()
+        super.onDestroy()
     }
 
     open fun refused(reason: String) {

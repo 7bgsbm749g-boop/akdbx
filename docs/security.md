@@ -72,6 +72,8 @@
   (`akdbx fill-session end`) checks the session's fills and the fills that named no session. It tells you
   about any fill that it did not ask for. This finds the misuse of fills by another program of your user
   after the fact; it does not stop it. Fills that you start in the extension popup are not in the log.
+  Each password, code or passkey sign-in that a paired Android phone receives is in the log, with the
+  route `android-phone` (0.89.0).
 
 This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** fully protect against a malicious process running as your OS user: the broker's memory block on Linux and Windows stops it from reading the unlocked vault out of a running broker, and on macOS the debugging policy stops it unless a debugger is authorized (see the exceptions above); it can still read the encrypted vault file, record the master password when you type it on that computer, show a fake unlock page, or change the files that start the broker and wait for the next start. It also does not protect against a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
 

@@ -1069,6 +1069,8 @@ the session ID private, as a handle. In the `end` result:
   and earlier ones that no other review has shown (for example between two
   tasks). They can be the user's own CLI use or another agent without a
   session; they can also be another program of the user that uses the broker.
+  A line with the route `android-phone` is a sign-in on the user's paired
+  Android phone: name it as such when you report it.
 - `in_progress` above 0: a fill that names the session is still running. Run
   `end` again when your fills have finished; the result then has it.
   `unnamed_in_progress_at_end` above 0: a fill without a session was running

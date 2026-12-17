@@ -2,10 +2,7 @@ package org.akdbx.provider
 
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.hardware.biometrics.BiometricManager.Authenticators.*
-import android.hardware.biometrics.BiometricPrompt
 import android.os.Bundle
-import android.os.CancellationSignal
 import android.service.autofill.Dataset
 import android.service.autofill.Field
 import android.service.autofill.Presentations
@@ -18,7 +15,6 @@ import androidx.credentials.provider.PendingIntentHandler as Handler
 import org.json.JSONObject
 
 class RequestActivity : Screen() {
-    private val cancel = CancellationSignal()
     private val website = WebsiteCheck()
     private lateinit var kind: String
     private lateinit var caller: Caller
@@ -27,7 +23,6 @@ class RequestActivity : Screen() {
     private var allowed = emptySet<String>()
     private var account = ""
     private val local by lazy { localMode }
-    private var prompting = false
     private val timeout = Runnable { finish() }
 
     override fun onStop() {
@@ -114,21 +109,8 @@ class RequestActivity : Screen() {
             } else {
                 val remote = Remote.load(this)
                 label("Broker · ${remote.origin}")
-                button("Verify and continue", true) {
-                    prompting = true
-                    BiometricPrompt.Builder(this).setTitle(title).setSubtitle(domain)
-                        .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
-                        .build().authenticate(cancel, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
-                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                                prompting = false
-                                if (!isFinishing && !isDestroyed) use(request) { remote }
-                            }
-                            override fun onAuthenticationError(code: Int, message: CharSequence) {
-                                prompting = false
-                                if (!isFinishing && !isDestroyed) refused(message.toString())
-                            }
-                        })
-                }
+                // The device key signs only after this unlock: the broker gets no request without it.
+                button("Verify and continue", true) { unlockKey(title, domain) { use(request) { remote } } }
             }
             button("Cancel") { finish() }
         }
@@ -151,9 +133,10 @@ class RequestActivity : Screen() {
             choices.forEach { choice ->
                 val name = choice.getString("username").ifEmpty { "Unnamed account" }
                 button(name + "\n" + choice.getString("title")) {
-                    work("Completing request", error, {
+                    fun complete() = work("Completing request", error, {
                         vault.call(request.put("selection", choice.getString("selection")))
                     }, ::deliver)
+                    if (local) complete() else unlockKey(name, caller.destination) { complete() }
                 }
             }
             button("Cancel") { finish() }
@@ -195,7 +178,6 @@ class RequestActivity : Screen() {
     override fun onDestroy() {
         window.decorView.removeCallbacks(timeout)
         website.close()
-        cancel.cancel()
         super.onDestroy()
     }
 }

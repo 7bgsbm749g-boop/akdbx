@@ -3,6 +3,7 @@ package org.akdbx.provider
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import org.json.JSONArray
 import okhttp3.CertificatePinner
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,13 +27,17 @@ fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
 val Context.config get() = getSharedPreferences("provider", Context.MODE_PRIVATE)
 val Context.localMode get() = config.getBoolean("local", false)
-val Context.ready get() = if (localMode) vaultFile.exists() else config.contains("pin")
+val Context.ready get() = if (localMode) vaultFile.exists() else config.contains("pin") && Remote.hasKey()
 
 // Last confirmed grant controls the chooser. The broker still checks every operation.
 val Context.canFillPasswords get() = ready && (localMode || config.getBoolean("passwords", false))
 val Context.canRegister get() = ready && (localMode || config.getBoolean("register", false))
 
-private const val DEVICE = "akdbx-device-v1"
+// The device key needs the user's biometric or screen lock; the key of older versions did not.
+private const val DEVICE = "akdbx-device-v2"
+private const val OLD_DEVICE = "akdbx-device-v1"
+// One unlock lets the key sign for this long: a sign-in signs twice (the account list, then the choice).
+const val AUTH_SECONDS = 60
 private val domain = "akdbx-android-v1\u0000".toByteArray()
 internal val http = OkHttpClient.Builder()
     .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
@@ -55,12 +60,44 @@ internal fun interface Vault {
     fun call(request: JSONObject): JSONObject
 }
 
+/** A refusal whose text the user can act on. */
+class Refusal(message: String) : Exception(message)
+
 internal class Remote private constructor(val origin: String, val pin: String, val code: String, transport: OkHttpClient = http) : Vault {
     companion object {
         private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
+        fun hasKey() = runCatching { store().containsAlias(DEVICE) }.getOrDefault(false)
+
+        /** A pairing of an older version, whose key works without the user's unlock, is removed. */
+        fun upgrade(context: Context): Boolean {
+            if (!context.config.contains("pin") || hasKey()) return false
+            forget(context)
+            return true
+        }
+
+        // The key is made in the phone's secure hardware and attested for this broker's TLS key. Each use needs
+        // the user's biometric or screen lock, except in the instrumented lab, which cannot unlock.
+        private fun generate(challenge: ByteArray, userAuth: Boolean) {
+            KeyPairGenerator.getInstance("EC", "AndroidKeyStore").apply {
+                initialize(KeyGenParameterSpec.Builder(DEVICE, KeyProperties.PURPOSE_SIGN)
+                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .setAttestationChallenge(challenge)
+                    .apply {
+                        if (userAuth) {
+                            setUserAuthenticationRequired(true)
+                            setUserAuthenticationParameters(AUTH_SECONDS,
+                                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL)
+                            setInvalidatedByBiometricEnrollment(false)
+                        }
+                    }.build())
+                generateKeyPair()
+            }
+        }
+
         // Only the public broker identity endpoint is used before pinning.
-        fun discover(address: String, transport: OkHttpClient = http): Remote {
+        internal fun discover(address: String, transport: OkHttpClient = http, userAuth: Boolean = true): Remote {
             val origin = site(address)
             require(address.trimEnd('/') == origin)
             val cert = transport.newCall(Request.Builder().url("$origin/.well-known/akdbx-identity").build())
@@ -68,14 +105,10 @@ internal class Remote private constructor(val origin: String, val pin: String, v
                     require(response.isSuccessful)
                     response.handshake!!.peerCertificates.first()
                 }
-            if (!store().containsAlias(DEVICE)) {
-                KeyPairGenerator.getInstance("EC", "AndroidKeyStore").apply {
-                    initialize(KeyGenParameterSpec.Builder(DEVICE, KeyProperties.PURPOSE_SIGN)
-                        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                        .setDigests(KeyProperties.DIGEST_SHA256).build())
-                    generateKeyPair()
-                }
-            }
+            // A new connection gets a new key, attested for this broker.
+            store().deleteEntry(OLD_DEVICE)
+            store().deleteEntry(DEVICE)
+            generate((domain + cert.publicKey.encoded).hash(), userAuth)
             val public = store().getCertificate(DEVICE).publicKey.encoded
             val device = (domain + cert.publicKey.encoded + public).hash().hex().take(32)
             return Remote(origin, CertificatePinner.pin(cert), device, transport)
@@ -86,6 +119,7 @@ internal class Remote private constructor(val origin: String, val pin: String, v
         }
 
         fun forget(context: Context) {
+            store().deleteEntry(OLD_DEVICE)
             store().deleteEntry(DEVICE)
             context.config.edit().remove("code").remove("pin").remove("origin")
                 .remove("register").remove("passwords").apply()
@@ -116,14 +150,22 @@ internal class Remote private constructor(val origin: String, val pin: String, v
         val req = Request.Builder().url("$origin/android/v1")
             .post(body.toString().toByteArray().toRequestBody("application/json".toMediaType())).build()
         return (if (slow) registerClient else client).newCall(req).execute().use {
-            require(it.isSuccessful)
             val source = it.body!!.source()
             require(!source.request(1024 * 1024))
-            JSONObject(source.readUtf8()).also { reply -> require(reply.getBoolean("ok")) }
+            val reply = JSONObject(source.readUtf8())
+            val error = reply.optString("error")
+            if (error.startsWith("attestation: ")) {
+                throw Refusal("The broker refused this phone's key: ${error.removePrefix("attestation: ")}. " +
+                    "Update AKDBX, forget this broker and pair again.")
+            }
+            require(it.isSuccessful && reply.getBoolean("ok"))
+            reply
         }
     }
 
-    fun check() = call(JSONObject().put("kind", "status"))
+    // The first call after an approval sends the key's attestation; the broker answers nothing before it.
+    fun check() = call(JSONObject().put("kind", "status").put("attestation",
+        JSONArray(store().getCertificateChain(DEVICE).map { it.encoded.url64() })))
 
     override fun call(request: JSONObject): JSONObject {
         // Only a registration commits the vault and can take minutes; the nonce fetch stays quick.
