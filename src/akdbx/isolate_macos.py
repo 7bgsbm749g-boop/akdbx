@@ -35,10 +35,19 @@ STOP_CHECKS = 40  # quarter-second checks that launchd has removed a job after b
 # Whether the Python's OpenSSL finds root certificates (the python.org Python has none until its
 # Install Certificates.command runs).
 # A CA file counts when OpenSSL loads certificates from it; a CA folder (loaded only when a connection needs it)
-# when it has a certificate under its hash name.
-CERTIFICATES = ('import os, re, ssl; p = ssl.get_default_verify_paths(); '
-                'print(int(bool(ssl.create_default_context().get_ca_certs() or p.capath and os.path.isdir(p.capath) '
-                'and any(re.fullmatch(r"[0-9a-f]{8}[.][0-9]+", name) for name in os.listdir(p.capath)))))')
+# when a file under a certificate hash name loads.
+CERTIFICATES = '''
+import os, re, ssl
+def loads(path):
+    try:
+        return bool(ssl.create_default_context(cafile=path).get_ca_certs())
+    except (OSError, ValueError, ssl.SSLError):
+        return False
+p = ssl.get_default_verify_paths()
+folder = p.capath if p.capath and os.path.isdir(p.capath) else None
+print(int(bool(ssl.create_default_context().get_ca_certs() or folder and any(
+    re.fullmatch(r"[0-9a-f]{8}[.][0-9]+", name) and loads(os.path.join(folder, name)) for name in os.listdir(folder)))))
+'''
 
 
 class MacPaths:
@@ -158,7 +167,6 @@ class MacIsolation(Isolation):
         super().__init__(args, users=users, paths=paths or MacPaths(), **options)
         self.groups = groups or grp
         self.watch_reload = False  # a written lock watch that launchd has not loaded yet
-        self.own_off = False  # a run checked that launchd keeps the user's own broker from starting at login
 
     # -- commands
     def _as(self, name, home, argv):
@@ -242,12 +250,11 @@ class MacIsolation(Isolation):
         if self.args.python is None and not (self.previous or {}).get('python'):
             self.python_choice = DEFAULT_PYTHON
         self.watch_reload = bool((self.previous or {}).get('watch_reload'))
-        self.own_off = bool((self.previous or {}).get('own_off'))
         # CDP pins are not yet available with a broker in its own account on macOS: pins use the extension.
         self.cdp_profile, self.default_route = None, 'extension'
 
     def record(self):
-        return {**super().record(), 'watch_reload': self.watch_reload, 'own_off': self.own_off}
+        return {**super().record(), 'watch_reload': self.watch_reload}
 
     # -- checks before the first change
     def user_unit_state(self):
@@ -263,10 +270,11 @@ class MacIsolation(Isolation):
             found = re.search(r'^\s*pid = (\d+)', result.stdout or '', re.M)
             self.unit_pid = int(found.group(1)) if found else 0
         present = present or loaded
-        off = self.disabled(OWN_LABEL)
-        if off is None and self.own_off:
-            # No login session to ask: an earlier run kept this job from starting at login and checked that.
-            off = True
+        off = self.disabled(OWN_LABEL) if present else True
+        if off is None:
+            # The record keeps this state for --undo: an unknown state would give back the wrong one.
+            raise Refusal(f"launchd cannot show whether {self.user.pw_name}'s own broker ({OWN_LABEL}) starts at "
+                          f'login (no login session); log in as {self.user.pw_name} and run this again')
         return {'present': present, 'enabled': present and not off, 'runtime': False, 'active': active,
                 'loaded': loaded}
 
@@ -369,8 +377,9 @@ class MacIsolation(Isolation):
         if self.snapshots:
             raise Refusal('a vault with a bound snapshot folder (admit --snapshot-dir) cannot move into a broker '
                           'account on macOS yet')
-        self.plan_install()
+        # Before the wheel download: without a login session the run can stop here.
         self.unit_state = self.user_unit_state()
+        self.plan_install()
         try:
             self.service_text()
         except ValueError as exc:
@@ -390,8 +399,6 @@ class MacIsolation(Isolation):
                 if not self.disabled(OWN_LABEL):
                     raise Refusal(f"launchd did not keep {self.user.pw_name}'s own broker ({OWN_LABEL}) from starting "
                                   f'at login; log in as {self.user.pw_name} and run this again')
-                self.own_off = True
-                self.save_record()
             self.change(f"keep {self.user.pw_name}'s own broker from starting at login ({OWN_LABEL})", disable)
         if state.get('loaded'):
             self.change(f"stop {self.user.pw_name}'s own broker ({OWN_LABEL})", lambda: self.launchctl('bootout', job))

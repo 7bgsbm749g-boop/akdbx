@@ -190,6 +190,11 @@ def _args(**values):
     return argparse.Namespace(**defaults)
 
 
+def _no_network(url, limit):
+    # A run without --wheel and without a recorded install fetches the release: a test names its wheel.
+    raise AssertionError(f'a test fetched {url}')
+
+
 def _agent(path, label, **values):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(plistlib.dumps({'Label': label, **values}))
@@ -226,7 +231,8 @@ def mac(tmp_path, monkeypatch):
         values.setdefault('vault', vault)
         isolation = MacIsolation(_args(**values), runner=runner, paths=paths, users=users, groups=groups,
                                  euid=lambda: 0, which=lambda name, path=None: '/usr/bin/' + name,
-                                 sleep=lambda seconds: None, out=io.StringIO(), platform='darwin')
+                                 sleep=lambda seconds: None, out=io.StringIO(), platform='darwin',
+                                 fetch=_no_network)
         isolation.root_uid = UID  # the test writes the "root" files as itself
         return isolation
     base = paths.homes / 'alice'
@@ -298,7 +304,7 @@ def test_a_lock_watch_written_by_hand_is_refused_before_any_change(mac):
 
 
 def test_the_own_broker_must_stay_off_at_login_or_the_run_stops(mac):
-    mac.runner.fail = {'disable'}
+    mac.runner.fail = {'launchctl disable '}
     isolation = mac.make()
     with pytest.raises(Refusal, match="did not keep alice's own broker .* from starting at login"):
         isolation.execute()
@@ -462,27 +468,32 @@ def test_without_a_login_session_the_watch_starts_at_the_next_login(mac):
     assert any('starts at the next login' in note for note in result['notes'])
 
 
-def test_without_a_login_session_an_own_broker_that_starts_at_login_stops_the_first_run(mac):
+def test_without_a_login_session_an_own_launch_agent_stops_the_run_before_its_record(mac):
     mac.runner.session = False
     mac.runner.loaded.clear()
-    for _ in range(2):  # the record of a stopped run does not count as a checked login setting
-        with pytest.raises(Refusal, match='log in as alice and run this again'):
-            mac.make().execute()
-        assert not mac.paths.homes.exists() and not mac.daemon.exists()
-        assert json.loads(mac.record.read_text())['own_off'] is False
-
-
-def test_without_a_login_session_a_second_run_keeps_the_checked_login_setting(mac):
+    with pytest.raises(Refusal, match='no login session.*log in as alice and run this again'):
+        mac.make().execute()
+    assert not mac.record.exists() and not mac.paths.homes.exists() and not mac.daemon.exists()
+    # After a login (the own broker starts with it), the run records the running broker, and --undo starts it again.
+    mac.runner.session = True
+    mac.runner.loaded.add(AGENT)
     mac.make().execute()
+    assert json.loads(mac.record.read_text())['user_unit']['active'] is True
+    mac.runner.calls.clear()
+    mac.make(undo=True).undo()
+    assert f'bootstrap gui/{UID} {mac.agents / "org.akdbx.broker.plist"}' in mac.runner.launchctl()
+
+
+def test_without_a_login_session_a_second_run_stops_before_any_change(mac):
+    mac.make().execute()
+    record = mac.record.read_bytes()
     mac.runner.session = False
     mac.runner.loaded.clear()
     mac.runner.calls.clear()
-    isolation = mac.make(wheel=None, vault=None)
-    isolation.installed_version = lambda: __version__
-    result = isolation.execute()
-    assert result['ok'] and not any(call.startswith(('disable ', 'bootout ')) for call in mac.runner.launchctl())
-    # The record still holds the state from before the first run, for --undo.
-    assert json.loads(mac.record.read_text())['user_unit']['enabled'] is True
+    with pytest.raises(Refusal, match='log in as alice and run this again'):
+        mac.make(wheel=None, vault=None).execute()
+    assert mac.record.read_bytes() == record
+    assert all(call.split()[0] in {'print', 'print-disabled'} for call in mac.runner.launchctl())
 
 
 def test_a_dry_run_shows_every_change_and_makes_none(mac):
@@ -660,6 +671,10 @@ def _existing(user, uid):
                                timeout=30).stdout
     if re.search(r'"org[.]akdbx[.](broker|lock-watch)"\s*=>', overrides):
         found.append('a launchd login setting of org.akdbx.broker or org.akdbx.lock-watch')
+    system = subprocess.run(['launchctl', 'print-disabled', 'system'], capture_output=True, text=True,
+                            timeout=30).stdout
+    if re.search(rf'"org[.]akdbx[.]{re.escape(user)}"\s*=>', system):
+        found.append(f'a launchd setting of system/org.akdbx.{user}')
     agents = Path.home() / 'Library' / 'LaunchAgents'
     for path in (f'/opt/akdbx/{user}', f'/private/var/akdbx/{user}', f'/Library/LaunchDaemons/org.akdbx.{user}.plist',
                  f'/private/etc/akdbx/client-{uid}.json', f'/private/etc/akdbx/isolated-{uid}.json',
@@ -720,7 +735,12 @@ def test_isolate_and_undo_on_a_real_mac():
     def isolated(*argv):
         result = _sudo(*isolate, *argv, check=False)
         summary = json.loads(result.stdout or '{}')
-        assert result.returncode == 0 and summary['ok'], result.stdout + result.stderr
+        if result.returncode != 0 or not summary.get('ok'):
+            # The broker's log and launchd's view of its job say why it did not start.
+            log = _sudo('tail', '-n', '60', f'/private/var/akdbx/{user}/broker.log', check=False)
+            job = _sudo('launchctl', 'print', f'system/org.akdbx.{user}', check=False)
+            pytest.fail(f'{result.stdout}{result.stderr}\n--- broker.log\n{log.stdout}{log.stderr}\n'
+                        f'--- launchctl print\n{job.stdout[-3000:]}{job.stderr}')
         return summary
 
     def own_status():
