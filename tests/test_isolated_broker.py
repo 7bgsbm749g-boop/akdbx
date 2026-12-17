@@ -121,7 +121,7 @@ def _running(socket_path, broker):
 def test_the_socket_reads_nothing_from_a_peer_that_is_not_the_served_user(tmp_path, monkeypatch, serving_other,
                                                                         peer, answered):
     peer = os.getuid() if peer == 'self' else peer
-    monkeypatch.setattr(broker_module, '_linux_peer_uid', lambda connection: peer)
+    monkeypatch.setattr(broker_module, '_peer_uid', lambda connection: peer)
     socket_path = tmp_path / 'run' / 'akdbx.sock'
     stop, thread = _running(socket_path, Broker(SimpleNamespace(entries=[]), RecordingTyper()))
     try:
@@ -156,7 +156,7 @@ def test_the_session_lock_follows_the_served_user(monkeypatch, serving_other):
 def test_only_the_tailscale_serve_socket_admits_root(tmp_path, monkeypatch, serving_other, admit_root):
     from http.server import BaseHTTPRequestHandler
     from akdbx import web_unlock
-    monkeypatch.setattr(web_unlock, 'linux_peer_uid', lambda request: 0)
+    monkeypatch.setattr(web_unlock, 'peer_uid', lambda request: 0)
     path = tmp_path / 'run' / 'akdbx-unlock.sock'
     server = web_unlock.ThreadingUnixHTTPServer(str(path), BaseHTTPRequestHandler, admit_root=admit_root)
     try:

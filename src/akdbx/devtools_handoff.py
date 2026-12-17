@@ -63,6 +63,12 @@ MISSING = ('browser connection missing: a broker in its own account gets the Chr
            '0.77.0 or newer of the desktop user; pin again with that CLI')
 WINDOWS_MISSING = ('browser connection missing: a broker in its own account on Windows gets the Chrome connection '
                    'from the akdbx CLI 0.84.0 or newer of the desktop user; pin again with that CLI')
+# A macOS broker in its own account (0.87.0) takes no browser connection yet: it refuses each CDP pin so.
+MACOS_MISSING = ('browser connection missing: CDP pins are not yet available with a broker in its own account on '
+                 'macOS; pin with --route extension')
+# The same for the requests that only CDP serves: capture-page-shape and a read pin in a child frame.
+MACOS_CDP_ONLY = ('browser connection missing: capture-page-shape and reads in a child frame need CDP, which is not '
+                  'yet available with a broker in its own account on macOS')
 # Routes that reach the desktop directly. A broker in its own account refuses them before any work.
 WINDOW_REFUSAL = 'autofill not started: window pins are not available with a broker in its own account'
 NATIVE_REFUSAL = 'autofill not started: native field pins are not available with a broker in its own account'
@@ -119,14 +125,32 @@ def refusal(action):
     return {'ok': False, 'error': REFUSED[action], **({'delivery': 'not-started'} if action in NOT_STARTED else {})}
 
 
+def macos_refusal(request: dict, default_route):
+    """A macOS broker in its own account: the fixed refusal of a CDP pin request, or None.
+
+    It takes no browser connection yet. The broker answers before the session: a locked broker
+    does not ask for an unlock first.
+    """
+    action = request.get('action')
+    if (sys.platform != 'darwin' or not serves_another_user() or action not in ACTIONS
+            or route(request, default_route) != 'cdp'):
+        return None
+    # The extension route cannot serve these two: the refusal does not send their user there.
+    cdp_only = action == 'capture-page-shape' or (action == 'pin-password-target' and request.get('mode') == 'read'
+                                                  and 'frame_origin' in request)
+    return {'ok': False, 'error': MACOS_CDP_ONLY if cdp_only else MACOS_MISSING}
+
+
 def windows_default_route(default_route, *configured):
-    """``default_route``, but ``extension`` for a Windows broker in its own account with no CDP profile or slot root.
+    """``default_route``, but ``extension`` for a Windows broker in its own account with no CDP profile or slot root,
+    and for each macOS broker in its own account.
 
     ``configured``: its password and card profiles and its slot root. A service command written by hand (docs/windows.md)
-    names none of them, and 0.79.0-0.83.0 sent its pins to the extension; akdbx isolate names its route.
+    names none of them, and 0.79.0-0.83.0 sent its pins to the extension; akdbx isolate names its route. A macOS
+    broker in its own account takes no browser connection yet (MACOS_MISSING).
     """
-    if (os.name == 'nt' and serves_another_user() and default_route == 'cdp'
-            and all(value is None for value in configured)):
+    if (serves_another_user() and default_route == 'cdp'
+            and (sys.platform == 'darwin' or os.name == 'nt' and all(value is None for value in configured))):
         return 'extension'
     return default_route
 
@@ -139,8 +163,9 @@ def broker_refuses_cdp(caps: dict) -> bool:
 
 def broker_refuses_sinks(caps: dict) -> bool:
     """CLI side: a Windows broker in its own account without the sink pipe (0.79.0 to 0.84.0), which refuses
-    deliveries."""
-    return caps.get('broker_own_account') is True and caps.get('windows_secret_sink_pipe') is not True
+    deliveries. A macOS broker in its own account delivers to its sinks."""
+    return (os.name == 'nt' and caps.get('broker_own_account') is True
+            and caps.get('windows_secret_sink_pipe') is not True)
 
 
 def restrict(caps: dict) -> dict:
@@ -156,6 +181,17 @@ def restrict(caps: dict) -> dict:
     caps.pop('target_slot_protocol', None)
     if isinstance(caps.get('sms_fill_routes'), list):
         caps['sms_fill_routes'] = [route for route in caps['sms_fill_routes'] if route not in {'native', 'window'}]
+    if sys.platform == 'darwin':
+        # It refuses CDP pins (MACOS_MISSING): status names no CDP route, browser profile or slot.
+        for key in ('fill_routes', 'sms_fill_routes'):
+            if isinstance(caps.get(key), list):
+                caps[key] = [route for route in caps[key] if route != 'cdp']
+        for key in ('password_browser_configured', 'card_browser_configured', 'identity_browser_configured',
+                    'code_browser_configured'):
+            if key in caps:
+                caps[key] = False
+        for key in ('browser_profile_root', 'browser_slots', 'browser_slots_live'):
+            caps.pop(key, None)
     return caps
 
 
@@ -341,10 +377,14 @@ class PassedDevTools:
 def capabilities(broker) -> dict:
     """For a broker in its own account: the handoff protocol and the profile that each pin request uses.
 
-    A Windows broker also says that it runs in its own account (an older one names no handoff protocol).
+    A Windows broker also says that it runs in its own account (an older one names no handoff protocol), and a
+    macOS broker says only that.
     """
     if not serves_another_user():
         return {}
+    if sys.platform == 'darwin':
+        # No CDP handoff yet: the broker refuses each CDP pin itself (MACOS_MISSING), as 0.79.0-0.83.0 did on Windows.
+        return {'broker_own_account': True}
     sources = {'pin-password-target': broker.passwords.profile, 'list-password-frames': broker.passwords.profile,
                'pin-card-target': broker.card_targets.profile, 'capture-page-shape': broker.card_targets.profile,
                'pin-identity-target': broker.identity_targets.profile, 'pin-code-target': broker.code_targets.profile}

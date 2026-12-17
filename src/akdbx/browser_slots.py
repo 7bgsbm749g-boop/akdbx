@@ -15,6 +15,7 @@ The broker then checks only the slot name, and the CLI applies the profile check
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 import re
 import stat
@@ -41,7 +42,8 @@ MESSAGES = re.compile(
     r'|browser slot window pins need Linux X11'
     # Not slot refusals, but the same kind of fixed text for every CDP pin (0.77.0, 0.79.0, 0.84.0).
     r'|' + re.escape(devtools_handoff.MISSING) + r'|' + re.escape(devtools_handoff.WINDOWS_CDP_REFUSAL)
-    + r'|' + re.escape(devtools_handoff.WINDOWS_MISSING))
+    + r'|' + re.escape(devtools_handoff.WINDOWS_MISSING) + r'|' + re.escape(devtools_handoff.MACOS_MISSING)
+    + r'|' + re.escape(devtools_handoff.MACOS_CDP_ONLY))
 
 
 class SlotError(Exception):
@@ -213,7 +215,8 @@ def _passed():
     """A broker in its own account: the connection that the CLI passed with this request takes the profile's place."""
     passed = devtools_handoff.current()
     if passed is None:
-        raise SlotError(devtools_handoff.WINDOWS_MISSING if os.name == 'nt' else devtools_handoff.MISSING)
+        raise SlotError(devtools_handoff.WINDOWS_MISSING if os.name == 'nt' else devtools_handoff.MACOS_MISSING
+                        if sys.platform == 'darwin' else devtools_handoff.MISSING)
     return passed
 
 

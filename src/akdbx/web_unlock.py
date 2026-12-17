@@ -34,7 +34,7 @@ from .unlock_keys import (
 from .runtime import (
     acquire_lifecycle_lock,
     listener_mode,
-    linux_peer_uid,
+    peer_uid,
     peer_allowed,
     prepare_private_runtime_directory,
     remove_stale_socket,
@@ -531,7 +531,7 @@ class ThreadingUnixHTTPServer(ThreadingHTTPServer):
                 # Any local user can reach the socket of a broker in its own account. Only
                 # the desktop user, the broker account and, for Tailscale Serve, tailscaled (root)
                 # get a byte read.
-                uid = linux_peer_uid(request)
+                uid = peer_uid(request)
                 if not (uid == 0 and self._admit_root) and not peer_allowed(uid):
                     request.close()
                     raise OSError('socket peer of another user')

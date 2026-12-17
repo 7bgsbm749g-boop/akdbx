@@ -54,10 +54,12 @@ def socket_path(directory_fd: int, name: str) -> str:
     Darwin has no /proc descriptor paths. Its pathname remains protected by
     the same root/owner-only ancestor rules; same-user compromise is outside
     the documented broker boundary. The connected peer is independently checked.
+    The caller checked the folder's owner (this user, or the account of a broker
+    in its own account), so the recheck requires the same owner.
     """
     from .runtime import open_private_runtime_directory
     path = directory_path(directory_fd)
-    _, check = open_private_runtime_directory(path, owner_uid=os.getuid())
+    _, check = open_private_runtime_directory(path, owner_uid=os.fstat(directory_fd).st_uid)
     try:
         before, after = os.fstat(directory_fd), os.fstat(check)
         if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):

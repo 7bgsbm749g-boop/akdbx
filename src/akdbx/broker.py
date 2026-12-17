@@ -62,13 +62,13 @@ from .passkeys import PasskeyManager, configured as passkey_configured, pending 
 from .passkey_window import PasskeyWindow
 from .ssh_keys import SshKeys, capabilities as ssh_key_capabilities
 from .ssh_agent import capabilities as ssh_agent_capabilities
-from . import devtools_handoff, fill_log
+from . import devtools_handoff, fill_log, lock_watch
 from .runtime import (
     acquire_lifecycle_lock,
     anchored_socket_path,
-    linux_peer_uid,
     listener_mode,
     peer_allowed,
+    peer_uid,
     prepare_private_runtime_directory,
     remove_stale_socket,
     serves_another_user,
@@ -144,6 +144,8 @@ class Broker:
     ) -> None:
         self.session = VaultSession(lock_timeout, unlocked=vault is not None)
         self.lock_events = {}
+        # macOS, a broker in its own account: the desktop user's lock watches that are attached (lock_watch).
+        self.lock_watches = 0
         self.vault = vault
         self.typer = typer
         self.targets = TargetPins(typer, clock)
@@ -457,7 +459,8 @@ class Broker:
 
     def _dispatch_request(self, request: dict, *, delivery_ready=None) -> dict:
         action = request.get("action")
-        refused = devtools_handoff.refusal(action)
+        refused = (devtools_handoff.refusal(action)
+                   or devtools_handoff.macos_refusal(request, self.extension.default_route))
         if refused is not None:
             return refused
         if action == 'subscribe-card-save':
@@ -1138,18 +1141,15 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
         connection.settimeout(CONNECTION_TIMEOUT)
         try:
             handoff = False
-            if sys.platform == 'darwin':
-                from .macos import peer_credentials
-                if peer_credentials(connection)[1] != os.getuid():
-                    return
-            elif os.name != 'nt' and serves_another_user():
+            if os.name != 'nt' and (sys.platform == 'darwin' or serves_another_user()):
                 # Any local user can reach the socket of a broker in its own account; only the
                 # desktop user it serves (and the broker account) gets a byte read. On Windows the
-                # pipe's access list admits only those accounts and SYSTEM (windows_rpc).
-                peer = _linux_peer_uid(connection)
+                # pipe's access list admits only those accounts and SYSTEM (windows_rpc). A macOS
+                # broker of the desktop user checks each peer too (only that user then).
+                peer = _peer_uid(connection)
                 if not peer_allowed(peer):
                     return
-                # Only that user may pass a browser connection with a CDP pin request.
+                # Only that user may pass a browser connection with a CDP pin request (Linux).
                 handoff = devtools_handoff.accepts_from(peer)
             deadline = time.monotonic() + CONNECTION_TIMEOUT
             if handoff:
@@ -1167,6 +1167,10 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
                 # A paired browser extension's native host: one long-lived,
                 # bidirectional channel instead of one request.
                 broker.extension.attach(connection, request)
+                return
+            if request.get('action') == lock_watch.ACTION:
+                # macOS: the desktop user's session reports its screen locks over one long-lived connection.
+                lock_watch.serve(connection, request, broker)
                 return
             with devtools_handoff.offered(devtools):
                 response = broker.dispatch(
@@ -1191,8 +1195,8 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
             pass
 
 
-def _linux_peer_uid(connection: socket.socket) -> int:
-    return linux_peer_uid(connection)
+def _peer_uid(connection: socket.socket) -> int:
+    return peer_uid(connection)
 
 
 def _connection_is_alive(connection: socket.socket) -> bool:

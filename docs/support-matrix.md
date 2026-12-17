@@ -44,6 +44,7 @@ CI jobs (all in `.github/workflows/`):
 | `firefox-extension-browser` | `tests.yml` | Firefox 161 on Ubuntu, Windows and macOS 15, and Firefox 153 on Ubuntu, with the built extension: fills, TOTP, secret reads, QR capture (also with `<all_urls>`), SMS codes, the generic build's first-use origin confirmation (a real popup click in every session), two brokers on one archive, the release archive that AMO signs; on Ubuntu with Firefox 161, Mozilla's `addons-linter` checks that archive |
 | `windows` | `tests.yml` | Named pipe, real Win32, WinForms and WPF apps, Chrome and Edge CDP, QR capture |
 | `windows-isolated` | `tests.yml` | A real broker in a second local account serves the runner's account through the trust file's pipe; a third account and a pipe of the desktop user are refused; `akdbx isolate` signs with its SSH agent, fills a headless Chrome over the lent CDP connection, delivers to a secret sink, and moves the vault into the account and back |
+| `macos-isolated` | `tests.yml` | A real broker in a hidden second account on macOS 15 serves the runner's account through the trust file in `/private/etc/akdbx`; another account gets no byte; a lock watch of the runner locks the broker |
 | `windows-extension-browser` | `tests.yml` | The extension suite in Edge, with Chrome CDP; TOTP delivery through Chrome CDP and Edge extension pins |
 | `package` | `tests.yml` | The wheel and the npm package, built as the release builds them, installed into clean Linux and Windows environments and run (the release also checks macOS) |
 | `macos-broker` | `tests.yml` | macOS 15: AppKit fields, Darwin IPC and TLS, Chrome CDP (logins, identities, SMS codes, cards on the page and in Adyen, Computop and Stripe frames) with a foreign-user listener, key-file and hardware-key unlock, guided setup and LaunchAgent, Android attach host checks with a simulated device |
@@ -129,7 +130,7 @@ connection before the WebSocket handshake.
 | Refuses a click-through cover over a card, address or code field (AG) | ◼ removed in 0.61.4 (AG) | ◼ removed in 0.61.4 (AG) | ◼ removed in 0.61.4 (AG) |
 | Popup human click | — | — | — |
 | Agent desktop slots (`--browser-slot`) | ✅ 0.30.0 · `card-safety` | ✅ 0.30.0 · no CI | ✅ 0.50.1 · `macos-broker` |
-| Broker in its own account (`serve --client-uid`, `--client-sid`): the CLI passes or lends the Chrome connection (AM) | ✅ 0.77.0 · `linux` | ✅ 0.84.0 · `windows-isolated` | — |
+| Broker in its own account (`serve --client-uid`, `--client-sid`): the CLI passes or lends the Chrome connection (AM) | ✅ 0.77.0 · `linux` | ✅ 0.84.0 · `windows-isolated` | ◼ 0.87.0: the broker refuses CDP pins (use the extension route) · `macos-isolated` |
 
 ## Extension route, Chromium family
 
