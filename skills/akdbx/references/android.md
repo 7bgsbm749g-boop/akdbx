@@ -472,8 +472,10 @@ broker rechecks the selected account each time. A WebView registration presents
 the origin `android:apk-key-hash:HASH` (HASH derived from the app's signing
 certificate), which the relying party must accept, and Android checks that the
 site's Digital Asset Links (`delegate_permission/common.get_login_creds`) name
-the app; both tie the credential to this app's package and signing certificate,
-so an app cannot create or use a passkey for a site it does not own. The host app
+the app; both authorize *this caller* to act for the site, so an app cannot ask
+for a passkey on a site it is not authorized for. The passkey itself belongs to
+the relying party, not the app: the broker selects it by relying-party id, and
+the same credential works from the browser or any other authorized caller. The host app
 must enable `WEB_AUTHENTICATION_SUPPORT_FOR_APP` and use an explicit passkey
 action; conditional (autofill) mediation and form autofill inside a WebView are
 not supported. The private key, credential ID and signatures never reach the
