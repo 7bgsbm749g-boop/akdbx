@@ -145,6 +145,13 @@ def test_the_budget_limits_new_entries_after_a_passkey_is_set_up(lab):
     # The budget belongs to the vault file: a broker started with another vault has none.
     again.vault = 'another vault'
     assert again.hold('fill', entries[1]) == (None, None)
+    # All vaults together keep at most MAX_USED uses, so the file always fits: the oldest go first.
+    state = {'vaults': {f'vault {n}': {'approvers': [], 'used': {f'{n}-{k}': k for k in range(3000)}, 'new': []}
+                        for n in range(3)}}
+    fill_approvals._use(state, state['vaults']['vault 0'], 'now', 5000)
+    assert sum(len(item['used']) for item in state['vaults'].values()) == fill_approvals.MAX_USED
+    kept = state['vaults']['vault 2']['used']
+    assert state['vaults']['vault 0']['used']['now'] == 5000 and '2-1000' not in kept and '2-2999' in kept
     # Two fills of one new entry at the same time take one place, whichever of them delivers.
     lab.now[0] += DAY + 1
     approvals = lab.broker.fill_approvals

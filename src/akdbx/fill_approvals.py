@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 RECENT = 30 * 86400  # a fill of an entry filled within this time is not new
 WINDOW = 86400
 NEW_PER_WINDOW = 3
-MAX_USED = 1000  # entries for each vault; one file holds every vault's record
+MAX_USED = 4000  # uses in all vaults together: one file holds every vault's record
 MAX_APPROVERS = 4
 LINK_LIFETIME = 600
 DEFAULT_MINUTES = 60
@@ -113,16 +113,19 @@ def _window(times, now):
     return [t for t in times if t > now - WINDOW]
 
 
-def _use(record, key, now):
-    """Record a fill of an entry. Above MAX_USED entries, uses older than 30 days go first, then the oldest."""
-    used = record['used']
-    used[key] = int(now)
-    if len(used) > MAX_USED:
-        for old in [k for k, t in used.items() if t <= now - RECENT]:
-            used.pop(old)
-    if len(used) > MAX_USED:
-        for old in sorted(used, key=used.get)[:len(used) - MAX_USED]:
-            used.pop(old)
+def _use(state, record, key, now):
+    """Record a fill of an entry. Above MAX_USED uses in all vaults, uses older than 30 days go first, then the oldest."""
+    record['used'][key] = int(now)
+    records = list(state['vaults'].values())
+    if sum(len(item['used']) for item in records) <= MAX_USED:
+        return
+    for item in records:
+        for old in [k for k, t in item['used'].items() if t <= now - RECENT]:
+            item['used'].pop(old)
+    excess = sum(len(item['used']) for item in records) - MAX_USED
+    if excess > 0:
+        for _, n, old in sorted((t, n, k) for n, item in enumerate(records) for k, t in item['used'].items())[:excess]:
+            records[n]['used'].pop(old)
 
 
 def describe(entry):
@@ -267,7 +270,7 @@ class FillApprovals:
                 return
             if first:
                 mine['new'] = _window(mine['new'], now) + [int(now)]
-            _use(mine, hold.key, now)
+            _use(self._saved, mine, hold.key, now)
             self._save(self._saved)
 
     def note_use(self, entry):
@@ -278,7 +281,7 @@ class FillApprovals:
             except ValueError:
                 return
             if mine['approvers']:
-                _use(mine, entry.uuid.hex, self.clock())
+                _use(self._saved, mine, entry.uuid.hex, self.clock())
                 self._save(self._saved)
 
     # Requests from the CLI -------------------------------------------------------------------------------------------
