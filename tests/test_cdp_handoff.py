@@ -130,6 +130,8 @@ def isolated_broker(tmp_path, entries=(), **options):
     # The broker account cannot open this path: the broker only names it to the CLI.
     unread = tmp_path / 'profile-of-the-desktop-user'
     options = options or dict(password_browser_profile=unread, card_browser_profile=unread)
+    # The CDP default that isolate gives a broker with a CDP profile (serve defaults to the extension on macOS).
+    options.setdefault('default_fill_route', 'cdp')
     return Broker(Vault(list(entries)), RecordingTyper(), **options)
 
 
@@ -808,14 +810,15 @@ def test_the_card_cli_passes_the_socket_for_a_cdp_card_pin(private_tmp, chrome, 
 
 @pytest.mark.parametrize('action', sorted(devtools_handoff.ACTIONS))
 def test_the_cli_keeps_the_card_transport_checks(private_tmp, chrome, action):
-    """A hard-linked DevToolsActivePort fails the card transport's checks, as without isolation."""
+    """A hard-linked DevToolsActivePort fails the card transport's checks, as without isolation (on macOS, every
+    transport's)."""
     profile = private_tmp / 'chrome'
     profile.mkdir(mode=0o700)
     chrome.publish(profile)
     os.link(profile / 'DevToolsActivePort', private_tmp / 'second-name')
     caps = dict(cdp_handoff_protocol=1, cdp_handoff_profiles={action: str(profile)})
     payload = {'action': action}
-    if action in devtools_handoff.CARD_ACTIONS:
+    if action in devtools_handoff.CARD_ACTIONS or MACOS:
         with pytest.raises(devtools_handoff.Unavailable) as refused:
             devtools_handoff.client_handoff(OTHER, caps, payload, 'cdp')
         assert str(refused.value) == devtools_handoff.PROFILE_REFUSAL and chrome.accepted == 0

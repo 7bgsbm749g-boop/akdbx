@@ -821,13 +821,15 @@ class MacIsolation(Isolation):
         return True
 
     # -- what comes next
+    CDP_VERSION = '0.93.0'
+
     def routes_note(self):
         if self.cdp_profile is None and not self.cdp_from_flag:
             # Guided setup on macOS saves no CDP profile: only the option sets one.
             routes = ('Pins use the browser extension route. To use the CDP route, run this command again with '
                       '--cdp-profile DIR (a private Chrome profile folder of yours).')
         else:
-            routes = self.cdp_note('0.93.0')
+            routes = self.cdp_note()
         return routes + (' Native field pins and Android devices over adb are not available with a broker in its own '
                          'account (the Android credential provider pairs over HTTPS and is not part of this '
                          'refusal).')

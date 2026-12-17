@@ -114,8 +114,9 @@ def add_parser(commands):
                          help='Windows: the broker has no secret sinks')
     command.add_argument('--cdp-profile', type=Path, default=None, metavar='DIR',
                          help=('a private Chrome profile folder of the user for CDP pins: their akdbx CLI connects '
-                               'to that Chrome and passes the connection to the broker (default: the one akdbx setup '
-                               "saved, else the last run's; macOS setup saves none); later runs keep it"))
+                               'to that Chrome and passes the connection to the broker. Later runs keep it. Default: '
+                               'the choice of an earlier run with this option or --no-cdp-profile, else the one akdbx '
+                               "setup saved (macOS setup saves none), else the last run's"))
     command.add_argument('--no-cdp-profile', action='store_const', const=False, dest='cdp_profile',
                          help='no CDP profile: pins use the browser extension route; later runs keep this')
     command.add_argument('--wheel', type=Path, help='install this akdbx wheel instead of the release wheel')
@@ -141,26 +142,36 @@ class Refusal(Exception):
 def choose_routes(args, saved, prior, absolute):
     """``(CDP profile, default route, from the option)`` of the broker account.
 
-    In order: --cdp-profile DIR or --no-cdp-profile; else the choice of an earlier run that one of them made (a
-    later run without the option keeps it); else the setup answers; else the routes of the last run. The user's
+    The profile, in order: --cdp-profile DIR or --no-cdp-profile; else the choice of an earlier run that one of
+    them made (a later run without the option keeps it); else the setup answers; else the last run's. The user's
     CLI connects to the Chrome of the profile and passes that connection to the broker, which never opens the
-    profile itself. The extension stays the default route when setup paired it.
+    profile itself. The default route: the extension without a profile, and also when setup paired the extension;
+    without setup answers to use (none, or a file that is not used), the last run's for the same profile.
     """
     option = getattr(args, 'cdp_profile', None)
+    chosen = option is not None or prior.get('cdp_from_flag') is True
+    answers = 'cdp_profile' in saved or 'browsers' in saved
+    last = prior.get('cdp_profile')
+    last = Path(last) if isinstance(last, str) and os.path.isabs(last) else None
     if option is not None:
         cdp = None if option is False else absolute(option)
-        return cdp, 'extension' if cdp is None or saved.get('browsers') else 'cdp', True
-    chosen = prior.get('cdp_from_flag') is True
-    if not chosen and ('cdp_profile' in saved or 'browsers' in saved):
+    elif chosen or not answers:
+        cdp = last
+    else:
         cdp = saved.get('cdp_profile')  # setup saves None when the user declines a CDP profile
         cdp = absolute(cdp) if isinstance(cdp, str) and cdp else None
-        return cdp, 'extension' if cdp is None or saved.get('browsers') else 'cdp', False
-    # The option's choice, or no setup answers to use (none, or a file that is not used): the last run's routes.
-    cdp = prior.get('cdp_profile')
-    cdp = Path(cdp) if isinstance(cdp, str) and os.path.isabs(cdp) else None
+    if cdp is None:
+        return None, 'extension', chosen
+    if answers:
+        return cdp, 'extension' if saved.get('browsers') else 'cdp', chosen
     route = prior.get('default_route')
-    return cdp, (route if route in {'cdp', 'extension'} and cdp is not None
-                 else 'extension' if cdp is None else 'cdp'), chosen
+    return cdp, route if cdp == last and route in {'cdp', 'extension'} else 'cdp', chosen
+
+
+def at_least(version, wanted):
+    """An akdbx of ``version`` is ``wanted`` (a tuple) or newer; an unknown version counts as this akdbx."""
+    found = re.match(r'(\d+)\.(\d+)\.(\d+)', version or '')
+    return not found or tuple(map(int, found.groups())) >= wanted
 
 
 def no_cdp_note(from_option):
@@ -518,6 +529,7 @@ class Isolation:
     unit_kind = 'the system unit'
     default_place = 'keep'  # the vault place of a first run without --vault-place
     acl_kind = 'POSIX ACLs'
+    CDP_VERSION = '0.77.0'  # the first akdbx whose broker in its own account takes the Chrome connection here
 
     def __init__(self, args, *, runner=run_command, paths=None, users=None, euid=None, which=shutil.which,
                  sleep=time.sleep, fetch=None, out=sys.stdout, platform=sys.platform):
@@ -534,6 +546,8 @@ class Isolation:
         self.completed = False  # a run of this record reached a working broker
         self.vault_before = None  # the vault's mode and access ACL before the first placement
         self.applied_routes = None  # [CDP profile, default route] of the last run that reached a working broker
+        self.stale_cdp = False  # the broker that this run started takes no Chrome connection (an older --wheel)
+        self.broker_status = None
         self.recorded = False  # a record of this run exists: --undo can reverse it
         self.granted, self.snapshots, self.tailscale_ports = [], [], []
         self.previous = None
@@ -1380,12 +1394,17 @@ class Isolation:
         self.session_helpers()
         status = None
         if not self.dry:
-            status = self.wait_and_check(uid)
+            status = self.broker_status = self.wait_and_check(uid)
             self.restart_pending = False
             first = not self.completed
             self.completed = True
             # The route note compares with the routes of the last broker that answered, not with a failed run's.
-            routes_changed, self.applied_routes = self.applied_routes != self.routes(), self.routes()
+            # A broker of an older akdbx (--wheel) takes no Chrome connection: its pins stay on the extension
+            # route, and its routes do not count as applied.
+            self.stale_cdp = (self.cdp_profile is not None and isinstance(status, dict)
+                              and not at_least(status.get('version'), self.cdp_since()))
+            routes_changed = self.applied_routes != self.routes()
+            self.applied_routes = None if self.stale_cdp else self.routes()
             self.save_record()
         else:
             first, routes_changed = not self.completed, self.applied_routes != self.routes()
@@ -1429,7 +1448,12 @@ class Isolation:
             self.next.append(f'Your vault now lives in {self.served_vault.parent}; your old file is not used until '
                              '--undo copies the vault back. Do not edit it in KeePassXC: changes there do not reach '
                              'the broker.')
-        if first or routes_changed:
+        if self.stale_cdp:
+            version = (self.broker_status or {}).get('version')
+            self.next.append(f'The installed broker {version} takes no Chrome connection with a broker in its own '
+                             f'account, so pins use the browser extension route. Run this command of akdbx '
+                             f'{self.CDP_VERSION} or newer without --wheel to install a broker with the CDP route.')
+        elif first or routes_changed:
             self.next.append(self.routes_note())
         if first:
             self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
@@ -1438,19 +1462,22 @@ class Isolation:
             self.say('next: ' + line)
 
     def routes_note(self):
-        return self.cdp_note('0.77.0') + (' Window pins (X11), native field pins (AT-SPI) and Android devices over '
-                                          'adb are not available with a broker in its own account (the Android '
-                                          'credential provider pairs over HTTPS and is not part of this refusal).')
+        return self.cdp_note() + (' Window pins (X11), native field pins (AT-SPI) and Android devices over adb are not '
+                                  'available with a broker in its own account (the Android credential provider pairs '
+                                  'over HTTPS and is not part of this refusal).')
 
-    def cdp_note(self, cli_version):
-        """Which route pins use; ``cli_version``: the oldest CLI of the user that passes the Chrome connection."""
+    def cdp_since(self):
+        return tuple(int(part) for part in self.CDP_VERSION.split('.'))
+
+    def cdp_note(self):
+        """Which route pins use, and the oldest CLI of the user that passes the Chrome connection."""
         cdp = str(self.cdp_profile) if self.cdp_profile else None
         if cdp is None:
             return no_cdp_note(self.cdp_from_flag)
         return ((f'Pins use the CDP route by default, with the Chrome of {cdp}. ' if self.default_route == 'cdp' else
                  f'Pins use the browser extension route by default. With --route cdp they use the Chrome of {cdp}. ')
                 + 'Your akdbx CLI connects to that Chrome and passes the connection to the broker, so run akdbx '
-                  f'{cli_version} or newer as you.')
+                  f'{self.CDP_VERSION} or newer as you.')
 
     # -- undo
     def undo(self):

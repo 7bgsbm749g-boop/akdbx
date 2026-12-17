@@ -280,7 +280,9 @@ def test_a_macos_broker_in_its_own_account_offers_the_cdp_route(serving_other):
     runtime.set_client_uid(OTHER)
     # A broker in its own account keeps its CDP route, profiles and slots: the CLI passes the Chrome connection.
     # Only the routes that reach the desktop go.
-    assert devtools_handoff.restrict(dict(caps)) == dict(caps, sms_fill_routes=['cdp', 'extension'])
+    status = devtools_handoff.restrict(dict(caps))
+    assert {key: status[key] for key in caps} == dict(caps, sms_fill_routes=['cdp', 'extension'])
+    assert status['native_field_supported'] is False and status['android_fill_modes'] == []
     for message in (devtools_handoff.MACOS_MISSING, devtools_handoff.MACOS_UNAVAILABLE,
                     devtools_handoff.MACOS_CDP_ONLY):
         # The CLIs accept the new refusal and those of a broker of 0.87.0 to 0.92.0.
@@ -596,11 +598,12 @@ def test_a_macos_broker_in_its_own_account_serves_only_the_desktop_user(hidden_a
 
 
 def _restart_with_profile(state, profile):
-    """The broker again, now naming the desktop user's Chrome profile (which its account cannot open)."""
+    """The broker again, now naming the desktop user's Chrome profile (which its account cannot open), with the
+    CDP default route that isolate gives it (serve defaults to the extension on macOS)."""
     _stop_broker(state.account, state.process)
     state.process = None
     state.process = _start_broker(state, '--password-browser-profile', str(profile),
-                                  '--card-browser-profile', str(profile))
+                                  '--card-browser-profile', str(profile), '--default-fill-route', 'cdp')
 
 
 def test_a_macos_broker_in_its_own_account_lists_frames_over_the_connection_that_the_cli_passes(

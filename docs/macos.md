@@ -161,8 +161,11 @@ Select `--route cdp` or configure `serve --default-fill-route cdp`. Check
 
 Before sending a WebSocket handshake, the broker checks the exact reciprocal
 established IPv4 loopback connection in Darwin's kernel TCP table. The socket
-owner must match the broker UID. The broker checks the profile ancestry,
-directory and port file for extended allow ACLs. An unverifiable peer or path
+owner must match the broker UID; with a broker in its own account (below), it
+must be your UID, and your CLI checks it too. The broker (with a broker in its
+own account, your CLI) checks the profile ancestry, directory and port file for
+extended allow ACLs: keep the profile yours, and give the broker account no
+access to it. An unverifiable peer or path
 refuses delivery. See [browser pins](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/target-fill.md).
 
 ## Android devices (after 0.50.1)

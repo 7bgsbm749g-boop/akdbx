@@ -37,7 +37,7 @@ from pathlib import Path
 
 from . import __version__
 from .isolate_cli import (EXTENSION_PAIRING, MIN_PYTHON, PYTHON_VERSION, RECORD_VERSION, RELEASE_URL, SUMS_LIMIT,
-                          WHEEL_LIMIT, Refusal, _stamp, aside_name, choose_routes, no_cdp_note)
+                          WHEEL_LIMIT, Refusal, _stamp, aside_name, at_least, choose_routes, no_cdp_note)
 from .setup_cli import MARKER as SETUP_MARKER, TASK_NAME
 from .sink_helper import MAX_CONFIG as SINKS_LIMIT, SinkError
 from .ssh_agent import WINDOWS_SUFFIX as AGENT_SUFFIX
@@ -143,12 +143,6 @@ def wheel_version(path):
         return None
     found = re.search(r'^Version: *(\S+)', text, re.M)
     return found.group(1) if found else None
-
-
-def at_least(version, wanted):
-    """An akdbx of ``version`` is ``wanted`` (a tuple) or newer; an unknown version counts as this akdbx."""
-    found = re.match(r'(\d+)\.(\d+)\.(\d+)', version or '')
-    return not found or tuple(map(int, found.groups())) >= wanted
 
 
 def has_cdp_route(version):

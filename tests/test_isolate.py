@@ -828,6 +828,22 @@ def test_the_cdp_profile_option_comes_before_the_setup_answers_and_later_runs_ke
     assert _tailscale(system).execute()['ok'] and 'browser-profile' not in _execstart(system)
 
 
+def test_a_broker_without_the_chrome_connection_is_named_and_its_routes_do_not_count(system):
+    """An older --wheel installs a broker that takes no Chrome connection: the note says so, not "Pins use CDP"."""
+    profile = system.home / 'chrome-cdp'
+    _saved_setup(system, cdp_profile=str(profile), browsers=[])
+    system.runner.status = [dict(STATUS, version='0.76.0')]
+    result = _tailscale(system).execute()
+    assert any(line.startswith('The installed broker 0.76.0 takes no Chrome connection') and 'akdbx 0.77.0 or newer'
+               in line for line in result['next'])
+    assert not any(line.startswith('Pins use') for line in result['next'])
+    assert json.loads(system.record.read_text())['applied_routes'] is None
+    # A broker that takes it names the routes at the next run.
+    system.runner.status = [dict(STATUS)]
+    result = _tailscale(system).execute()
+    assert any(line.startswith('Pins use the CDP route by default') for line in result['next'])
+
+
 def test_the_cdp_profile_options_parse():
     from akdbx import cli
     assert cli.parser().parse_args(['isolate']).cdp_profile is None
