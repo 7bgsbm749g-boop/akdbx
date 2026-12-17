@@ -6,7 +6,8 @@ from . import fill_approvals
 
 COMMANDS = {'approver', 'approve'}
 FAILED = {'ok', 'error', 'unlock_url', 'unlock_blocked'}
-STATUS = {'ok', 'enrolled', 'approvers', 'approvers_here', 'recent_days', 'new_per_day', 'new_today', 'approvals'}
+STATUS = {'ok', 'enrolled', 'approvers', 'approvers_here', 'recent_days', 'new_per_day', 'new_today', 'approvals_total',
+          'approvals'}
 
 
 def add_parsers(commands):

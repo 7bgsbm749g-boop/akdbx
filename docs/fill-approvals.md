@@ -62,8 +62,9 @@ card), the task and the time. Approve only a task that you asked for: select
 checks the passkey's signature over a one-time challenge of that page, its
 address, and that you confirmed it (user verification). Then the agent fills
 again. An approval lasts the minutes that it names (at most 24 hours), or
-until the broker restarts. A change to the vault (an edit, a save or a merge)
-before you approve ends the link; the agent then asks again.
+until the broker restarts. It covers each entry as the page showed it: if an
+entry changes (its title, group, account, site or card), the approval no
+longer covers it, and the agent asks again.
 
 ## Status and removal
 

@@ -1103,8 +1103,11 @@ Name every entry that the task still needs with `--handle` (up to 32), so the
 user approves once. Give the link only to the user, say which entries and why,
 and wait for them to approve it on their phone or security key. Then pin the
 field again and fill. The approval is for the entry, so if the handle expired,
-search again: a new handle of the same entry fills. If the link expired, or
-the vault changed before the user approved, run `akdbx approve` again. Never ask the user to
+search again: a new handle of the same entry fills. The approval covers each
+entry as the page showed it: if the fill is refused again, the approval ended
+or the entry changed (for example an edit or a merge). Then search again for
+every entry that the task still needs, check them, and run `akdbx approve`
+with the new handles. If the link expired, do the same. Never ask the user to
 remove the passkey or to change the budget. `akdbx approver status` shows the
 budget without secrets.
 

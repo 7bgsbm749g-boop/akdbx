@@ -145,7 +145,7 @@ def test_the_budget_limits_new_entries_after_a_passkey_is_set_up(lab):
     # The budget belongs to the vault file: a broker started with another vault has none.
     again.vault = 'another vault'
     assert again.hold('fill', entries[1]) == (None, None)
-    # Two fills of one new entry at the same time take one place, even when the first delivers nothing.
+    # Two fills of one new entry at the same time take one place, whichever of them delivers.
     lab.now[0] += DAY + 1
     approvals = lab.broker.fill_approvals
     first, second = approvals.hold('fill', entries[2])[0], approvals.hold('fill', entries[2])[0]
@@ -153,7 +153,14 @@ def test_the_budget_limits_new_entries_after_a_passkey_is_set_up(lab):
     approvals.settle(first, False)
     approvals.settle(second, True)
     assert approvals.hold('fill', entries[2])[0].kind == 'recent'
-    assert lab.broker.dispatch({'action': 'approver-status'})['new_today'] == 1
+    first, second = approvals.hold('fill', entries[3])[0], approvals.hold('fill', entries[3])[0]
+    approvals.settle(first, True)
+    # Two entries took places, so a third new entry still fills while the second fill runs.
+    third, refusal = approvals.hold('fill', entries[4])
+    assert refusal is None and third.kind == 'new'
+    approvals.settle(second, True)
+    approvals.settle(third, False)
+    assert lab.broker.dispatch({'action': 'approver-status'})['new_today'] == 2
 
 
 def test_an_approval_page_names_the_entries_and_needs_the_passkey(lab):
@@ -199,11 +206,14 @@ def test_an_approval_page_names_the_entries_and_needs_the_passkey(lab):
     for _ in range(2):
         lab.page(path, dict(token=path.split('token=')[1], **passkey.answer(challenge, 'https://localhost:1')))
     assert lab.page(path)[0] == 404
-    # A change to the vault ends an open link: its page could describe an entry as it was.
+    # An approval covers the entry as its page showed it: after a change it covers nothing.
     path = lab.link(action='approve', handles=[lab.broker._new_handle(entries[4])])
-    assert lab.page(path)[0] == 200
-    lab.broker.writes.invalidate_revision()
-    assert lab.page(path)[0] == 404
+    challenge = re.search(rb'data-challenge="([^"]+)"', lab.page(path)[1]).group(1).decode()
+    assert lab.page(path, dict(token=path.split('token=')[1], **passkey.answer(challenge, origin)))[0] == 200
+    entries[4].url = 'https://other.example'
+    assert lab.fill(entries[4])[1] == REFUSED
+    entries[4].url = 'https://site4.example'
+    assert lab.fill(entries[4])[1]['ok']
 
 
 def test_a_real_password_fill_keeps_its_pin_when_refused_and_fills_once_approved(lab, monkeypatch):
@@ -232,7 +242,10 @@ def test_a_real_password_fill_keeps_its_pin_when_refused_and_fills_once_approved
     assert reply['ok'] and reply['filled'] == 'password'
     assert lab.broker.typer.events == [('type', 'test-password')]
     assert lab.broker.dispatch({'action': 'approver-status'})['new_today'] == 3
-    # When the approval ends, the entry that was not filled needs a new one.
+    # The approval covers the second entry too; when it ends, that entry, still not filled, needs a new one.
+    hold, _ = lab.broker.fill_approvals.hold('fill', entries[5])
+    assert hold.kind == 'approved'
+    lab.broker.fill_approvals.settle(hold, False)
     lab.now[0] += 5 * 60 + 1
     lab.stub = True
     assert lab.fill(entries[5])[1] == REFUSED and lab.fill(entries[4])[1]['ok']
@@ -286,5 +299,5 @@ def test_the_commands_accept_the_budget_refusal_and_check_the_replies(capsys):
     assert '0.91.0' in capsys.readouterr().out
     status = cli.parser().parse_args(['approver', 'status'])
     reply = dict(ok=True, enrolled=True, approvers=1, approvers_here=1, recent_days=30, new_per_day=3, new_today=0,
-                 approvals=[])
+                 approvals_total=0, approvals=[])
     assert approvals_cli.run(status, broker(reply)) == 0 and sent[-1] == {'action': 'approver-status'}

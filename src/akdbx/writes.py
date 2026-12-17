@@ -820,9 +820,6 @@ class WriteManager:
                 self.notify_result(other)
         with self.broker._state_lock:
             self.broker._handles.clear()
-        approvals = getattr(self.broker, 'fill_approvals', None)
-        if approvals is not None:
-            approvals.drop_pending()
 
     def keep_receipts(self):
         """Keep only the fields needed by write-status after the session locks."""

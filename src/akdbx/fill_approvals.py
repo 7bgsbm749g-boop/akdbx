@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 RECENT = 30 * 86400  # a fill of an entry filled within this time is not new
 WINDOW = 86400
 NEW_PER_WINDOW = 3
-MAX_USED = 4000
+MAX_USED = 1000  # entries for each vault; one file holds every vault's record
 MAX_APPROVERS = 4
 LINK_LIFETIME = 600
 DEFAULT_MINUTES = 60
@@ -43,6 +43,7 @@ MAX_ENTRIES = 32
 MAX_LABEL = 80
 MAX_PENDING = 16
 MAX_FAILURES = 3
+MAX_LISTED = 32  # approvals in one status reply
 # The fills of vault secrets: each names an entry handle.
 ACTIONS = frozenset({'fill', 'fill-totp', 'fill-card', 'fill-identity', 'android-google-sign-in'})
 CONTROL = frozenset({'approver-enroll', 'approver-remove', 'approver-status', 'approve'})
@@ -115,7 +116,7 @@ def _window(times, now):
 def _use(record, key, now):
     """Record a fill of an entry. Above MAX_USED entries, uses older than 30 days go first, then the oldest."""
     used = record['used']
-    used[key] = now
+    used[key] = int(now)
     if len(used) > MAX_USED:
         for old in [k for k, t in used.items() if t <= now - RECENT]:
             used.pop(old)
@@ -233,7 +234,8 @@ class FillApprovals:
             last = mine['used'].get(key)
             if last is not None and last > now - RECENT:
                 kind = 'recent'
-            elif any(key in grant.entries and grant.until > now for grant in self.grants):
+            elif any(grant.until > now and grant.entries.get(key) == describe(entry) for grant in self.grants):
+                # An approval covers the entry as its page showed it, not the entry after a change.
                 kind = 'approved'
             elif key in self.held_new or len(_window(mine['new'], now)) + len(self.held_new) < NEW_PER_WINDOW:
                 # Fills that run now hold their places; another fill of the same entry shares its place.
@@ -248,18 +250,23 @@ class FillApprovals:
         if hold is None:
             return
         with self.lock:
-            if hold.kind == 'new':
-                left = self.held_new.pop(hold.key, 1) - 1
-                if left:
-                    self.held_new[hold.key] = left
             mine = self._mine(self._saved) if self._saved is not None else _empty()
-            if not delivered or not mine['approvers']:
-                return
             now = self.clock()
             last = mine['used'].get(hold.key)
-            if hold.kind == 'new' and (last is None or last <= now - RECENT):
-                # The first fill of a new entry that delivered takes its place.
-                mine['new'] = _window(mine['new'], now) + [now]
+            # The first fill of a new entry that delivered takes its place for good.
+            first = (delivered and bool(mine['approvers']) and hold.kind == 'new'
+                     and (last is None or last <= now - RECENT))
+            if hold.kind == 'new':
+                # The held place ends with it: fills of the entry that still run now count as recent ones.
+                left = 0 if first else self.held_new.get(hold.key, 0) - 1
+                if left > 0:
+                    self.held_new[hold.key] = left
+                else:
+                    self.held_new.pop(hold.key, None)
+            if not delivered or not mine['approvers']:
+                return
+            if first:
+                mine['new'] = _window(mine['new'], now) + [int(now)]
             _use(mine, hold.key, now)
             self._save(self._saved)
 
@@ -320,8 +327,9 @@ class FillApprovals:
                     approvers_here=len(self._approvers(state, rp_id)) if rp_id else 0,
                     recent_days=RECENT // 86400, new_per_day=NEW_PER_WINDOW,
                     new_today=len(_window(mine['new'], now)),
+                    approvals_total=len(grants),
                     approvals=[dict(label=g.label, entries=len(g.entries), minutes_left=math.ceil((g.until - now) / 60))
-                               for g in grants])
+                               for g in grants[-MAX_LISTED:]])
 
     def _approve_request(self, request, state, base, rp_id):
         handles, minutes, label = request.get('handles'), request.get('minutes', DEFAULT_MINUTES), request.get('label', '')
@@ -400,11 +408,6 @@ class FillApprovals:
             f'data-token="{html.escape(setup, quote=True)}" data-rp="{html.escape(rp_id, quote=True)}">'
             'Create the approval passkey</button></p>'
             '<p id="approval-status" class="portal-status" role="status" aria-live="polite"></p>'))
-
-    def drop_pending(self):
-        """The vault changed: an open approval page could describe an entry as it was before."""
-        with self.lock:
-            self.pending.clear()
 
     def revoke_pairings(self, *, all_devices=False):
         with self.lock:
@@ -492,7 +495,7 @@ class FillApprovals:
             self.pending.pop(token, None)
             # Each approval needs the user's passkey, so the user bounds their number.
             self.grants = [g for g in self.grants if g.until > now]
-            self.grants.append(SimpleNamespace(entries=set(item.entries), until=now + item.minutes * 60,
+            self.grants.append(SimpleNamespace(entries=dict(item.entries), until=now + item.minutes * 60,
                                                label=item.label))
             self._save(state)
             return None
