@@ -209,134 +209,118 @@ files that start it, and start a fake broker that shows a fake unlock page. To
 stop this, run the broker in its own hidden account, as on Linux (see
 [Broker in its own account](security.md#broker-in-its-own-account-linux-0730)).
 Programs of your user then cannot read its memory or its files, change its
-code or settings, or take its socket. `akdbx isolate` does not set this up on
-macOS yet; an administrator does these steps. It needs macOS 13 or newer: the
-CLI opens the broker's socket folder for search only, which macOS 13 added (on
-an older Mac the CLI refuses the trust file with that reason). The examples are
-for the desktop user `alice` (UID 501) and the broker account `_akdbx-alice`
-(UID 451).
+code or settings, or take its socket. From 0.88.0, `sudo akdbx isolate` sets it
+up. It needs macOS 13 or newer: the CLI opens the broker's socket folder for
+search only, which macOS 13 added (on an older Mac the CLI refuses the trust
+file with that reason). The examples are for the desktop user `alice` (UID
+501).
 
-1. Make the hidden broker account and its group (choose a UID and GID below
-   500 that `dscl . -list /Users UniqueID` and `dscl . -list /Groups
-   PrimaryGroupID` do not show):
+First install a Python 3.11 or newer whose files only root can change. The
+broker account runs it, so a file of it that another user can change would run
+that user's code in the broker. The python.org installer lets the `admin` group
+change its framework, and Homebrew's Python belongs to your user. Install
+Python from python.org. Then install its root certificates (this Python does
+not use the macOS keychain, and relay access needs them), and only after that
+make its framework root's only: the certificate step makes the certificate
+file group-writable. Use the folder of the version that you installed:
 
-   ```sh
-   sudo dscl . -create /Groups/_akdbx-alice PrimaryGroupID 451
-   sudo dscl . -create /Users/_akdbx-alice UniqueID 451
-   sudo dscl . -create /Users/_akdbx-alice PrimaryGroupID 451
-   sudo dscl . -create /Users/_akdbx-alice UserShell /usr/bin/false
-   sudo dscl . -create /Users/_akdbx-alice NFSHomeDirectory /private/var/akdbx/alice/home
-   sudo dscl . -create /Users/_akdbx-alice IsHidden 1
-   ```
+```sh
+sudo "/Applications/Python 3.12/Install Certificates.command" &&
+  sudo chown -R root:wheel /Library/Frameworks/Python.framework &&
+  sudo chmod -R go-w /Library/Frameworks/Python.framework
+```
 
-2. Make its folders below root-owned folders, and give it a copy of the vault.
-   The broker uses only that copy, so do not edit your old file:
+`akdbx isolate` checks each file and folder of that Python before it runs it,
+and names the first one that does not belong to root or that a group or other
+users can write. Then, as `alice`:
 
-   ```sh
-   sudo install -d -o root -g wheel -m 0755 /private/var/akdbx /private/var/akdbx/alice
-   sudo install -d -o _akdbx-alice -g _akdbx-alice -m 0700 /private/var/akdbx/alice/home /private/var/akdbx/alice/run
-   sudo install -o _akdbx-alice -g _akdbx-alice -m 0600 ~/vault.kdbx /private/var/akdbx/alice/home/vault.kdbx
-   ```
+```sh
+sudo "$(command -v akdbx)" isolate --access tailscale --tailscale-name NAME.TAILNET.ts.net
+```
 
-   The vault cannot stay in your folder yet: on macOS the broker refuses a
-   vault folder that gives another account access through an ACL.
+or `--access relay` for the akdbx relay. If you set up a broker in its own
+account by hand (0.87.0), undo those steps first. The command refuses a
+LaunchDaemon and a lock watch that it did not write, and it copies the vault
+from your folder, so put the broker's current vault back over your older file:
 
-3. Install akdbx for the broker account in a folder that only root can change,
-   with a Python 3.11 or newer that only root can change. Each file and folder
-   of that Python must belong to root and must not be writable by a group or
-   other users. The python.org installer lets the `admin` group change its
-   framework, and Homebrew's Python belongs to your user: use neither as it is.
+```sh
+launchctl bootout gui/$(id -u)/org.akdbx.lock-watch
+rm ~/Library/LaunchAgents/org.akdbx.lock-watch.plist
+sudo launchctl bootout system/org.akdbx.alice
+sudo rm /Library/LaunchDaemons/org.akdbx.alice.plist /private/etc/akdbx/client-501.json
+sudo cp /private/var/akdbx/alice/home/vault.kdbx ~/vault.kdbx
+sudo cmp /private/var/akdbx/alice/home/vault.kdbx ~/vault.kdbx && echo same
+```
 
-   Download the release wheel and `SHA256SUMS` from the akdbx GitHub release,
-   check the wheel, and install it. Each command runs only if the one before it
-   succeeded, so a wheel that fails the check is not installed:
+Run the command only when `cmp` prints `same`. `cp` keeps your file's owner. Without the old trust file, `--undo` does not
+write it back. If the broker made merge records (folders
+`.vault.kdbx.akdbx-merge-*` beside its vault), copy them beside your file too
+and make them yours (`sudo chown -R alice`). Keep the old copy in
+`/private/var/akdbx/alice/home` until the command works and the broker shows
+your newest entries, then remove it.
+Values come from the flags, then from
+the last run, then from the answers that `akdbx setup` saved for you (in the
+config folder that its LaunchAgent names). `--dry-run` shows the planned
+changes and makes none; `--json` prints a summary. The command:
 
-   ```sh
-   grep ' akdbx-0.87.0-py3-none-any.whl$' SHA256SUMS | shasum -a 256 -c &&
-     sudo /path/to/root-owned/python3 -m venv /opt/akdbx/alice/venv &&
-     sudo /opt/akdbx/alice/venv/bin/python -m pip install ./akdbx-0.87.0-py3-none-any.whl
-   ```
+1. Makes the hidden account `_akdbx-alice` and its group, with the highest ID
+   below 500 that no account or group has, no shell and no password.
+2. Installs akdbx for it in `/opt/akdbx/alice/venv` with
+   `/Library/Frameworks/Python.framework/Versions/Current/bin/python3` (or
+   `--python`), from the release wheel checked against the release's
+   `SHA256SUMS` (or `--wheel`).
+3. Stops your own broker (the LaunchAgent `org.akdbx.broker` of `akdbx setup`)
+   and keeps it from starting at your next login. When that LaunchAgent
+   exists, run the first command while you are logged in: if launchd cannot
+   show its login setting (for example while you are logged out), the command
+   stops before any change. Later runs, after one that completed, also work
+   while you are logged out.
+4. Copies the vault, its key file and its merge records into
+   `/private/var/akdbx/alice/home`. The broker uses only that copy: do not edit
+   your old file, which is not used until `--undo` copies the vault back. The
+   vault cannot stay in your folder yet: on macOS the broker refuses a vault
+   folder that gives another account access through an ACL, so
+   `--vault-place keep` and a vault with a bound snapshot folder (`admit
+   --snapshot-dir`) are refused.
+5. With `--access relay`, enables the relay registration of the broker account.
+6. Writes and starts the LaunchDaemon
+   `/Library/LaunchDaemons/org.akdbx.alice.plist`, which runs the broker as
+   `_akdbx-alice` for your UID. Its log is `/private/var/akdbx/alice/broker.log`
+   (`sudo cat` it).
+7. Writes the trust file `/private/etc/akdbx/client-501.json` (`/etc` is a
+   symbolic link on macOS). Your CLI, the browser extension host and the QR
+   capture host then use the broker's socket, require its UID on each
+   connection, and trust its unlock origin, as on Linux.
+8. Writes the lock watch LaunchAgent
+   `~/Library/LaunchAgents/org.akdbx.lock-watch.plist` and loads it in your
+   login session (without a login session, it starts at your next login).
 
-4. Write the LaunchDaemon `/Library/LaunchDaemons/org.akdbx.alice.plist`
-   (owner root, mode `0644`). It runs the broker as the broker account, for
-   your UID:
+Run it again to update the install or the settings: a run with no new setting
+restarts nothing (`--wheel` installs that wheel again, and the broker restarts). `sudo akdbx isolate --undo` removes the lock watch and the
+LaunchDaemon, puts the trust file back as it was, copies the broker's vault,
+merge records and backups back to your folder (your old file is kept beside it
+when it differs), and starts your own broker again if it ran before. The
+account, its folder and the install stay; `--undo` prints the commands that
+remove them.
 
-   ```xml
-   <?xml version="1.0" encoding="UTF-8"?>
-   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-   <plist version="1.0"><dict>
-     <key>Label</key><string>org.akdbx.alice</string>
-     <key>UserName</key><string>_akdbx-alice</string>
-     <key>EnvironmentVariables</key><dict><key>HOME</key><string>/private/var/akdbx/alice/home</string></dict>
-     <key>ProgramArguments</key><array>
-       <string>/opt/akdbx/alice/venv/bin/akdbx</string>
-       <string>--socket</string><string>/private/var/akdbx/alice/run/s</string>
-       <string>--unlock-origin</string><string>https://NAME.TAILNET.ts.net:8443</string>
-       <string>serve</string><string>/private/var/akdbx/alice/home/vault.kdbx</string>
-       <string>--client-uid</string><string>501</string><string>--no-print-unlock-link</string>
-     </array>
-     <key>RunAtLoad</key><true/>
-     <key>KeepAlive</key><true/>
-   </dict></plist>
-   ```
+The socket folder `/private/var/akdbx/alice/run` has mode `0711` and the
+sockets mode `0666`. Each socket reads no byte from a peer other than you and
+the broker account; the private page socket (`u`) also accepts root, which
+tailscaled uses. With Tailscale access, point Tailscale Serve at that socket
+(`sudo tailscale serve --bg --https=9443 unix:/private/var/akdbx/alice/run/u`
+with the open-source `tailscaled`, which runs as root); the command prints the
+exact line. Do not use the local HTTPS page: when the broker is stopped, a
+program of your user can serve a fake page on its loopback port.
 
-   Stop your own broker first, and keep it from starting at your next login
-   (for the LaunchAgent of `akdbx setup`: `launchctl bootout
-   gui/$(id -u)/org.akdbx.broker` and `launchctl disable
-   gui/$(id -u)/org.akdbx.broker`), then run
-   `sudo launchctl bootstrap system /Library/LaunchDaemons/org.akdbx.alice.plist`.
-   With `--client-uid`, the socket folder gets mode `0711` and the sockets mode
-   `0666`. Each socket reads no byte from a peer other than you and the broker
-   account; the private page socket (`u`) also accepts root, which tailscaled
-   uses.
-
-5. Write the trust file for your UID, as root, mode `0644`. `/etc` is a
-   symbolic link on macOS, so its path is `/private/etc/akdbx/client-501.json`:
-
-   ```sh
-   sudo install -d -o root -g wheel -m 0755 /private/etc/akdbx
-   printf '%s\n' '{"version": 1, "broker_uid": 451, "socket": "/private/var/akdbx/alice/run/s", "unlock_origin": "https://NAME.TAILNET.ts.net:8443"}' | sudo tee /private/etc/akdbx/client-501.json
-   ```
-
-   The file and each folder above it must belong to root, be writable by root
-   only, and have no ACL entry that allows access. Your CLI, the browser
-   extension host and the QR capture host then use that socket, require that
-   broker UID on each connection, and trust that unlock origin, as on Linux.
-
-6. Open the private page through Tailscale Serve to the broker's page socket
-   (`sudo tailscale serve --bg --https=8443 unix:/private/var/akdbx/alice/run/u`
-   with the open-source `tailscaled`, which runs as root). The akdbx relay for
-   such a broker comes with `akdbx isolate` on macOS. Do not use the local
-   HTTPS page: when the broker is stopped, a program of your user can serve a
-   fake page on its loopback port.
-
-7. Run the lock watch in your login session. The broker runs outside your
-   session, so it cannot hear its screen lock, sleep and wake notifications.
-   `akdbx lock-watch` listens for them as you and holds one connection to the
-   broker. The broker locks at each event, and also when the watch stops or
-   your session ends. It attaches only after the session notifications are
-   ready. Run it as a LaunchAgent of your user, with the absolute path of your
-   `akdbx` (launchd does not search your virtual environment), in
-   `~/Library/LaunchAgents/org.akdbx.lock-watch.plist`:
-
-   ```xml
-   <?xml version="1.0" encoding="UTF-8"?>
-   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-   <plist version="1.0"><dict>
-     <key>Label</key><string>org.akdbx.lock-watch</string>
-     <key>ProgramArguments</key><array>
-       <string>/Users/alice/.venv/bin/akdbx</string><string>lock-watch</string>
-     </array>
-     <key>RunAtLoad</key><true/>
-     <key>KeepAlive</key><true/>
-   </dict></plist>
-   ```
-
-   Then run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.akdbx.lock-watch.plist`.
-   `akdbx status` shows `lock_event_sources.macos`: `listening` while a watch
-   is attached, else `unavailable`. A program of your user can stop the watch
-   (the broker then locks), or hold a fake one that never reports a lock (the
-   broker then locks only after its idle time).
+The broker runs outside your session, so it cannot hear its screen lock, sleep
+and wake notifications. The lock watch (`akdbx lock-watch`, from the root-owned
+install) listens for them as you and holds one connection to the broker. The
+broker locks at each event, and also when the watch stops or your session ends.
+It attaches only after the session notifications are ready. `akdbx status`
+shows `lock_event_sources.macos`: `listening` while a watch is attached, else
+`unavailable`. A program of your user can stop the watch (the broker then
+locks), or hold a fake one that never reports a lock (the broker then locks
+only after its idle time).
 
 A macOS broker in its own account fills web pages over the paired extension
 route, its default route. It refuses CDP pins (`akdbx status` shows
@@ -344,9 +328,8 @@ route, its default route. It refuses CDP pins (`akdbx status` shows
 Android devices over adb, with a clear message before any vault access. Two
 requests have no extension route, so they are not available with it yet:
 `capture-page-shape`, and a read pin in a child frame (pin a read in the top
-document instead). The
-SSH agent works with `serve --ssh-agent`; its socket accepts you and the broker
-account only.
+document instead). The SSH agent works with `--ssh-agent`; its socket accepts
+you and the broker account only.
 
 ## Limits
 

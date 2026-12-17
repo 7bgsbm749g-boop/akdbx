@@ -79,7 +79,7 @@ This prevents accidental disclosure into chat, command output, logs, process arg
 
 Windows (0.79.0; the vault in place from 0.80.0, a Windows service from 0.81.0, `akdbx isolate` from 0.82.0, its SSH agent from 0.83.0, CDP pins from 0.84.0, secret sinks from 0.85.0, `--vault-place move` from 0.86.0): see [docs/windows.md](windows.md#broker-in-its-own-account-0790).
 
-macOS (0.87.0; set up by hand, `akdbx isolate` comes later): see [docs/macos.md](macos.md#broker-in-its-own-account-0870).
+macOS (0.87.0; `akdbx isolate` from 0.88.0, with a copy of the vault in the broker account): see [docs/macos.md](macos.md#broker-in-its-own-account-0870).
 
 A program that runs as your OS user can stop a broker of that user, change the files that start it, and start
 a fake broker that shows a fake unlock page. To stop this, run the broker in its own system account. Programs of
