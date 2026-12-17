@@ -261,6 +261,7 @@ def test_a_phone_limited_to_sites_and_groups_gets_nothing_else(device):
     code, page = get(d.server.server_port, d.cert, path.path + '?' + path.query,
                      urlsplit(d.server.local_origin).netloc)
     assert code == 200 and b'only on example.com, b.example.net' in page and b'unless its permissions' in page
+    assert b'<p style="white-space: pre-wrap"><strong>' in page
     assert 'groups "Internet" and their subgroups' in d.broker.mobile.pairing_code(path.query.split('=')[1])
     for bad in (dict(sites=['http://example.com']), dict(sites=['a b']), dict(groups=['']), dict(groups=['/']),
                 dict(sites=['x.test'] * 33), dict(sites='example.com'), dict(sites=['https://example.com/login']),

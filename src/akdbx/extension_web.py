@@ -85,7 +85,8 @@ def handle_pairing(handler, state):
             return (f'{message}<p>Approve only your trusted AKDBX app. Check the device code and permissions. '
                     'This app can request credentials for any matching site in your vault, unless its permissions '
                     'below name some sites or groups.</p>'
-                    f'<p><strong>{html.escape(code)}</strong></p>{unlock}'
+                    # The page keeps every space of a group name, so two groups cannot look the same.
+                    f'<p style="white-space: pre-wrap"><strong>{html.escape(code)}</strong></p>{unlock}'
                     '<form data-unlock-form data-wait-text="Pairing Android…" '
                     'data-unconfirmed-text="Check the pairing in AKDBX on your phone." '
                     f'method="post" action="{action}"{encoding} autocomplete="off">'
