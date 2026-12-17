@@ -570,6 +570,7 @@ def test_an_isolated_broker_does_not_offer_the_routes_that_it_refuses(tmp_path, 
     monkeypatch.setattr(runtime, '_client_uid', None)
     own = Broker(Vault([Entry(url=TOP)]), RecordingTyper()).dispatch({'action': 'ping'})
     assert target.capabilities().items() <= own.items()
+    assert ('target_slot_protocol' in own) == ('target_slot_protocol' in target.capabilities())
 
 
 def test_the_cli_names_the_isolation_for_a_native_or_slot_window_pin(monkeypatch, capsys):

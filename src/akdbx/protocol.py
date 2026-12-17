@@ -134,7 +134,9 @@ def _fd_reader(fds: list[int], max_fds: int | None):
                             os.set_inheritable(fd, False)
                 else:
                     refused = True
-            if max_fds is not None and (refused or len(fds) > max_fds):
+            if max_fds is None:
+                close_fds(fds)  # unwanted: closed at once, not when the whole message is in
+            elif refused or len(fds) > max_fds:
                 raise ProtocolError("passed descriptors refused")
             if not chunk:
                 raise ProtocolError("connection closed")
