@@ -82,8 +82,11 @@ def handle_pairing(handler, state):
         # The unlock page's form and button: the shared script posts it, shows the busy
         # state and then replaces the sheet with the result page (success or error).
         if mobile:
+            scope = ('AKDBX Remote can receive navigation requests for you to approve on the device. '
+                     'This pairing gives it no credentials.' if hub.remote_pairing(token) else
+                     'This app can request credentials for any matching site in your vault.')
             return (f'{message}<p>Approve only your trusted AKDBX app. Check the device code and permissions. '
-                    'This app can request credentials for any matching site in your vault.</p>'
+                    f'{scope}</p>'
                     f'<p><strong>{html.escape(code)}</strong></p>{unlock}'
                     '<form data-unlock-form data-wait-text="Pairing Android…" '
                     'data-unconfirmed-text="Check the pairing in AKDBX on your phone." '

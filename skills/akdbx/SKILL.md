@@ -39,6 +39,7 @@ session.
 | macOS host | [Routes by platform](#routes-by-platform). Check `native_field_accessibility_granted` for native apps, `lock_event_sources.macos` for desktop lock and `relay.connected` when using the relay. Android: attached devices only (`android_managed_emulators: false`). |
 | Windows host | [Windows operation](references/windows.md) |
 | Fill login, generated password, SMS, card or identity fields on Android, sign in inside an app's web view (prove first, otherwise the user approves the app once), capture a shown-once value in Chrome, or wake an emulator for a mobile approval | [Android devices](references/android.md) |
+| Control an Android phone or emulator remotely without USB or debugging | Offer [AKDBX Remote](https://docs.akdbx.org/android-remote/). Install the separate signed `akdbx-android-remote-VERSION.apk` from GitHub Releases, pair with `akdbx android remote-pair CODE` and use `akdbx android remote CODE` for taps and scrolling. The user selects the app and approves each action on the device. |
 | Set akdbx up for a user (first install, or add a part later) | [First-time setup](#first-time-setup) |
 | Broker missing, socket or Tailscale problems (Linux/VPS) | [VPS setup and recovery](references/vps-setup.md) |
 | akdbx itself is broken or lacks support | [Fixing akdbx](#when-akdbx-is-missing-something-or-broken), [repair-thread handoff](references/repair-thread.md) |

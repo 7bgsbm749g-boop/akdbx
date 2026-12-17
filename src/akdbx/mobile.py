@@ -17,7 +17,7 @@ import secrets
 import threading
 from types import SimpleNamespace
 
-from . import passkeys as pk, totp
+from . import android_remote, passkeys as pk, totp
 from .broker_identity import canonical_origin
 from .passkey_window import _usable
 from .versions import live_entries
@@ -71,6 +71,12 @@ class Mobile:
         if not isinstance(device, str) or not DEVICE.fullmatch(device):
             return dict(ok=False, error='use the 32 hexadecimal digits shown by AKDBX')
         base = self.broker.writes.public_base
+        if request['action'] == 'android-remote':
+            with self.lock:
+                grant = self.grants.get(device)
+                if not grant or not grant.remote:
+                    return DENIED
+                return grant.remote.control(request, self.broker.clock())
         if request['action'] == 'android-unpair':
             with self.broker._vault_lock, self.lock:
                 self.grants.pop(device, None)
@@ -78,6 +84,9 @@ class Mobile:
             return dict(ok=True, device=device)
         if not base or self.broker.unlock_blocked or not getattr(self.broker, 'mobile_tls', False):
             return dict(ok=False, error='an unblocked broker HTTPS listener is required for Android pairing')
+        remote = request['action'] == 'android-remote-pair'
+        if remote and (request.get('register') or request.get('passwords')):
+            return DENIED
         with self.lock:
             now = self.broker.clock()
             self.pending = {k: p for k, p in self.pending.items() if p.until > now and p.device != device}
@@ -85,6 +94,7 @@ class Mobile:
                 return dict(ok=False, error='too many pending Android pairings')
             token = secrets.token_urlsafe(32)
             self.pending[token] = SimpleNamespace(device=device, until=now + 600, challenges={}, creates={},
+                                                   remote=remote,
                                                    key=secrets.token_bytes(32), selections={},
                                                    passwords=request.get('passwords') is True,
                                                    register=request.get('register') is True)
@@ -95,18 +105,23 @@ class Mobile:
             item = self.pending.get(token)
             if not item or item.until <= self.broker.clock():
                 return None
-            rights = ['use passkeys']
+            rights = ['remote assistance only (no credentials)' if item.remote else 'use passkeys']
             if item.register:
                 rights.append('create passkeys')
             if item.passwords:
                 rights.append('receive passwords and authenticator codes')
             return ' '.join(re.findall('....', item.device)) + ' — ' + ', '.join(rights)
 
+    def remote_pairing(self, token):
+        with self.lock:
+            return bool(token in self.pending and self.pending[token].remote)
+
     def approve(self, token):
         with self.broker._vault_lock, self.lock:
             item = self.pending.pop(token, None)
             if not item or item.until <= self.broker.clock() or self.broker.locked:
                 return False
+            item.remote = android_remote.Assistance(self.broker.clock() + 300) if item.remote else None
             self.grants[item.device] = item
             return True
 
@@ -124,13 +139,18 @@ class Mobile:
             public = pk.unb64url(body['public'])
             if len(public) != 91 or not tls_key:
                 return DENIED
-            device = hashlib.sha256(DOMAIN + tls_key + public).hexdigest()[:32]
+            remote = body.get('remote') is True
+            domain = android_remote.DOMAIN if remote else DOMAIN
+            device = hashlib.sha256(domain + tls_key + public).hexdigest()[:32]
             with self.lock:
                 grant = self.grants.get(device)
-                if not grant:
+                if not grant or bool(grant.remote) != remote:
                     return DENIED
                 now = self.broker.clock()
-                if set(body) == {'public'}:
+                if grant.remote and now >= grant.remote.expires:
+                    self.grants.pop(device)
+                    return DENIED
+                if set(body) == ({'public', 'remote'} if remote else {'public'}):
                     grant.challenges = {k: t for k, t in grant.challenges.items() if t > now}
                     if len(grant.challenges) >= 32:
                         return DENIED
@@ -141,7 +161,7 @@ class Mobile:
             if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
                 return DENIED
             message = body['message'].encode()
-            key.verify(pk.unb64url(body['signature']), DOMAIN + message, ec.ECDSA(hashes.SHA256()))
+            key.verify(pk.unb64url(body['signature']), domain + message, ec.ECDSA(hashes.SHA256()))
             request = json.loads(message)
             with self.lock:
                 if grant.challenges.pop(request.pop('nonce'), 0) <= self.broker.clock():
@@ -150,8 +170,14 @@ class Mobile:
                 with self.lock:
                     if self.grants.get(device) is not grant:
                         return DENIED
+                    if grant.remote:
+                        if (request.get('kind') == 'remote-stop' and grant.remote.session
+                                and request.get('session') == grant.remote.session):
+                            self.grants.pop(device)
+                            return dict(ok=True)
+                        return grant.remote.phone(request, self.broker.clock())
                 return self._perform(grant, request)
-            result = self.broker.use_vault(operation, activity=request.get('kind') != 'status')
+            result = self.broker.use_vault(operation, activity=not remote and request.get('kind') != 'status')
             return result if result.get('ok') is True else DENIED
         except Exception:
             return DENIED

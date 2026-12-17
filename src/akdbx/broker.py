@@ -489,7 +489,7 @@ class Broker:
         if action in {'write-subscription-status', 'unsubscribe-write'}:
             return self.write_notifications.status(
                 request.get('subscription_id'), cancel=action == 'unsubscribe-write')
-        if action in {'android-pair', 'android-unpair'}:
+        if action in {'android-pair', 'android-unpair', 'android-remote-pair', 'android-remote'}:
             return self.mobile.control(request)
         if action == 'subscribe-pairing':
             return self.extension.subscribe_paired(request)
