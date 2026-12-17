@@ -581,6 +581,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -e '.[test]'
+      # Before the root install below, which leaves a build folder in the checkout that only root can change.
+      - name: This build's wheel for akdbx isolate
+        run: python -m pip wheel . --no-deps -w "$RUNNER_TEMP/akdbx-wheel"
       # The broker account cannot enter the runner's home, where this Python is: it gets a Python and the
       # dependencies in a root-owned folder that it can read, as an administrator installs one for it.
       - name: A Python for the broker account
@@ -599,7 +602,7 @@ jobs:
         run: python -m pytest -q -rs tests/test_isolated_broker_macos.py --basetemp="$RUNNER_TEMP/iso" --junitxml="$RUNNER_TEMP/macos-isolated.xml"
       # sudo akdbx isolate needs a Python whose files only root can change: the python.org installer, then its
       # framework made root's only (the installer lets the admin group change it).
-      - name: A root-owned Python and this build's wheel for akdbx isolate
+      - name: A root-owned Python for akdbx isolate
         run: |
           curl --fail --location --max-time 300 --max-filesize 134217728 --output "$RUNNER_TEMP/python.pkg" \
             https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg
@@ -607,7 +610,6 @@ jobs:
           sudo installer -pkg "$RUNNER_TEMP/python.pkg" -target /
           sudo chown -R root:wheel /Library/Frameworks/Python.framework
           sudo chmod -R go-w /Library/Frameworks/Python.framework
-          python -m pip wheel . --no-deps -w "$RUNNER_TEMP/akdbx-wheel"
       - name: sudo akdbx isolate, a second run, the lock watch and --undo
         if: ${{ !cancelled() }}
         env:
