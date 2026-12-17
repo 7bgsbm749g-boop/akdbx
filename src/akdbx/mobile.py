@@ -22,11 +22,12 @@ import re
 import secrets
 import threading
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from . import android_attestation, passkeys as pk, totp
 from .broker_identity import canonical_origin
 from .passkey_window import _usable
-from .versions import live_entries
+from .versions import _in_groups, live_entries
 
 PAIR = '/android/pair'
 API = '/android/v1'
@@ -69,18 +70,21 @@ def _options(request):
 
 
 def _host(value):
-    """The lower-case host of an HTTPS origin or of a bare host name; None for anything else."""
+    """The lower-case host of an HTTPS origin or of a bare host name; None for anything else (a path or query)."""
     from .totp import https_origin
-    if not isinstance(value, str) or len(value) > 256:
+    if not isinstance(value, str) or len(value) > 256 or '?' in value or '#' in value:
         return None
+    url = value if '://' in value else 'https://' + value
     try:
-        return https_origin(value if '://' in value else 'https://' + value)[1]
+        return https_origin(url)[1] if urlsplit(url).path in ('', '/') else None
     except Exception:
         return None
 
 
-def _limits(request):
-    """The site hosts and group paths a pairing may use (empty: no limit), or an error text."""
+def pairing_limits(request):
+    """The site hosts and group paths a pairing may use (empty: no limit) in the order given, or an error text.
+
+    The CLI uses it too, to refuse a bad limit before it asks the broker and to check the broker's echo."""
     sites, groups = request.get('sites', []), request.get('groups', [])
     if (not isinstance(sites, list) or not isinstance(groups, list) or len(sites) > MAX_LIMITS
             or len(groups) > MAX_LIMITS):
@@ -91,7 +95,7 @@ def _limits(request):
     paths = [group.strip('/') if isinstance(group, str) and len(group) <= 256 else '' for group in groups]
     if '' in paths:
         return 'name each group by its path, for example Internet/Shopping'
-    return tuple(sorted(set(hosts))), tuple(sorted(set(paths)))
+    return tuple(dict.fromkeys(hosts)), tuple(dict.fromkeys(paths))
 
 
 def _on_sites(site, hosts):
@@ -100,9 +104,14 @@ def _on_sites(site, hosts):
     return not hosts or host is not None and any(host == name or host.endswith('.' + name) for name in hosts)
 
 
-def _in_groups(entry, groups):
-    path = '/'.join(entry.path[:-1])
-    return not groups or any(path == group or path.startswith(group + '/') for group in groups)
+def _groups(vault, paths):
+    """The uuids of the named groups, or an error text. A path that names no group, or more than one (an unnamed
+    ancestor, a name with a slash), is refused: the grant then holds each group by its identity, with its subgroups."""
+    from .writes import WriteError, group_for
+    try:
+        return tuple(group_for(vault, path, exclude_recycle_bin=True).uuid for path in paths)
+    except WriteError:
+        return 'each group must name exactly one vault group outside the recycle bin, by its full path'
 
 
 class Mobile:
@@ -123,12 +132,17 @@ class Mobile:
                 self.grants.pop(device, None)
                 self.pending = {k: p for k, p in self.pending.items() if p.device != device}
             return dict(ok=True, device=device)
-        if not base or self.broker.unlock_blocked or not getattr(self.broker, 'mobile_tls', False):
-            return dict(ok=False, error='an unblocked broker HTTPS listener is required for Android pairing')
-        limits = _limits(request)
+        limits = pairing_limits(request)
         if isinstance(limits, str):
             return dict(ok=False, error=limits)
         sites, groups = limits
+        with self.broker._vault_lock:
+            # A locked vault cannot show its groups yet: the approval checks them.
+            found = _groups(self.broker.vault, groups) if groups and not self.broker.locked else ()
+        if isinstance(found, str):
+            return dict(ok=False, error=found)
+        if not base or self.broker.unlock_blocked or not getattr(self.broker, 'mobile_tls', False):
+            return dict(ok=False, error='an unblocked broker HTTPS listener is required for Android pairing')
         with self.lock:
             now = self.broker.clock()
             self.pending = {k: p for k, p in self.pending.items() if p.until > now and p.device != device}
@@ -139,7 +153,7 @@ class Mobile:
                                                    key=secrets.token_bytes(32), selections={}, attested=None,
                                                    passwords=request.get('passwords') is True,
                                                    register=request.get('register') is True,
-                                                   sites=sites, groups=groups)
+                                                   sites=sites, groups=groups, group_ids=())
         return dict(ok=True, device=device, pairing_url=base + PAIR + '?token=' + token, sites=list(sites),
                     groups=list(groups))
 
@@ -156,7 +170,7 @@ class Mobile:
             if item.sites:
                 rights.append('only on ' + ', '.join(item.sites) + ' (and their subdomains)')
             if item.groups:
-                rights.append('only for entries in the groups ' + ', '.join(item.groups))
+                rights.append('only for entries in the groups ' + ', '.join(item.groups) + ' and their subgroups')
             return ' '.join(re.findall('....', item.device)) + ' — ' + ', '.join(rights)
 
     def approve(self, token):
@@ -164,6 +178,9 @@ class Mobile:
             item = self.pending.pop(token, None)
             if not item or item.until <= self.broker.clock() or self.broker.locked:
                 return False
+            item.group_ids = _groups(self.broker.vault, item.groups)
+            if isinstance(item.group_ids, str):
+                return item.group_ids
             self.grants[item.device] = item
             return True
 
@@ -256,7 +273,9 @@ class Mobile:
             grant.creates[tag] = now + 600
             record = SimpleNamespace(parsed=parsed, origin=request['origin'],
                                      candidates=[({'title': parsed['rp_id']}, None, None)])
-            result = self.broker.passkey_window._save(record, 0, entry_origin=site)
+            # A phone limited to groups saves its new passkeys in the first one, where it can use them.
+            result = self.broker.passkey_window._save(record, 0, entry_origin=site,
+                                                      group=grant.group_ids[0] if grant.group_ids else None)
             if "hash" in request:
                 result["response"]["clientDataJSON"] = ""
             return dict(ok=True, credential=result)
@@ -277,7 +296,7 @@ class Mobile:
                 return DENIED
         binding = lookup.encode() + json.dumps(request, sort_keys=True).encode()
         for entry in live_entries(self.broker.vault):
-            if not _usable(entry) or not _in_groups(entry, grant.groups):
+            if not _usable(entry) or grant.group_ids and not _in_groups(entry, grant.group_ids):
                 continue
             name = entry.username or ''
             if kind == 'get':

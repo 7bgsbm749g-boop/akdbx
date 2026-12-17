@@ -188,9 +188,18 @@ def run(args, request):
                            register=getattr(args, 'register', False), passwords=getattr(args, 'passwords', False))
             limits = {name: values for name, values in (('sites', getattr(args, 'site', [])),
                                                          ('groups', getattr(args, 'group', []))) if values}
+            expected = {}
+            if limits:
+                from .mobile import pairing_limits
+                checked = pairing_limits(limits)
+                if isinstance(checked, str):
+                    raise AndroidError(checked)
+                expected = dict(sites=list(checked[0]), groups=list(checked[1]))
             result = request({**payload, **limits})
-            if isinstance(result, dict) and result.get('ok') is True and limits and not all(
-                    isinstance(result.get(name), list) and result[name] for name in limits):
+            if isinstance(result, dict) and result.get('ok') is False and isinstance(result.get('error'), str):
+                raise AndroidError(result['error'][:300])
+            if isinstance(result, dict) and result.get('ok') is True and any(
+                    result.get(name) != expected[name] for name in limits):
                 # A broker before 0.90.0 ignores the limits: the phone would get every site and group.
                 raise AndroidError('this broker cannot limit a phone to sites or groups; update akdbx on the broker')
             if (not isinstance(result, dict) or result.get('ok') is not True or result.get('device') != code or

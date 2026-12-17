@@ -41,11 +41,17 @@ Choose where the vault lives in the AKDBX app.
    hexadecimal digits from the phone. This permits passkey sign-in. Add
    `--register` to create passkeys and `--passwords` to receive passwords and
    current authenticator codes. Registration requires a writable broker vault.
-   To limit the phone, add `--site example.com` (the site and its subdomains)
-   or `--group Internet/Shopping` (entries in that group and its subgroups),
-   once for each site or group. The phone then gets nothing on other sites and
-   does not see other entries. The private page shows the limits. The limits
-   need a broker from 0.90.0; the command refuses an older broker.
+   To limit the phone, add `--site example.com` (the site and its subdomains;
+   a host name or an HTTPS origin, with no path) or `--group Internet/Shopping`
+   (entries in that group and its subgroups; the full path of exactly one
+   group), once for each site or group. The phone then gets nothing on other
+   sites and does not see other entries. A phone limited to groups saves the
+   passkeys that it creates in the first group named. The broker holds each
+   group by its identity, so a later rename or move keeps the limit. If a path
+   names no group, or more than one (an ancestor with no name, or a name with a
+   `/`), the command or the private page refuses it: rename the groups in your
+   vault app and pair again. The private page shows the limits. The limits need
+   a broker from 0.90.0; the command refuses an older broker.
 3. Open the returned private link yourself within ten minutes. Check the broker,
    code and permissions. Enter the master password and any required key on the
    private page. This also unlocks a locked broker. Select **Check approval**

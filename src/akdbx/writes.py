@@ -623,6 +623,14 @@ def group_for(vault, path, *, exclude_recycle_bin=False):
     return group
 
 
+def group_by_uuid(vault, uuid):
+    """The group with this uuid, if it is still a writable group outside the recycle bin."""
+    group = vault.find_groups(uuid=uuid, first=True)
+    if group is None or _group_path(group) is None or _recycle_destination(group, _recycle_bin(vault)[0]):
+        raise WriteError('destination group is missing or in the recycle bin')
+    return group
+
+
 def group_paths(vault, *, exclude_recycle_bin=False):
     """Existing groups that group_for resolves, in vault order. '' is the top level."""
     paths = [(_group_path(group), group) for group in vault.groups]

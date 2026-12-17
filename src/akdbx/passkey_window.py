@@ -320,9 +320,9 @@ class PasskeyWindow:
                          current.private_key_pem, current.user_handle if B64URL.fullmatch(current.user_handle) else '',
                          be=current.be, bs=current.bs)
 
-    def _save(self, request, index, *, entry_origin=None):
+    def _save(self, request, index, *, entry_origin=None, group=None):
         from .persistence import SaveError
-        from .writes import WriteError, _append_entry, _entry_changed_at, group_for
+        from .writes import WriteError, _append_entry, _entry_changed_at, group_by_uuid, group_for
         label, uuid, values = request.candidates[index]
         parsed, broker = request.parsed, self.broker
         broker.writes._require_available()
@@ -365,7 +365,8 @@ class PasskeyWindow:
                 created = {}
 
                 def mutate(candidate):
-                    entry = _append_entry(candidate, group_for(candidate, ''),
+                    destination = group_for(candidate, '') if group is None else group_by_uuid(candidate, group)
+                    entry = _append_entry(candidate, destination,
                                           dict(title=label['title'], username=parsed['username'], url=entry_origin or request.origin), '')
                     write(entry)
                     created['uuid'] = entry.uuid
