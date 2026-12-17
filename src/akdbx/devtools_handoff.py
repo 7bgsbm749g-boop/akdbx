@@ -66,6 +66,9 @@ WINDOWS_MISSING = ('browser connection missing: a broker in its own account on W
 # A macOS broker in its own account (0.87.0) takes no browser connection yet: it refuses each CDP pin so.
 MACOS_MISSING = ('browser connection missing: CDP pins are not yet available with a broker in its own account on '
                  'macOS; pin with --route extension')
+# The same for the requests that only CDP serves: capture-page-shape and a read pin in a child frame.
+MACOS_CDP_ONLY = ('browser connection missing: capture-page-shape and reads in a child frame need CDP, which is not '
+                  'yet available with a broker in its own account on macOS')
 # Routes that reach the desktop directly. A broker in its own account refuses them before any work.
 WINDOW_REFUSAL = 'autofill not started: window pins are not available with a broker in its own account'
 NATIVE_REFUSAL = 'autofill not started: native field pins are not available with a broker in its own account'
@@ -128,10 +131,14 @@ def macos_refusal(request: dict, default_route):
     It takes no browser connection yet. The broker answers before the session: a locked broker
     does not ask for an unlock first.
     """
-    if (sys.platform != 'darwin' or not serves_another_user() or request.get('action') not in ACTIONS
+    action = request.get('action')
+    if (sys.platform != 'darwin' or not serves_another_user() or action not in ACTIONS
             or route(request, default_route) != 'cdp'):
         return None
-    return {'ok': False, 'error': MACOS_MISSING}
+    # The extension route cannot serve these two: the refusal does not send their user there.
+    cdp_only = action == 'capture-page-shape' or (action == 'pin-password-target' and request.get('mode') == 'read'
+                                                  and 'frame_origin' in request)
+    return {'ok': False, 'error': MACOS_CDP_ONLY if cdp_only else MACOS_MISSING}
 
 
 def windows_default_route(default_route, *configured):

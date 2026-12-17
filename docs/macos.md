@@ -248,12 +248,13 @@ for the desktop user `alice` (UID 501) and the broker account `_akdbx-alice`
    framework, and Homebrew's Python belongs to your user: use neither as it is.
 
    Download the release wheel and `SHA256SUMS` from the akdbx GitHub release,
-   check the wheel, and install it:
+   check the wheel, and install it. Each command runs only if the one before it
+   succeeded, so a wheel that fails the check is not installed:
 
    ```sh
-   grep ' akdbx-0.87.0-py3-none-any.whl$' SHA256SUMS | shasum -a 256 -c
-   sudo /path/to/root-owned/python3 -m venv /opt/akdbx/alice/venv
-   sudo /opt/akdbx/alice/venv/bin/python -m pip install ./akdbx-0.87.0-py3-none-any.whl
+   grep ' akdbx-0.87.0-py3-none-any.whl$' SHA256SUMS | shasum -a 256 -c &&
+     sudo /path/to/root-owned/python3 -m venv /opt/akdbx/alice/venv &&
+     sudo /opt/akdbx/alice/venv/bin/python -m pip install ./akdbx-0.87.0-py3-none-any.whl
    ```
 
 4. Write the LaunchDaemon `/Library/LaunchDaemons/org.akdbx.alice.plist`
@@ -340,7 +341,10 @@ for the desktop user `alice` (UID 501) and the broker account `_akdbx-alice`
 A macOS broker in its own account fills web pages over the paired extension
 route, its default route. It refuses CDP pins (`akdbx status` shows
 `broker_own_account: true` and no `cdp_handoff_protocol`), native field pins and
-Android devices over adb, with a clear message before any vault access. The
+Android devices over adb, with a clear message before any vault access. Two
+requests have no extension route, so they are not available with it yet:
+`capture-page-shape`, and a read pin in a child frame (pin a read in the top
+document instead). The
 SSH agent works with `serve --ssh-agent`; its socket accepts you and the broker
 account only.
 

@@ -217,6 +217,33 @@ def test_lock_watch_forwards_each_session_lock_and_retries(monkeypatch, capsys):
     assert 'the session notifications ended' in err
 
 
+def test_lock_watch_forwards_events_that_share_a_read_with_the_ready_byte():
+    read, write = os.pipe()
+    helper = SimpleNamespace(stdout=os.fdopen(read, 'rb', buffering=0))
+    client, broker_end = socket.socketpair()
+    try:
+        # One read holds the ready byte and two events, the next read two more events.
+        os.write(write, b'RLL')
+        pending = lock_watch._ready(helper, threading.Event())
+        assert pending == b'LL'
+        os.write(write, b'LL')
+        os.close(write)
+        write = None
+        assert lock_watch._forward(helper, client, threading.Event(), pending) == 'the session notifications ended'
+        client.close()
+        broker_end.settimeout(5)
+        received = b''
+        while chunk := broker_end.recv(16):
+            received += chunk
+        assert received == b'LLLL'  # One byte, and so one lock, per event.
+    finally:
+        if write is not None:
+            os.close(write)
+        helper.stdout.close()
+        client.close()
+        broker_end.close()
+
+
 def test_lock_watch_attaches_only_after_the_session_notifications_are_ready(monkeypatch, capsys):
     monkeypatch.setattr(sys, 'platform', 'darwin')
     connects = []
@@ -258,10 +285,16 @@ def test_a_macos_broker_in_its_own_account_offers_no_cdp_route_and_refuses_a_cdp
     assert not {'browser_profile_root', 'browser_slots', 'browser_slots_live'} & set(status)
     refused = {'ok': False, 'error': devtools_handoff.MACOS_MISSING}
     for request, default in (({'action': 'pin-password-target', 'route': 'cdp'}, 'extension'),
-                             ({'action': 'pin-card-target'}, 'cdp'), ({'action': 'capture-page-shape'}, 'extension'),
-                             ({'action': 'pin-password-target', 'mode': 'read', 'frame_origin': 'https://a.test'},
-                              'extension')):
+                             ({'action': 'pin-card-target'}, 'cdp')):
         assert devtools_handoff.macos_refusal(request, default) == refused, request
+    # The extension route cannot serve these two: their refusal does not send the user there.
+    cdp_only = {'ok': False, 'error': devtools_handoff.MACOS_CDP_ONLY}
+    for request in ({'action': 'capture-page-shape'},
+                    {'action': 'pin-password-target', 'mode': 'read', 'frame_origin': 'https://a.test'},
+                    {'action': 'pin-password-target', 'mode': 'read', 'frame_origin': 'https://a.test',
+                     'route': 'cdp'}):
+        assert devtools_handoff.macos_refusal(request, 'extension') == cdp_only, request
+    assert browser_slots.MESSAGES.fullmatch(devtools_handoff.MACOS_CDP_ONLY)
     for request in ({'action': 'pin-password-target'}, {'action': 'search', 'route': 'cdp'}):
         assert devtools_handoff.macos_refusal(request, 'extension') is None
     # A locked broker refuses at once: no unlock first.
