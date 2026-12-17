@@ -133,6 +133,9 @@ TAB_CALL_TIMEOUT = 2.0
 # An app's web view is a sign-in, not a tab farm: a handful of focused HTTPS
 # pages at most. Refuse past this many so one reply always fits the RPC limit.
 MAX_SHOWN_PAGES = 32
+# One several-pages reply must fit the RPC limit (protocol.py: 64 KiB) whatever
+# the origins' length, so the page list itself is budgeted well below it.
+PAGES_REPLY_BUDGET = 48 * 1024
 # A frozen background tab answers no DevTools call: all tabs are asked at once.
 TAB_PROBE_TIMEOUT = 3.0
 INSTALL_BUDGET = 100.0
@@ -1442,6 +1445,11 @@ class AndroidTargets:
                         connection.close()
                 return 'single', chosen['connection'], chosen['page'], fresh
             pages = [{'page': c['page']['key'], 'origin': serialize_origin(c['page']['origin'])} for c in candidates]
+            if len(json.dumps(pages)) > PAGES_REPLY_BUDGET:
+                # The count cap bounds how many pages, but an origin can be long;
+                # budget the serialized list so the reply always fits the RPC
+                # limit. Refuse rather than drop a page the operator may need.
+                raise AndroidError('too many web pages open in this app to choose from; close some and try again')
         except BaseException:
             for connection in connections:
                 connection.close()

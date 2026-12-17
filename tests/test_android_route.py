@@ -998,6 +998,19 @@ def test_webview_too_many_pages_is_refused_not_truncated(device_file, monkeypatc
     assert fake.closed
 
 
+def test_webview_pages_that_would_overflow_the_reply_are_refused_by_size(device_file, monkeypatch):
+    # N1: the guarantee is on reply SIZE, not page count. Even a few pages with long origins must not
+    # overflow the RPC limit; the serialized list is budgeted and refuses rather than overflow or truncate.
+    monkeypatch.setattr(android_route, 'PAGES_REPLY_BUDGET', 10)
+    fake = WebViewCDP([
+        {'id': 'P1', 'url': 'https://login.microsoftonline.com/', 'fields': LOGIN_FIELD},
+        {'id': 'P2', 'url': 'https://dogile.example/', 'fields': LOGIN_FIELD},
+    ])
+    broker, _ = webview_broker(device_file, {SOCKET: fake})
+    assert 'too many web pages' in broker.dispatch({'action': 'android-inspect', 'device': 'phone'})['site_note']
+    assert fake.closed
+
+
 def test_node_id_fill_is_blocked_when_the_web_view_shows_several_pages(device_file):
     # Security: an approved debuggable app must not fall through to the accessibility
     # fill (which has no page-origin check) when its web view shows several pages.
