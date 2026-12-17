@@ -473,8 +473,7 @@ class Broker:
 
     def _dispatch_request(self, request: dict, *, delivery_ready=None) -> dict:
         action = request.get("action")
-        refused = (devtools_handoff.refusal(action)
-                   or devtools_handoff.macos_refusal(request, self.extension.default_route))
+        refused = devtools_handoff.refusal(action)
         if refused is not None:
             return refused
         if action == 'subscribe-card-save':
@@ -1165,7 +1164,7 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
                 peer = _peer_uid(connection)
                 if not peer_allowed(peer):
                     return
-                # Only that user may pass a browser connection with a CDP pin request (Linux).
+                # Only that user may pass a browser connection with a CDP pin request (Linux and macOS).
                 handoff = devtools_handoff.accepts_from(peer)
             deadline = time.monotonic() + CONNECTION_TIMEOUT
             if handoff:

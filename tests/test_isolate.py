@@ -809,6 +809,61 @@ def test_without_a_saved_cdp_profile_the_broker_names_none(system):
     assert 'saved no CDP profile' in note
 
 
+def test_the_cdp_profile_option_comes_before_the_setup_answers_and_later_runs_keep_it(system):
+    saved, chosen = system.home / 'chrome-cdp', system.home / 'chrome-option'
+    _saved_setup(system, cdp_profile=str(saved), browsers=[])
+    assert _tailscale(system, cdp_profile=chosen).execute()['ok']
+    assert '"--password-browser-profile" "{}"'.format(chosen) in _execstart(system)
+    record = json.loads(system.record.read_text())
+    assert record['cdp_profile'] == str(chosen) and record['cdp_from_flag'] is True
+    assert record['default_route'] == 'cdp'
+    # A later run without the option keeps its profile, not the setup answer.
+    assert _tailscale(system).execute()['ok']
+    assert '"--password-browser-profile" "{}"'.format(chosen) in _execstart(system)
+    # --no-cdp-profile removes it, and later runs keep that too.
+    result = _tailscale(system, cdp_profile=False).execute()
+    execstart = _execstart(system)
+    assert 'browser-profile' not in execstart and '"--default-fill-route" "extension"' in execstart
+    assert any('--no-cdp-profile chose no CDP profile' in line for line in result['next'])
+    assert _tailscale(system).execute()['ok'] and 'browser-profile' not in _execstart(system)
+
+
+def _old_wheel(tmp_path, version):
+    import zipfile
+    path = tmp_path / 'old' / f'akdbx-{version}-py3-none-any.whl'
+    path.parent.mkdir()
+    with zipfile.ZipFile(path, 'w') as wheel:
+        wheel.writestr(f'akdbx-{version}.dist-info/METADATA', f'Metadata-Version: 2.1\nName: akdbx\nVersion: {version}\n')
+    return path
+
+
+def test_a_broker_without_the_chrome_connection_gets_the_extension_route(system, tmp_path):
+    """An older --wheel installs a broker that takes no Chrome connection: its pins use the extension route by
+    default, and the note says so, also in a dry run."""
+    profile = system.home / 'chrome-cdp'
+    _saved_setup(system, cdp_profile=str(profile), browsers=[])
+    wheel = _old_wheel(tmp_path, '0.76.0')
+    for dry in (True, False):
+        result = _tailscale(system, wheel=wheel, dry_run=dry).execute()
+        assert any(line.startswith('The installed broker 0.76.0 takes no Chrome connection')
+                   and 'akdbx 0.77.0 or newer' in line for line in result['next'])
+        assert not any(line.startswith('Pins use') for line in result['next'])
+    execstart = _execstart(system)
+    assert '"--default-fill-route" "extension"' in execstart and 'browser-profile' not in execstart
+    assert json.loads(system.record.read_text())['applied_routes'] == [None, 'extension']
+    # A broker that takes it names the routes at the next run.
+    result = _tailscale(system).execute()
+    assert '"--default-fill-route" "cdp"' in _execstart(system)
+    assert any(line.startswith('Pins use the CDP route by default') for line in result['next'])
+
+
+def test_the_cdp_profile_options_parse():
+    from akdbx import cli
+    assert cli.parser().parse_args(['isolate']).cdp_profile is None
+    assert cli.parser().parse_args(['isolate', '--cdp-profile', '/u/chrome']).cdp_profile == Path('/u/chrome')
+    assert cli.parser().parse_args(['isolate', '--no-cdp-profile']).cdp_profile is False
+
+
 def test_a_setup_file_that_cannot_be_read_keeps_the_last_cdp_route(system):
     profile = system.home / 'chrome-cdp'
     _saved_setup(system, cdp_profile=str(profile), browsers=[])

@@ -250,8 +250,6 @@ class MacIsolation(Isolation):
         if self.args.python is None and not (self.previous or {}).get('python'):
             self.python_choice = DEFAULT_PYTHON
         self.watch_reload = bool((self.previous or {}).get('watch_reload'))
-        # CDP pins are not yet available with a broker in its own account on macOS: pins use the extension.
-        self.cdp_profile, self.default_route = None, 'extension'
 
     def record(self):
         return {**super().record(), 'watch_reload': self.watch_reload}
@@ -823,11 +821,18 @@ class MacIsolation(Isolation):
         return True
 
     # -- what comes next
+    CDP_VERSION = '0.93.0'
+
     def routes_note(self):
-        return ('Pins use the browser extension route: CDP pins are not yet available with a broker in its own '
-                'account on macOS. Native field pins and Android devices over adb are not available with a broker '
-                'in its own account (the Android credential provider pairs over HTTPS and is not part of this '
-                'refusal).')
+        if self.cdp_profile is None and not self.cdp_from_flag:
+            # Guided setup on macOS saves no CDP profile: only the option sets one.
+            routes = ('Pins use the browser extension route. To use the CDP route, run this command again with '
+                      '--cdp-profile DIR (a private Chrome profile folder of yours).')
+        else:
+            routes = self.cdp_note()
+        return routes + (' Native field pins and Android devices over adb are not available with a broker in its own '
+                         'account (the Android credential provider pairs over HTTPS and is not part of this '
+                         'refusal).')
 
     def leftovers_note(self):
         return (f'The account {self.account}, its folder {self.base} and {self.venv.parent} stay. To remove them: '

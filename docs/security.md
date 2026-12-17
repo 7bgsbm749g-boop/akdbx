@@ -87,7 +87,7 @@ This prevents accidental disclosure into chat, command output, logs, process arg
 
 Windows (0.79.0; the vault in place from 0.80.0, a Windows service from 0.81.0, `akdbx isolate` from 0.82.0, its SSH agent from 0.83.0, CDP pins from 0.84.0, secret sinks from 0.85.0, `--vault-place move` from 0.86.0): see [docs/windows.md](windows.md#broker-in-its-own-account-0790).
 
-macOS (0.87.0; `akdbx isolate` from 0.88.0, with a copy of the vault in the broker account; the vault in place with `--vault-place keep` from 0.92.0): see [docs/macos.md](macos.md#broker-in-its-own-account-0870).
+macOS (0.87.0; `akdbx isolate` from 0.88.0, with a copy of the vault in the broker account; the vault in place with `--vault-place keep` from 0.92.0, CDP pins from 0.93.0): see [docs/macos.md](macos.md#broker-in-its-own-account-0870).
 
 A program that runs as your OS user can stop a broker of that user, change the files that start it, and start
 a fake broker that shows a fake unlock page. To stop this, run the broker in its own system account. Programs of
@@ -183,12 +183,14 @@ your user then cannot read its memory or its files, change its code or settings,
   WebSocket handshake itself, writes each value to Chrome directly and keeps every check of the CDP route. The pin
   keeps that connection until its fill. This works for `pin-password-target`, `list-password-frames`,
   `pin-card-target`, `pin-identity-target`, `pin-code-target` and `capture-page-shape`, with one profile or with
-  slots. `isolate` gives the broker the CDP profile that `akdbx setup` saved; the broker only names it. The
+  slots. `isolate` gives the broker the CDP profile that `--cdp-profile DIR` names (0.93.0; later runs keep it, and
+  `--no-cdp-profile` removes it), else the one that `akdbx setup` saved; the broker only names it. The
   profile checks run as you, so the profile and its `DevToolsActivePort` must be yours, not the broker account's.
   A folder above the profile may give the broker account write access with its ACL entry (`isolate` gives it the
   vault folder); a folder that any other user or a group can write still refuses. On Windows (0.84.0) the CLI
   lends the connection instead: it lets the broker account copy its socket handle for that request (see
-  [docs/windows.md](windows.md#broker-in-its-own-account-0790)).
+  [docs/windows.md](windows.md#broker-in-its-own-account-0790)). On macOS (0.93.0) it passes the socket as here;
+  the owner checks use Darwin's kernel TCP table (see [docs/macos.md](macos.md#broker-in-its-own-account-0870)).
 - The broker takes a passed socket only from you, only with one of those requests on the CDP route, and only one
   for each request. Before its first byte, it checks that the socket is a connected TCP socket between two
   loopback ends, and that the kernel names you as the owner of the other end. It closes a socket that no pin

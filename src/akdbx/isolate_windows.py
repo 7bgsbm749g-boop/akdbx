@@ -37,7 +37,8 @@ from pathlib import Path
 
 from . import __version__
 from .isolate_cli import (EXTENSION_PAIRING, MIN_PYTHON, PYTHON_VERSION, RECORD_VERSION, RELEASE_URL, SUMS_LIMIT,
-                          WHEEL_LIMIT, Refusal, _stamp, aside_name)
+                          WHEEL_LIMIT, Refusal, _stamp, aside_name, at_least, choose_routes, no_cdp_note,
+                          wheel_version)
 from .setup_cli import MARKER as SETUP_MARKER, TASK_NAME
 from .sink_helper import MAX_CONFIG as SINKS_LIMIT, SinkError
 from .ssh_agent import WINDOWS_SUFFIX as AGENT_SUFFIX
@@ -130,25 +131,6 @@ def write_file(path, data):
 
 def command_line(argv):
     return subprocess.list2cmdline([str(part) for part in argv])
-
-
-def wheel_version(path):
-    """The version in the METADATA of an akdbx wheel, or None (pip refuses a wheel without one)."""
-    import zipfile
-    try:
-        with zipfile.ZipFile(path) as wheel:
-            names = [name for name in wheel.namelist() if re.fullmatch(r'akdbx-[^/]+\.dist-info/METADATA', name)]
-            text = wheel.read(names[0])[:65536].decode('utf-8', 'replace') if len(names) == 1 else ''
-    except (OSError, ValueError, zipfile.BadZipFile):
-        return None
-    found = re.search(r'^Version: *(\S+)', text, re.M)
-    return found.group(1) if found else None
-
-
-def at_least(version, wanted):
-    """An akdbx of ``version`` is ``wanted`` (a tuple) or newer; an unknown version counts as this akdbx."""
-    found = re.match(r'(\d+)\.(\d+)\.(\d+)', version or '')
-    return not found or tuple(map(int, found.groups())) >= wanted
 
 
 def has_cdp_route(version):
@@ -949,7 +931,7 @@ class WindowsIsolation:
         self.broker_version = None  # of the akdbx that this run leaves installed (plan_install)
         self.relay_changed = self.ssh_agent = self.agent_failed = False
         self.sinks_source = self.sinks_data = self.sinks_shown = None  # the user's sink configuration and its bytes
-        self.cdp_profile, self.default_route = None, 'extension'
+        self.cdp_profile, self.default_route, self.cdp_from_flag = None, 'extension', False
         self.needed_folders = set()
         self.install_needed = False
         self.previous = None
@@ -1137,20 +1119,9 @@ class WindowsIsolation:
             sinks = prior.get('secret_sinks')
             sinks = Path(sinks) if isinstance(sinks, str) and os.path.isabs(sinks) else None
         self.sinks_source = self.absolute(sinks) if sinks else None
-        # The CDP route, as on Linux: the user's CLI connects to the Chrome of this profile and lends that connection
-        # to the broker, which never opens the profile itself. The extension stays the default route when setup
-        # paired it.
-        if 'cdp_profile' in saved or 'browsers' in saved:
-            cdp = saved.get('cdp_profile')  # setup saves None when the user declines a CDP profile
-            self.cdp_profile = self.absolute(cdp) if isinstance(cdp, str) and cdp else None
-            self.default_route = 'extension' if self.cdp_profile is None or saved.get('browsers') else 'cdp'
-        else:
-            # No setup answers to use: keep the routes of the last run.
-            cdp = prior.get('cdp_profile')
-            self.cdp_profile = Path(cdp) if isinstance(cdp, str) and os.path.isabs(cdp) else None
-            route = prior.get('default_route')
-            self.default_route = (route if route in {'cdp', 'extension'} and self.cdp_profile is not None
-                                  else 'extension' if self.cdp_profile is None else 'cdp')
+        # The CDP route, as on Linux: the user's CLI lends the Chrome connection (devtools_handoff).
+        self.cdp_profile, self.default_route, self.cdp_from_flag = choose_routes(self.args, saved, prior,
+                                                                                 self.absolute)
 
     # -- checks before the first change
     def check_file(self, path, what):
@@ -1319,7 +1290,7 @@ class WindowsIsolation:
                 'served_key': str(self.served_key) if self.served_key else None,
                 'access': self.access, 'origin': self.origin, 'relay_url': self.relay_url,
                 'ssh_agent': self.ssh_agent, 'secret_sinks': str(self.sinks_source) if self.sinks_source else None,
-                'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None,
+                'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None, 'cdp_from_flag': self.cdp_from_flag,
                 'default_route': self.default_route, 'applied_routes': self.applied_routes,
                 'python': str(self.python_choice),
                 'installed_with': self.installed_with,
@@ -1959,8 +1930,7 @@ class WindowsIsolation:
                              '0.84.0 or newer without --wheel to install a broker with the CDP route.')
         elif first or routes_changed:
             if cdp is None:
-                routes = ('Pins use the browser extension route: akdbx setup saved no CDP profile for you. To use the '
-                          'CDP route, run akdbx setup with a CDP profile, then run this command again.')
+                routes = no_cdp_note(self.cdp_from_flag)
             else:
                 routes = ((f'Pins use the CDP route by default, with the Chrome of {cdp}. '
                            if self.default_route == 'cdp' else

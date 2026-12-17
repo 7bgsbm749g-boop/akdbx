@@ -112,6 +112,13 @@ def add_parser(commands):
                                "last run's)"))
     command.add_argument('--no-secret-sinks', action='store_const', const=False, dest='secret_sinks',
                          help='Windows: the broker has no secret sinks')
+    command.add_argument('--cdp-profile', type=Path, default=None, metavar='DIR',
+                         help=('a private Chrome profile folder of the user for CDP pins: their akdbx CLI connects '
+                               'to that Chrome and passes the connection to the broker. Later runs keep it. Default: '
+                               'the choice of an earlier run with this option or --no-cdp-profile, else the one akdbx '
+                               "setup saved (macOS setup saves none), else the last run's"))
+    command.add_argument('--no-cdp-profile', action='store_const', const=False, dest='cdp_profile',
+                         help='no CDP profile: pins use the browser extension route; later runs keep this')
     command.add_argument('--wheel', type=Path, help='install this akdbx wheel instead of the release wheel')
     command.add_argument('--python', type=Path,
                          help=('root-owned Python for the install (default: the last run\'s, else /usr/bin/python3; '
@@ -130,6 +137,64 @@ def add_parser(commands):
 
 class Refusal(Exception):
     """A reason to stop before (or between) changes; the message says what to do."""
+
+
+def choose_routes(args, saved, prior, absolute):
+    """``(CDP profile, default route, from the option)`` of the broker account.
+
+    The profile, in order: --cdp-profile DIR or --no-cdp-profile; else the choice of an earlier run that one of
+    them made (a later run without the option keeps it); else the setup answers; else the last run's. The user's
+    CLI connects to the Chrome of the profile and passes that connection to the broker, which never opens the
+    profile itself. The default route: the extension without a profile, and also when setup paired the extension;
+    without setup answers to use (none, or a file that is not used), the last run's for the same profile.
+    """
+    option = getattr(args, 'cdp_profile', None)
+    chosen = option is not None or prior.get('cdp_from_flag') is True
+    answers = 'cdp_profile' in saved or 'browsers' in saved
+    last = prior.get('cdp_profile')
+    last = Path(last) if isinstance(last, str) and os.path.isabs(last) else None
+    if option is not None:
+        cdp = None if option is False else absolute(option)
+    elif chosen or not answers:
+        cdp = last
+    else:
+        cdp = saved.get('cdp_profile')  # setup saves None when the user declines a CDP profile
+        cdp = absolute(cdp) if isinstance(cdp, str) and cdp else None
+    if cdp is None:
+        return None, 'extension', chosen
+    if answers:
+        return cdp, 'extension' if saved.get('browsers') else 'cdp', chosen
+    route = prior.get('default_route')
+    return cdp, route if cdp == last and route in {'cdp', 'extension'} else 'cdp', chosen
+
+
+def at_least(version, wanted):
+    """An akdbx of ``version`` is ``wanted`` (a tuple) or newer; an unknown version counts as this akdbx."""
+    found = re.match(r'(\d+)\.(\d+)\.(\d+)', version or '')
+    return not found or tuple(map(int, found.groups())) >= wanted
+
+
+def wheel_version(path):
+    """The version in the METADATA of an akdbx wheel, or None (pip refuses a wheel without one)."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as wheel:
+            names = [name for name in wheel.namelist() if re.fullmatch(r'akdbx-[^/]+\.dist-info/METADATA', name)]
+            text = wheel.read(names[0])[:65536].decode('utf-8', 'replace') if len(names) == 1 else ''
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return None
+    found = re.search(r'^Version: *(\S+)', text, re.M)
+    return found.group(1) if found else None
+
+
+def no_cdp_note(from_option):
+    """The routes note of a broker account with no CDP profile."""
+    if from_option:
+        return ('Pins use the browser extension route: --no-cdp-profile chose no CDP profile. To use the CDP route, '
+                'run this command again with --cdp-profile DIR (a private Chrome profile folder of yours).')
+    return ('Pins use the browser extension route: akdbx setup saved no CDP profile for you. To use the CDP route, '
+            'run this command again with --cdp-profile DIR (a private Chrome profile folder of yours), or run akdbx '
+            'setup with a CDP profile and then this command.')
 
 
 class Paths:
@@ -477,6 +542,7 @@ class Isolation:
     unit_kind = 'the system unit'
     default_place = 'keep'  # the vault place of a first run without --vault-place
     acl_kind = 'POSIX ACLs'
+    CDP_VERSION = '0.77.0'  # the first akdbx whose broker in its own account takes the Chrome connection here
 
     def __init__(self, args, *, runner=run_command, paths=None, users=None, euid=None, which=shutil.which,
                  sleep=time.sleep, fetch=None, out=sys.stdout, platform=sys.platform):
@@ -493,6 +559,7 @@ class Isolation:
         self.completed = False  # a run of this record reached a working broker
         self.vault_before = None  # the vault's mode and access ACL before the first placement
         self.applied_routes = None  # [CDP profile, default route] of the last run that reached a working broker
+        self.broker_version = None  # of the akdbx that this run leaves installed (plan_install)
         self.recorded = False  # a record of this run exists: --undo can reverse it
         self.granted, self.snapshots, self.tailscale_ports = [], [], []
         self.previous = None
@@ -673,19 +740,8 @@ class Isolation:
         self.python_choice = Path(self.args.python or prior.get('python') or DEFAULT_PYTHON)
         ssh = self.args.ssh_agent
         self.ssh_agent = bool(ssh if ssh is not None else prior.get('ssh_agent', saved.get('ssh_agent')))
-        # The CDP route: the user's CLI connects to the Chrome of this profile and passes that connection to the
-        # broker, which never opens the profile itself. The extension stays the default route when setup paired it.
-        if 'cdp_profile' in saved or 'browsers' in saved:
-            cdp = saved.get('cdp_profile')  # setup saves None when the user declines a CDP profile
-            self.cdp_profile = self.absolute(cdp) if isinstance(cdp, str) and cdp else None
-            self.default_route = 'extension' if self.cdp_profile is None or saved.get('browsers') else 'cdp'
-        else:
-            # No setup answers to use (none, or a file that is not used): keep the routes of the last run.
-            cdp = prior.get('cdp_profile')
-            self.cdp_profile = Path(cdp) if isinstance(cdp, str) and os.path.isabs(cdp) else None
-            route = prior.get('default_route')
-            self.default_route = route if route in {'cdp', 'extension'} and self.cdp_profile is not None else \
-                'extension' if self.cdp_profile is None else 'cdp'
+        self.cdp_profile, self.default_route, self.cdp_from_flag = choose_routes(self.args, saved, prior,
+                                                                                 self.absolute)
         if self.place == 'keep':
             self.served_vault, self.served_key = self.vault, self.keyfile
         else:
@@ -817,6 +873,8 @@ class Isolation:
 
     def plan_install(self):
         """Check the Python and get the wheel now, before the user's broker stops."""
+        # Without --wheel the run leaves this akdbx installed: the release wheel, or the install that has it.
+        self.broker_version = __version__ if self.args.wheel is None else wheel_version(self.absolute(self.args.wheel))
         self.base_python = self.check_python()
         self.base_version = self.python_version(self.base_python)
         try:
@@ -872,7 +930,7 @@ class Isolation:
                 'tailscale_name': self.tailscale_name, 'tailnet_port': self.tailnet_port,
                 'tailscale_ports': self.tailscale_ports, 'relay_url': self.relay_url, 'ssh_agent': self.ssh_agent,
                 'python': str(self.python_choice),
-                'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None,
+                'cdp_profile': str(self.cdp_profile) if self.cdp_profile else None, 'cdp_from_flag': self.cdp_from_flag,
                 'default_route': self.default_route, 'applied_routes': self.applied_routes, 'user_unit': self.user_unit, 'trust_before': self.trust_before,
                 'restart_pending': self.restart_pending, 'completed': self.completed, 'granted': self.granted,
                 'snapshots': self.snapshots, 'vault_before': self.vault_before}
@@ -1172,13 +1230,12 @@ class Isolation:
         if self.access == 'tailscale':
             argv += ['--unlock-origin', self.origin]
         # Pending unlock subscriptions must outlive a restart; the runtime folder does not.
+        cdp, route = self.routes()
         argv += ['serve', str(self.served_vault), '--client-uid', str(self.user.pw_uid), '--no-print-unlock-link',
-                 '--default-fill-route', self.default_route, '--notification-state',
-                 str(self.home / 'unlock-notifications.json')]
-        if self.cdp_profile is not None:
+                 '--default-fill-route', route, '--notification-state', str(self.home / 'unlock-notifications.json')]
+        if cdp is not None:
             # Only a path for the capabilities: the broker account never opens it.
-            argv += ['--password-browser-profile', str(self.cdp_profile),
-                     '--card-browser-profile', str(self.cdp_profile)]
+            argv += ['--password-browser-profile', cdp, '--card-browser-profile', cdp]
         if self.access == 'relay':
             argv += ['--relay']
         if self.served_key is not None:
@@ -1355,7 +1412,8 @@ class Isolation:
             first = not self.completed
             self.completed = True
             # The route note compares with the routes of the last broker that answered, not with a failed run's.
-            routes_changed, self.applied_routes = self.applied_routes != self.routes(), self.routes()
+            routes_changed = self.applied_routes != self.routes()
+            self.applied_routes = self.routes()
             self.save_record()
         else:
             first, routes_changed = not self.completed, self.applied_routes != self.routes()
@@ -1366,7 +1424,14 @@ class Isolation:
                 'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
 
     def routes(self):
+        """[CDP profile, default route] as the installed broker uses them: an older one (--wheel) takes no Chrome
+        connection, so its pins use the extension route."""
+        if self.stale_cdp():
+            return [None, 'extension']
         return [str(self.cdp_profile) if self.cdp_profile else None, self.default_route]
+
+    def stale_cdp(self):
+        return self.cdp_profile is not None and not at_least(self.broker_version, self.cdp_since())
 
     def next_steps(self, first, routes_changed=False):
         """What the administrator and the user do next; ``first``: no earlier run of this record reached a broker."""
@@ -1399,7 +1464,11 @@ class Isolation:
             self.next.append(f'Your vault now lives in {self.served_vault.parent}; your old file is not used until '
                              '--undo copies the vault back. Do not edit it in KeePassXC: changes there do not reach '
                              'the broker.')
-        if first or routes_changed:
+        if self.stale_cdp():
+            self.next.append(f'The installed broker {self.broker_version} takes no Chrome connection with a broker in its own '
+                             f'account, so pins use the browser extension route. Run this command of akdbx '
+                             f'{self.CDP_VERSION} or newer without --wheel to install a broker with the CDP route.')
+        elif first or routes_changed:
             self.next.append(self.routes_note())
         if first:
             self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
@@ -1408,20 +1477,22 @@ class Isolation:
             self.say('next: ' + line)
 
     def routes_note(self):
+        return self.cdp_note() + (' Window pins (X11), native field pins (AT-SPI) and Android devices over adb are not '
+                                  'available with a broker in its own account (the Android credential provider pairs '
+                                  'over HTTPS and is not part of this refusal).')
+
+    def cdp_since(self):
+        return tuple(int(part) for part in self.CDP_VERSION.split('.'))
+
+    def cdp_note(self):
+        """Which route pins use, and the oldest CLI of the user that passes the Chrome connection."""
         cdp = str(self.cdp_profile) if self.cdp_profile else None
         if cdp is None:
-            routes = ('Pins use the browser extension route: akdbx setup saved no CDP profile for you. To use the '
-                      'CDP route, run akdbx setup with a CDP profile, then run this command again.')
-        else:
-            routes = ((f'Pins use the CDP route by default, with the Chrome of {cdp}. '
-                       if self.default_route == 'cdp' else
-                       f'Pins use the browser extension route by default. With --route cdp they use the Chrome of '
-                       f'{cdp}. ')
-                      + 'Your akdbx CLI connects to that Chrome and passes the connection to the broker, so run '
-                        'akdbx 0.77.0 or newer as you.')
-        return routes + (' Window pins (X11), native field pins (AT-SPI) and Android devices over adb are not '
-                         'available with a broker in its own account (the Android credential provider pairs over '
-                         'HTTPS and is not part of this refusal).')
+            return no_cdp_note(self.cdp_from_flag)
+        return ((f'Pins use the CDP route by default, with the Chrome of {cdp}. ' if self.default_route == 'cdp' else
+                 f'Pins use the browser extension route by default. With --route cdp they use the Chrome of {cdp}. ')
+                + 'Your akdbx CLI connects to that Chrome and passes the connection to the broker, so run akdbx '
+                  f'{self.CDP_VERSION} or newer as you.')
 
     # -- undo
     def undo(self):

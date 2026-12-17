@@ -373,8 +373,9 @@ def request(
                     reply = receive_message(client)
                 return _validate_response(reply, expected_unlock_origin)
         broker_uid = os.getuid() if broker_uid is None else broker_uid
-        if handoff is not None and (not sys.platform.startswith('linux') or broker_uid == os.getuid()):
-            raise ValueError('a browser connection goes only to a Linux broker in its own account')
+        if handoff is not None and (not (sys.platform.startswith('linux') or sys.platform == 'darwin')
+                                    or broker_uid == os.getuid()):
+            raise ValueError('a browser connection goes only to a Linux or macOS broker in its own account')
         socket_path, runtime_fd = _validate_socket_path(socket_path, broker_uid)
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         client.settimeout(timeout)
@@ -1229,11 +1230,11 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
                                 or is_loopback_origin(args.unlock_url or args.unlock_origin)):
             print('a loopback unlock origin or --local-port needs --tls-cert and --tls-key', file=sys.stderr)
             return 2
-        route = devtools_handoff.windows_default_route(args.default_fill_route)
+        route = devtools_handoff.windows_default_route(args.default_fill_route, args.password_browser_profile,
+                                                      args.card_browser_profile, args.browser_profile_root)
         if route != args.default_fill_route:
-            # macOS: a broker in its own account takes no browser connection yet (devtools_handoff.MACOS_MISSING).
-            print('a broker in its own account on macOS fills web pages over the extension route by default',
-                  file=sys.stderr)
+            print('a broker in its own account on macOS with no CDP profile fills web pages over the extension '
+                  'route by default', file=sys.stderr)
             args.default_fill_route = route
         try:
             if sys.platform == 'darwin':
