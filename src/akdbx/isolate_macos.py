@@ -272,7 +272,8 @@ class MacIsolation(Isolation):
         present = present or loaded
         off = self.disabled(OWN_LABEL) if present else True
         previous = self.previous or {}
-        if off is None and previous.get('completed') and not self.fresh and (previous.get('user_unit') or {}).get('present'):
+        found = (previous.get('user_unit') or {}).get('present')
+        if off is None and previous.get('completed') and not self.fresh and found:
             # Without a login session the job is not loaded, and launchd cannot show its login setting. A completed
             # run that found this LaunchAgent turned that setting off and checked it (or found it off), and --undo
             # uses that run's record.
