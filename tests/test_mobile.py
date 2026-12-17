@@ -260,28 +260,40 @@ def test_a_phone_limited_to_sites_and_groups_gets_nothing_else(device):
     path = urlsplit(receipt['pairing_url'])
     code, page = get(d.server.server_port, d.cert, path.path + '?' + path.query,
                      urlsplit(d.server.local_origin).netloc)
-    assert code == 200 and b'only on example.com, b.example.net' in page
-    assert b'groups Internet and their subgroups' in page and b'unless its permissions' in page
+    assert code == 200 and b'only on example.com, b.example.net' in page and b'unless its permissions' in page
+    assert 'groups "Internet" and their subgroups' in d.broker.mobile.pairing_code(path.query.split('=')[1])
     for bad in (dict(sites=['http://example.com']), dict(sites=['a b']), dict(groups=['']), dict(groups=['/']),
                 dict(sites=['x.test'] * 33), dict(sites='example.com'), dict(sites=['https://example.com/login']),
                 dict(sites=['example.com?a=b']), dict(sites=['example.com#top'])):
         assert d.broker.dispatch(dict(action='android-pair', device=d.code, **bad))['ok'] is False
 
 
-def test_a_phone_limited_to_a_group_saves_its_passkeys_there_and_uses_them(device):
+def test_a_phone_limited_to_groups_saves_its_passkeys_in_the_first_and_uses_them(device):
     d = device
-    vault, made = _add_groups(d, ('Phone',), ('Other',))
+    vault, made = _add_groups(d, ('Zeta',), ('Alpha',), ('Other',))
     vault.save()
-    assert d.approve(d.pair(register=True, sites=['example.com'], groups=['Phone'])) == 200
+    assert d.approve(d.pair(register=True, sites=['example.com'], groups=['Zeta', 'Alpha'])) == 200
+    assert 'new passkeys go to the group "Zeta"' in d.broker.mobile.pairing_code(
+        urlsplit(d.broker.dispatch(dict(action='android-pair', device=d.code, register=True,
+                                        groups=['Zeta', 'Alpha']))['pairing_url']).query.split('=')[1])
+    # The grant holds the groups themselves: a rename and a move after the approval keep them.
+    live = d.broker.vault
+    zeta = live.find_groups(name='Zeta', first=True)
+    zeta.name = 'Renamed'
+    live.move_group(zeta, live.find_groups(name='Other', first=True))
     rp = Fido2Server(PublicKeyCredentialRpEntity(id=RP, name='Test'), verify_origin={APP, WEB}.__contains__)
-    opts, state = rp.register_begin(PublicKeyCredentialUserEntity(id=b'1234', name='Alice'))
-    result = d.call(kind='create', origin=APP, options=json.dumps(dict(opts.public_key)))
-    cred = rp.register_complete(state, result['credential']).credential_data
-    saved = [e for e in live_entries(d.broker.vault) if pk.stored(e)]
-    assert [e.group.name for e in saved] == ['Phone']
+    user = PublicKeyCredentialUserEntity(id=b'1234', name='Alice')
+
+    def register(**extra):
+        opts, state = rp.register_begin(user, **extra)
+        result = d.call(kind='create', origin=APP, options=json.dumps(dict(opts.public_key)))
+        return result if result == mobile.DENIED else rp.register_complete(state, result['credential']).credential_data
+
+    cred = register()
+    assert [e.group.uuid for e in live_entries(d.broker.vault) if pk.stored(e)] == [zeta.uuid]
     # A site outside the limit gets no new passkey.
     other = Fido2Server(PublicKeyCredentialRpEntity(id='example.net', name='Other'), verify_origin=APP.__eq__)
-    opts, _ = other.register_begin(PublicKeyCredentialUserEntity(id=b'1234', name='Alice'))
+    opts, _ = other.register_begin(user)
     assert d.call(kind='create', origin=APP, options=json.dumps(dict(opts.public_key))) == mobile.DENIED
 
     def sign_in():
@@ -296,10 +308,21 @@ def test_a_phone_limited_to_a_group_saves_its_passkeys_there_and_uses_them(devic
         reply['response']['clientDataJSON'] = pk.b64url(data)
         return rp.authenticate_complete(state, [cred], reply)
 
-    # The same phone signs in with the passkey it saved; a phone limited to another group does not see it.
+    # The same phone signs in with the passkey it saved. A phone limited to another group does not see it, and
+    # the site's exclusion of that passkey does not stop this phone from making its own.
     assert sign_in() == cred
-    assert d.approve(d.pair(groups=['Other'])) == 200
+    assert d.approve(d.pair(register=True, groups=['Alpha'])) == 200
     assert sign_in() is None
+    assert register(credentials=[cred]) != mobile.DENIED
+    assert sorted(e.group.name for e in live_entries(d.broker.vault) if pk.stored(e)) == ['Alpha', 'Renamed']
+    # A phone with no limit holds every passkey, so the exclusion stops it.
+    assert d.approve(d.pair(register=True)) == 200
+    assert register(credentials=[cred]) == mobile.DENIED
+    # A destination group that is gone after the approval saves nothing.
+    assert d.approve(d.pair(register=True, groups=['Other/Renamed'])) == 200
+    live = d.broker.vault
+    live.delete_group(live.find_groups(uuid=zeta.uuid, first=True))
+    assert register() == mobile.DENIED
 
 
 def test_the_pair_command_refuses_a_broker_that_ignores_limits(capsys):

@@ -107,11 +107,16 @@ def _on_sites(site, hosts):
 def _groups(vault, paths):
     """The uuids of the named groups, or an error text. A path that names no group, or more than one (an unnamed
     ancestor, a name with a slash), is refused: the grant then holds each group by its identity, with its subgroups."""
+    from collections import Counter
     from .writes import WriteError, group_for
     try:
-        return tuple(group_for(vault, path, exclude_recycle_bin=True).uuid for path in paths)
+        found = tuple(group_for(vault, path, exclude_recycle_bin=True).uuid for path in paths)
     except WriteError:
+        found = ()
+    counts = Counter(group.uuid for group in vault.groups) if found else {}
+    if len(found) != len(paths) or any(counts[uuid] != 1 for uuid in found):
         return 'each group must name exactly one vault group outside the recycle bin, by its full path'
+    return found
 
 
 class Mobile:
@@ -136,11 +141,15 @@ class Mobile:
         if isinstance(limits, str):
             return dict(ok=False, error=limits)
         sites, groups = limits
-        with self.broker._vault_lock:
-            # A locked vault cannot show its groups yet: the approval checks them.
-            found = _groups(self.broker.vault, groups) if groups and not self.broker.locked else ()
-        if isinstance(found, str):
-            return dict(ok=False, error=found)
+        # An early answer about the groups when the vault is open and not busy (a merge holds it for minutes):
+        # the approval checks them again in any case.
+        if groups and self.broker._vault_lock.acquire(timeout=1):
+            try:
+                found = None if self.broker.locked else _groups(self.broker.vault, groups)
+            finally:
+                self.broker._vault_lock.release()
+            if isinstance(found, str):
+                return dict(ok=False, error=found)
         if not base or self.broker.unlock_blocked or not getattr(self.broker, 'mobile_tls', False):
             return dict(ok=False, error='an unblocked broker HTTPS listener is required for Android pairing')
         with self.lock:
@@ -170,7 +179,11 @@ class Mobile:
             if item.sites:
                 rights.append('only on ' + ', '.join(item.sites) + ' (and their subdomains)')
             if item.groups:
-                rights.append('only for entries in the groups ' + ', '.join(item.groups) + ' and their subgroups')
+                # Quoted, so that a group name with a comma cannot look like two groups.
+                names = [json.dumps(group, ensure_ascii=False) for group in item.groups]
+                rights.append('only for entries in the groups ' + ', '.join(names) + ' and their subgroups')
+                if item.register:
+                    rights.append('new passkeys go to the group ' + names[0])
             return ' '.join(re.findall('....', item.device)) + ' — ' + ', '.join(rights)
 
     def approve(self, token):
@@ -274,8 +287,7 @@ class Mobile:
             record = SimpleNamespace(parsed=parsed, origin=request['origin'],
                                      candidates=[({'title': parsed['rp_id']}, None, None)])
             # A phone limited to groups saves its new passkeys in the first one, where it can use them.
-            result = self.broker.passkey_window._save(record, 0, entry_origin=site,
-                                                      group=grant.group_ids[0] if grant.group_ids else None)
+            result = self.broker.passkey_window._save(record, 0, entry_origin=site, groups=grant.group_ids)
             if "hash" in request:
                 result["response"]["clientDataJSON"] = ""
             return dict(ok=True, credential=result)

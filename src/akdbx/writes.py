@@ -625,10 +625,10 @@ def group_for(vault, path, *, exclude_recycle_bin=False):
 
 def group_by_uuid(vault, uuid):
     """The group with this uuid, if it is still a writable group outside the recycle bin."""
-    group = vault.find_groups(uuid=uuid, first=True)
-    if group is None or _group_path(group) is None or _recycle_destination(group, _recycle_bin(vault)[0]):
+    groups = vault.find_groups(uuid=uuid)
+    if len(groups) != 1 or _group_path(groups[0]) is None or _recycle_destination(groups[0], _recycle_bin(vault)[0]):
         raise WriteError('destination group is missing or in the recycle bin')
-    return group
+    return groups[0]
 
 
 def group_paths(vault, *, exclude_recycle_bin=False):
