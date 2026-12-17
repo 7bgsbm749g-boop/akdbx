@@ -488,15 +488,26 @@ def test_without_a_login_session_an_own_launch_agent_stops_the_run_before_its_re
     assert f'bootstrap gui/{UID} {mac.agents / "org.akdbx.broker.plist"}' in mac.runner.launchctl()
 
 
-def test_without_a_login_session_a_second_run_stops_before_any_change(mac):
+def test_without_a_login_session_a_second_run_keeps_the_checked_login_setting(mac):
     mac.make().execute()
-    record = mac.record.read_bytes()
     mac.runner.session = False
     mac.runner.loaded.clear()
     mac.runner.calls.clear()
+    isolation = mac.make(wheel=None, vault=None)
+    isolation.installed_version = lambda: __version__
+    result = isolation.execute()
+    assert result['ok'] and not any(call.startswith(('disable ', 'bootout gui/')) for call in mac.runner.launchctl())
+    # The record still holds the state from before the first run, for --undo.
+    record = json.loads(mac.record.read_text())
+    assert record['user_unit']['enabled'] is True
+    # After a run that did not complete, nothing shows that the setting is off: the run stops before any change.
+    record['completed'] = False
+    mac.record.write_text(json.dumps(record))
+    before = mac.record.read_bytes()
+    mac.runner.calls.clear()
     with pytest.raises(Refusal, match='log in as alice and run this again'):
         mac.make(wheel=None, vault=None).execute()
-    assert mac.record.read_bytes() == record
+    assert mac.record.read_bytes() == before
     assert all(call.split()[0] in {'print', 'print-disabled'} for call in mac.runner.launchctl())
 
 
@@ -675,9 +686,10 @@ def _existing(user, uid):
                                timeout=30).stdout
     if re.search(r'"org[.]akdbx[.](broker|lock-watch)"\s*=>', overrides):
         found.append('a launchd login setting of org.akdbx.broker or org.akdbx.lock-watch')
-    system = subprocess.run(['launchctl', 'print-disabled', 'system'], capture_output=True, text=True,
-                            timeout=30).stdout
-    if re.search(rf'"org[.]akdbx[.]{re.escape(user)}"\s*=>', system):
+    system = subprocess.run(['launchctl', 'print-disabled', 'system'], capture_output=True, text=True, timeout=30)
+    if system.returncode != 0:
+        found.append('an unknown launchd setting of system/org.akdbx.' + user + ' (print-disabled system failed)')
+    elif re.search(rf'"org[.]akdbx[.]{re.escape(user)}"\s*=>', system.stdout):
         found.append(f'a launchd setting of system/org.akdbx.{user}')
     agents = Path.home() / 'Library' / 'LaunchAgents'
     for path in (f'/opt/akdbx/{user}', f'/private/var/akdbx/{user}', f'/Library/LaunchDaemons/org.akdbx.{user}.plist',

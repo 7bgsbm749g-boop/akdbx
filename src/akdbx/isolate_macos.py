@@ -271,6 +271,10 @@ class MacIsolation(Isolation):
             self.unit_pid = int(found.group(1)) if found else 0
         present = present or loaded
         off = self.disabled(OWN_LABEL) if present else True
+        if off is None and (self.previous or {}).get('completed') and not self.fresh:
+            # Without a login session the job is not loaded, and launchd cannot show its login setting. A completed
+            # run turned that setting off and checked it, and --undo uses that run's record.
+            off = True
         if off is None:
             # The record keeps this state for --undo: an unknown state would give back the wrong one.
             raise Refusal(f"launchd cannot show whether {self.user.pw_name}'s own broker ({OWN_LABEL}) starts at "

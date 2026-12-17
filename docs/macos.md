@@ -249,13 +249,15 @@ rm ~/Library/LaunchAgents/org.akdbx.lock-watch.plist
 sudo launchctl bootout system/org.akdbx.alice
 sudo rm /Library/LaunchDaemons/org.akdbx.alice.plist /private/etc/akdbx/client-501.json
 sudo cp /private/var/akdbx/alice/home/vault.kdbx ~/vault.kdbx
+sudo cmp /private/var/akdbx/alice/home/vault.kdbx ~/vault.kdbx && echo same
 ```
 
-`cp` keeps your file's owner. Without the old trust file, `--undo` does not
+Run the command only when `cmp` prints `same`. `cp` keeps your file's owner. Without the old trust file, `--undo` does not
 write it back. If the broker made merge records (folders
 `.vault.kdbx.akdbx-merge-*` beside its vault), copy them beside your file too
 and make them yours (`sudo chown -R alice`). Keep the old copy in
-`/private/var/akdbx/alice/home` until the command works, then remove it.
+`/private/var/akdbx/alice/home` until the command works and the broker shows
+your newest entries, then remove it.
 Values come from the flags, then from
 the last run, then from the answers that `akdbx setup` saved for you (in the
 config folder that its LaunchAgent names). `--dry-run` shows the planned
@@ -269,9 +271,10 @@ changes and makes none; `--json` prints a summary. The command:
    `SHA256SUMS` (or `--wheel`).
 3. Stops your own broker (the LaunchAgent `org.akdbx.broker` of `akdbx setup`)
    and keeps it from starting at your next login. When that LaunchAgent
-   exists, run the command while you are logged in: if launchd cannot show
-   its login setting (for example while you are logged out), the command
-   stops before any change.
+   exists, run the first command while you are logged in: if launchd cannot
+   show its login setting (for example while you are logged out), the command
+   stops before any change. Later runs, after one that completed, also work
+   while you are logged out.
 4. Copies the vault, its key file and its merge records into
    `/private/var/akdbx/alice/home`. The broker uses only that copy: do not edit
    your old file, which is not used until `--undo` copies the vault back. The
