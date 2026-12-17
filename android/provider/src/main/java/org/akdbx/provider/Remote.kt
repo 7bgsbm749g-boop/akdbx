@@ -19,6 +19,7 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.Signature
+import java.security.UnrecoverableKeyException
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
@@ -41,6 +42,8 @@ val Context.canRegister get() = ready && (localMode || config.getBoolean("regist
 // The device key needs the user's biometric or screen lock; the key of older versions did not.
 private const val DEVICE = "akdbx-device-v2"
 private const val OLD_DEVICE = "akdbx-device-v1"
+// A saved pairing records the version of its key, so that the update finds older pairings without a Keystore read.
+private const val PAIRING_VERSION = 2
 // One unlock lets the key sign for this long: a sign-in signs twice (the account list, then the choice).
 const val AUTH_SECONDS = 60
 private val domain = "akdbx-android-v1\u0000".toByteArray()
@@ -77,19 +80,24 @@ internal class Remote private constructor(val origin: String, val pin: String, v
 
         /** A pairing of an older version, whose key works without the user's unlock, is removed. */
         fun upgrade(context: Context): Boolean {
-            if (!context.config.contains("pin")) return false
-            // Only a missing key shows an older pairing: a failed Keystore lookup keeps the pairing.
-            val present = runCatching { store().containsAlias(DEVICE) }.getOrNull() ?: return false
-            return !present && runCatching { forget(context) }.isSuccess
+            if (!context.config.contains("pin") || context.config.getInt("pairing", 1) >= PAIRING_VERSION) return false
+            return runCatching { forget(context) }.isSuccess
         }
 
         // The key of an unfinished pairing with this broker stays, so that an approval of its device code still works.
-        private fun reusable(challenge: ByteArray, userAuth: Boolean): Boolean = runCatching {
-            val leaf = store().getCertificate(DEVICE) as X509Certificate
-            val key = store().getKey(DEVICE, null) as PrivateKey
+        // A missing key, a key that cannot be used and one made for another broker are replaced; another failed
+        // Keystore read stops the connection and keeps the key.
+        private fun reusable(challenge: ByteArray, userAuth: Boolean): Boolean {
+            val leaf = store().getCertificate(DEVICE) as X509Certificate? ?: return false
+            val key = try {
+                store().getKey(DEVICE, null) as PrivateKey? ?: return false
+            } catch (e: UnrecoverableKeyException) {
+                return false
+            }
             val info = KeyFactory.getInstance(key.algorithm, "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java)
-            info.isUserAuthenticationRequired == userAuth && leaf.getExtensionValue(ATTESTATION).has(challenge)
-        }.getOrDefault(false)
+            return info.isUserAuthenticationRequired == userAuth &&
+                leaf.getExtensionValue(ATTESTATION)?.has(challenge) == true
+        }
 
         // The key is made in the phone's secure hardware and attested for this broker's TLS key. Each use needs
         // the user's biometric or screen lock, except in the instrumented lab, which cannot unlock.
@@ -144,7 +152,7 @@ internal class Remote private constructor(val origin: String, val pin: String, v
         fun forget(context: Context) {
             store().deleteEntry(OLD_DEVICE)
             store().deleteEntry(DEVICE)
-            context.config.edit().remove("code").remove("pin").remove("origin")
+            context.config.edit().remove("code").remove("pin").remove("origin").remove("pairing")
                 .remove("register").remove("passwords").apply()
         }
     }
@@ -165,7 +173,7 @@ internal class Remote private constructor(val origin: String, val pin: String, v
         context.config.edit().putString("origin", origin).putString("pin", pin)
             .putBoolean("register", status.getBoolean("register"))
             .putBoolean("passwords", status.getBoolean("passwords"))
-            .putString("code", code).putBoolean("local", false).apply()
+            .putString("code", code).putInt("pairing", PAIRING_VERSION).putBoolean("local", false).apply()
     }
 
     private fun post(body: JSONObject, slow: Boolean = false): JSONObject {
@@ -178,8 +186,11 @@ internal class Remote private constructor(val origin: String, val pin: String, v
             val reply = JSONObject(source.readUtf8())
             val error = reply.optString("error")
             if (error.startsWith("attestation: ")) {
+                // The broker never accepts this key: the next connection makes a new one.
+                runCatching { store().deleteEntry(DEVICE) }
                 throw Refusal("The broker refused this phone's key: ${error.removePrefix("attestation: ")}. " +
-                    "Update AKDBX, forget this broker and pair again.")
+                    "Update AKDBX if you can, then connect to the broker again for a new device code " +
+                    "(first Forget this broker, if the app shows it).")
             }
             require(it.isSuccessful && reply.getBoolean("ok"))
             reply
@@ -187,8 +198,11 @@ internal class Remote private constructor(val origin: String, val pin: String, v
     }
 
     // The first call after an approval sends the key's attestation; the broker answers nothing before it.
-    fun check() = call(JSONObject().put("kind", "status").put("attestation",
-        JSONArray(store().getCertificateChain(DEVICE).map { it.encoded.url64() })))
+    fun check(): JSONObject {
+        val chain = store().getCertificateChain(DEVICE) ?: throw Refusal("This phone cannot read its device key. " +
+            "Try again; if this continues, connect to the broker again for a new device code.")
+        return call(JSONObject().put("kind", "status").put("attestation", JSONArray(chain.map { it.encoded.url64() })))
+    }
 
     // The key signs only within its unlock: initSign throws UserNotAuthenticatedException before any request.
     private fun signer(): Signature = try {
@@ -196,6 +210,10 @@ internal class Remote private constructor(val origin: String, val pin: String, v
     } catch (e: KeyPermanentlyInvalidatedException) {
         throw Refusal("The device key stopped working because the screen lock was removed or reset. " +
             "Forget this broker and pair again.")
+    } catch (e: UnrecoverableKeyException) {
+        // Android reports a key that the screen lock reset invalidated this way too.
+        throw Refusal("This phone cannot use its device key. If you removed or reset the screen lock, forget this " +
+            "broker and pair again; otherwise try again.")
     }
 
     override fun call(request: JSONObject): JSONObject {

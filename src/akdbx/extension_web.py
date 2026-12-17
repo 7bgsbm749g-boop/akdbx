@@ -218,7 +218,7 @@ def handle_pairing(handler, state):
             return True
         if mobile:
             send(HTTPStatus.OK, '<p>Approved. Select Check approval on the phone to finish the pairing. It lasts '
-                                'until the vault locks or the broker restarts.</p>', SUCCESS_TITLE)
+                                'until the vault locks or the broker restarts.</p>', 'Android approval granted')
             return True
         send(HTTPStatus.OK, '<p>The extension stays paired until the browser or the broker restarts. '
                             'You may close this page.</p>', SUCCESS_TITLE)

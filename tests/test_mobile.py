@@ -56,8 +56,9 @@ class Device:
         return url.path + '?' + url.query
 
     def approve(self, path, password=MASTER, attest=True):
-        code = post(self.server.server_port, self.cert, path, urlencode(dict(password=password, confirmed='yes')),
-                    urlsplit(self.server.local_origin).netloc, self.server.local_origin)[0]
+        code, self.page = post(self.server.server_port, self.cert, path,
+                               urlencode(dict(password=password, confirmed='yes')),
+                               urlsplit(self.server.local_origin).netloc, self.server.local_origin)
         if code == 200 and attest:
             # The app's first call after an approval: the status with the key's attestation.
             assert self.call(kind='status', attestation=self.chain)['key'] == KEY
@@ -266,6 +267,8 @@ def test_android_keystore_to_loopback_broker(device):
 def test_a_grant_answers_only_after_the_attestation_of_its_key(device):
     d = device
     assert d.approve(d.pair(passwords=True), attest=False) == 200
+    # The page names the step that is left on the phone.
+    assert b'Android approval granted' in d.page and b'Check approval' in d.page
     # Nothing runs before the attestation: no lookup, and no status without it.
     assert d.call(kind='password', origin=WEB) == mobile.DENIED
     assert d.call(kind='password', origin=WEB, attestation=d.chain) == mobile.DENIED
