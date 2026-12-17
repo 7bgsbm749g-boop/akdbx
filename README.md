@@ -333,7 +333,11 @@ or additional URL is the verified site:
   where the user approves, with the master password, that this one app
   (package and signing certificate) may receive this one login. akdbx saves
   that as a KeePass2Android `androidapp://PACKAGE` additional URL plus the
-  field `akdbx.android-app-signer.PACKAGE` (the certificate's SHA-256). Pins
+  field `akdbx.android-app-signer.PACKAGE` (the certificate's SHA-256).
+  Before requesting approval, search for the login or run
+  `akdbx search 'androidapp://PACKAGE'`. Each `android_app_approvals` item
+  gives the app origin and `signer_sha256`. If both match the app shown by
+  `akdbx android inspect` for the intended login, reuse the approval. Pins
   of that app's web fields then fill that login through the helper
   (`site_source: "app-approval"`). The app can read what goes into its own
   web view, as if the user typed it there; the page says so.
@@ -352,8 +356,9 @@ limits are in [Android devices](skills/akdbx/references/android.md).
 
 - The unlocked database and plaintext secrets stay in the foreground broker process.
 - The API has no reveal, clipboard, export, or arbitrary-field operation.
-- Search returns only title, username, URL, group, a random authenticated handle,
-  auth-method/passwordless flags, and TOTP-presence flags.
+- Search returns a random authenticated handle and login metadata, including
+  title, username, URL, group, additional HTTPS origins, Android app approvals
+  and sign-in method flags.
 - Handles expire after five minutes and are consumed on the first fill attempt.
 - The Unix socket and its directory are mode `0600` and `0700`. The CLI rejects
   symlinked or incorrectly owned runtime paths and verifies the server's Unix
