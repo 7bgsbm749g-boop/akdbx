@@ -618,21 +618,35 @@ def test_undo_keeps_a_lock_watch_agent_that_isolate_did_not_write(mac):
     assert mac.watch.exists() and f'bootout {WATCH}' not in mac.runner.launchctl()
 
 
+def _set_entries(path, entries):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        macos_acl.put_state(fd, json.dumps(entries) if entries else None)
+    finally:
+        os.close(fd)
+
+
 def test_keep_leaves_the_vault_in_place_and_undo_removes_each_acl_entry(mac):
     allow = macos_acl.ALLOW
+    mac.home.chmod(0o755)  # as macOS makes a home folder
     result = mac.make(vault_place='keep').execute()
     assert result['ok'] and result['vault_place'] == 'keep' and result['vault'] == str(mac.vault)
     assert not mac.copy.exists() and 'macOS ACL entries' in ' '.join(result['changes'])
     argv = plistlib.loads(mac.daemon.read_bytes())['ProgramArguments']
     assert argv[argv.index('serve') + 1] == str(mac.vault)
-    # List and search on the user's folders above; the vault folder's files, and the files made there; the vault.
+    # The vault folder's files, and the files made there; the vault. Other accounts can list and search the home
+    # folder already: it gets no entry, which the user's own akdbx checks of ~/.config/akdbx would refuse.
     account = 499
-    assert mac.acl.of(mac.home) == [macos_acl.Entry(allow, account, macos_acl.PASS, 0)]
+    assert mac.acl.of(mac.home) == []
     assert mac.acl.of(mac.sync) == [
         macos_acl.Entry(allow, account, macos_acl.FOLDER, 0),
         macos_acl.Entry(allow, account, macos_acl.FILE, macos_acl.FILE_INHERIT | macos_acl.ONLY_INHERIT)]
     assert mac.acl.of(mac.vault) == [macos_acl.Entry(allow, account, macos_acl.FILE, 0)]
-    # A second run adds no entry and restarts nothing.
+    # A program of the user replaced the vault: the new file has the account's inherited entry. A second run adds
+    # no entry and restarts nothing.
+    mac.vault.unlink()
+    mac.vault.write_bytes(b'synthetic encrypted vault')
+    _set_entries(mac.vault, [macos_acl.Entry(allow, account, macos_acl.FILE, macos_acl.INHERITED)])
     mac.runner.calls.clear()
     isolation = mac.make(wheel=None, vault=None)
     isolation.installed_version = lambda: __version__
@@ -653,17 +667,54 @@ def test_keep_leaves_the_vault_in_place_and_undo_removes_each_acl_entry(mac):
     assert mac.vault.read_bytes() == b'synthetic encrypted vault'
 
 
+def test_keep_gives_list_and_search_only_where_other_accounts_cannot(mac):
+    mac.home.chmod(0o755)
+    private = mac.home / 'Private'
+    private.mkdir(mode=0o700)
+    folder = private / 'Vaults'
+    folder.mkdir(mode=0o700)
+    vault = folder / 'vault.kdbx'
+    vault.write_bytes(b'synthetic encrypted vault')
+    vault.chmod(0o600)
+    mac.make(vault_place='keep', vault=vault).execute()
+    assert mac.acl.of(private) == [macos_acl.Entry(macos_acl.ALLOW, 499, macos_acl.PASS, 0)]
+    assert mac.acl.of(mac.home) == []
+    mac.make(undo=True).undo()
+    assert mac.acl.of(private) == []
+
+
 def test_undo_leaves_an_acl_entry_that_was_there_before(mac):
-    # The account's ID is the highest free one below 500.
-    entry = macos_acl.Entry(macos_acl.ALLOW, 499, macos_acl.PASS, 0)
-    fd = os.open(mac.home, os.O_RDONLY)
-    try:
-        mac.acl.files[FakeAcl.key(fd)] = [entry]
-    finally:
-        os.close(fd)
+    # An earlier run made the account (it stays after --undo), and the vault already gives it access.
+    mac.make().execute()
+    mac.make(undo=True).undo()
+    entry = macos_acl.Entry(macos_acl.ALLOW, 499, macos_acl.FILE, 0)
+    _set_entries(mac.vault, [entry])
     mac.make(vault_place='keep').execute()
     mac.make(undo=True).undo()
-    assert mac.acl.of(mac.home) == [entry] and mac.acl.of(mac.sync) == []
+    assert mac.acl.of(mac.vault) == [entry] and mac.acl.of(mac.sync) == []
+
+
+def test_keep_refuses_a_vault_that_the_broker_would_refuse_before_any_change(mac):
+    _set_entries(mac.vault, [macos_acl.Entry(macos_acl.ALLOW, None, macos_acl.READ, 0)])  # a group
+    isolation = mac.make(vault_place='keep')
+    with pytest.raises(Refusal, match='gives a group or another account access'):
+        isolation.execute()
+    assert isolation.changes == []
+
+
+def test_keep_refuses_a_vault_directly_in_the_home_folder_or_a_closed_home_folder(mac):
+    mac.home.chmod(0o755)
+    vault = mac.home / 'vault.kdbx'
+    vault.write_bytes(b'synthetic encrypted vault')
+    vault.chmod(0o600)
+    isolation = mac.make(vault_place='keep', vault=vault)
+    with pytest.raises(Refusal, match='directly in your home folder'):
+        isolation.execute()
+    mac.home.chmod(0o700)
+    isolation = mac.make(vault_place='keep')
+    with pytest.raises(Refusal, match='cannot list and search your home folder'):
+        isolation.execute()
+    assert isolation.changes == [] and mac.acl.files == {}
 
 
 @pytest.mark.parametrize('folder', ['Documents', 'Desktop', 'Library/Mobile Documents/com~apple~CloudDocs'])

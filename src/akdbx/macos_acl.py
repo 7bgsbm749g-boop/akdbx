@@ -302,5 +302,5 @@ def require_owners(fd, owners):
     for entry in listed:
         if entry.kind == DENY:
             continue
-        if entry.kind != ALLOW or entry.uid not in owners:
+        if entry.kind != ALLOW or entry.uid is None or entry.uid not in owners:
             raise PermissionError('an extended allow ACL names another account or a group')

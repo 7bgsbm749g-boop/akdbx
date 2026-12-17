@@ -238,8 +238,10 @@ def vault_state(fd, info):
         from . import macos_acl
         try:
             state['macos_acl'] = macos_acl.state(fd)
-        except OSError:
-            pass  # without it, the ACL is left as it is
+        except OSError as exc:
+            if exc.errno not in {errno.ENOTSUP, errno.EOPNOTSUPP}:
+                raise
+            # A file system without ACLs has none to put back.
     return state
 
 
