@@ -244,6 +244,10 @@ def mac(tmp_path, monkeypatch):
 
 def test_a_first_run_makes_the_hidden_account_the_daemon_the_trust_file_and_the_lock_watch(mac):
     result = mac.make().execute()
+    # launchd opens the log as the account: the command makes it, private, in the root-owned folder.
+    log = mac.base / 'broker.log'
+    assert log.is_file() and stat.S_IMODE(log.stat().st_mode) == 0o600
+    assert plistlib.loads(mac.daemon.read_bytes())['StandardOutPath'] == str(log)
     assert result['ok'] and result['unit'] == 'org.akdbx.alice' and result['vault_place'] == 'move'
     assert result['account'] == '_akdbx-alice' and result['socket'] == str(mac.base / 'run' / 's')
     # The hidden account: the highest free ID below 500, the same for its group, no shell and no password.

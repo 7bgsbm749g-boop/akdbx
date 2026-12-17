@@ -475,8 +475,27 @@ class MacIsolation(Isolation):
                         os.fchmod(fd, 0o700)  # the broker sets its socket folder's mode itself
                 finally:
                     os.close(fd)
-        if existing is None or not self.home.is_dir() or not self.run_dir.is_dir():
-            self.change(f'create the private folders {self.home} and {self.run_dir} (mode 0700)', folders)
+            # launchd opens the log as the broker account, which cannot make a file in its root-owned folder.
+            base = os.open(self.base, O_DIR)
+            try:
+                try:
+                    fd = os.open(self.log_path.name, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+                                 | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=base)
+                except OSError:
+                    raise Refusal(f'{self.log_path} is not a file') from None
+                try:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise Refusal(f'{self.log_path} is not a file')
+                    os.fchown(fd, account.pw_uid, account.pw_gid)
+                    os.fchmod(fd, 0o600)
+                finally:
+                    os.close(fd)
+            finally:
+                os.close(base)
+        if (existing is None or not self.home.is_dir() or not self.run_dir.is_dir()
+                or not os.path.lexists(self.log_path)):
+            self.change(f'create the private folders {self.home} and {self.run_dir} (mode 0700) and the log '
+                        f'{self.log_path}', folders)
         elif not self.dry:
             folders()
 
