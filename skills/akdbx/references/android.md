@@ -456,21 +456,31 @@ to it, and the `android_app_approval_*` status fields describe the adb
 app-approval feature, not provider readiness. Full device setup is in the setup
 guide.
 
-Pairing (the user always approves on a private page; unlike a web-view sign-in,
-there is no Digital Asset Links shortcut):
+Before starting a time-limited sign-in, check `akdbx android pairing-status CODE`
+with the phone's public device code. Require `paired: true` and `pending: false`.
+For a new passkey, check `register: true` in that reply and `writes_available: true`
+in `akdbx status`. For passwords or codes, check `passwords: true`. A lock or
+restart ends the grant even when the phone still shows an earlier approval.
+
+Pairing always requires the user's approval on a private page.
 
 1. The app shows a public device code. On the broker computer run `akdbx
-   android pair CODE`. By itself this allows only passkey sign-in (`get`). Add
-   `--register` to allow new passkeys (`create`) and `--passwords` to allow
-   passwords and current authenticator codes; `--register` needs a writable
-   broker vault. The receipt returns a private `pairing_url` valid for ten
-   minutes.
-2. Give the user that private link; they check the broker, device code and the
+   android pair CODE`. Approval allows passkey sign-in (`get`), new passkeys
+   (`create`), passwords and current authenticator codes by default. Creating
+   passkeys requires a writable vault. Use `--no-register` or `--no-passwords`
+   only to restrict access. Older CLIs without those options need
+   `--register --passwords` for full access. The private `pairing_url` lasts
+   ten minutes.
+2. **Before sharing the link**, register the [Android pairing webhook](pairing-notifications.md#android-provider-approval)
+   with `akdbx subscribe-pairing --code CODE --webhook-url-file FILE`. An
+   unlock event cannot confirm pairing. Give the user the private link and
+   end the turn. They check the broker, device code and the
    listed rights, then enter the master password (and any key) to approve —
    never open the page or enter the password yourself. The approval also unlocks
    a locked broker. Because approval needs the master password, you can never
    approve your own request, and nothing is granted until the user does. The
-   phone's **Check approval** then completes pairing.
+   agent resumes on `akdbx.android-paired`. Check `android pairing-status CODE`
+   again, then complete **Check approval** on the phone.
 3. `akdbx android unpair CODE` revokes the phone; **Forget this broker** in the
    app removes the device key. Re-pair with **Show device code** after a lock
    or restart. After the broker address or TLS public key changes, the user
@@ -494,6 +504,6 @@ agent.
 
 **Approve only a device and app you trust with every matching account.** A
 paired client can request signatures for any site it is authorized for and,
-with the optional rights, read passwords and authenticator codes or register
+with the default rights, read passwords and authenticator codes or register
 new passkeys. Pairing proves possession of the device key, not the integrity
 of the app.

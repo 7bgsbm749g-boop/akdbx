@@ -1,4 +1,7 @@
-"""One-shot extension-pairing webhooks (0.33.0); callbacks carry only the browser name.
+"""One-shot browser and Android pairing webhooks.
+
+Android approval wakes only waits for that device, never an any-browser
+subscription. The callback contains no device identifier or permissions.
 
 An agent that gives the user a pairing link registers a webhook and ends its
 turn. When a browser is paired and attached (it can fill now), the broker posts
@@ -18,8 +21,19 @@ import re
 
 from .notifications import UnlockNotifications
 from .extension_route import BROWSERS
+from .mobile import DEVICE
 
 CODE = re.compile(r'[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}')
+FIELDS = {'action', 'notification_protocol', 'webhook_url', 'ttl', 'code'}
+INVALID = 'pairing notification protocol 1 and a valid pairing code or none required'
+
+
+def is_device(code):
+    return isinstance(code, str) and DEVICE.fullmatch(code) is not None
+
+
+def valid_code(code):
+    return code is None or is_device(code) or isinstance(code, str) and CODE.fullmatch(code) is not None
 
 
 def capabilities():
@@ -32,7 +46,7 @@ class PairingNotifications(UnlockNotifications):
 
     def _restore_item(self, row, item):
         code = row.get('code')
-        if code is not None and (not isinstance(code, str) or not CODE.fullmatch(code)):
+        if not valid_code(code):
             raise ValueError('invalid pairing notification state')
         # The pairing the broker had is gone: wait for the next one.
         item.subject = code
@@ -41,6 +55,8 @@ class PairingNotifications(UnlockNotifications):
         return dict(super()._row(key, item), code=item.subject)
 
     def _payload(self, key, item):
+        if is_device(item.subject):
+            return dict(event='akdbx.android-paired', subscription_id=key, event_id=item.event_id)
         return dict(event='akdbx.extension-paired', browser=item.result,
                     subscription_id=key, event_id=item.event_id)
 
@@ -51,12 +67,17 @@ class PairingNotifications(UnlockNotifications):
     def subscribe_pairing(self, request, *, paired):
         """Register a wait; ``paired(code)`` returns the browser already paired for it, or None."""
         code = request.get('code')
-        if (not set(request) <= {'action', 'notification_protocol', 'webhook_url', 'ttl', 'code'}
+        if (not set(request) <= FIELDS
                 or code is not None and (not isinstance(code, str) or not CODE.fullmatch(code))):
-            return dict(ok=False, error='pairing notification protocol 1 and a valid pairing code or none required')
+            return dict(ok=False, error=INVALID)
         browser = paired(code)
         # Already paired (a race with the user): queue the event at once.
         return self.subscribe(dict(request), unlocked=browser is not None, subject=code, result=browser)
+
+    def subscribe_android(self, request, *, paired):
+        if not set(request) <= FIELDS or not is_device(request.get('code')):
+            return dict(ok=False, error=INVALID)
+        return self.subscribe(request, unlocked=paired, subject=request['code'])
 
     def publish_paired(self, code, browser):
         """A browser key became paired: wake the waits for its code and the waits for any browser."""

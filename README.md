@@ -1297,6 +1297,12 @@ for host registration, verification, duplicate handling and cleanup.
 
 ## Pairing notifications (0.33.0)
 
+For the Android credential provider, `akdbx android pair DEVICE_CODE` requests
+all rights by default. Before sharing the private link, use `subscribe-pairing
+--code DEVICE_CODE --webhook-url-file FILE` to resume on `akdbx.android-paired`.
+Check `akdbx android pairing-status DEVICE_CODE` for the approved rights.
+See [Android provider approval](skills/akdbx/references/pairing-notifications.md#android-provider-approval).
+
 An agent that gives the user an extension pairing link can register a one-shot
 webhook and end its turn, instead of asking the user to type "paired":
 
