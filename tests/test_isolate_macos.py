@@ -99,6 +99,8 @@ class Runner:
                     out = f'{target} = {{\n\tstate = running\n\tpid = 4242\n}}\n'
                 else:
                     code = 113
+            elif verb in {'print-disabled', 'disable'} and not self.session:
+                return subprocess.CompletedProcess(argv, 113, '', f'Could not find domain for gui/{UID}')
             elif verb == 'print-disabled':
                 out = 'disabled services = {\n' + ''.join(f'\t"{label.rsplit("/", 1)[-1]}" => disabled\n'
                                                           for label in sorted(self.disabled)) + '}\n'
@@ -348,10 +350,16 @@ def test_an_interrupted_lock_watch_update_is_loaded_by_the_next_run(mac):
 def test_another_python_of_the_same_version_makes_the_install_again(mac):
     mac.make().execute()
     venv = mac.paths.install / 'alice' / 'venv'
-    (venv / 'pyvenv.cfg').write_text('home = /Library/Frameworks/Python.framework/Versions/3.12/bin\n')
+    other = mac.home / 'other-python' / 'bin'
+    other.mkdir(parents=True)
+    (venv / 'pyvenv.cfg').write_text(f'home = {other}\nversion = 3.12.10\n')
     mac.runner.calls.clear()
     mac.make().execute()
     assert any(call[-4:-1] == ['-m', 'venv', '--clear'] for call in mac.runner.calls)
+    # The environment of the other Python is not run (its files were not checked) before it is made again.
+    venv_python = str(venv / 'bin' / 'python')
+    made = next(i for i, call in enumerate(mac.runner.calls) if call[-4:-1] == ['-m', 'venv', '--clear'])
+    assert not any(str(call[0]) == venv_python for call in mac.runner.calls[:made])
 
 
 def test_relay_access_registers_the_broker_account_and_names_its_origin(mac):
@@ -394,7 +402,8 @@ def test_relay_access_needs_a_python_with_root_certificates(tmp_path, monkeypatc
             isolation.check_python()
     else:
         assert isolation.check_python() == python
-    assert calls and calls[0][:2] == [python, '-I']
+    # It runs in the environment of the broker account, without the administrator's SSL_CERT_FILE.
+    assert calls and calls[0][:5] == ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', python, '-I']
     isolation.access = 'tailscale'  # Tailscale access makes no HTTPS connection of its own
     calls.clear()
     assert isolation.check_python() == python and calls == []
@@ -444,15 +453,36 @@ def test_a_changed_daemon_is_restarted_by_a_new_bootstrap(mac):
 
 
 def test_without_a_login_session_the_watch_starts_at_the_next_login(mac):
+    (mac.agents / 'org.akdbx.broker.plist').unlink()
     mac.runner.session = False
     mac.runner.loaded.clear()
     result = mac.make().execute()
     assert mac.watch.exists()
     assert not any(call.startswith('bootstrap gui/') for call in mac.runner.launchctl())
     assert any('starts at the next login' in note for note in result['notes'])
-    # The user's own broker was not running: it is only kept from starting at the next login.
-    calls = mac.runner.launchctl()
-    assert f'bootout {AGENT}' not in calls and f'disable {AGENT}' in calls
+
+
+def test_without_a_login_session_an_own_broker_that_starts_at_login_stops_the_first_run(mac):
+    mac.runner.session = False
+    mac.runner.loaded.clear()
+    for _ in range(2):  # the record of a stopped run does not count as a checked login setting
+        with pytest.raises(Refusal, match='log in as alice and run this again'):
+            mac.make().execute()
+        assert not mac.paths.homes.exists() and not mac.daemon.exists()
+        assert json.loads(mac.record.read_text())['own_off'] is False
+
+
+def test_without_a_login_session_a_second_run_keeps_the_checked_login_setting(mac):
+    mac.make().execute()
+    mac.runner.session = False
+    mac.runner.loaded.clear()
+    mac.runner.calls.clear()
+    isolation = mac.make(wheel=None, vault=None)
+    isolation.installed_version = lambda: __version__
+    result = isolation.execute()
+    assert result['ok'] and not any(call.startswith(('disable ', 'bootout ')) for call in mac.runner.launchctl())
+    # The record still holds the state from before the first run, for --undo.
+    assert json.loads(mac.record.read_text())['user_unit']['enabled'] is True
 
 
 def test_a_dry_run_shows_every_change_and_makes_none(mac):
@@ -623,6 +653,13 @@ def _existing(user, uid):
         found.append('the group _akdbx-' + user)
     except KeyError:
         pass
+    for target in (f'gui/{uid}/org.akdbx.broker', f'gui/{uid}/org.akdbx.lock-watch', f'system/org.akdbx.{user}'):
+        if subprocess.run(['launchctl', 'print', target], capture_output=True, timeout=30).returncode == 0:
+            found.append('the launchd job ' + target)
+    overrides = subprocess.run(['launchctl', 'print-disabled', f'gui/{uid}'], capture_output=True, text=True,
+                               timeout=30).stdout
+    if re.search(r'"org[.]akdbx[.](broker|lock-watch)"\s*=>', overrides):
+        found.append('a launchd login setting of org.akdbx.broker or org.akdbx.lock-watch')
     agents = Path.home() / 'Library' / 'LaunchAgents'
     for path in (f'/opt/akdbx/{user}', f'/private/var/akdbx/{user}', f'/Library/LaunchDaemons/org.akdbx.{user}.plist',
                  f'/private/etc/akdbx/client-{uid}.json', f'/private/etc/akdbx/isolated-{uid}.json',
@@ -636,6 +673,13 @@ def _job(target):
     """(loaded, running) of a launchd job, as the user sees it."""
     result = subprocess.run(['launchctl', 'print', target], capture_output=True, text=True, timeout=30)
     return result.returncode == 0, re.search(r'^\s*state = running\s*$', result.stdout, re.M) is not None
+
+
+def _wait_job(target, expected, seconds=30):
+    deadline = time.monotonic() + seconds
+    while _job(target) != expected:
+        assert time.monotonic() < deadline, f'{target}: {_job(target)}, not {expected}'
+        time.sleep(0.5)
 
 
 def _disabled(uid, label):
@@ -686,6 +730,7 @@ def test_isolate_and_undo_on_a_real_mac():
         value = json.loads(own.stdout)
         assert value['ok'], own.stdout + own.stderr
         return value
+    made_own = False
     try:
         if session:
             # A disposable own broker in the format of akdbx setup's LaunchAgent, with a program that only waits:
@@ -693,8 +738,9 @@ def test_isolate_and_undo_on_a_real_mac():
             from akdbx import launch_agent
             own_agent.parent.mkdir(parents=True, exist_ok=True)
             own_agent.write_bytes(launch_agent.configuration(['/bin/sleep', '86400'], {}))
+            made_own = True
             subprocess.run(['launchctl', 'bootstrap', f'gui/{uid}', str(own_agent)], check=True, timeout=60)
-            assert _job(own) == (True, True)
+            _wait_job(own, (True, True))
         summary = isolated('--vault', vault, '--no-keyfile', '--access', 'tailscale', '--tailscale-name',
                            'ci.tailnet.ts.net', '--wheel', os.environ['AKDBX_TEST_WHEEL'], '--python',
                            os.environ['AKDBX_TEST_PYTHON'])
@@ -726,15 +772,17 @@ def test_isolate_and_undo_on_a_real_mac():
         assert not Path(f'/Library/LaunchDaemons/org.akdbx.{user}.plist').exists() and not watch.exists()
         assert vault.read_bytes() == original and os.stat(vault).st_uid == uid
         if session:
-            assert _job(own) == (True, True) and not _disabled(uid, 'org.akdbx.broker')
+            _wait_job(own, (True, True))
+            assert not _disabled(uid, 'org.akdbx.broker')
         assert subprocess.run(['launchctl', 'print', f'system/org.akdbx.{user}'], capture_output=True,
                               timeout=30).returncode != 0
     finally:
         # Nothing of this existed before the test (see _existing).
         _sudo('launchctl', 'bootout', f'gui/{uid}/org.akdbx.lock-watch', check=False)
-        _sudo('launchctl', 'bootout', own, check=False)
-        _sudo('launchctl', 'enable', own, check=False)
-        _sudo('rm', '-f', own_agent, check=False)
+        if made_own:
+            _sudo('launchctl', 'bootout', own, check=False)
+            _sudo('launchctl', 'enable', own, check=False)
+            _sudo('rm', '-f', own_agent, check=False)
         _sudo('launchctl', 'bootout', f'system/org.akdbx.{user}', check=False)
         _sudo('rm', '-f', f'/Library/LaunchDaemons/org.akdbx.{user}.plist', f'/private/etc/akdbx/client-{uid}.json',
               f'/private/etc/akdbx/isolated-{uid}.json', watch, check=False)

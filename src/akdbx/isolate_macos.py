@@ -34,9 +34,11 @@ FIRST_ID, LAST_ID = 401, 499
 STOP_CHECKS = 40  # quarter-second checks that launchd has removed a job after bootout
 # Whether the Python's OpenSSL finds root certificates (the python.org Python has none until its
 # Install Certificates.command runs).
-CERTIFICATES = ('import os, ssl; p = ssl.get_default_verify_paths(); '
-                'print(int(bool(p.cafile and os.path.isfile(p.cafile) or p.capath and os.path.isdir(p.capath) '
-                'and os.listdir(p.capath))))')
+# A CA file counts when OpenSSL loads certificates from it; a CA folder (loaded only when a connection needs it)
+# when it has a certificate under its hash name.
+CERTIFICATES = ('import os, re, ssl; p = ssl.get_default_verify_paths(); '
+                'print(int(bool(ssl.create_default_context().get_ca_certs() or p.capath and os.path.isdir(p.capath) '
+                'and any(re.fullmatch(r"[0-9a-f]{8}[.][0-9]+", name) for name in os.listdir(p.capath)))))')
 
 
 class MacPaths:
@@ -156,6 +158,7 @@ class MacIsolation(Isolation):
         super().__init__(args, users=users, paths=paths or MacPaths(), **options)
         self.groups = groups or grp
         self.watch_reload = False  # a written lock watch that launchd has not loaded yet
+        self.own_off = False  # a run checked that launchd keeps the user's own broker from starting at login
 
     # -- commands
     def _as(self, name, home, argv):
@@ -239,11 +242,12 @@ class MacIsolation(Isolation):
         if self.args.python is None and not (self.previous or {}).get('python'):
             self.python_choice = DEFAULT_PYTHON
         self.watch_reload = bool((self.previous or {}).get('watch_reload'))
+        self.own_off = bool((self.previous or {}).get('own_off'))
         # CDP pins are not yet available with a broker in its own account on macOS: pins use the extension.
         self.cdp_profile, self.default_route = None, 'extension'
 
     def record(self):
-        return {**super().record(), 'watch_reload': self.watch_reload}
+        return {**super().record(), 'watch_reload': self.watch_reload, 'own_off': self.own_off}
 
     # -- checks before the first change
     def user_unit_state(self):
@@ -259,13 +263,19 @@ class MacIsolation(Isolation):
             found = re.search(r'^\s*pid = (\d+)', result.stdout or '', re.M)
             self.unit_pid = int(found.group(1)) if found else 0
         present = present or loaded
-        return {'present': present, 'enabled': present and not self.disabled(OWN_LABEL), 'runtime': False,
-                'active': active, 'loaded': loaded}
+        off = self.disabled(OWN_LABEL)
+        if off is None and self.own_off:
+            # No login session to ask: an earlier run kept this job from starting at login and checked that.
+            off = True
+        return {'present': present, 'enabled': present and not off, 'runtime': False, 'active': active,
+                'loaded': loaded}
 
     def disabled(self, label):
+        """Whether the user's launchd keeps ``label`` from starting at login; None without a login session."""
         result = self.launchctl('print-disabled', f'gui/{self.user.pw_uid}', check=False, timeout=30)
-        return result.returncode == 0 and re.search(
-            rf'"{re.escape(label)}"\s*=>\s*(true|disabled)', result.stdout or '') is not None
+        if result.returncode != 0:
+            return None
+        return re.search(rf'"{re.escape(label)}"\s*=>\s*(true|disabled)', result.stdout or '') is not None
 
     def broker_processes(self):
         """The user's processes that run an akdbx broker (`akdbx serve`), other than their LaunchAgent's."""
@@ -337,7 +347,9 @@ class MacIsolation(Isolation):
                           f'another user can change. Fix it with: sudo chown -R root:wheel {prefix} && sudo chmod -R '
                           f'go-w {prefix} (or name another Python with --python)')
         if self.access == 'relay':
-            result = self.run([python, '-I', '-c', CERTIFICATES], timeout=60)
+            # The broker account runs without the administrator's environment (no SSL_CERT_FILE).
+            result = self.run(['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', python, '-I', '-c', CERTIFICATES],
+                              timeout=60)
             if result.returncode != 0 or result.stdout.strip() != '1':
                 raise Refusal(f'{python} finds no root certificates, so the broker account cannot reach the relay over '
                               'HTTPS. For the python.org Python, run its Install Certificates.command with sudo (in '
@@ -378,6 +390,8 @@ class MacIsolation(Isolation):
                 if not self.disabled(OWN_LABEL):
                     raise Refusal(f"launchd did not keep {self.user.pw_name}'s own broker ({OWN_LABEL}) from starting "
                                   f'at login; log in as {self.user.pw_name} and run this again')
+                self.own_off = True
+                self.save_record()
             self.change(f"keep {self.user.pw_name}'s own broker from starting at login ({OWN_LABEL})", disable)
         if state.get('loaded'):
             self.change(f"stop {self.user.pw_name}'s own broker ({OWN_LABEL})", lambda: self.launchctl('bootout', job))

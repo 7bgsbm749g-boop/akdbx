@@ -239,8 +239,21 @@ sudo "$(command -v akdbx)" isolate --access tailscale --tailscale-name NAME.TAIL
 ```
 
 or `--access relay` for the akdbx relay. If you set up a broker in its own
-account by hand (0.87.0), remove that LaunchDaemon and lock watch LaunchAgent
-first: the command refuses such files that it did not write. Values come from the flags, then from
+account by hand (0.87.0), undo those steps first. The command refuses a
+LaunchDaemon and a lock watch that it did not write, and it copies the vault
+from your folder, so put the broker's current vault back over your older file:
+
+```sh
+launchctl bootout gui/$(id -u)/org.akdbx.lock-watch
+rm ~/Library/LaunchAgents/org.akdbx.lock-watch.plist
+sudo launchctl bootout system/org.akdbx.alice
+sudo rm /Library/LaunchDaemons/org.akdbx.alice.plist
+sudo cp /private/var/akdbx/alice/home/vault.kdbx ~/vault.kdbx
+sudo rm /private/var/akdbx/alice/home/vault.kdbx /private/etc/akdbx/client-501.json
+```
+
+`cp` keeps your file's owner. Without the old trust file, `--undo` does not
+write it back. Values come from the flags, then from
 the last run, then from the answers that `akdbx setup` saved for you (in the
 config folder that its LaunchAgent names). `--dry-run` shows the planned
 changes and makes none; `--json` prints a summary. The command:
@@ -252,7 +265,10 @@ changes and makes none; `--json` prints a summary. The command:
    `--python`), from the release wheel checked against the release's
    `SHA256SUMS` (or `--wheel`).
 3. Stops your own broker (the LaunchAgent `org.akdbx.broker` of `akdbx setup`)
-   and keeps it from starting at your next login.
+   and keeps it from starting at your next login. If launchd cannot keep it
+   off while you are logged out, the first run stops before any change and
+   asks you to log in first. Later runs keep the login setting that the first
+   run checked.
 4. Copies the vault, its key file and its merge records into
    `/private/var/akdbx/alice/home`. The broker uses only that copy: do not edit
    your old file, which is not used until `--undo` copies the vault back. The

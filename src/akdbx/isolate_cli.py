@@ -812,9 +812,10 @@ class Isolation:
         if not new_enough:
             raise Refusal(f'{self.base_python} is Python {self.base_version or "of an unknown version"}; akdbx needs '
                           'Python 3.11 or newer: name one with --python')
-        # An install made with another Python (an earlier --python) is made again with this one.
-        self.rebuild = (not self.python.exists() or self.python_version(self.python) != self.base_version
-                        or not self.built_with(self.base_python))
+        # An install made with another Python (an earlier --python) is made again with this one. The
+        # environment's Python runs (for its version) only when it comes from the Python checked above.
+        self.rebuild = (not self.python.exists() or not self.built_with(self.base_python)
+                        or self.python_version(self.python) != self.base_version)
         if self.args.wheel is None and not self.rebuild and self.installed_version() == __version__:
             return
         if self.args.wheel is not None:
