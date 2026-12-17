@@ -106,7 +106,7 @@ SERIAL = re.compile(r'[A-Za-z0-9._:-]{1,64}')
 
 HELPER_ASSET = 'akdbx-android-helper.dex'
 # SHA-256 of the bundled helper; tests/test_android_route.py checks it.
-HELPER_SHA256 = '9660fd8c22a4eafd97a9e32f9f007c04559a277a94a0cf54f94b0e08c4f81498'
+HELPER_SHA256 = '42cd1479702b207bbf954c64d25d361bae714bd4a528b66cbb3e9def776daec6'
 HELPER_CLASS = 'org.akdbx.android.Helper'
 HELPER_PROTOCOL = 1
 RESULT_PREFIX = 'AKDBX-ANDROID-RESULT '
@@ -1401,8 +1401,6 @@ class AndroidTargets:
         if answer.get('ok') is not True:
             raise AndroidError('device refused: ' + str(_clip(answer.get('error')) or 'unknown'))
         context = _context(answer.get('context'))
-        if context['debuggable']:
-            raise AndroidError('target app is debuggable; another process could read its memory')
         return context
 
     def inspect(self, request) -> dict:
@@ -1425,7 +1423,7 @@ class AndroidTargets:
         fields = [_field(f) for f in raw_fields]
         verified, note, unfocused = None, None, None
         web = [f for f in fields if f['web']]
-        if (web and context['package'] != CHROME_PACKAGE and not context['debuggable']
+        if (web and context['package'] != CHROME_PACKAGE
                 and not (context['package'] == GMS_PACKAGE and context['activity'] == GMS_SIGN_IN_ACTIVITY)):
             # Prove first: a web view with a debugging connection shows its page's real address.
             try:
@@ -1442,8 +1440,6 @@ class AndroidTargets:
         try:
             if context['package'] == CHROME_PACKAGE:
                 raise AndroidError('Chrome is not in a tab or Custom Tab, or is not signed by Google')
-            if context['debuggable']:
-                raise AndroidError('target app is debuggable')
             origin, source = self._app_site(context, web[:1] or fields[:1], None)
             verified = {'origin': serialize_origin(origin), 'source': source}
             if source == 'google-sign-in':
@@ -1535,8 +1531,7 @@ class AndroidTargets:
         """The focused app an approval names: package, current signing certificate and a label.
 
         Refuses Chrome (its pages prove their own site), Google's account
-        sign-in, a debuggable app (another process could read its memory) and a
-        device that lets accessibility speak passwords.
+        sign-in and a device that lets accessibility speak passwords.
         """
         if request.get('android_protocol') != PROTOCOL:
             raise AndroidError('invalid Android app approval request')

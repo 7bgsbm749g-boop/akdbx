@@ -751,9 +751,13 @@ public final class Helper {
             // A web view inside another app: the system delivers the keys only to
             // windows of that app's user id, and the app must be the pinned one.
             JSONObject app = request.getJSONObject("app");
+            // A debuggable target app is allowed here (it is the app's own web view, not Chrome);
+            // reaching its memory needs adb/shell access the delivery path already trusts. The Chrome
+            // and Google-sign-in branches below keep their debuggable checks, which reject a
+            // debuggable *impersonator* of Chrome or Google.
             if (isChrome(scene.app.packageName) || !scene.app.packageName.equals(app.getString("package"))
                     || !new JSONArray(scene.app.signers).toString().equals(app.getJSONArray("signers").toString())
-                    || scene.app.debuggable || !activity.equals(app.getString("activity"))
+                    || !activity.equals(app.getString("activity"))
                     || scene.task.taskId != request.getInt("task_id")) {
                 throw new Refusal("the pinned app is not the focused app in the pinned task");
             }
@@ -1297,9 +1301,9 @@ public final class Helper {
                 || scene.task.taskId != expectContext.getInt("task_id")) {
             throw new Refusal("focused app changed since the pin");
         }
-        if (scene.app.debuggable) {
-            throw new Refusal("target app is debuggable");
-        }
+        // A debuggable target app is not refused: reaching its memory needs adb/shell access that
+        // the delivery path already trusts. The real-Chrome and real-Google checks above still
+        // reject a debuggable *impersonator* of Chrome or Google sign-in.
         Walk walk = settledWalk(scene);
         if (isChrome(scene.app.packageName)) {
             String expected = expectContext.isNull("address_bar") ? null : expectContext.getString("address_bar");
