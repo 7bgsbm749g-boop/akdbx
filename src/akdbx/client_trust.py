@@ -9,11 +9,14 @@ desktop user with that UID:
      "unlock_origin": "https://box.example.ts.net"}
 
 ``capture_socket`` (optional) names the socket of the authenticator capture
-host; by default it is the unlock socket beside ``socket``.
+host; by default it is the unlock socket beside ``socket`` (on macOS, the page
+socket ``u`` beside the broker socket ``s``).
 
 The file and every folder above it must belong to root and be writable by
 root only, so no program of the desktop user can point the CLI at another
-broker. When the file is there, it decides the broker UID, the socket and the
+broker. On macOS the file is ``/private/etc/akdbx/client-<UID>.json`` (``/etc``
+is a symbolic link there), and no item on its path may have an extended
+allow ACL entry. When the file is there, it decides the broker UID, the socket and the
 unlock origin; only an explicit ``--socket``, ``--broker-uid`` or
 ``--unlock-origin`` option changes them. The CLI still checks that the peer of
 the socket is the broker UID on each connection.
@@ -38,7 +41,8 @@ import stat
 import sys
 from pathlib import Path
 
-TRUST_DIR = Path('/etc/akdbx')
+# macOS: /etc is a symbolic link to private/etc, and the check below follows no link.
+TRUST_DIR = Path('/private/etc/akdbx' if sys.platform == 'darwin' else '/etc/akdbx')
 VERSION = 1
 MAX_SIZE = 4096
 ROOT = 0
@@ -52,16 +56,32 @@ def path_for(uid: int) -> Path:
     return TRUST_DIR / f'client-{uid}.json'
 
 
+def _acl_grant(fd: int, path) -> str | None:
+    """macOS: the refusal for an extended allow ACL entry, which could let another user change what its mode
+    protects; else None."""
+    if sys.platform != 'darwin':
+        return None
+    from .macos import require_private_acl
+    try:
+        require_private_acl(fd)
+    except PermissionError:
+        return f'{path} must have no ACL entry that allows access'
+    return None
+
+
 def _open_root_owned(path: Path) -> int:
     """Open ``path`` without following links; it and its folders must be root's and not writable by others."""
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
     fd = os.open('/', flags | os.O_DIRECTORY)
+    # An ACL refusal of a folder applies only when the file is there: without it, the CLI works as before.
+    refusal = None
     try:
         current = Path('/')
         for index, part in enumerate(path.parts[1:]):
             info = os.fstat(fd)
             if info.st_uid != ROOT or info.st_mode & 0o022:
                 raise TrustError(f'{current} must belong to root and be writable by root only')
+            refusal = refusal or _acl_grant(fd, current)
             last = index == len(path.parts) - 2
             child = os.open(part, flags | (0 if last else os.O_DIRECTORY), dir_fd=fd)
             os.close(fd)
@@ -72,6 +92,9 @@ def _open_root_owned(path: Path) -> int:
             raise TrustError(f'{path} must be a regular file of root, writable by root only')
         if info.st_size > MAX_SIZE:
             raise TrustError(f'{path} is too large')
+        refusal = refusal or _acl_grant(fd, path)
+        if refusal is not None:
+            raise TrustError(refusal)
         result, fd = fd, None
         return result
     finally:
@@ -159,7 +182,7 @@ def load(uid: int | None = None) -> dict | None:
     """The broker that the administrator set for this user, or None when there is no trust file."""
     if os.name == 'nt':
         return _load_windows()
-    if sys.platform != 'linux':
+    if sys.platform not in {'linux', 'darwin'}:
         return None
     uid = os.getuid() if uid is None else uid
     path = path_for(uid)
@@ -185,7 +208,10 @@ def load(uid: int | None = None) -> dict | None:
     broker_uid, socket_path = value.get('broker_uid'), value.get('socket')
     if type(broker_uid) is not int or broker_uid <= 0 or broker_uid == uid:
         raise TrustError(f'{path}: broker_uid must be the UID of another, non-root account')
-    from .cli import default_unlock_socket
+    if sys.platform == 'darwin':
+        from .macos import macos_page_socket as page_socket
+    else:
+        from .cli import default_unlock_socket as page_socket
     capture = value.get('capture_socket', None)
     for name, item in (('socket', socket_path), ('capture_socket', capture)):
         if (item is not None or name == 'socket') and (
@@ -194,4 +220,4 @@ def load(uid: int | None = None) -> dict | None:
             raise TrustError(f'{path}: {name} must be an absolute path of a socket file')
     origin = _origin(path, value)
     return {'broker_uid': broker_uid, 'socket': Path(socket_path), 'unlock_origin': origin,
-            'capture_socket': Path(capture) if capture else default_unlock_socket(Path(socket_path))}
+            'capture_socket': Path(capture) if capture else page_socket(Path(socket_path))}

@@ -202,6 +202,123 @@ wake`) needs Linux with systemd and KVM. On macOS these commands refuse, and
 `akdbx status` reports `android_managed_emulators: false`. To use an
 emulator, start it yourself (for example from Android Studio) and attach it.
 
+## Broker in its own account (0.87.0)
+
+A program that runs as your user can stop a broker of your user, change the
+files that start it, and start a fake broker that shows a fake unlock page. To
+stop this, run the broker in its own hidden account, as on Linux (see
+[Broker in its own account](../README.md#broker-in-its-own-account-linux-0730)).
+Programs of your user then cannot read its memory or its files, change its
+code or settings, or take its socket. `akdbx isolate` does not set this up on
+macOS yet; an administrator does these steps. The examples are for the desktop
+user `alice` (UID 501) and the broker account `_akdbx-alice` (UID 451).
+
+1. Make the hidden broker account and its group (choose a UID and GID below
+   500 that `dscl . -list /Users UniqueID` and `dscl . -list /Groups
+   PrimaryGroupID` do not show):
+
+   ```sh
+   sudo dscl . -create /Groups/_akdbx-alice PrimaryGroupID 451
+   sudo dscl . -create /Users/_akdbx-alice UniqueID 451
+   sudo dscl . -create /Users/_akdbx-alice PrimaryGroupID 451
+   sudo dscl . -create /Users/_akdbx-alice UserShell /usr/bin/false
+   sudo dscl . -create /Users/_akdbx-alice NFSHomeDirectory /private/var/akdbx/alice/home
+   sudo dscl . -create /Users/_akdbx-alice IsHidden 1
+   ```
+
+2. Make its folders below root-owned folders, and give it a copy of the vault.
+   The broker uses only that copy, so do not edit your old file:
+
+   ```sh
+   sudo install -d -o root -g wheel -m 0755 /private/var/akdbx /private/var/akdbx/alice
+   sudo install -d -o _akdbx-alice -g _akdbx-alice -m 0700 /private/var/akdbx/alice/home /private/var/akdbx/alice/run
+   sudo install -o _akdbx-alice -g _akdbx-alice -m 0600 ~/vault.kdbx /private/var/akdbx/alice/home/vault.kdbx
+   ```
+
+   The vault cannot stay in your folder yet: on macOS the broker refuses a
+   vault folder that gives another account access through an ACL.
+
+3. Install akdbx for the broker account in a folder that only root can change,
+   with a Python 3.11 or newer that only root can change. Each file and folder
+   of that Python must belong to root and must not be writable by a group or
+   other users. The python.org installer lets the `admin` group change its
+   framework, and Homebrew's Python belongs to your user: use neither as it is.
+
+   ```sh
+   sudo /path/to/root-owned/python3 -m venv /opt/akdbx/alice/venv
+   sudo /opt/akdbx/alice/venv/bin/pip install akdbx==0.87.0
+   ```
+
+4. Write the LaunchDaemon `/Library/LaunchDaemons/org.akdbx.alice.plist`
+   (owner root, mode `0644`). It runs the broker as the broker account, for
+   your UID:
+
+   ```xml
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0"><dict>
+     <key>Label</key><string>org.akdbx.alice</string>
+     <key>UserName</key><string>_akdbx-alice</string>
+     <key>EnvironmentVariables</key><dict><key>HOME</key><string>/private/var/akdbx/alice/home</string></dict>
+     <key>ProgramArguments</key><array>
+       <string>/opt/akdbx/alice/venv/bin/akdbx</string>
+       <string>--socket</string><string>/private/var/akdbx/alice/run/s</string>
+       <string>--unlock-origin</string><string>https://NAME.TAILNET.ts.net:8443</string>
+       <string>serve</string><string>/private/var/akdbx/alice/home/vault.kdbx</string>
+       <string>--client-uid</string><string>501</string><string>--no-print-unlock-link</string>
+     </array>
+     <key>RunAtLoad</key><true/>
+     <key>KeepAlive</key><true/>
+   </dict></plist>
+   ```
+
+   Stop your own broker first (`launchctl bootout gui/$(id -u)/org.akdbx.broker`
+   for the LaunchAgent of `akdbx setup`), then run
+   `sudo launchctl bootstrap system /Library/LaunchDaemons/org.akdbx.alice.plist`.
+   With `--client-uid`, the socket folder gets mode `0711` and the sockets mode
+   `0666`. Each socket reads no byte from a peer other than you and the broker
+   account; the private page socket (`u`) also accepts root, which tailscaled
+   uses.
+
+5. Write the trust file for your UID, as root, mode `0644`. `/etc` is a
+   symbolic link on macOS, so its path is `/private/etc/akdbx/client-501.json`:
+
+   ```sh
+   sudo install -d -o root -g wheel -m 0755 /private/etc/akdbx
+   printf '%s\n' '{"version": 1, "broker_uid": 451, "socket": "/private/var/akdbx/alice/run/s", "unlock_origin": "https://NAME.TAILNET.ts.net:8443"}' | sudo tee /private/etc/akdbx/client-501.json
+   ```
+
+   The file and each folder above it must belong to root, be writable by root
+   only, and have no ACL entry that allows access. Your CLI, the browser
+   extension host and the QR capture host then use that socket, require that
+   broker UID on each connection, and trust that unlock origin, as on Linux.
+
+6. Open the private page through Tailscale Serve to the broker's page socket
+   (`sudo tailscale serve --bg --https=8443 unix:/private/var/akdbx/alice/run/u`
+   with the open-source `tailscaled`, which runs as root), or through the akdbx
+   relay of the broker account. Do not use the local HTTPS page: when the
+   broker is stopped, a program of your user can serve a fake page on its
+   loopback port.
+
+7. Run the lock watch in your login session. The broker runs outside your
+   session, so it cannot hear its screen lock, sleep and wake notifications.
+   `akdbx lock-watch` listens for them as you and holds one connection to the
+   broker. The broker locks at each event, and also when the watch stops or
+   your session ends. Run it as a LaunchAgent of your user
+   (`~/Library/LaunchAgents/org.akdbx.lock-watch.plist` with `ProgramArguments`
+   `akdbx`, `lock-watch`, and `RunAtLoad` and `KeepAlive` true). `akdbx status`
+   shows `lock_event_sources.macos`: `listening` while a watch is attached,
+   else `unavailable`. A program of your user can stop the watch (the broker
+   then locks), or hold a fake one that never reports a lock (the broker then
+   locks only after its idle time).
+
+A macOS broker in its own account fills web pages over the paired extension
+route, its default route. It refuses CDP pins (`akdbx status` shows
+`broker_own_account: true` and no `cdp_handoff_protocol`), native field pins and
+Android devices over adb, with a clear message before any vault access. The
+SSH agent works with `serve --ssh-agent`; its socket accepts you and the broker
+account only.
+
 ## Limits
 
 - Native field protocol 1 (0.50.1+) supports retained Accessibility text

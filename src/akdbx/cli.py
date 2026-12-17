@@ -101,13 +101,13 @@ def _private_system_runtime() -> Path | None:
 
 
 def default_socket() -> Path:
-    if sys.platform == 'darwin':
-        # /tmp is a symlink on macOS; keep the default under the user's real home.
-        return Path.home() / 'Library' / 'Application Support' / 'akdbx' / 'run' / 's'
     trusted = client_trust.load()
     if trusted is not None:
         # A broker in its own account (isolated setup): the administrator names its socket or pipe.
         return trusted['socket']
+    if sys.platform == 'darwin':
+        # /tmp is a symlink on macOS; keep the default under the user's real home.
+        return Path.home() / 'Library' / 'Application Support' / 'akdbx' / 'run' / 's'
     if os.name == 'nt':
         from .windows_rpc import default_pipe
         return default_pipe()
@@ -522,9 +522,9 @@ def parser() -> argparse.ArgumentParser:
                              + android_route.CONFIG_ENV + '; default ' + str(android_route.default_config_path())
                              + '); read at each request, so a change needs no restart'))
     start.add_argument('--client-uid', type=int, default=os.environ.get('AKDBX_CLIENT_UID') or None,
-                       help=('Linux, isolated setup: this broker runs in its own account and serves the desktop '
-                             'user with this UID (env AKDBX_CLIENT_UID). Its socket folder gets mode 0711 and its '
-                             'sockets accept only that user and the broker account'))
+                       help=('Linux and macOS, isolated setup: this broker runs in its own account and serves the '
+                             'desktop user with this UID (env AKDBX_CLIENT_UID). Its socket folder gets mode 0711 '
+                             'and its sockets accept only that user and the broker account'))
     start.add_argument('--client-sid', default=os.environ.get('AKDBX_CLIENT_SID') or None,
                        help=('Windows, isolated setup: this broker runs in its own account and serves the desktop '
                              'user with this SID (env AKDBX_CLIENT_SID). Its pipes let only that user, the broker '
@@ -672,6 +672,8 @@ def parser() -> argparse.ArgumentParser:
     for command in (fill, generated, totp):
         command.add_argument('--target', required=True, help='fresh single-use pin-target token; no global fallback')
     commands.add_parser("lock", help="lock the vault and keep the broker running")
+    commands.add_parser("lock-watch", help=("macOS, isolated setup: run in your login session; the broker in its own "
+                                            "account locks when this session locks its screen or sleeps"))
     commands.add_parser("status", help="check broker status")
     new_link = commands.add_parser(
         "new-unlock-link",
@@ -1083,6 +1085,9 @@ def main(argv: list[str] | None = None) -> int:
         return relay_cli.run(args, lambda: request(args.socket, {'action': 'relay-status'},
                                                    broker_uid=args.broker_uid,
                                                    expected_unlock_origin=args.unlock_origin))
+    if args.command == 'lock-watch':
+        from . import lock_watch
+        return lock_watch.run(Path(args.socket), args.broker_uid)
     if args.command == "serve":
         try:
             # Before any socket or state folder exists: a broker in its own account serves this user.
@@ -1222,6 +1227,12 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
                                 or is_loopback_origin(args.unlock_url or args.unlock_origin)):
             print('a loopback unlock origin or --local-port needs --tls-cert and --tls-key', file=sys.stderr)
             return 2
+        route = devtools_handoff.windows_default_route(args.default_fill_route)
+        if route != args.default_fill_route:
+            # macOS: a broker in its own account takes no browser connection yet (devtools_handoff.MACOS_MISSING).
+            print('a broker in its own account on macOS fills web pages over the extension route by default',
+                  file=sys.stderr)
+            args.default_fill_route = route
         try:
             if sys.platform == 'darwin':
                 from .macos import NoWindowDelivery
