@@ -154,7 +154,7 @@ jobs:
         run: python -m pytest -q -rs tests/test_site_access.py tests/test_profile_reset.py --basetemp="$RUNNER_TEMP/sa"
       - name: Darwin IPC, TLS, encrypted persistence, and extension contract
         run: >-
-          python -m pytest -q -rs tests/test_macos_native.py tests/test_protocol.py
+          python -m pytest -q -rs tests/test_macos_native.py tests/test_protocol.py tests/test_cdp_handoff.py
           tests/test_local_https.py tests/test_extension_route.py tests/test_firefox_signing.py tests/test_hardware_key.py
           tests/test_ssh_agent.py
           --basetemp="${{ runner.temp }}/m"

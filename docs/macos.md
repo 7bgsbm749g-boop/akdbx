@@ -342,13 +342,33 @@ locks), or hold a fake one that never reports a lock (the broker then locks
 only after its idle time).
 
 A macOS broker in its own account fills web pages over the paired extension
-route, its default route. It refuses CDP pins (`akdbx status` shows
-`broker_own_account: true` and no `cdp_handoff_protocol`), native field pins and
-Android devices over adb, with a clear message before any vault access. Two
-requests have no extension route, so they are not available with it yet:
-`capture-page-shape`, and a read pin in a child frame (pin a read in the top
-document instead). The SSH agent works with `--ssh-agent`; its socket accepts
-you and the broker account only.
+route. From 0.93.0 it also takes CDP pins, as on Linux. Guided setup saves no
+CDP profile on macOS, so name your private Chrome profile (see
+[Chromium CDP](#chromium-cdp)) with `sudo akdbx isolate --cdp-profile DIR`;
+later runs keep it, and `--no-cdp-profile` removes it. The broker only names
+that folder: its account cannot open it. For each CDP pin request your `akdbx`
+CLI 0.93.0 or newer reads `DevToolsActivePort` of that profile (or of your
+slot), applies the profile checks of the CDP route, connects to Chrome's
+loopback port, and checks in Darwin's kernel TCP table that the server side of
+that connection belongs to you. Then it passes the connected socket with the
+request (`SCM_RIGHTS` on the broker socket) and closes its own copy. The
+broker takes a socket only from you, and only with a CDP pin request. Before
+its first byte it checks that the socket is a connected IPv4 TCP socket between
+two loopback ends and, in the same kernel table, that you own the other end.
+Then it does the WebSocket handshake and writes each value to Chrome itself.
+`akdbx status` shows `cdp_handoff_protocol: 1` and the profile of each pin
+request. Pins use the CDP route by default, except when setup paired the
+extension: then use `--route cdp`. A LaunchDaemon that you wrote yourself
+takes CDP pins when it names `--password-browser-profile` and
+`--card-browser-profile` (or `--browser-profile-root`); without them its pins
+use the extension route. A CLI older than 0.93.0 sends no connection: the
+broker refuses the pin ("browser connection missing ... CLI 0.93.0 or
+newer"), and the card and identity commands of such a CLI show that refusal
+only as an unconfirmed outcome. Update the CLI. A CLI of 0.93.0 refuses a CDP pin to an older broker in its own
+account (0.87.0 to 0.92.0, which refuses CDP pins) before it sends it. The
+broker refuses native field pins and Android devices over adb, with a clear
+message before any vault access. The SSH agent works with `--ssh-agent`; its
+socket accepts you and the broker account only.
 
 ## Limits
 

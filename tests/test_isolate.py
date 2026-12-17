@@ -809,6 +809,32 @@ def test_without_a_saved_cdp_profile_the_broker_names_none(system):
     assert 'saved no CDP profile' in note
 
 
+def test_the_cdp_profile_option_comes_before_the_setup_answers_and_later_runs_keep_it(system):
+    saved, chosen = system.home / 'chrome-cdp', system.home / 'chrome-option'
+    _saved_setup(system, cdp_profile=str(saved), browsers=[])
+    assert _tailscale(system, cdp_profile=chosen).execute()['ok']
+    assert '"--password-browser-profile" "{}"'.format(chosen) in _execstart(system)
+    record = json.loads(system.record.read_text())
+    assert record['cdp_profile'] == str(chosen) and record['cdp_from_flag'] is True
+    assert record['default_route'] == 'cdp'
+    # A later run without the option keeps its profile, not the setup answer.
+    assert _tailscale(system).execute()['ok']
+    assert '"--password-browser-profile" "{}"'.format(chosen) in _execstart(system)
+    # --no-cdp-profile removes it, and later runs keep that too.
+    result = _tailscale(system, cdp_profile=False).execute()
+    execstart = _execstart(system)
+    assert 'browser-profile' not in execstart and '"--default-fill-route" "extension"' in execstart
+    assert any('--no-cdp-profile chose no CDP profile' in line for line in result['next'])
+    assert _tailscale(system).execute()['ok'] and 'browser-profile' not in _execstart(system)
+
+
+def test_the_cdp_profile_options_parse():
+    from akdbx import cli
+    assert cli.parser().parse_args(['isolate']).cdp_profile is None
+    assert cli.parser().parse_args(['isolate', '--cdp-profile', '/u/chrome']).cdp_profile == Path('/u/chrome')
+    assert cli.parser().parse_args(['isolate', '--no-cdp-profile']).cdp_profile is False
+
+
 def test_a_setup_file_that_cannot_be_read_keeps_the_last_cdp_route(system):
     profile = system.home / 'chrome-cdp'
     _saved_setup(system, cdp_profile=str(profile), browsers=[])

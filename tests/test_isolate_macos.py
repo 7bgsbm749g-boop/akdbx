@@ -343,11 +343,42 @@ def test_a_first_run_makes_the_hidden_account_the_daemon_the_trust_file_and_the_
     assert f'bootstrap gui/{UID} {mac.watch}' in calls
     assert calls.index(f'bootstrap system {mac.daemon}') < calls.index(f'bootstrap gui/{UID} {mac.watch}')
     text = ' '.join(result['next'])
-    assert 'CDP pins are not yet available' in text and f'unix:{mac.base / "run" / "u"}' in text
+    assert 'run this command again with --cdp-profile DIR' in text and f'unix:{mac.base / "run" / "u"}' in text
     record = json.loads(mac.record.read_text())
     assert record['user_unit'] == {'present': True, 'enabled': True, 'runtime': False, 'active': True, 'loaded': True}
     assert record['moved'] and record['completed'] and record['cdp_profile'] is None
     assert record['watch_reload'] is False
+
+
+def test_a_cdp_profile_goes_to_the_daemon_and_later_runs_keep_it(mac):
+    profile = mac.home / 'chrome-cdp'
+    result = mac.make(cdp_profile=profile).execute()
+    assert result['ok']
+    argv = plistlib.loads(mac.daemon.read_bytes())['ProgramArguments']
+    for option, value in (('--password-browser-profile', str(profile)), ('--card-browser-profile', str(profile)),
+                          ('--default-fill-route', 'cdp')):
+        assert argv[argv.index(option) + 1] == value, option
+    note = next(line for line in result['next'] if line.startswith('Pins use'))
+    assert f'with the Chrome of {profile}' in note and 'akdbx 0.93.0 or newer' in note
+    assert 'Native field pins and Android devices over adb are not available' in note
+    record = json.loads(mac.record.read_text())
+    assert record['cdp_profile'] == str(profile) and record['cdp_from_flag'] is True
+    # Guided setup on macOS saves no CDP profile; a later run without the option keeps the option's profile.
+    config = mac.home / '.config' / 'akdbx'
+    config.mkdir(parents=True, exist_ok=True)
+    (config / 'setup.json').write_text(json.dumps({'cdp_profile': None, 'browsers': ['chrome']}))
+    isolation = mac.make(wheel=None, vault=None)
+    isolation.installed_version = lambda: __version__
+    assert isolation.execute()['ok']
+    argv = plistlib.loads(mac.daemon.read_bytes())['ProgramArguments']
+    assert argv[argv.index('--password-browser-profile') + 1] == str(profile)
+    # --no-cdp-profile takes it away: pins use the extension.
+    isolation = mac.make(wheel=None, vault=None, cdp_profile=False)
+    isolation.installed_version = lambda: __version__
+    result = isolation.execute()
+    argv = plistlib.loads(mac.daemon.read_bytes())['ProgramArguments']
+    assert '--password-browser-profile' not in argv and argv[argv.index('--default-fill-route') + 1] == 'extension'
+    assert any('--no-cdp-profile chose no CDP profile' in line for line in result['next'])
 
 
 def test_a_lock_watch_written_by_hand_is_refused_before_any_change(mac):

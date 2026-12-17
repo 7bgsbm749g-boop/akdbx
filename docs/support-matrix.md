@@ -44,7 +44,7 @@ CI jobs (all in `.github/workflows/`):
 | `firefox-extension-browser` | `tests.yml` | Firefox 161 on Ubuntu, Windows and macOS 15, and Firefox 153 on Ubuntu, with the built extension: fills, TOTP, secret reads, QR capture (also with `<all_urls>`), SMS codes, the generic build's first-use origin confirmation (a real popup click in every session), two brokers on one archive, the release archive that AMO signs; on Ubuntu with Firefox 161, Mozilla's `addons-linter` checks that archive |
 | `windows` | `tests.yml` | Named pipe, real Win32, WinForms and WPF apps, Chrome and Edge CDP, QR capture |
 | `windows-isolated` | `tests.yml` | A real broker in a second local account serves the runner's account through the trust file's pipe; a third account and a pipe of the desktop user are refused; `akdbx isolate` signs with its SSH agent, fills a headless Chrome over the lent CDP connection, delivers to a secret sink, and moves the vault into the account and back |
-| `macos-isolated` | `tests.yml` | A real broker in a hidden second account on macOS 15 serves the runner's account through the trust file in `/private/etc/akdbx`; another account gets no byte; a lock watch of the runner locks the broker; `sudo akdbx isolate` makes the account, the LaunchDaemon, the trust file and the lock watch from this build's wheel with a root-owned python.org Python, changes nothing on a second run, and takes them down with `--undo`; with `--vault-place keep`, the broker account saves the vault in the runner's folder through macOS ACL entries, the runner opens the saved vault, and `--undo` removes the entries |
+| `macos-isolated` | `tests.yml` | A real broker in a hidden second account on macOS 15 serves the runner's account through the trust file in `/private/etc/akdbx`; another account gets no byte; a lock watch of the runner locks the broker; `sudo akdbx isolate` makes the account, the LaunchDaemon, the trust file and the lock watch from this build's wheel with a root-owned python.org Python, changes nothing on a second run, and takes them down with `--undo`; the runner's CLI passes its connection to a fake DevTools server, over which the broker account lists frames, and a connection to a port of `nobody` gets no byte; with `--vault-place keep`, the broker account saves the vault in the runner's folder through macOS ACL entries, the runner opens the saved vault, and `--undo` removes the entries |
 | `windows-extension-browser` | `tests.yml` | The extension suite in Edge, with Chrome CDP; TOTP delivery through Chrome CDP and Edge extension pins |
 | `package` | `tests.yml` | The wheel and the npm package, built as the release builds them, installed into clean Linux and Windows environments and run (the release also checks macOS) |
 | `macos-broker` | `tests.yml` | macOS 15: AppKit fields, Darwin IPC and TLS, Chrome CDP (logins, identities, SMS codes, cards on the page and in Adyen, Computop and Stripe frames) with a foreign-user listener, key-file and hardware-key unlock, guided setup and LaunchAgent, Android attach host checks with a simulated device |
@@ -130,7 +130,7 @@ connection before the WebSocket handshake.
 | Refuses a click-through cover over a card, address or code field (AG) | ◼ removed in 0.61.4 (AG) | ◼ removed in 0.61.4 (AG) | ◼ removed in 0.61.4 (AG) |
 | Popup human click | — | — | — |
 | Agent desktop slots (`--browser-slot`) | ✅ 0.30.0 · `card-safety` | ✅ 0.30.0 · no CI | ✅ 0.50.1 · `macos-broker` |
-| Broker in its own account (`serve --client-uid`, `--client-sid`): the CLI passes or lends the Chrome connection (AM) | ✅ 0.77.0 · `linux` | ✅ 0.84.0 · `windows-isolated` | ◼ 0.87.0: the broker refuses CDP pins (use the extension route) · `macos-isolated` |
+| Broker in its own account (`serve --client-uid`, `--client-sid`): the CLI passes or lends the Chrome connection (AM) | ✅ 0.77.0 · `linux` | ✅ 0.84.0 · `windows-isolated` | ✅ 0.93.0 · `macos-isolated` |
 
 ## Extension route, Chromium family
 
@@ -521,7 +521,10 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   account with a fake DevTools server. On Windows the CLI lends the socket:
   for that request it lets the broker account copy the handle from the CLI's
   process. CI runs `akdbx isolate` and fills a headless Chrome of the runner
-  through the broker account. Window pins, native field pins and
+  through the broker account. On macOS (0.93.0) the CLI passes the socket as
+  on Linux, and both sides check the owner of the server side in Darwin's
+  kernel TCP table; CI runs a real broker in a hidden account with a fake
+  DevTools server. Window pins, native field pins and
   Android devices over adb refuse with such a broker (the Android credential
   provider pairs over HTTPS and is not part of that refusal). See
   [Broker in its own account](security.md#broker-in-its-own-account-linux-0730).

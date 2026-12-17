@@ -1,9 +1,10 @@
 """macOS: a broker in its own account serves one desktop user (serve --client-uid, /private/etc/akdbx trust file).
 
-The end-to-end test runs a real broker as a hidden second account and needs
-passwordless sudo (CI sets AKDBX_TEST_ISOLATED=1 on a macOS runner). The lock
-watch tests and the macOS refusals run as one user; the lock watch's broker side
-also runs on Linux.
+The end-to-end tests run a real broker as a hidden second account and need
+passwordless sudo (CI sets AKDBX_TEST_ISOLATED=1 on a macOS runner): one also
+passes it the desktop user's Chrome connection (CDP pins). The lock watch tests
+and the macOS checks run as one user; the lock watch's broker side also runs on
+Linux. The CDP handoff itself, as one user, is in test_cdp_handoff.py.
 """
 import json
 import os
@@ -269,8 +270,7 @@ def test_only_an_old_windows_broker_in_its_own_account_refuses_secret_sinks():
 
 
 @macos
-def test_a_macos_broker_in_its_own_account_offers_no_cdp_route_and_refuses_a_cdp_pin_before_the_session(
-        serving_other):
+def test_a_macos_broker_in_its_own_account_offers_the_cdp_route(serving_other):
     caps = {'fill_routes': ['cdp', 'extension'], 'sms_fill_routes': ['cdp', 'extension', 'native'],
             'password_browser_configured': True, 'card_browser_configured': True,
             'identity_browser_configured': True, 'code_browser_configured': True,
@@ -278,29 +278,13 @@ def test_a_macos_broker_in_its_own_account_offers_no_cdp_route_and_refuses_a_cdp
     # A broker of the desktop user keeps them.
     assert devtools_handoff.restrict(dict(caps)) == caps
     runtime.set_client_uid(OTHER)
-    status = devtools_handoff.restrict(dict(caps))
-    assert status['fill_routes'] == ['extension'] and status['sms_fill_routes'] == ['extension']
-    assert not any(status[key] for key in ('password_browser_configured', 'card_browser_configured',
-                                           'identity_browser_configured', 'code_browser_configured'))
-    assert not {'browser_profile_root', 'browser_slots', 'browser_slots_live'} & set(status)
-    refused = {'ok': False, 'error': devtools_handoff.MACOS_MISSING}
-    for request, default in (({'action': 'pin-password-target', 'route': 'cdp'}, 'extension'),
-                             ({'action': 'pin-card-target'}, 'cdp')):
-        assert devtools_handoff.macos_refusal(request, default) == refused, request
-    # The extension route cannot serve these two: their refusal does not send the user there.
-    cdp_only = {'ok': False, 'error': devtools_handoff.MACOS_CDP_ONLY}
-    for request in ({'action': 'capture-page-shape'},
-                    {'action': 'pin-password-target', 'mode': 'read', 'frame_origin': 'https://a.test'},
-                    {'action': 'pin-password-target', 'mode': 'read', 'frame_origin': 'https://a.test',
-                     'route': 'cdp'}):
-        assert devtools_handoff.macos_refusal(request, 'extension') == cdp_only, request
-    assert browser_slots.MESSAGES.fullmatch(devtools_handoff.MACOS_CDP_ONLY)
-    for request in ({'action': 'pin-password-target'}, {'action': 'search', 'route': 'cdp'}):
-        assert devtools_handoff.macos_refusal(request, 'extension') is None
-    # A locked broker refuses at once: no unlock first.
-    broker = Broker(None, object())
-    assert broker.locked
-    assert broker.dispatch({'action': 'pin-password-target', 'route': 'cdp', 'url': 'https://a.test/'}) == refused
+    # A broker in its own account keeps its CDP route, profiles and slots: the CLI passes the Chrome connection.
+    # Only the routes that reach the desktop go.
+    assert devtools_handoff.restrict(dict(caps)) == dict(caps, sms_fill_routes=['cdp', 'extension'])
+    for message in (devtools_handoff.MACOS_MISSING, devtools_handoff.MACOS_UNAVAILABLE,
+                    devtools_handoff.MACOS_CDP_ONLY):
+        # The CLIs accept the new refusal and those of a broker of 0.87.0 to 0.92.0.
+        assert browser_slots.MESSAGES.fullmatch(message)
 
 
 @macos
@@ -315,18 +299,31 @@ def test_a_trust_file_on_macos_before_13_is_refused_with_its_reason(tmp_path, mo
 
 
 @macos
-def test_a_macos_broker_in_its_own_account_refuses_cdp_pins_and_fills_over_the_extension(serving_other):
+def test_a_macos_broker_in_its_own_account_takes_the_connection_of_its_desktop_user(serving_other):
     runtime.set_client_uid(OTHER)
-    assert devtools_handoff.windows_default_route('cdp') == 'extension'
-    assert devtools_handoff.windows_default_route('extension') == 'extension'
-    broker = SimpleNamespace(passwords=SimpleNamespace(profile=Path('/p')))
-    assert devtools_handoff.capabilities(broker) == {'broker_own_account': True}
+    # A LaunchDaemon written by hand names no CDP profile: as from 0.87.0 to 0.92.0, pins use the extension.
+    assert devtools_handoff.windows_default_route('cdp', None, None, None) == 'extension'
+    chrome = Path('/Users/alice/chrome')
+    assert devtools_handoff.windows_default_route('cdp', chrome, chrome, None) == 'cdp'
+    assert devtools_handoff.windows_default_route('cdp', None, None, Path('/Users/alice/slots')) == 'cdp'
+    assert devtools_handoff.windows_default_route('extension', chrome, chrome, None) == 'extension'
+    profile = SimpleNamespace(profile=chrome)
+    broker = SimpleNamespace(passwords=profile, card_targets=profile, identity_targets=profile, code_targets=profile)
+    caps = devtools_handoff.capabilities(broker)
+    assert caps['cdp_handoff_protocol'] == devtools_handoff.PROTOCOL and caps['broker_own_account'] is True
+    assert set(caps['cdp_handoff_profiles'].values()) == {str(chrome)}
+    # A pin without the passed connection names it.
     with pytest.raises(browser_slots.SlotError) as refused:
-        browser_slots.select({'action': 'pin-password-target'}, Path('/Users/alice/chrome'), None)
+        browser_slots.select({'action': 'pin-password-target'}, chrome, None)
     assert str(refused.value) == devtools_handoff.MACOS_MISSING
-    assert browser_slots.MESSAGES.fullmatch(devtools_handoff.MACOS_MISSING)
-    # Its desktop user has no browser connection to pass yet.
-    assert not devtools_handoff.other_account(OTHER) and not devtools_handoff.accepts_from(OTHER)
+    # Only the desktop user that it serves passes a connection; that user's CLI passes it.
+    assert devtools_handoff.accepts_from(OTHER) and not devtools_handoff.accepts_from(OTHER + 1)
+    assert devtools_handoff.other_account(OTHER) and not devtools_handoff.other_account(os.getuid())
+    # A broker of 0.87.0 to 0.92.0 names no handoff protocol: the CLI sends nothing and names the version.
+    payload = {'action': 'pin-password-target'}
+    with pytest.raises(devtools_handoff.Unavailable) as old:
+        devtools_handoff.client_handoff(OTHER, {'broker_own_account': True}, payload, 'cdp')
+    assert str(old.value) == devtools_handoff.MACOS_OLD_BROKER and payload == {'action': 'pin-password-target'}
 
 
 @macos
@@ -395,13 +392,13 @@ def _answers(socket_path):
         return False
 
 
-def _start_broker(state):
+def _start_broker(state, *options):
     socket_path = state.run / 's'
     process = subprocess.Popen(
         ['sudo', '-n', '-u', state.account, 'env', '-i', f'PYTHONPATH={state.work / "src"}', f'HOME={state.home}',
          'LC_ALL=en_US.UTF-8', state.python, '-m', 'akdbx.cli', '--socket', str(socket_path),
          '--unlock-origin', 'https://box.example.test', 'serve', str(state.home / 'vault.kdbx'),
-         '--client-uid', str(os.getuid()), '--no-print-unlock-link'],
+         '--client-uid', str(os.getuid()), '--no-print-unlock-link', *options],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd='/')
     deadline = time.monotonic() + 60
     # The runner's own CLI cannot connect without the broker UID: _answers (a plain connect) does.
@@ -534,7 +531,9 @@ def test_a_macos_broker_in_its_own_account_serves_only_the_desktop_user(hidden_a
     options = ['--socket', str(socket_path), '--unlock-origin', 'https://box.example.test']
     code, status = _status(capsys, *options, '--broker-uid', str(state.uid))
     assert code == 0, status
-    assert status['ok'] is True and status['broker_own_account'] is True and 'cdp_handoff_protocol' not in status
+    assert status['ok'] is True and status['broker_own_account'] is True
+    # It takes the Chrome connection of the CLI; with no CDP profile its pins use the extension by default.
+    assert status['cdp_handoff_protocol'] == 1 and status['cdp_handoff_profiles'] == {}
     assert status['default_fill_route'] == 'extension' and status['lock_event_sources'] == {'macos': 'unavailable'}
     assert status['native_field_supported'] is False
     # Without the broker UID the CLI refuses the socket of another account.
@@ -594,3 +593,87 @@ def test_a_macos_broker_in_its_own_account_serves_only_the_desktop_user(hidden_a
     output = _stop_broker(state.account, state.process)
     state.process = None
     assert 'cannot save' not in output, output
+
+
+def _restart_with_profile(state, profile):
+    """The broker again, now naming the desktop user's Chrome profile (which its account cannot open)."""
+    _stop_broker(state.account, state.process)
+    state.process = None
+    state.process = _start_broker(state, '--password-browser-profile', str(profile),
+                                  '--card-browser-profile', str(profile))
+
+
+def test_a_macos_broker_in_its_own_account_lists_frames_over_the_connection_that_the_cli_passes(
+        hidden_account, tmp_path, capsys):
+    from fake_devtools import PAGE, DevTools
+    state = hidden_account
+    for path in [tmp_path, tmp_path.parent]:
+        if path.stat().st_uid == os.getuid():
+            path.chmod(0o700)
+    profile = tmp_path / 'chrome'
+    profile.mkdir(mode=0o700)
+    chrome = DevTools()
+    try:
+        chrome.publish(profile)
+        _restart_with_profile(state, profile)
+        options = ['--socket', str(state.run / 's'), '--unlock-origin', 'https://box.example.test',
+                   '--broker-uid', str(state.uid)]
+        code, status = _status(capsys, *options)
+        assert code == 0, status
+        assert status['cdp_handoff_protocol'] == 1 and status['default_fill_route'] == 'cdp'
+        assert status['cdp_handoff_profiles']['list-password-frames'] == str(profile)
+        assert cli.main([*options, 'list-password-frames', '--top-url', 'https://example.com/login']) == 0
+        listing = json.loads(capsys.readouterr().out)
+        assert listing['ok'] and listing['page_id'] == PAGE, listing
+        # The CLI's one connection, and the broker's handshake on it: the broker account checked its
+        # owner in the kernel's table of TCP connections.
+        assert chrome.accepted == 1 and chrome.before_handshake[0].startswith(b'GET /devtools/browser/')
+    finally:
+        chrome.close()
+
+
+_FOREIGN_LISTENER = '''import socket
+with socket.socket() as listener:
+    listener.bind(('127.0.0.1', 0))
+    listener.listen(1)
+    listener.settimeout(20)
+    print(listener.getsockname()[1], flush=True)
+    connection, _ = listener.accept()
+    data = b''
+    with connection:
+        connection.settimeout(10)
+        try:
+            while True:
+                chunk = connection.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        except OSError:
+            pass
+    print(len(data), flush=True)
+'''
+
+
+def test_a_macos_broker_in_its_own_account_sends_no_byte_to_a_port_of_another_user(hidden_account, tmp_path):
+    """A raw request passes a connection to a listener of `nobody`: the broker's own check refuses it."""
+    state = hidden_account
+    _restart_with_profile(state, tmp_path / 'chrome')
+    listener = subprocess.Popen(['sudo', '-n', '-u', 'nobody', '/usr/bin/python3', '-c', _FOREIGN_LISTENER],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd='/')
+    try:
+        port = int(listener.stdout.readline().strip())
+        connection = socket.create_connection(('127.0.0.1', port), timeout=5)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(15)
+            client.connect(str(state.run / 's'))
+            send_message(client, {'action': 'list-password-frames', 'password_protocol': 1, 'frame_protocol': 1,
+                                  'top_url': 'https://example.com/login', 'route': 'cdp',
+                                  'devtools_path': '/devtools/browser/synthetic-foreign'},
+                         fds=(connection.fileno(),))
+            connection.close()
+            reply = receive_message(client)
+        assert reply == {'ok': False,
+                         'error': 'frame list unavailable: page missing, ambiguous, changed or unsupported'}
+        assert listener.stdout.readline().strip() == '0'
+    finally:
+        listener.wait(timeout=30)

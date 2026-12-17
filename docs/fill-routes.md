@@ -10,8 +10,10 @@ has the extension route and, from 0.77.0, the CDP route: your CLI connects to
 Chrome and passes the connection to the broker. It refuses window pins, native
 field pins and Android devices over adb (not the Android credential provider,
 which pairs over HTTPS). On Windows (0.79.0,
-[docs/windows.md](windows.md#broker-in-its-own-account-0790)) it has the
-extension route and refuses CDP pins as well.
+[docs/windows.md](windows.md#broker-in-its-own-account-0790)) it has the CDP
+route from 0.84.0, where the CLI lends the connection; on macOS (0.87.0,
+[docs/macos.md](macos.md#broker-in-its-own-account-0870)) from 0.93.0, where
+the CLI passes it as on Linux.
 
 | | Extension route (0.21.0+) | CDP route |
 | --- | --- | --- |

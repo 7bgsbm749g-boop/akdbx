@@ -146,7 +146,9 @@ parts after it describe what it does, for a setup by hand.
   your user add an instance of it: such a program can ask the agent to sign
   anyway (as with any ssh-agent), and no instance of its own reaches a key.
   The broker's other pipes keep the narrower client access. From 0.84.0 the
-  service also gets the CDP profile that `akdbx setup` saved for you (only
+  service also gets the CDP profile that `--cdp-profile DIR` names (0.93.0;
+  later runs keep it, and `--no-cdp-profile` removes it), else the one that
+  `akdbx setup` saved for you (only
   its path: the broker account never opens it) and the default fill route,
   as on Linux: the CDP route when setup saved a CDP profile and no browser
   for the extension, else the extension route (see the CDP pins below). A
