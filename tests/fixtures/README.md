@@ -27,3 +27,12 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+`android-attestation-tee.pem` is the attestation chain of an EC key in a
+phone's TEE, `src/test/resources/pem/algorithm_EC_SecurityLevel_TEE/cert0.pem`
+to `cert3.pem` from
+[android-key-attestation](https://github.com/google/android-key-attestation)
+(Copyright Google LLC, licensed under the
+[Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)).
+`android-attestation-roots.json` is Google's list of attestation root
+certificates from <https://android.googleapis.com/attestation/root>.

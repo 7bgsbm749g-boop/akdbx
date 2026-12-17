@@ -1,7 +1,9 @@
 # AKDBX for Android
 
 Android 14 or later can use AKDBX as a credential provider and an autofill service.
-An Android 15 emulator works too. Set a screen lock first. Use a passkey on a
+An Android 15 emulator works with a device vault only: a paired broker checks
+that the phone's secure hardware made its key, and an emulator has no such
+hardware. Set a screen lock first. Use a passkey on a
 test account before relying on it for access. Keep another way to sign in.
 
 AKDBX follows the phone's light or dark theme by default. Tap the half-filled
@@ -22,12 +24,14 @@ Choose where the vault lives in the AKDBX app.
 
 | Mode | What the phone keeps | New passkeys | Works offline |
 | --- | --- | --- | --- |
-| Paired broker | Broker address, TLS public key pin, device code and Android Keystore signing key | Broker vault when approved | No |
+| Paired broker | Broker address, TLS public key pin, device code and an Android Keystore signing key that needs your biometric or screen lock | Broker vault when approved | No |
 | Device vault | A password-protected KDBX and, optionally, an encrypted snapshot of another file | Device KDBX | Yes in Chrome. Native apps and WebViews need a network connection for verification. |
 
 ## Use the broker
 
-1. Start an AKDBX 0.76.0 or newer broker with HTTPS, such as `akdbx serve --relay`.
+1. Start an AKDBX broker with HTTPS, such as `akdbx serve --relay`. Use the app
+   and the broker of the same release: from 0.89.0 the broker checks the
+   attestation of the phone's key, which older apps do not send.
    Use **Connect to a broker** in the app. Enter the broker's public HTTPS
    origin, including any nonstandard port. Keep the private link on the broker side.
    Android must trust the certificate. TLS must terminate at the broker using
@@ -40,7 +44,10 @@ Choose where the vault lives in the AKDBX app.
 3. Open the returned private link yourself within ten minutes. Check the broker,
    code and permissions. Enter the master password and any required key on the
    private page. This also unlocks a locked broker. Select **Check approval**
-   in the app. Use **Show device code** to pair again after a lock or restart.
+   in the app and unlock with your biometric or screen lock: the app sends the
+   attestation of its key, and the broker answers nothing before it. Use
+   **Show device code** to pair again after a lock or restart. After an update
+   from an older version, the app asks you to pair again.
 4. On the broker, run `akdbx android unpair DEVICE_CODE` to revoke a phone.
    **Forget this broker** removes the device key on the phone. After a change of
    broker address or TLS public key, forget the old connection and pair again.
@@ -49,9 +56,24 @@ Choose where the vault lives in the AKDBX app.
 app verifies callers and asks for a biometric or the device credential. The
 broker trusts that decision. A malicious paired client could request signatures
 for any site and, with the optional permissions, obtain passwords and codes
-or register new passkeys. Pairing proves possession of the device key, not the
-integrity of the app. Android may keep a password in a filled field after you
-revoke the device.
+or register new passkeys. Android may keep a password in a filled field after
+you revoke the device.
+
+The app makes its device key in the phone's secure hardware (the TEE), and each
+use of the key needs your biometric or screen lock, for 60 seconds. The broker
+checks the key's attestation once per pairing: a certificate chain from
+Google's attestation roots shows that the secure hardware holds the key, that
+the key needs your unlock, that it was made for this broker, and that it
+belongs to the official AKDBX app (its package and signing certificate). A
+program on the phone, or the app's own process, therefore cannot sign a request
+without you. The attestation does not prove that the phone's system is intact:
+a rooted phone with a leaked attestation key can describe a key falsely, and
+the broker does not check Google's revocation list. The debug APK has another
+package and certificate, so the broker refuses its key.
+
+Each password, authenticator code or passkey sign-in that the phone receives
+adds a line to the broker's fill log, with the route `android-phone`. An agent
+that reviews its fills sees these lines among the fills that named no session.
 
 The private page and the phone bind the device code to both the broker's TLS
 public key and the phone's public signing key. The broker checks each signed

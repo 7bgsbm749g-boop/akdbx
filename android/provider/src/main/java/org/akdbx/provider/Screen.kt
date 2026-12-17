@@ -1,17 +1,23 @@
 package org.akdbx.provider
 
 import android.app.Activity
+import android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import android.hardware.biometrics.BiometricPrompt
+import android.os.CancellationSignal
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.security.keystore.UserNotAuthenticatedException
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 import java.util.concurrent.Executors
 
@@ -20,6 +26,9 @@ private val tasks = Executors.newSingleThreadExecutor()
 abstract class Screen : Activity() {
     private lateinit var column: LinearLayout
     private var version = 0
+    private val unlock = CancellationSignal()
+    // A biometric or screen lock prompt is open: the activity stops while the screen lock is shown.
+    protected var prompting = false
     private val Int.dp get() = (this * resources.displayMetrics.density).toInt()
 
     override fun attachBaseContext(base: Context) {
@@ -99,12 +108,24 @@ abstract class Screen : Activity() {
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         isSaveEnabled = false
         filterTouchesWhenObscured = true
+        if (secret) {
+            // Keep the password from accessibility services that do not declare themselves as tools for it,
+            // and from the keyboard's learning.
+            setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
+            imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
         setTextColor(getColor(R.color.text_primary))
         setHintTextColor(getColor(R.color.text_secondary))
         column.addView(this)
     }
 
-    fun <T> work(title: String, failure: String, task: () -> T, done: (T) -> Unit) {
+    fun <T> work(title: String, failure: String, task: () -> T, done: (T) -> Unit) = perform(title, failure, task, done, null)
+
+    /** [work] for a task that signs with the device key: after its unlock ended, ask again and run the task again. */
+    fun <T> keyWork(prompt: String, subtitle: String, title: String, failure: String, task: () -> T, done: (T) -> Unit) =
+        perform(title, failure, task, done) { unlockKey(prompt, subtitle) { perform(title, failure, task, done, null) } }
+
+    private fun <T> perform(title: String, failure: String, task: () -> T, done: (T) -> Unit, again: (() -> Unit)?) {
         header(title)
         val current = version
         column.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -115,9 +136,35 @@ abstract class Screen : Activity() {
             val result = runCatching(task)
             runOnUiThread {
                 if (isDestroyed || isFinishing || current != version) return@runOnUiThread
-                result.fold(done) { refused(failure) }
+                result.fold(done) { error ->
+                    if (again != null && generateSequence(error) { it.cause }.any { it is UserNotAuthenticatedException }) {
+                        again()
+                    } else refused((error as? Refusal)?.message ?: failure)
+                }
             }
         }
+    }
+
+    /** Ask for the biometric or screen lock that unlocks the device key, then run [then]. */
+    fun unlockKey(title: String, subtitle: String, then: () -> Unit) {
+        prompting = true
+        BiometricPrompt.Builder(this).setTitle(title).setSubtitle(subtitle)
+            .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
+            .build().authenticate(unlock, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    prompting = false
+                    if (!isFinishing && !isDestroyed) then()
+                }
+                override fun onAuthenticationError(code: Int, message: CharSequence) {
+                    prompting = false
+                    if (!isFinishing && !isDestroyed) refused(message.toString())
+                }
+            })
+    }
+
+    override fun onDestroy() {
+        unlock.cancel()
+        super.onDestroy()
     }
 
     open fun refused(reason: String) {
