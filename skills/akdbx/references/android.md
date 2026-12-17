@@ -252,7 +252,7 @@ For generated passwords the existing password field check applies.
 | Chrome tab or Custom Tab (`com.android.chrome`, Google signing key) | Set on the element after the typed check proves the connection is Chrome's (`android-chrome-verified-dom-v1`) | The exact origin of the one visible, focused tab; its host must match Chrome's address bar (which hides `www.` and shows Unicode hosts) |
 | Google account sign-in (`com.google.android.gms`, Google signing lineage) | Accessibility helper (`android-accessibility-set-text-v1`) | `https://accounts.google.com`: the email pin, and `android google-sign-in` |
 | Any other app, native fields | Accessibility helper | The site named with `--app-site https://...`, only if that site's `/.well-known/assetlinks.json` shares its credentials with the app's package and current signing certificate (`delegate_permission/common.get_login_creds`; App Links alone are not enough) |
-| Any other app, a sign-in page in its web view, with web contents debugging on (0.64.0) | Set on the element after the typed check proves the connection is that app's web view (`android-webview-verified-dom-v1`) | The exact origin of the web view's one visible, focused page (`site_source: "webview"`), and the app must be proven for it: that site's Digital Asset Links name the app's package and signer (`app_proof: "asset-links"`), or the user approved the app for the login (`app_proof: "approval"`); pin with the CSS selectors that `android inspect` lists |
+| Any other app, a sign-in page in its web view, with web contents debugging on (0.64.0) | Set on the element after the typed check proves the connection is that app's web view (`android-webview-verified-dom-v1`) | The exact origin of the web view's focused page (`site_source: "webview"`); when several pages are focused, `android inspect` lists them under `pages` and you choose one with `--page`. The app must be proven for the page: that site's Digital Asset Links name the app's package and signer (`app_proof: "asset-links"`), or the user approved the app for the login (`app_proof: "approval"`); pin with the CSS selectors that `android inspect` lists |
 | Any other app, a sign-in page in its web view, no debugging (0.64.0) | Accessibility helper | No site: only a login the user approved for this exact app (package and signing certificate) on a private page (`site_source: "app-approval"`, origin `androidapp://PACKAGE`); see [Sign-in in an app's web view](#sign-in-in-an-apps-web-view-0640) |
 
 Web views inside apps take sign-in values only (login, username, password,
@@ -276,6 +276,14 @@ One rule for every app: prove first, otherwise approve once. Require
      `site.app_proof: "approval"` (and `site_note`), do step 2 first, then pin
      by the same selectors: the fill needs both the approval and a page of the
      login's own site.
+   - `site: null` with a `pages` list (`android_webview_pages: 1`): the app's
+     web view shows more than one focused web page (a sign-in page and the app's
+     own page both report focus). Each entry has `origin`, its input `fields`
+     and a `page` value. Choose the one whose `origin` is the sign-in site and
+     pass its `page` to the pin as `--page`; akdbx then reads that page and
+     still checks its origin, the app proof and the typed key. A page's address
+     alone still proves nothing; a wrong `--page` ends in a refusal, never a
+     wrong fill.
    - `site.source: "app-approval"` (origin `androidapp://PACKAGE`): the page's
      site cannot be read. Continue with step 2 once per app and login.
 2. `akdbx search QUERY`, then `akdbx android approve-app --device NAME

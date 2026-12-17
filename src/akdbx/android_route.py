@@ -81,8 +81,15 @@ SIGN_IN_MODES = ('login', 'username', 'password', 'totp')
 CHROME_SOCKET = 'chrome_devtools_remote'
 WEBVIEW_SOCKET = re.compile(r'webview_devtools_remote_[0-9]{1,10}')
 WEBVIEW_PROTOCOL = 1
+# A web view can show more than one page; the operator chooses one with --page.
+WEBVIEW_PAGES_PROTOCOL = 1
+PAGE_KEY = re.compile(r'[0-9a-f]{16}')
 WEBVIEW_UNFOCUSED = ("this app's web view has a debugging connection, but akdbx read no focused HTTPS page in it; "
                      'tap a field of the sign-in page, then try again (a page that is not HTTPS cannot be filled)')
+SEVERAL_PAGES = ('this app shows more than one focused web page in its debugging connection; run "akdbx android '
+                 'inspect" to list them, then pin with --page from the page whose site is the sign-in')
+SEVERAL_PAGES_NOTE = ('this app shows more than one focused web page; each is listed under "pages" with its site and '
+                      'fields; pin with --page for the page whose site is the sign-in')
 APPROVE_APP = 'ask the user to approve this app for this login: "akdbx android approve-app" gives a private page'
 # The app controls its own web view (it can load any page under any address and
 # read its fields), so a page's address proves the app only when the site's
@@ -163,6 +170,10 @@ class AndroidError(TargetError):
         self.message = message
 
 
+class SeveralPages(AndroidError):
+    """More than one focused web page in the app's web view; the operator chooses one with --page."""
+
+
 class AndroidMismatch(TargetError):
     """The selected entry may not fill the pinned app or page."""
 
@@ -175,6 +186,8 @@ def capabilities(configured: bool) -> dict:
                 # Sign-in in a web view inside an app: proven over its DevTools socket, or approved once.
                 android_webview_protocol=WEBVIEW_PROTOCOL, android_webview_delivery=WEBVIEW_DELIVERY,
                 android_webview_modes=list(SIGN_IN_MODES),
+                # A web view that shows several focused pages: inspect lists them, --page picks one.
+                android_webview_pages=WEBVIEW_PAGES_PROTOCOL,
                 # Attached devices work on every broker host; managed emulators need systemd and KVM.
                 android_managed_emulators=sys.platform.startswith('linux'))
 
@@ -194,6 +207,16 @@ def default_config_path() -> Path:
         return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / 'akdbx' / 'android-devices.json'
     base = os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')
     return Path(base) / 'akdbx' / 'android-devices.json'
+
+
+def _page_key(socket_name: str, target_id: str) -> str:
+    """A stable, non-forgeable id for one web-view page: the socket and target together.
+
+    The raw target id is unique only within one DevTools endpoint; the socket
+    name makes the key unique across an app's sockets. The broker computes it, so
+    a page script cannot change it. It survives navigation (the target id does).
+    """
+    return hashlib.sha256((socket_name + '\x00' + str(target_id)).encode()).hexdigest()[:16]
 
 
 def serialize_origin(origin) -> str:
@@ -1163,8 +1186,13 @@ class AndroidTargets:
                    else ChromeDevTools(adb, socket_name))
         return CDP(profile)
 
-    def _chrome_page(self, connection, context) -> dict:
-        """The one visible, focused Chrome tab; its host must match the address bar."""
+    def _shown_pages(self, connection, context, *, deadline=None) -> list:
+        """Every visible, focused page on this connection (with the address bar's host, for Chrome).
+
+        No HTTPS or count check: the caller filters to HTTPS candidates and
+        decides. A shared ``deadline`` lets the web-view route attach across
+        several sockets within one budget.
+        """
         pages = [t for t in connection.call('Target.getTargets')['targetInfos'] if t.get('type') == 'page']
         if context['address_bar'] is not None:
             # Only tabs with the host the address bar shows: Chrome freezes
@@ -1172,10 +1200,11 @@ class AndroidTargets:
             pages = [t for t in pages if isinstance(t.get('url'), str) and _origin_of(t['url']) is not None
                      and _authority_matches(context['address_bar'], _origin_of(t['url']))]
         sessions = {}
-        attach_deadline = time.monotonic() + TAB_ATTACH_BUDGET
+        if deadline is None:
+            deadline = time.monotonic() + TAB_ATTACH_BUDGET
         too_many = AndroidError('too many tabs on this site to find the focused one; close some and try again')
         for page in pages:
-            left = attach_deadline - time.monotonic()
+            left = deadline - time.monotonic()
             if left <= 0:
                 raise too_many
             try:
@@ -1183,7 +1212,7 @@ class AndroidTargets:
                                          timeout=min(TAB_CALL_TIMEOUT, left))['sessionId']] = page
             except Exception:
                 continue
-        if time.monotonic() >= attach_deadline:
+        if time.monotonic() >= deadline:
             raise too_many
         shown = []
         # Ask every tab at once: frozen background tabs never answer, so they cannot use up the search.
@@ -1201,15 +1230,35 @@ class AndroidTargets:
             if isinstance(state, dict) and state.get('shown') is True and state.get('url') == page.get('url'):
                 shown.append({'page_id': page['targetId'], 'url': page['url'], 'frame_id': frame['id'],
                               'session': session, 'world': world, 'secure': state.get('secure') is True})
-        if len(shown) != 1:
+        return shown
+
+    @staticmethod
+    def _candidates(shown) -> list:
+        """The shown pages that could be filled: an HTTPS origin and a secure context.
+
+        Each candidate gets its ``origin``. A page that is not HTTPS (an app's
+        ``about:blank`` or ``file:`` web view) is not a candidate, so a second
+        such page never blocks the fill.
+        """
+        candidates = []
+        for page in shown:
+            origin = _origin_of(page['url'])
+            if origin is not None and page['secure']:
+                page['origin'] = origin
+                candidates.append(page)
+        return candidates
+
+    def _chrome_page(self, connection, context) -> dict:
+        """The one visible, focused Chrome tab; its host must match the address bar."""
+        shown = self._shown_pages(connection, context)
+        candidates = self._candidates(shown)
+        if len(candidates) != 1:
+            if not candidates and shown:
+                raise AndroidError('page is not HTTPS')
             raise AndroidError('no single visible, focused page; bring the page to the front and try again')
-        page = shown[0]
-        origin = _origin_of(page['url'])
-        if origin is None or not page['secure']:
-            raise AndroidError('page is not HTTPS')
-        if context['address_bar'] is not None and not _authority_matches(context['address_bar'], origin):
+        page = candidates[0]
+        if context['address_bar'] is not None and not _authority_matches(context['address_bar'], page['origin']):
             raise AndroidError("Chrome's address bar does not show the focused tab's site; try again")
-        page['origin'] = origin
         return page
 
     def _chrome_inspect(self, adb, context) -> dict:
@@ -1221,15 +1270,8 @@ class AndroidTargets:
             raise
         return self._page_inspect(connection, page, 'chrome')
 
-    def _page_inspect(self, connection, page, source, app_proof=None) -> dict:
-        try:
-            result = connection.call('Runtime.evaluate', {'expression': PAGE_FIELDS, 'contextId': page['world'],
-                                                          'returnByValue': True}, page['session'])
-            fields = result.get('result', {}).get('value')
-        finally:
-            connection.close()
-        if not isinstance(fields, list):
-            raise AndroidError('could not read the page fields')
+    @staticmethod
+    def _clean_page_fields(fields) -> list:
         clean = []
         for item in fields[:40]:
             if not isinstance(item, dict):
@@ -1238,11 +1280,27 @@ class AndroidTargets:
             clean.append({'field': selector if isinstance(selector, str) and len(selector) <= 1000 else None, 'kind': 'page',
                           **{key: _clip(item.get(key)) for key in ('type', 'id', 'name', 'autocomplete', 'placeholder', 'label')},
                           **{key: item.get(key) is True for key in ('focused', 'has_value', 'disabled')}})
+        return clean
+
+    def _read_page_fields(self, connection, page) -> list:
+        """The page's fields, read in its isolated world. Does not close the connection."""
+        result = connection.call('Runtime.evaluate', {'expression': PAGE_FIELDS, 'contextId': page['world'],
+                                                      'returnByValue': True}, page['session'])
+        fields = result.get('result', {}).get('value')
+        if not isinstance(fields, list):
+            raise AndroidError('could not read the page fields')
+        return self._clean_page_fields(fields)
+
+    def _page_inspect(self, connection, page, source, app_proof=None) -> dict:
+        try:
+            fields = self._read_page_fields(connection, page)
+        finally:
+            connection.close()
         site = {'origin': serialize_origin(page['origin']), 'source': source}
         if app_proof is None:
-            return {'site': site, 'fields': clean}
+            return {'site': site, 'fields': fields}
         site['app_proof'] = app_proof
-        return {'site': site, 'fields': clean,
+        return {'site': site, 'fields': fields,
                 **({} if app_proof == 'asset-links' else {'site_note': WEBVIEW_NOT_LINKED})}
 
     def _chrome_pin(self, request, mode, device, adb, context) -> dict:
@@ -1268,13 +1326,15 @@ class AndroidTargets:
                 raise AndroidError('page fields are CSS selectors from android inspect')
         return selectors
 
-    def _webview_page(self, adb, context):
-        """The focused page of the focused app's web view, over its DevTools socket.
+    def _open_webview_candidates(self, adb, context):
+        """Open every web-view DevTools socket of the focused app and gather its HTTPS candidate pages.
 
-        Returns (connection, page, context), or None with no debugging socket.
-        The helper's answer also names the focused app again, which must be
-        the one the caller saw. A socket with no focused page refuses: a web
-        view's document has the focus only after a tap in it.
+        Returns (fresh, sockets, connections, candidates). Each candidate is
+        {connection, page} with the page's origin and its --page key set. One
+        shared attach deadline covers all sockets. The caller owns the open
+        connections and must close them; this method closes them itself only if
+        it raises. The helper's answer also names the focused app again, which
+        must be the one the caller saw.
         """
         answer = adb.helper({'op': 'webviews'}, install=True)
         fresh = self._helper_context(answer)
@@ -1283,29 +1343,103 @@ class AndroidTargets:
         sockets = answer.get('sockets')
         if not isinstance(sockets, list) or len(sockets) > 8:
             raise AndroidError('Android helper answer malformed')
-        for name in sockets:
-            if not isinstance(name, str) or not WEBVIEW_SOCKET.fullmatch(name):
-                raise AndroidError('Android helper answer malformed')
-            try:
-                connection = self._cdp(adb, name)
-            except Exception:
-                continue
-            try:
-                return connection, self._chrome_page(connection, context), fresh
-            except Exception:
+        connections, candidates = [], []
+        deadline = time.monotonic() + TAB_ATTACH_BUDGET
+        try:
+            for name in sockets:
+                if not isinstance(name, str) or not WEBVIEW_SOCKET.fullmatch(name):
+                    raise AndroidError('Android helper answer malformed')
+                try:
+                    connection = self._cdp(adb, name)
+                except Exception:
+                    continue
+                connections.append(connection)
+                try:
+                    shown = self._shown_pages(connection, context, deadline=deadline)
+                except Exception:
+                    continue
+                for page in self._candidates(shown):
+                    page['key'] = _page_key(name, page['page_id'])
+                    candidates.append({'connection': connection, 'page': page})
+        except BaseException:
+            for connection in connections:
                 connection.close()
-        if sockets:
-            raise AndroidError(WEBVIEW_UNFOCUSED)
-        return None
+            raise
+        return fresh, sockets, connections, candidates
 
-    def _webview_pin(self, request, mode, device, adb, context) -> dict:
+    def _webview_page(self, adb, context, *, page_key=None):
+        """One focused web-view page of the focused app, over its DevTools socket.
+
+        Returns (connection, page, context), or None with no debugging socket.
+        ``page_key`` chooses one page when the app shows several; without it and
+        with more than one focused HTTPS page, raises SeveralPages so the
+        operator lists them with android inspect and picks one with --page. A
+        socket with no focused HTTPS page refuses: a web view's document has the
+        focus only after a tap in it.
+        """
+        fresh, sockets, connections, candidates = self._open_webview_candidates(adb, context)
+        try:
+            if not sockets:
+                return None
+            if page_key is not None:
+                matches = [c for c in candidates if c['page']['key'] == page_key]
+                if len(matches) != 1:
+                    raise AndroidError('page from android inspect is gone or not shown; inspect again')
+                chosen = matches[0]
+            elif len(candidates) == 1:
+                chosen = candidates[0]
+            elif len(candidates) > 1:
+                raise SeveralPages(SEVERAL_PAGES)
+            else:
+                raise AndroidError(WEBVIEW_UNFOCUSED)
+        except BaseException:
+            for connection in connections:
+                connection.close()
+            raise
+        for connection in connections:
+            if connection is not chosen['connection']:
+                connection.close()
+        return chosen['connection'], chosen['page'], fresh
+
+    def _webview_inspect(self, adb, context):
+        """For android inspect: the focused web-view page(s) of the app.
+
+        Returns None with no debugging socket; ('single', connection, page,
+        context) for exactly one focused HTTPS page (connection left open for
+        the caller to read fields); ('multi', pages) when several are focused,
+        each {page key, origin, fields}, all connections already closed. Raises
+        WEBVIEW_UNFOCUSED when a socket exists but no focused HTTPS page does.
+        """
+        fresh, sockets, connections, candidates = self._open_webview_candidates(adb, context)
+        try:
+            if not sockets:
+                return None
+            if not candidates:
+                raise AndroidError(WEBVIEW_UNFOCUSED)
+            if len(candidates) == 1:
+                chosen = candidates[0]
+                for connection in connections:
+                    if connection is not chosen['connection']:
+                        connection.close()
+                return 'single', chosen['connection'], chosen['page'], fresh
+            pages = [{'page': c['page']['key'], 'origin': serialize_origin(c['page']['origin']),
+                      'fields': self._read_page_fields(c['connection'], c['page'])} for c in candidates]
+        except BaseException:
+            for connection in connections:
+                connection.close()
+            raise
+        for connection in connections:
+            connection.close()
+        return 'multi', pages
+
+    def _webview_pin(self, request, mode, device, adb, context, *, page_key=None) -> dict:
         """Pin page fields of a web view inside an app, read and proven over its DevTools socket."""
         if mode not in SIGN_IN_MODES:
             raise AndroidError('a web view inside an app takes only login, username, password and totp pins')
         if request.get('app_site') is not None:
             raise AndroidError('--app-site is for native app fields; a web view page is verified by its own origin')
         selectors = self._selectors(request, mode)
-        found = self._webview_page(adb, context)
+        found = self._webview_page(adb, context, page_key=page_key)
         if found is None:
             raise AndroidError('app fields are the field values from android inspect: this app has no web view '
                                "with a debugging connection, so its page's site cannot be read; " + APPROVE_APP)
@@ -1427,16 +1561,19 @@ class AndroidTargets:
                 and not (context['package'] == GMS_PACKAGE and context['activity'] == GMS_SIGN_IN_ACTIVITY)):
             # Prove first: a web view with a debugging connection shows its page's real address.
             try:
-                found = self._webview_page(adb, context)
+                found = self._webview_inspect(adb, context)
             except AndroidError as exc:
                 found, unfocused = None, exc.message
-            if found is not None:
+            if found is not None and found[0] == 'single':
+                _, connection, page, _fresh = found
                 try:
-                    proof = self._app_proof(found[1]['origin'], context)
+                    proof = self._app_proof(page['origin'], context)
                 except Exception:
-                    found[0].close()
+                    connection.close()
                     raise
-                return {**base, **self._page_inspect(*found[:2], WEBVIEW_SOURCE, proof)}
+                return {**base, **self._page_inspect(connection, page, WEBVIEW_SOURCE, proof)}
+            if found is not None:  # ('multi', pages): the operator picks one with --page
+                return {**base, 'site': None, 'site_note': SEVERAL_PAGES_NOTE, 'pages': found[1]}
         try:
             if context['package'] == CHROME_PACKAGE:
                 raise AndroidError('Chrome is not in a tab or Custom Tab, or is not signed by Google')
@@ -1460,9 +1597,12 @@ class AndroidTargets:
                            for f in fields]}
 
     def pin(self, request) -> dict:
-        allowed = {'action', 'device', 'mode', 'field', 'username_field', 'app_site', 'android_protocol', 'purpose'}
+        allowed = {'action', 'device', 'mode', 'field', 'username_field', 'app_site', 'android_protocol', 'purpose', 'page'}
         if set(request) - allowed or request.get('android_protocol') != PROTOCOL:
             raise AndroidError('invalid Android pin request')
+        page_key = request.get('page')
+        if page_key is not None and not (isinstance(page_key, str) and PAGE_KEY.fullmatch(page_key)):
+            raise AndroidError('invalid --page')
         mode = request.get('mode')
         if mode not in MODES:
             raise AndroidError('unsupported Android pin mode')
@@ -1482,6 +1622,8 @@ class AndroidTargets:
         adb = self.adb_factory(device)
         context = self._helper_context(adb.helper({'op': 'context'}, install=True))
         if _is_chrome(context):
+            if page_key is not None:
+                raise AndroidError('--page is for an app web view; Chrome chooses the page by its address bar')
             return self._chrome_pin(request, mode, device, adb, context)
         if context['package'] == CHROME_PACKAGE:
             raise AndroidError('Chrome is not in a tab or Custom Tab, or is not signed by Google')
@@ -1493,7 +1635,9 @@ class AndroidTargets:
         ids = [request.get('username_field'), request.get('field')] if mode == 'login' else [request.get('field')]
         if not any(isinstance(i, str) and NODE_ID.fullmatch(i) for i in ids):
             # CSS selectors from android inspect: a web view page read over its debugging connection.
-            return self._webview_pin(request, mode, device, adb, context)
+            return self._webview_pin(request, mode, device, adb, context, page_key=page_key)
+        if page_key is not None:
+            raise AndroidError('--page is for an app web view; these are app accessibility fields from android inspect')
         if not all(isinstance(i, str) and NODE_ID.fullmatch(i) for i in ids) or len(set(ids)) != len(ids):
             raise AndroidError('app fields are the field values from android inspect')
         answer = adb.helper({'op': 'check', 'node_ids': ids, 'wake': True}, install=True)

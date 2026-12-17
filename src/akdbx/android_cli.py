@@ -56,6 +56,8 @@ def add_parser(commands):
                           'field (username), code field (totp or sms), or selected card, identity or read field. Tap a page field first')
     pin.add_argument('--purpose', help='card or identity field name, such as cc-number or email')
     pin.add_argument('--username-field', help='field value of the username field; login mode only')
+    pin.add_argument('--page', help='page value from android inspect, to choose one web page when an app '
+                                    'shows several focused pages in its web view')
 
     pin.add_argument('--app-site', help=('exact HTTPS origin whose Digital Asset Links name this app; needed for '
                                          'native fields of apps other than Chrome and Google account sign-in'))
@@ -101,7 +103,17 @@ def valid(command, response):
     if command == 'devices':
         return set(response) == {'ok', 'devices'} and isinstance(response['devices'], list)
     if command == 'inspect':
-        return set(response) <= {'ok', 'device', 'app', 'speak_password', 'site', 'site_note', 'fields'}
+        if not set(response) <= {'ok', 'device', 'app', 'speak_password', 'site', 'site_note', 'fields', 'pages'}:
+            return False
+        pages = response.get('pages')
+        if pages is None:
+            return True
+        # Several focused web pages: a short list of {page key, origin, fields}.
+        return (isinstance(pages, list) and len(pages) <= 8
+                and all(isinstance(p, dict) and set(p) == {'page', 'origin', 'fields'}
+                        and isinstance(p.get('page'), str) and re.fullmatch('[0-9a-f]{16}', p['page']) is not None
+                        and _short(p.get('origin')) and isinstance(p.get('fields'), list) and len(p['fields']) <= 40
+                        for p in pages))
     if command == 'pin':
         base = {'ok', 'target', 'expires_in', 'android_delivery', 'mode', 'origin', 'site_source', 'package'}
         # A web view page pin also says how the app is trusted (0.64.0).
@@ -235,6 +247,13 @@ def _request(args, request, leases):
                 payload['purpose'] = args.purpose
             if args.app_site is not None:
                 payload['app_site'] = args.app_site
+            if getattr(args, 'page', None) is not None:
+                if type(caps.get('android_webview_pages')) is not int:
+                    raise AndroidError('broker lacks Android web-view page selection (--page); require broker '
+                                       '0.86.2 or newer; request not sent')
+                if not re.fullmatch('[0-9a-f]{16}', args.page):
+                    raise AndroidError('--page is a page value from android inspect')
+                payload['page'] = args.page
 
         elif command == 'approve-app':
             payload = {'action': 'android-request-app-approval', 'android_protocol': PROTOCOL, 'device': args.device,
