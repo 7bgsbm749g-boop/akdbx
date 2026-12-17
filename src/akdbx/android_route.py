@@ -87,9 +87,9 @@ PAGE_KEY = re.compile(r'[0-9a-f]{16}')
 WEBVIEW_UNFOCUSED = ("this app's web view has a debugging connection, but akdbx read no focused HTTPS page in it; "
                      'tap a field of the sign-in page, then try again (a page that is not HTTPS cannot be filled)')
 SEVERAL_PAGES = ('this app shows more than one focused web page in its debugging connection; run "akdbx android '
-                 'inspect" to list them, then pin with --page from the page whose site is the sign-in')
+                 'inspect --device NAME" to list them, then pin with --page from the page whose site is the sign-in')
 SEVERAL_PAGES_NOTE = ('this app shows more than one focused web page; each is listed under "pages" with its site; run '
-                      '"akdbx android inspect --page PAGE" for the sign-in page\'s fields, then pin with --page')
+                      '"akdbx android inspect --device NAME --page PAGE" for the sign-in page\'s fields, then pin with --page')
 APPROVE_APP = 'ask the user to approve this app for this login: "akdbx android approve-app" gives a private page'
 # The app controls its own web view (it can load any page under any address and
 # read its fields), so a page's address proves the app only when the site's
@@ -130,6 +130,9 @@ DEVICE_PROBE_TIMEOUT = 15.0
 DEVICE_LIST_BUDGET = 150.0
 TAB_ATTACH_BUDGET = 30.0
 TAB_CALL_TIMEOUT = 2.0
+# An app's web view is a sign-in, not a tab farm: a handful of focused HTTPS
+# pages at most. Refuse past this many so one reply always fits the RPC limit.
+MAX_SHOWN_PAGES = 32
 # A frozen background tab answers no DevTools call: all tabs are asked at once.
 TAB_PROBE_TIMEOUT = 3.0
 INSTALL_BUDGET = 100.0
@@ -1345,6 +1348,7 @@ class AndroidTargets:
         if not isinstance(sockets, list) or len(sockets) > 8:
             raise AndroidError('Android helper answer malformed')
         connections, candidates = [], []
+        incomplete = False
         deadline = time.monotonic() + TAB_ATTACH_BUDGET
         try:
             for name in sockets:
@@ -1353,20 +1357,26 @@ class AndroidTargets:
                 try:
                     connection = self._cdp(adb, name)
                 except Exception:
+                    incomplete = True
                     continue
                 connections.append(connection)
                 try:
                     shown = self._shown_pages(connection, context, deadline=deadline)
                 except Exception:
+                    incomplete = True
                     continue
                 for page in self._candidates(shown):
                     page['key'] = _page_key(name, page['page_id'])
                     candidates.append({'connection': connection, 'page': page})
-            if time.monotonic() >= deadline:
-                # The shared budget ran out before every socket was scanned, so
-                # the candidate set may be incomplete: refuse rather than treat a
-                # partial result as unambiguous.
-                raise AndroidError('too many tabs on this site to find the focused one; close some and try again')
+            if incomplete or time.monotonic() >= deadline:
+                # A socket could not be scanned, or the shared budget ran out
+                # before every socket was: the candidate set may be incomplete,
+                # so refuse rather than treat a partial result as unambiguous.
+                raise AndroidError('could not scan every web page of this app; close some tabs and try again')
+            if len(candidates) > MAX_SHOWN_PAGES:
+                # A sign-in never needs this many focused pages; one reply with
+                # all of them could exceed the RPC limit. Refuse, do not truncate.
+                raise AndroidError('too many web pages open in this app to choose from; close some and try again')
         except BaseException:
             for connection in connections:
                 connection.close()

@@ -280,12 +280,13 @@ One rule for every app: prove first, otherwise approve once. Require
      web view shows more than one focused web page (a sign-in page and the app's
      own page both report focus). Each entry has only its `origin` and a `page`
      value, no fields. Choose the one whose `origin` is the sign-in site and run
-     `akdbx android inspect --page PAGE` for that one page's fields (the
-     single-page shape above), then pin by its selectors with `--page PAGE`.
-     akdbx reads the chosen page and still checks its origin, the app proof and
-     the typed key on every read and pin. A page's address alone still proves
-     nothing; a `--page` that is gone or does not match ends in a refusal,
-     never a wrong fill.
+     `akdbx android inspect --device NAME --page PAGE` for that one page's fields
+     (the single-page shape above), then pin by its selectors with `--page PAGE`.
+     The read and the pin each read the chosen page live and check its origin
+     and the app proof; the typed-key proof, that the connection is this app's
+     focused web view, runs when akdbx delivers the value at fill. A page's
+     address alone still proves nothing; a `--page` that is gone or whose live
+     origin is not the entry's ends in a refusal, never a wrong fill.
    - `site.source: "app-approval"` (origin `androidapp://PACKAGE`): the page's
      site cannot be read. Continue with step 2 once per app and login.
 2. `akdbx search QUERY`, then `akdbx android approve-app --device NAME

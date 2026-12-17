@@ -928,6 +928,22 @@ def test_webview_same_origin_pages_are_distinguished_by_page_key(device_file):
     assert keys == [android_route._page_key(SOCKET, 'P1'), android_route._page_key(SOCKET, 'P2')] and len(set(keys)) == 2
     pinned = pin(broker, mode='username', field='#i0116', page=android_route._page_key(SOCKET, 'P2'))
     assert pinned['ok'] and pinned['origin'] == 'https://login.microsoftonline.com'
+    # Both pages share origin and field, so the origin alone proves nothing: the pin must bind to the
+    # exact target the key names (P2), not the first one. The fake records the session the field was read in.
+    assert 'S-P2' in fake.objects.values() and 'S-P1' not in fake.objects.values()
+
+
+def test_webview_same_target_id_in_two_sockets_is_selected_by_the_right_socket(device_file):
+    # The key carries the socket, so two sockets that both expose target "P1" are told apart, and the
+    # pin reads the field over the socket the chosen key names.
+    a = WebViewCDP([{'id': 'P1', 'url': 'https://login.microsoftonline.com/', 'fields': LOGIN_FIELD}])
+    b = WebViewCDP([{'id': 'P1', 'url': 'https://login.microsoftonline.com/', 'fields': LOGIN_FIELD}])
+    sockets = {'webview_devtools_remote_10': a, 'webview_devtools_remote_20': b}
+    broker, _ = webview_broker(device_file, sockets)
+    pinned = pin(broker, mode='username', field='#i0116', page=android_route._page_key('webview_devtools_remote_20', 'P1'))
+    assert pinned['ok'] and pinned['origin'] == 'https://login.microsoftonline.com'
+    # Only socket b (the one the key names) read a field; socket a opened but was not pinned.
+    assert 'S-P1' in b.objects.values() and not a.objects
 
 
 def test_webview_pages_are_gathered_across_sockets(device_file):
@@ -951,8 +967,35 @@ def test_webview_incomplete_scan_refuses_rather_than_looking_unambiguous(device_
     sockets = {'webview_devtools_remote_10': a, 'webview_devtools_remote_20': b}
     broker, _ = webview_broker(device_file, sockets)
     monkeypatch.setattr(android_route, 'TAB_ATTACH_BUDGET', 0.0)
-    assert 'too many tabs' in broker.dispatch({'action': 'android-inspect', 'device': 'phone'})['site_note']
+    assert 'could not scan' in broker.dispatch({'action': 'android-inspect', 'device': 'phone'})['site_note']
     assert a.closed and b.closed
+
+
+def test_webview_a_socket_that_cannot_be_scanned_makes_inspect_refuse(device_file):
+    # N2: a socket that fails to connect (not only the deadline) leaves the scan incomplete, so a
+    # candidate from another socket must not be presented as the single unambiguous page.
+    a = WebViewCDP([{'id': 'P1', 'url': 'https://login.example/', 'fields': LOGIN_FIELD}])
+    b = WebViewCDP([{'id': 'P1', 'url': 'https://other.example/', 'fields': LOGIN_FIELD}])
+    sockets = {'webview_devtools_remote_10': a, 'webview_devtools_remote_20': b}
+    broker, _ = webview_broker(device_file, sockets)
+
+    def factory(adb, name=None):
+        if name == 'webview_devtools_remote_20':
+            raise AndroidError('connection refused')
+        return sockets[name]
+    broker.android.cdp_factory = factory
+    assert 'could not scan' in broker.dispatch({'action': 'android-inspect', 'device': 'phone'})['site_note']
+    assert a.closed
+
+
+def test_webview_too_many_pages_is_refused_not_truncated(device_file, monkeypatch):
+    # N1: a sign-in never needs dozens of focused pages; refuse past the cap so one reply always
+    # fits the RPC limit, and never silently drop a page the operator might need.
+    monkeypatch.setattr(android_route, 'MAX_SHOWN_PAGES', 3)
+    fake = WebViewCDP([{'id': f'P{i}', 'url': f'https://p{i}.example/', 'fields': LOGIN_FIELD} for i in range(4)])
+    broker, _ = webview_broker(device_file, {SOCKET: fake})
+    assert 'too many web pages' in broker.dispatch({'action': 'android-inspect', 'device': 'phone'})['site_note']
+    assert fake.closed
 
 
 def test_node_id_fill_is_blocked_when_the_web_view_shows_several_pages(device_file):
@@ -985,6 +1028,44 @@ def test_webview_wrong_page_origin_fails_safe_at_fill(device_file):
     assert pinned['ok'] and pinned['origin'] == 'https://evil.example'
     # The pin names evil.example; the entry is example.com, so the fill refuses before any value.
     assert fill(broker, 'Example', pinned['target'], mode='username')['error'] == ORIGIN_MISMATCH
+
+
+def test_webview_target_that_navigates_after_inspection_is_read_live_not_from_the_key(device_file):
+    # N6: the key only names which target to open. If that target navigates between inspect and pin,
+    # the pin reads the live document, so a cross-origin navigation ends in the live origin, never the
+    # inspected one. This is why the multi-step Microsoft sign-in (email -> password -> MFA) still works:
+    # the key stays valid across its in-origin navigations.
+    fake = WebViewCDP([
+        {'id': 'P1', 'url': 'https://login.microsoftonline.com/saml2', 'fields': LOGIN_FIELD},
+        {'id': 'P2', 'url': 'https://dogile.example/', 'fields': [{'selector': '#x', 'type': 'text', 'focused': False}]},
+    ])
+    broker, _ = webview_broker(device_file, {SOCKET: fake})
+    inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
+    key = {p['origin']: p['page'] for p in inspected['pages']}['https://login.microsoftonline.com']
+    # In-origin navigation: the same key still reads the page, same origin.
+    fake.by_target['P1']['url'] = 'https://login.microsoftonline.com/common/login'
+    stay = pin(broker, mode='username', field='#i0116', page=key)
+    assert stay['ok'] and stay['origin'] == 'https://login.microsoftonline.com'
+    # Cross-origin navigation: the pin binds to the live origin, not the inspected one.
+    fake.by_target['P1']['url'] = 'https://evil.example/'
+    moved = pin(broker, mode='username', field='#i0116', page=key)
+    assert moved['ok'] and moved['origin'] == 'https://evil.example'
+
+
+def test_webview_target_closed_after_inspection_is_refused(device_file):
+    # N6: the chosen page closes before the pin while the app's own page stays open. The key no longer
+    # matches a shown page, so the pin refuses and tells the operator to inspect again; never a wrong fill.
+    fake = WebViewCDP([
+        {'id': 'P1', 'url': 'https://login.microsoftonline.com/saml2', 'fields': LOGIN_FIELD},
+        {'id': 'P2', 'url': 'https://dogile.example/', 'fields': [{'selector': '#x', 'type': 'text', 'focused': False}]},
+    ])
+    broker, _ = webview_broker(device_file, {SOCKET: fake})
+    inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
+    key = {p['origin']: p['page'] for p in inspected['pages']}['https://login.microsoftonline.com']
+    fake.pages = [p for p in fake.pages if p['id'] != 'P1']
+    del fake.by_target['P1']
+    refused = pin(broker, mode='username', field='#i0116', page=key)
+    assert refused['ok'] is False and 'gone or not shown' in refused['error']
 
 
 def test_cli_pin_page_needs_broker_support_and_a_valid_key(capsys):
