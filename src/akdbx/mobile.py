@@ -346,6 +346,10 @@ class Mobile:
 
     def _log(self, kind, entry, site):
         """The fill log line of a delivery to the phone; it names no fill session."""
+        approvals = getattr(self.broker, 'fill_approvals', None)
+        if approvals is not None:
+            # A phone delivery counts as a use for the fill budget; the biometric on the phone approved it.
+            approvals.note_use(entry)
         log = getattr(self.broker, 'fill_log', None)
         if log is None:
             return
