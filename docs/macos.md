@@ -35,7 +35,7 @@ python3 -m venv .venv
 Use an existing local KDBX file in a directory owned by your user, without
 symlink components or writable ancestors owned by other users. Vaults and
 private keys must be regular private files (mode 0600); the vault must have
-one hard link. Extended allow ACLs on private files or their trusted path components are refused, including inherited grants; deny-only ACLs are accepted. A broker in its own account also accepts allow entries for its account and the desktop user on the vault, its folders and its key file (see [Broker in its own account](#broker-in-its-own-account-0870)). Keep other editors and sync writers away during saves, as on
+one hard link. Extended allow ACLs on private files or their trusted path components are refused, including inherited grants; deny-only ACLs are accepted, and a folder above a private path may have allow entries that only let others list and search it (as mode `0755` does). A broker in its own account also accepts allow entries for its account and the desktop user on the vault, its folders and its key file (see [Broker in its own account](#broker-in-its-own-account-0870)). Keep other editors and sync writers away during saves, as on
 Linux. The broker never changes permissions on an existing vault for you.
 Do not use a path through `/tmp` or `/var`, which are symlinks on macOS; use
 the actual home directory or the physical path returned by `pwd -P`.
@@ -292,9 +292,7 @@ changes and makes none; `--json` prints a summary. The command:
    broker without access to the vault: run the command again, which gives the
    account its entry on the new file. The broker account can read and write
    each file that you make in the vault folder, so keep the vault in a folder
-   of its own (not directly in your home folder). Your home folder must let
-   other accounts list and search it, as macOS sets it up (mode `0755`): an
-   entry there would stop akdbx's own checks of its files in `~/.config`.
+   of its own: the command refuses a vault directly in your home folder.
    macOS privacy protection keeps the broker account out of Desktop,
    Documents, Downloads, iCloud Drive and `~/Library/CloudStorage`, so the
    command refuses to keep a vault or key file there. A vault with a bound
@@ -318,9 +316,11 @@ LaunchDaemon, puts the trust file back as it was, copies the broker's vault,
 merge records and backups back to your folder (your old file is kept beside it
 when it differs) or, with `--vault-place keep`, gives the vault and its akdbx
 files back to you, puts the vault's ACL back as it was and removes the ACL
-entries that it added, and starts your own broker again if it ran before. The
-account, its folder and the install stay; `--undo` prints the commands that
-remove them.
+entries that it added, and starts your own broker again if it ran before. When
+it cannot remove its entry from a file in the vault folder (for example a file
+that Finder locked), it stops and keeps its record: remove the cause and run it
+again. The account, its folder and the install stay; `--undo` prints the
+commands that remove them.
 
 The socket folder `/private/var/akdbx/alice/run` has mode `0711` and the
 sockets mode `0666`. Each socket reads no byte from a peer other than you and

@@ -6,6 +6,7 @@ end-to-end test at the end runs the real command with sudo on a macOS CI runner
 (AKDBX_TEST_ISOLATED=1 and AKDBX_TEST_WHEEL).
 """
 import argparse
+import errno
 import io
 import json
 import os
@@ -246,6 +247,7 @@ def mac(tmp_path, monkeypatch):
     home = root / 'home'
     sync = home / 'Sync'
     sync.mkdir(parents=True, mode=0o700)
+    home.chmod(0o755)  # as macOS makes a home folder, whatever the umask of the test run
     vault = sync / 'vault.kdbx'
     vault.write_bytes(b'synthetic encrypted vault')
     vault.chmod(0o600)
@@ -267,6 +269,17 @@ def mac(tmp_path, monkeypatch):
     acl = FakeAcl()
     for name in ('entries', 'add', 'remove', 'state', 'put_state'):
         monkeypatch.setattr(macos_acl, name, getattr(acl, name))
+    if sys.platform != 'darwin':
+        # The vault's ACL as vault_state and put_vault_state keep it on a Mac.
+        state, put = isolate_cli.vault_state, isolate_cli.put_vault_state
+
+        def put_state(fd, value):
+            put(fd, value)
+            if 'macos_acl' in value:
+                acl.put_state(fd, value['macos_acl'])
+        monkeypatch.setattr(isolate_cli, 'vault_state',
+                            lambda fd, info: {**state(fd, info), 'macos_acl': acl.state(fd)})
+        monkeypatch.setattr(isolate_cli, 'put_vault_state', put_state)
 
     def make(**values):
         values.setdefault('wheel', wheel)
@@ -628,14 +641,13 @@ def _set_entries(path, entries):
 
 def test_keep_leaves_the_vault_in_place_and_undo_removes_each_acl_entry(mac):
     allow = macos_acl.ALLOW
-    mac.home.chmod(0o755)  # as macOS makes a home folder
     result = mac.make(vault_place='keep').execute()
     assert result['ok'] and result['vault_place'] == 'keep' and result['vault'] == str(mac.vault)
     assert not mac.copy.exists() and 'macOS ACL entries' in ' '.join(result['changes'])
     argv = plistlib.loads(mac.daemon.read_bytes())['ProgramArguments']
     assert argv[argv.index('serve') + 1] == str(mac.vault)
     # The vault folder's files, and the files made there; the vault. Other accounts can list and search the home
-    # folder already: it gets no entry, which the user's own akdbx checks of ~/.config/akdbx would refuse.
+    # folder already: it gets no entry.
     account = 499
     assert mac.acl.of(mac.home) == []
     assert mac.acl.of(mac.sync) == [
@@ -644,6 +656,7 @@ def test_keep_leaves_the_vault_in_place_and_undo_removes_each_acl_entry(mac):
     assert mac.acl.of(mac.vault) == [macos_acl.Entry(allow, account, macos_acl.FILE, 0)]
     # A program of the user replaced the vault: the new file has the account's inherited entry. A second run adds
     # no entry and restarts nothing.
+    _set_entries(mac.vault, [])  # the entries go with the old file
     mac.vault.unlink()
     mac.vault.write_bytes(b'synthetic encrypted vault')
     _set_entries(mac.vault, [macos_acl.Entry(allow, account, macos_acl.FILE, macos_acl.INHERITED)])
@@ -668,8 +681,11 @@ def test_keep_leaves_the_vault_in_place_and_undo_removes_each_acl_entry(mac):
 
 
 def test_keep_gives_list_and_search_only_where_other_accounts_cannot(mac):
-    mac.home.chmod(0o755)
-    private = mac.home / 'Private'
+    mac.home.chmod(0o700)  # a home folder that a security baseline closed
+    shared = mac.home / 'Shared'
+    shared.mkdir()
+    shared.chmod(0o755)
+    private = shared / 'Private'
     private.mkdir(mode=0o700)
     folder = private / 'Vaults'
     folder.mkdir(mode=0o700)
@@ -677,10 +693,10 @@ def test_keep_gives_list_and_search_only_where_other_accounts_cannot(mac):
     vault.write_bytes(b'synthetic encrypted vault')
     vault.chmod(0o600)
     mac.make(vault_place='keep', vault=vault).execute()
-    assert mac.acl.of(private) == [macos_acl.Entry(macos_acl.ALLOW, 499, macos_acl.PASS, 0)]
-    assert mac.acl.of(mac.home) == []
+    passing = [macos_acl.Entry(macos_acl.ALLOW, 499, macos_acl.PASS, 0)]
+    assert mac.acl.of(mac.home) == passing and mac.acl.of(private) == passing and mac.acl.of(shared) == []
     mac.make(undo=True).undo()
-    assert mac.acl.of(private) == []
+    assert mac.acl.of(mac.home) == [] and mac.acl.of(private) == []
 
 
 def test_undo_leaves_an_acl_entry_that_was_there_before(mac):
@@ -690,29 +706,64 @@ def test_undo_leaves_an_acl_entry_that_was_there_before(mac):
     entry = macos_acl.Entry(macos_acl.ALLOW, 499, macos_acl.FILE, 0)
     _set_entries(mac.vault, [entry])
     mac.make(vault_place='keep').execute()
+    # A program moved in a vault without that entry: the next run gives the new file an entry of its own.
+    _set_entries(mac.vault, [])  # the entries go with the old file
+    mac.vault.unlink()
+    mac.vault.write_bytes(b'synthetic encrypted vault')
+    _set_entries(mac.vault, [])
+    isolation = mac.make(wheel=None, vault=None)
+    isolation.installed_version = lambda: __version__
+    isolation.execute()
+    assert mac.acl.of(mac.vault) == [entry]
+    # --undo removes that entry, then puts back the ACL that the vault had before the first run.
     mac.make(undo=True).undo()
     assert mac.acl.of(mac.vault) == [entry] and mac.acl.of(mac.sync) == []
 
 
-def test_keep_refuses_a_vault_that_the_broker_would_refuse_before_any_change(mac):
+def test_undo_keeps_its_record_until_it_removes_each_inherited_entry(mac, monkeypatch):
+    mac.make(vault_place='keep').execute()
+    made = mac.sync / 'notes.txt'
+    made.write_text('synthetic')
+    inherited = macos_acl.Entry(macos_acl.ALLOW, 499, macos_acl.FILE, macos_acl.INHERITED)
+    _set_entries(made, [inherited])
+    locked = (made.stat().st_dev, made.stat().st_ino)
+    remove = macos_acl.remove
+
+    def refuse(fd, *args):
+        if FakeAcl.key(fd) == locked:
+            raise PermissionError(errno.EPERM, 'Operation not permitted')
+        return remove(fd, *args)
+    monkeypatch.setattr(macos_acl, 'remove', refuse)
+    with pytest.raises(Refusal, match='keeps its ACL entry on .*notes.txt'):
+        mac.make(undo=True).undo()
+    assert mac.record.exists() and mac.acl.of(made) == [inherited]
+    monkeypatch.setattr(macos_acl, 'remove', remove)
+    assert mac.make(undo=True).undo()['undone']
+    assert not mac.record.exists() and mac.acl.of(made) == []
+
+
+def test_keep_refuses_a_vault_that_the_broker_would_refuse_before_any_change(mac, monkeypatch):
     _set_entries(mac.vault, [macos_acl.Entry(macos_acl.ALLOW, None, macos_acl.READ, 0)])  # a group
     isolation = mac.make(vault_place='keep')
     with pytest.raises(Refusal, match='gives a group or another account access'):
         isolation.execute()
     assert isolation.changes == []
 
+    def unreadable(fd):
+        raise OSError(errno.EIO, 'cannot read the ACL: EIO')
+    monkeypatch.setattr(macos_acl, 'entries', unreadable)
+    isolation = mac.make(vault_place='keep')
+    with pytest.raises(Refusal, match='cannot read the ACL of'):
+        isolation.execute()
+    assert isolation.changes == []
 
-def test_keep_refuses_a_vault_directly_in_the_home_folder_or_a_closed_home_folder(mac):
-    mac.home.chmod(0o755)
+
+def test_keep_refuses_a_vault_directly_in_the_home_folder(mac):
     vault = mac.home / 'vault.kdbx'
     vault.write_bytes(b'synthetic encrypted vault')
     vault.chmod(0o600)
     isolation = mac.make(vault_place='keep', vault=vault)
     with pytest.raises(Refusal, match='directly in your home folder'):
-        isolation.execute()
-    mac.home.chmod(0o700)
-    isolation = mac.make(vault_place='keep')
-    with pytest.raises(Refusal, match='cannot list and search your home folder'):
         isolation.execute()
     assert isolation.changes == [] and mac.acl.files == {}
 

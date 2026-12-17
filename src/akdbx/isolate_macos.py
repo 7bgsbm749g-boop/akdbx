@@ -391,6 +391,10 @@ class MacIsolation(Isolation):
                     raise Refusal(problem + ', or use --vault-place move')
             with Chain(self.vault) as chain:
                 try:
+                    macos_acl.entries(chain.leaf[1])
+                except OSError as exc:
+                    raise Refusal(f'cannot read the ACL of {self.vault} ({exc})') from None
+                try:
                     macos_acl.require_owners(chain.leaf[1], {self.user.pw_uid, self.account_uid()} - {None})
                 except PermissionError:
                     raise Refusal(f'{self.vault} has an ACL entry that gives a group or another account access, which '
@@ -432,12 +436,10 @@ class MacIsolation(Isolation):
                     return (f'{path} is in {folder}, which macOS privacy protection keeps closed to the broker '
                             'account: keep the vault and its key file in another folder')
                 if vault and index == 0:
+                    # The broker account would change the home folder and get each new file there; akdbx's
+                    # own checks of the folders above ~/.config/akdbx refuse a folder that another account can change.
                     return (f'{path} is directly in your home folder, where the broker account would get each new '
                             f'file: keep the vault in a folder of its own (for example {home / "Vaults"})')
-                if info.st_mode & 0o005 != 0o005:
-                    # An entry there would stop akdbx's own checks of your files below it (~/.config/akdbx).
-                    return (f'other accounts cannot list and search your home folder {home}: give them that, as '
-                            f'macOS does by default (chmod o+rx {home})')
         return None
 
     # -- the vault in place: macOS ACL entries
@@ -459,7 +461,8 @@ class MacIsolation(Isolation):
 
     def grant_folders(self, items, uid):
         # The broker needs list and search on each folder. Only folders of the desktop user that other accounts
-        # cannot list and search get an entry (keep_problem refuses a home folder that needs one).
+        # cannot list and search get an entry. It allows no change, so akdbx's own checks of the folders above
+        # the user's private paths (~/.config/akdbx) accept it.
         for path, fd, info in items:
             if info.st_uid == self.user.pw_uid and info.st_mode & 0o005 != 0o005:
                 self.grant(path, fd, uid, macos_acl.PASS, 'pass')
@@ -473,6 +476,16 @@ class MacIsolation(Isolation):
 
     def grant_file(self, path, fd, uid, *, write):
         return self.grant(path, fd, uid, macos_acl.FILE if write else macos_acl.READ | macos_acl.LOOK, 'file')
+
+    def release_vault(self, record):
+        """Remove the entries that runs added first: then the vault gets back the whole ACL that it had before the
+        first run, with an entry for the account that was there then."""
+        self.restore_acls(record)
+        if record.get('vault_place') == 'keep':
+            self.give_back(record)
+        elif record.get('moved'):
+            self.copy_back(record)
+        self.snapshots_back(record)
 
     def restore_acls(self, record):
         """Remove each ACL entry that a run added, the last one first."""
@@ -499,26 +512,40 @@ class MacIsolation(Isolation):
             chain = Chain(vault.parent, directory=True)
         except (FileNotFoundError, Refusal):
             return changed
+        failed = []
         with chain:
             folder = chain.leaf[1]
-            for name in os.listdir(folder):
-                if name == vault.name and 'macos_acl' in (record.get('vault_before') or {}):
-                    continue  # its ACL is back as it was before the first run
+            restored = None
+            if 'macos_acl' in (record.get('vault_before') or {}):
+                # Its ACL is back as it was before the first run. Its identity tells it apart: on a volume that
+                # does not tell letter case apart, listdir can spell its name in another way.
                 try:
+                    restored = os.stat(vault.name, dir_fd=folder, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+            for name in os.listdir(folder):
+                try:
+                    # Only regular files: an open of a FIFO or a device can wait or act.
                     if not stat.S_ISREG(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
                         continue
                     fd = os.open(name, O_FILE, dir_fd=folder)
                 except FileNotFoundError:
                     continue
                 except OSError as exc:
-                    self.note(f'the ACL of {vault.parent / name} is left as it is ({exc})')
+                    failed.append(f'{vault.parent / name} ({exc.strerror or exc})')
                     continue
                 try:
-                    macos_acl.remove(fd, account, macos_acl.FILE, macos_acl.INHERITED)
+                    info = os.fstat(fd)
+                    if stat.S_ISREG(info.st_mode) and not (restored and os.path.samestat(info, restored)):
+                        macos_acl.remove(fd, account, macos_acl.FILE, macos_acl.INHERITED)
                 except OSError as exc:
-                    self.note(f'the ACL of {vault.parent / name} is left as it is ({exc})')
+                    failed.append(f'{vault.parent / name} ({exc.strerror or exc})')
                 finally:
                     os.close(fd)
+        if failed:
+            # The record stays, so that --undo can run again when the cause is gone.
+            raise Refusal(f'the broker account keeps its ACL entry on {", ".join(failed)}: remove the cause (for '
+                          'example, unlock a file that Finder locked) and run sudo akdbx isolate --undo again')
         return changed
 
     # -- steps

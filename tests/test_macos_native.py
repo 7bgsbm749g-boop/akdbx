@@ -96,6 +96,22 @@ def test_runtime_allow_acl_is_refused_even_with_private_mode(tmp_path):
         runtime.open_private_runtime_directory(folder)
 
 
+@native
+def test_a_folder_above_a_private_folder_may_let_others_list_and_search_it_only(tmp_path):
+    above = tmp_path.resolve() / 'above'
+    folder = above / 'runtime'
+    folder.mkdir(parents=True, mode=0o700)
+    above.chmod(0o700)
+    subprocess.run(['/bin/chmod', '+a', 'daemon allow list,search,readattr,readextattr,readsecurity', str(above)],
+                   check=True)
+    os.close(runtime.open_private_runtime_directory(folder)[1])
+    for rights in ('add_file', 'delete_child', 'writesecurity', 'list,search,file_inherit', 'list,directory_inherit'):
+        subprocess.run(['/bin/chmod', '-N', str(above)], check=True)
+        subprocess.run(['/bin/chmod', '+a', f'daemon allow {rights}', str(above)], check=True)
+        with pytest.raises(PermissionError, match='ACL'):
+            runtime.open_private_runtime_directory(folder)
+
+
 def test_foreign_rpc_peer_is_refused_before_dispatch(monkeypatch):
     from akdbx.broker import _serve_connection
     from akdbx.protocol import send_message

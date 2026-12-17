@@ -2,8 +2,9 @@
 
 `sudo akdbx isolate --vault-place keep` gives the broker account access to the
 desktop user's vault in place, and a broker in its own account accepts those
-entries. Every function works on a file descriptor that the caller opened
-without following symbolic links. Entries name an account by its UUID, which
+entries. akdbx's checks of the folders above a private path accept an entry
+that only lets others list and search a folder. Every function works on a
+file descriptor that the caller opened without following symbolic links. Entries name an account by its UUID, which
 macOS maps to and from the UID (membership.h).
 """
 from __future__ import annotations
@@ -304,3 +305,22 @@ def require_owners(fd, owners):
             continue
         if entry.kind != ALLOW or entry.uid is None or entry.uid not in owners:
             raise PermissionError('an extended allow ACL names another account or a group')
+
+
+def require_read_only(fd):
+    """Refuse an ACL that lets an account or a group change a folder, or that passes an allow entry on.
+
+    A folder above a private path may let others list and search it, as mode 0755 does: `akdbx isolate
+    --vault-place keep` gives the broker account that on the desktop user's folders above the vault.
+    Deny entries are accepted, as in :func:`akdbx.sink_helper.require_private_acl`.
+    """
+    try:
+        listed = entries(fd)
+    except OSError:
+        raise PermissionError('cannot verify macOS ACL') from None
+    for entry in listed:
+        if entry.kind == DENY:
+            continue
+        if (entry.kind != ALLOW or entry.permissions & ~PASS
+                or entry.flags & (FILE_INHERIT | DIRECTORY_INHERIT | ONLY_INHERIT)):
+            raise PermissionError('an extended allow ACL lets another account or a group change a folder')
