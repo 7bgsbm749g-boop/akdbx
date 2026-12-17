@@ -105,8 +105,8 @@ class MainActivity : Screen() {
         header("Pair this device", remote.origin)
         label(remote.code.chunked(4).joinToString(" "), 18, bold = true).typeface = Typeface.MONOSPACE
         label("On the broker computer, run this command and open the private link it returns.")
-        label("akdbx android pair ${remote.code} --register --passwords", 14).typeface = Typeface.MONOSPACE
-        label("Omit --register to prevent registration or --passwords to block passwords and codes. Confirm the device code and permissions on the private page.")
+        label("akdbx android pair ${remote.code}", 14).typeface = Typeface.MONOSPACE
+        label("By default, this device can use and create passkeys and receive passwords and codes. Check the device code and permissions on the private page before you approve.")
         button("Check approval", true) { check(remote) }
         button("Cancel") { home() }
     }

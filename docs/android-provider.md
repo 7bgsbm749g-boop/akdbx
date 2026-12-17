@@ -34,9 +34,11 @@ Choose where the vault lives in the AKDBX app.
    the same public key the phone sees. The AKDBX relay supports this. The
    Tailscale Serve socket and TLS proxies with a different public key do not.
 2. On the broker computer run `akdbx android pair DEVICE_CODE` with the 32
-   hexadecimal digits from the phone. This permits passkey sign-in. Add
-   `--register` to create passkeys and `--passwords` to receive passwords and
-   current authenticator codes. Registration requires a writable broker vault.
+   hexadecimal digits from the phone. By default, approval lets the phone use
+   and create passkeys and receive passwords and current authenticator codes.
+   To restrict access, add `--no-register` to block new passkeys or
+   `--no-passwords` to block passwords and codes. Creating passkeys requires
+   a writable broker vault. To change an existing approval, pair again.
 3. Open the returned private link yourself within ten minutes. Check the broker,
    code and permissions. Enter the master password and any required key on the
    private page. This also unlocks a locked broker. Select **Check approval**
@@ -45,10 +47,21 @@ Choose where the vault lives in the AKDBX app.
    **Forget this broker** removes the device key on the phone. After a change of
    broker address or TLS public key, forget the old connection and pair again.
 
+Use `akdbx android pairing-status DEVICE_CODE` to check the current grant.
+`paired` reports an active approval. `register` and `passwords` report its
+rights. `pending` means a new approval is still open. Both `paired` and
+`pending` can be true when you change permissions. The phone updates its
+copy of the rights when you select **Check approval**.
+
+An agent can [resume on approval](../skills/akdbx/references/pairing-notifications.md#android-provider-approval)
+with `akdbx subscribe-pairing --code DEVICE_CODE --webhook-url-file FILE`.
+If your CLI lacks `pairing-status`, update the CLI and broker together.
+On older CLIs, add `--register --passwords` for full access.
+
 **Approve only a device and app you trust with every matching account.** The
 app verifies callers and asks for a biometric or the device credential. The
 broker trusts that decision. A malicious paired client could request signatures
-for any site and, with the optional permissions, obtain passwords and codes
+for any site and, with the default permissions, obtain passwords and codes
 or register new passkeys. Pairing proves possession of the device key, not the
 integrity of the app. Android may keep a password in a filled field after you
 revoke the device.
