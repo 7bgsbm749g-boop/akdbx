@@ -574,7 +574,8 @@ akdbx search 'example.com'
 ```
 
 Search is a case-insensitive substring match over title, username, URL,
-additional URLs and group. It returns up to 20 entries (no paging), each with a
+additional HTTPS origins, approved Android app origins and group.
+It returns up to 20 entries (no paging), each with a
 handle, title, username, url and group. Narrow broad queries; an empty query is
 not a good default.
 
@@ -607,6 +608,9 @@ Entry flags in search results:
   not yet made the entry's authenticator (an enrollment is in progress).
 - `additional_urls`: extra exact HTTPS origins (KeePassXC "Additional URLs",
   `KP2A_URL*` fields) where this credential may fill, besides the main URL.
+- `android_app_approvals` lists each approved app's `origin` (`androidapp://PACKAGE`)
+  and `signer_sha256`. Search by login or package. Before requesting approval,
+  [check both values against the focused app](references/android.md#sign-in-in-an-apps-web-view-0640).
 
 A handle expires 5 minutes after the search and is used up by its first fill
 attempt, even a failed one. Search again for each fill, close to the time of use.

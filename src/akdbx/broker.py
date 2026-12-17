@@ -25,7 +25,7 @@ from .target import (TargetPins, TargetError, WaylandWindowError, DeliveryError,
                      refusal as target_refusal)
 from .writes import (BLANK_ENTRY_PROTOCOL, WriteManager, WriteError, generated_capabilities, page_lifetime_capabilities, sso_capabilities, passwordless_capabilities, passwordless_identity,
                      additional_origins, additional_urls, additional_urls_capabilities, allowed_origins,
-                     cross_site_url_capabilities, allowed_apps, app_approval_capabilities,
+                     cross_site_url_capabilities, ANDROID_APP_SCHEME, allowed_apps, app_approval_capabilities,
                      entry_organize_capabilities, entry_edit_capabilities,
                      secret_save_capabilities)
 from .merge import MergeError, create_manager as create_merge_manager
@@ -879,7 +879,12 @@ class Broker:
                             continue
                         group = "/".join(path[:-1]) if path else ""
                         extra = additional_urls(entry)
-                        metadata = (title, username, url, group, *extra)
+                        # Only complete app approvals count. Keep them separate from HTTPS fill origins.
+                        apps = [
+                            {"origin": ANDROID_APP_SCHEME + package, "signer_sha256": signer}
+                            for package, signer in sorted(allowed_apps(entry))
+                        ]
+                        metadata = (title, username, url, group, *extra, *(app["origin"] for app in apps))
                         is_match = not needle or any(needle in value.casefold() for value in metadata)
                     except Exception:
                         # A malformed/inaccessible entry must not disable
@@ -898,6 +903,8 @@ class Broker:
                     }
                     if extra:
                         candidate["additional_urls"] = extra
+                    if apps:
+                        candidate["android_app_approvals"] = apps
                     identity = passwordless_identity(entry)
                     if identity:
                         candidate.update(identity)
