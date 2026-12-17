@@ -18,6 +18,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 from .protocol import ProtocolError, receive_message, send_message
 from .runtime import serves_another_user
@@ -29,6 +30,9 @@ EVENT = b'L'
 # Each watch holds one of the broker's request workers; one is enough, a second covers a restart.
 MAX_WATCHES = 2
 RETRY_SECONDS = 5
+# The session helper writes R once its observers are registered.
+READY = b'R'
+READY_SECONDS = 30
 REFUSAL = 'lock watch refused: only a macOS broker in its own account takes a lock watch'
 BUSY = 'lock watch refused: the broker already has two lock watches'
 
@@ -67,7 +71,8 @@ def serve(connection: socket.socket, request: dict, broker) -> None:
             # Any other byte ends the watch, as its close does.
             if not data or data.strip(EVENT):
                 break
-            broker.lock()
+            for _ in data:
+                broker.lock()
     except OSError:
         pass
     finally:
@@ -110,8 +115,28 @@ def _connect(socket_path: Path, broker_uid: int) -> socket.socket:
         os.close(directory)
 
 
-def _forward(helper: subprocess.Popen, client: socket.socket, stop: threading.Event) -> str:
+def _ready(helper: subprocess.Popen, stop: threading.Event) -> bytes:
+    """Wait until the helper has registered its observers; return the events that came after its ready byte."""
+    deadline = time.monotonic() + READY_SECONDS
+    seen = b''
+    while not stop.is_set():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError('the session notifications did not start')
+        if select.select([helper.stdout], [], [], min(left, 0.5))[0]:
+            data = os.read(helper.stdout.fileno(), 4096)
+            if not data:
+                raise ConnectionError('the session notifications ended')
+            seen += data
+            if READY in seen:
+                return seen[seen.index(READY) + 1:]
+    return b''
+
+
+def _forward(helper: subprocess.Popen, client: socket.socket, stop: threading.Event, pending: bytes) -> str:
     """Send one byte to the broker for each lock event of the helper; return why the watch ended."""
+    if pending.count(EVENT):
+        client.sendall(EVENT * pending.count(EVENT))
     while not stop.is_set():
         ready = select.select([helper.stdout, client], [], [], 0.5)[0]
         if client in ready:
@@ -120,8 +145,8 @@ def _forward(helper: subprocess.Popen, client: socket.socket, stop: threading.Ev
             events = os.read(helper.stdout.fileno(), 4096)
             if not events:
                 return 'the session notifications ended'
-            if EVENT in events:
-                client.sendall(EVENT)
+            if events.count(EVENT):
+                client.sendall(EVENT * events.count(EVENT))
     return ''
 
 
@@ -144,12 +169,15 @@ def run(socket_path: Path, broker_uid: int, *, helper_command=None, stop: thread
                 with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL) as helper:
                     try:
+                        pending = _ready(helper, stop)
+                        if stop.is_set():
+                            break
                         client = _connect(socket_path, broker_uid)
                         with client:
                             if reported != 'watching':
                                 print(f'akdbx: lock watch attached to {socket_path}', file=sys.stderr, flush=True)
                                 reported = 'watching'
-                            reason = _forward(helper, client, stop)
+                            reason = _forward(helper, client, stop, pending)
                     finally:
                         helper.kill()
             except (OSError, ProtocolError, RuntimeError, ValueError) as exc:

@@ -17,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -74,12 +75,13 @@ def test_a_lock_watch_locks_the_broker_at_each_event_and_at_its_end(monkeypatch)
         assert broker.lock_events == {'macos': 'listening'} and broker.lock_watches == 1
         client.sendall(b'L')
         _until(lambda: broker.locks == 1)
+        # One lock for each event, also when one read holds two.
         client.sendall(b'LL')
-        _until(lambda: broker.locks >= 2)
+        _until(lambda: broker.locks == 3)
         client.shutdown(socket.SHUT_WR)
         thread.join(5)
     # Its end locks too, and the source is unavailable until another watch attaches.
-    assert not thread.is_alive() and broker.locks >= 3
+    assert not thread.is_alive() and broker.locks == 4
     assert broker.lock_events == {'macos': 'unavailable'} and broker.lock_watches == 0
 
 
@@ -169,17 +171,19 @@ def test_lock_watch_is_only_for_a_macos_broker_in_another_account(monkeypatch, c
 
 def test_lock_watch_forwards_each_session_lock_and_retries(monkeypatch, capsys):
     monkeypatch.setattr(sys, 'platform', 'darwin')
-    sent, connects = [], []
+    connections, connects = [], []
 
     class Connection:
         def __init__(self):
             self.reader, self.writer = socket.socketpair()
+            self.sent = b''
+            connections.append(self)
 
         def fileno(self):
             return self.reader.fileno()
 
         def sendall(self, data):
-            sent.append(data)
+            self.sent += data
 
         def __enter__(self):
             return self
@@ -206,10 +210,75 @@ def test_lock_watch_forwards_each_session_lock_and_retries(monkeypatch, capsys):
     stop.set()
     thread.join(10)
     assert not thread.is_alive() and connects[0] == (Path('/x/s'), OTHER)
-    assert sent and set(sent) == {b'L'}
+    # The first watch that attached got both events of its helper, one byte each.
+    assert connections[0].sent == b'LL'
     err = capsys.readouterr().err
     assert 'broker peer UID does not match' in err and 'lock watch attached to /x/s' in err
     assert 'the session notifications ended' in err
+
+
+def test_lock_watch_attaches_only_after_the_session_notifications_are_ready(monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    connects = []
+    monkeypatch.setattr(lock_watch, '_connect', lambda path, uid: connects.append(path))
+    monkeypatch.setattr(lock_watch, 'RETRY_SECONDS', 0.05)
+    stop = threading.Event()
+    # A helper that ends before its observers are ready: the watch never attaches.
+    helper = [sys.executable, '-c', 'import os; os.write(1, b"x")']
+    thread = threading.Thread(target=lock_watch.run, args=(Path('/x/s'), OTHER),
+                              kwargs={'helper_command': helper, 'stop': stop}, daemon=True)
+    thread.start()
+    time.sleep(1)
+    stop.set()
+    thread.join(10)
+    assert not thread.is_alive() and connects == []
+    assert 'the session notifications ended' in capsys.readouterr().err
+
+
+def test_only_an_old_windows_broker_in_its_own_account_refuses_secret_sinks():
+    # A macOS broker in its own account says broker_own_account and has no Windows sink pipe.
+    assert devtools_handoff.broker_refuses_sinks({'broker_own_account': True}) is (os.name == 'nt')
+    assert not devtools_handoff.broker_refuses_sinks({})
+
+
+@macos
+def test_a_macos_broker_in_its_own_account_offers_no_cdp_route_and_refuses_a_cdp_pin_before_the_session(
+        serving_other):
+    caps = {'fill_routes': ['cdp', 'extension'], 'sms_fill_routes': ['cdp', 'extension', 'native'],
+            'password_browser_configured': True, 'card_browser_configured': True,
+            'identity_browser_configured': True, 'code_browser_configured': True,
+            'browser_profile_root': '/Users/alice/slots', 'browser_slots': ['slot1'], 'browser_slots_live': {}}
+    # A broker of the desktop user keeps them.
+    assert devtools_handoff.restrict(dict(caps)) == caps
+    runtime.set_client_uid(OTHER)
+    status = devtools_handoff.restrict(dict(caps))
+    assert status['fill_routes'] == ['extension'] and status['sms_fill_routes'] == ['extension']
+    assert not any(status[key] for key in ('password_browser_configured', 'card_browser_configured',
+                                           'identity_browser_configured', 'code_browser_configured'))
+    assert not {'browser_profile_root', 'browser_slots', 'browser_slots_live'} & set(status)
+    refused = {'ok': False, 'error': devtools_handoff.MACOS_MISSING}
+    for request, default in (({'action': 'pin-password-target', 'route': 'cdp'}, 'extension'),
+                             ({'action': 'pin-card-target'}, 'cdp'), ({'action': 'capture-page-shape'}, 'extension'),
+                             ({'action': 'pin-password-target', 'mode': 'read', 'frame_origin': 'https://a.test'},
+                              'extension')):
+        assert devtools_handoff.macos_refusal(request, default) == refused, request
+    for request in ({'action': 'pin-password-target'}, {'action': 'search', 'route': 'cdp'}):
+        assert devtools_handoff.macos_refusal(request, 'extension') is None
+    # A locked broker refuses at once: no unlock first.
+    broker = Broker(None, object())
+    assert broker.locked
+    assert broker.dispatch({'action': 'pin-password-target', 'route': 'cdp', 'url': 'https://a.test/'}) == refused
+
+
+@macos
+def test_a_trust_file_on_macos_before_13_is_refused_with_its_reason(tmp_path, monkeypatch):
+    path = tmp_path / 'client.json'
+    path.write_text(json.dumps({'version': 1, 'broker_uid': OTHER, 'socket': '/private/var/akdbx/alice/run/s'}))
+    monkeypatch.setattr(client_trust, 'path_for', lambda uid: path)
+    monkeypatch.setattr(client_trust, '_open_root_owned', lambda p: os.open(p, os.O_RDONLY))
+    monkeypatch.setattr(client_trust, '_macos_13_or_newer', lambda: False)
+    with pytest.raises(client_trust.TrustError, match='needs macOS 13 or newer'):
+        client_trust.load()
 
 
 @macos
@@ -384,13 +453,46 @@ def _ping_as(user, socket_path):
                           timeout=60, cwd='/').stdout.strip()
 
 
+def _unlock(page_socket, path, password):
+    """POST the master password to the broker's private page over its Unix socket; return the HTTP status."""
+    from http.client import HTTPConnection
+    from urllib.parse import urlencode
+
+    class Connection(HTTPConnection):
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(60)
+            self.sock.connect(str(page_socket))
+
+    connection = Connection('localhost', timeout=60)
+    try:
+        connection.request('POST', path, body=urlencode({'password': password}),
+                           headers={'Content-Type': 'application/x-www-form-urlencoded',
+                                    'Tailscale-User-Login': 'owner@example.test'})
+        response = connection.getresponse()
+        response.read()
+        return response.status
+    finally:
+        connection.close()
+
+
+def _wait_status(capsys, condition, watch=None):
+    deadline = time.monotonic() + 30
+    while True:
+        code, status = _status(capsys)
+        if code == 0 and condition(status):
+            return status
+        assert (watch is None or watch.is_alive()) and time.monotonic() < deadline, status
+        time.sleep(0.2)
+
+
 def _status(capsys, *options):
     code = cli.main([*options, 'status'])
     captured = capsys.readouterr()
     return code, (json.loads(captured.out) if code == 0 else captured.err)
 
 
-def test_a_macos_broker_in_its_own_account_serves_only_the_desktop_user(hidden_account, capsys):
+def test_a_macos_broker_in_its_own_account_serves_only_the_desktop_user(hidden_account, capsys, tmp_path):
     state = hidden_account
     socket_path = state.run / 's'
     assert socket_path.stat().st_uid == state.uid and stat.S_IMODE(socket_path.stat().st_mode) == 0o666
@@ -425,29 +527,36 @@ def test_a_macos_broker_in_its_own_account_serves_only_the_desktop_user(hidden_a
     _sudo('chmod', '-N', str(state.trust))
     assert _status(capsys)[0] == 0
 
-    # The lock watch of the desktop user: a stand-in for the session helper reports one lock.
+    # Unlock the real broker on its page socket, as Tailscale Serve passes the request.
+    code, status = _status(capsys)
+    assert code == 0 and status['locked'] is True, status
+    url = urlsplit(status['unlock_url'])
+    assert _unlock(state.run / 'u', f'{url.path}?{url.query}', 'synthetic-master-password') == 200
+    assert _status(capsys)[1]['locked'] is False
+
+    # The lock watch of the desktop user. A stand-in for the session helper is ready at once and
+    # reports one screen lock when the test makes the trigger file.
+    trigger = tmp_path / 'lock-now'
+    helper = [sys.executable, '-c', 'import os, sys, time\nos.write(1, b"R")\n'
+              'while not os.path.exists(sys.argv[1]): time.sleep(0.05)\nos.write(1, b"L")\ntime.sleep(120)',
+              str(trigger)]
     stop = threading.Event()
-    helper = [sys.executable, '-c', 'import os, time; os.write(1, b"R"); time.sleep(1); os.write(1, b"L");'
-                                    'time.sleep(120)']
     watch = threading.Thread(target=lock_watch.run, args=(socket_path, state.uid),
                              kwargs={'helper_command': helper, 'stop': stop}, daemon=True)
     watch.start()
     try:
-        deadline = time.monotonic() + 30
-        while True:
-            code, status = _status(capsys)
-            if code == 0 and status['lock_event_sources'] == {'macos': 'listening'}:
-                break
-            assert watch.is_alive() and time.monotonic() < deadline, status
-            time.sleep(0.2)
+        _wait_status(capsys, lambda status: status['lock_event_sources'] == {'macos': 'listening'}, watch)
+        # Attaching does not lock; the event does, while the watch stays attached.
+        assert _status(capsys)[1]['locked'] is False
+        trigger.touch()
+        status = _wait_status(capsys, lambda status: status['locked'] is True, watch)
+        assert status['lock_event_sources'] == {'macos': 'listening'} and watch.is_alive()
     finally:
         stop.set()
         watch.join(10)
     assert not watch.is_alive()
-    deadline = time.monotonic() + 10
-    while _status(capsys)[1]['lock_event_sources'] != {'macos': 'unavailable'}:
-        assert time.monotonic() < deadline
-        time.sleep(0.2)
+    # Its end leaves the source unavailable (and locks).
+    _wait_status(capsys, lambda status: status['lock_event_sources'] == {'macos': 'unavailable'})
     # The broker could keep its state in its home.
     output = _stop_broker(state.account, state.process)
     state.process = None

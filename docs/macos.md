@@ -210,8 +210,11 @@ stop this, run the broker in its own hidden account, as on Linux (see
 [Broker in its own account](../README.md#broker-in-its-own-account-linux-0730)).
 Programs of your user then cannot read its memory or its files, change its
 code or settings, or take its socket. `akdbx isolate` does not set this up on
-macOS yet; an administrator does these steps. The examples are for the desktop
-user `alice` (UID 501) and the broker account `_akdbx-alice` (UID 451).
+macOS yet; an administrator does these steps. It needs macOS 13 or newer: the
+CLI opens the broker's socket folder for search only, which macOS 13 added (on
+an older Mac the CLI refuses the trust file with that reason). The examples are
+for the desktop user `alice` (UID 501) and the broker account `_akdbx-alice`
+(UID 451).
 
 1. Make the hidden broker account and its group (choose a UID and GID below
    500 that `dscl . -list /Users UniqueID` and `dscl . -list /Groups
@@ -244,9 +247,13 @@ user `alice` (UID 501) and the broker account `_akdbx-alice` (UID 451).
    other users. The python.org installer lets the `admin` group change its
    framework, and Homebrew's Python belongs to your user: use neither as it is.
 
+   Download the release wheel and `SHA256SUMS` from the akdbx GitHub release,
+   check the wheel, and install it:
+
    ```sh
+   grep ' akdbx-0.87.0-py3-none-any.whl$' SHA256SUMS | shasum -a 256 -c
    sudo /path/to/root-owned/python3 -m venv /opt/akdbx/alice/venv
-   sudo /opt/akdbx/alice/venv/bin/pip install akdbx==0.87.0
+   sudo /opt/akdbx/alice/venv/bin/python -m pip install ./akdbx-0.87.0-py3-none-any.whl
    ```
 
 4. Write the LaunchDaemon `/Library/LaunchDaemons/org.akdbx.alice.plist`
@@ -272,8 +279,10 @@ user `alice` (UID 501) and the broker account `_akdbx-alice` (UID 451).
    </dict></plist>
    ```
 
-   Stop your own broker first (`launchctl bootout gui/$(id -u)/org.akdbx.broker`
-   for the LaunchAgent of `akdbx setup`), then run
+   Stop your own broker first, and keep it from starting at your next login
+   (for the LaunchAgent of `akdbx setup`: `launchctl bootout
+   gui/$(id -u)/org.akdbx.broker` and `launchctl disable
+   gui/$(id -u)/org.akdbx.broker`), then run
    `sudo launchctl bootstrap system /Library/LaunchDaemons/org.akdbx.alice.plist`.
    With `--client-uid`, the socket folder gets mode `0711` and the sockets mode
    `0666`. Each socket reads no byte from a peer other than you and the broker
@@ -295,22 +304,38 @@ user `alice` (UID 501) and the broker account `_akdbx-alice` (UID 451).
 
 6. Open the private page through Tailscale Serve to the broker's page socket
    (`sudo tailscale serve --bg --https=8443 unix:/private/var/akdbx/alice/run/u`
-   with the open-source `tailscaled`, which runs as root), or through the akdbx
-   relay of the broker account. Do not use the local HTTPS page: when the
-   broker is stopped, a program of your user can serve a fake page on its
-   loopback port.
+   with the open-source `tailscaled`, which runs as root). The akdbx relay for
+   such a broker comes with `akdbx isolate` on macOS. Do not use the local
+   HTTPS page: when the broker is stopped, a program of your user can serve a
+   fake page on its loopback port.
 
 7. Run the lock watch in your login session. The broker runs outside your
    session, so it cannot hear its screen lock, sleep and wake notifications.
    `akdbx lock-watch` listens for them as you and holds one connection to the
    broker. The broker locks at each event, and also when the watch stops or
-   your session ends. Run it as a LaunchAgent of your user
-   (`~/Library/LaunchAgents/org.akdbx.lock-watch.plist` with `ProgramArguments`
-   `akdbx`, `lock-watch`, and `RunAtLoad` and `KeepAlive` true). `akdbx status`
-   shows `lock_event_sources.macos`: `listening` while a watch is attached,
-   else `unavailable`. A program of your user can stop the watch (the broker
-   then locks), or hold a fake one that never reports a lock (the broker then
-   locks only after its idle time).
+   your session ends. It attaches only after the session notifications are
+   ready. Run it as a LaunchAgent of your user, with the absolute path of your
+   `akdbx` (launchd does not search your virtual environment), in
+   `~/Library/LaunchAgents/org.akdbx.lock-watch.plist`:
+
+   ```xml
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0"><dict>
+     <key>Label</key><string>org.akdbx.lock-watch</string>
+     <key>ProgramArguments</key><array>
+       <string>/Users/alice/.venv/bin/akdbx</string><string>lock-watch</string>
+     </array>
+     <key>RunAtLoad</key><true/>
+     <key>KeepAlive</key><true/>
+   </dict></plist>
+   ```
+
+   Then run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.akdbx.lock-watch.plist`.
+   `akdbx status` shows `lock_event_sources.macos`: `listening` while a watch
+   is attached, else `unavailable`. A program of your user can stop the watch
+   (the broker then locks), or hold a fake one that never reports a lock (the
+   broker then locks only after its idle time).
 
 A macOS broker in its own account fills web pages over the paired extension
 route, its default route. It refuses CDP pins (`akdbx status` shows

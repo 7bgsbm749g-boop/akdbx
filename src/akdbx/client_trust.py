@@ -52,6 +52,14 @@ class TrustError(PermissionError):
     """The trust file exists but is not safe or not valid: the CLI refuses to guess."""
 
 
+def _macos_13_or_newer() -> bool:
+    import platform
+    try:
+        return int(platform.mac_ver()[0].split('.')[0]) >= 13
+    except ValueError:
+        return False
+
+
 def path_for(uid: int) -> Path:
     return TRUST_DIR / f'client-{uid}.json'
 
@@ -196,6 +204,9 @@ def load(uid: int | None = None) -> dict | None:
         raise TrustError(f'cannot read {path} safely: {exc.strerror or exc}') from None
     with os.fdopen(fd, 'rb') as stream:
         data = stream.read(MAX_SIZE + 1)
+    if sys.platform == 'darwin' and not _macos_13_or_newer():
+        # The CLI opens the broker's socket folder for search only (O_SEARCH), which macOS 13 added.
+        raise TrustError(f'{path}: a broker in its own account on macOS needs macOS 13 or newer')
     try:
         value = json.loads(data.decode('utf-8'))
     except (UnicodeError, ValueError):

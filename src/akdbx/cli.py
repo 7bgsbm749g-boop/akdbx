@@ -354,8 +354,8 @@ def request(
         if os.name == 'nt':
             from .windows_rpc import connect
             if broker_uid is not None:
-                raise ValueError('--broker-uid is a Linux option; Windows takes the broker account from the '
-                                 'trust file of an isolated setup')
+                raise ValueError('--broker-uid is a Linux and macOS option; Windows takes the broker account from '
+                                 'the trust file of an isolated setup')
             # An isolated setup's broker account owns the pipe; else it is a broker of this user and session.
             broker_sid = client_trust.windows_broker_sid()
             if handoff is not None and broker_sid is None:
@@ -444,15 +444,16 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--socket", type=_socket_option)
     result.add_argument(
         "--broker-uid", type=int,
-        help=("expected operating-system UID of the broker (Linux). Default: the administrator's "
+        help=("expected operating-system UID of the broker (Linux and macOS). Default: the administrator's "
               f"{client_trust.TRUST_DIR}/client-UID.json of an isolated setup, then AKDBX_BROKER_UID, "
               "then your own UID"),
     )
     result.add_argument(
         "--unlock-origin",
         help=("deployment HTTPS origin for private pages. Order: this option, then (not for 'serve') the "
-              "unlock_origin of an isolated setup's trust file (Linux /etc/akdbx/client-UID.json, Windows "
-              "%%ProgramFiles%%\\akdbx\\trust\\client-SID.json), then AKDBX_UNLOCK_ORIGIN, then the "
+              "unlock_origin of an isolated setup's trust file (Linux /etc/akdbx/client-UID.json, macOS "
+              "/private/etc/akdbx/client-UID.json, Windows %%ProgramFiles%%\\akdbx\\trust\\client-SID.json), "
+              "then AKDBX_UNLOCK_ORIGIN, then the "
               "origin of an enabled akdbx relay ('akdbx relay enable'), then https://localhost:9443. "
               "'serve --relay' ignores AKDBX_UNLOCK_ORIGIN and refuses this option unless it is the relay origin"),
     )
@@ -1048,8 +1049,8 @@ def main(argv: list[str] | None = None) -> int:
         print(url_error, file=sys.stderr)
         return 2
     if os.name == 'nt' and args.broker_uid is not None:
-        print('--broker-uid applies only to Linux; Windows takes the broker account from the trust file of an '
-              'isolated setup', file=sys.stderr)
+        print('--broker-uid applies only to Linux and macOS; Windows takes the broker account from the trust file '
+              'of an isolated setup', file=sys.stderr)
         return 2
     if os.name != 'nt' and args.broker_uid is None:
         try:

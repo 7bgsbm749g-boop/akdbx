@@ -459,7 +459,8 @@ class Broker:
 
     def _dispatch_request(self, request: dict, *, delivery_ready=None) -> dict:
         action = request.get("action")
-        refused = devtools_handoff.refusal(action)
+        refused = (devtools_handoff.refusal(action)
+                   or devtools_handoff.macos_refusal(request, self.extension.default_route))
         if refused is not None:
             return refused
         if action == 'subscribe-card-save':

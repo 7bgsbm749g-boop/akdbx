@@ -122,6 +122,18 @@ def refusal(action):
     return {'ok': False, 'error': REFUSED[action], **({'delivery': 'not-started'} if action in NOT_STARTED else {})}
 
 
+def macos_refusal(request: dict, default_route):
+    """A macOS broker in its own account: the fixed refusal of a CDP pin request, or None.
+
+    It takes no browser connection yet. The broker answers before the session: a locked broker
+    does not ask for an unlock first.
+    """
+    if (sys.platform != 'darwin' or not serves_another_user() or request.get('action') not in ACTIONS
+            or route(request, default_route) != 'cdp'):
+        return None
+    return {'ok': False, 'error': MACOS_MISSING}
+
+
 def windows_default_route(default_route, *configured):
     """``default_route``, but ``extension`` for a Windows broker in its own account with no CDP profile or slot root,
     and for each macOS broker in its own account.
@@ -144,8 +156,9 @@ def broker_refuses_cdp(caps: dict) -> bool:
 
 def broker_refuses_sinks(caps: dict) -> bool:
     """CLI side: a Windows broker in its own account without the sink pipe (0.79.0 to 0.84.0), which refuses
-    deliveries."""
-    return caps.get('broker_own_account') is True and caps.get('windows_secret_sink_pipe') is not True
+    deliveries. A macOS broker in its own account delivers to its sinks."""
+    return (os.name == 'nt' and caps.get('broker_own_account') is True
+            and caps.get('windows_secret_sink_pipe') is not True)
 
 
 def restrict(caps: dict) -> dict:
@@ -161,6 +174,17 @@ def restrict(caps: dict) -> dict:
     caps.pop('target_slot_protocol', None)
     if isinstance(caps.get('sms_fill_routes'), list):
         caps['sms_fill_routes'] = [route for route in caps['sms_fill_routes'] if route not in {'native', 'window'}]
+    if sys.platform == 'darwin':
+        # It refuses CDP pins (MACOS_MISSING): status names no CDP route, browser profile or slot.
+        for key in ('fill_routes', 'sms_fill_routes'):
+            if isinstance(caps.get(key), list):
+                caps[key] = [route for route in caps[key] if route != 'cdp']
+        for key in ('password_browser_configured', 'card_browser_configured', 'identity_browser_configured',
+                    'code_browser_configured'):
+            if key in caps:
+                caps[key] = False
+        for key in ('browser_profile_root', 'browser_slots', 'browser_slots_live'):
+            caps.pop(key, None)
     return caps
 
 
