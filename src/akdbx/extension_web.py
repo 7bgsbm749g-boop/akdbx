@@ -83,8 +83,10 @@ def handle_pairing(handler, state):
         # state and then replaces the sheet with the result page (success or error).
         if mobile:
             return (f'{message}<p>Approve only your trusted AKDBX app. Check the device code and permissions. '
-                    'This app can request credentials for any matching site in your vault.</p>'
-                    f'<p><strong>{html.escape(code)}</strong></p>{unlock}'
+                    'This app can request credentials for any matching site in your vault, unless its permissions '
+                    'below name some sites or groups.</p>'
+                    # The page keeps every space of a group name, so two groups cannot look the same.
+                    f'<p style="white-space: pre-wrap"><strong>{html.escape(code)}</strong></p>{unlock}'
                     '<form data-unlock-form data-wait-text="Pairing Android…" '
                     'data-unconfirmed-text="Check the pairing in AKDBX on your phone." '
                     f'method="post" action="{action}"{encoding} autocomplete="off">'
@@ -213,7 +215,11 @@ def handle_pairing(handler, state):
                     'key.' if keys_used and checked else 'The master password is not correct.',
                     keys_open=keys_used and checked, browsing_key=browsing))
                 return True
-        if not hub.approve(token):
+        approved = hub.approve(token)
+        if isinstance(approved, str):
+            send(HTTPStatus.CONFLICT, f'<p>Not approved: {html.escape(approved)}. Pair the phone again.</p>')
+            return True
+        if not approved:
             send(HTTPStatus.NOT_FOUND, '<p>This pairing request expired. Open akdbx in the browser again.</p>')
             return True
         if mobile:

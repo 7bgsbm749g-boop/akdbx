@@ -22,11 +22,12 @@ import re
 import secrets
 import threading
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from . import android_attestation, passkeys as pk, totp
 from .broker_identity import canonical_origin
 from .passkey_window import _usable
-from .versions import live_entries
+from .versions import _in_groups, live_entries
 
 PAIR = '/android/pair'
 API = '/android/v1'
@@ -34,6 +35,7 @@ DOMAIN = b'akdbx-android-v1\0'
 DEVICE = re.compile('[0-9a-f]{32}')
 MAX_BODY = 96 * 1024
 DENIED = {'ok': False}
+MAX_LIMITS = 32
 # The fill log's route for a delivery to a paired phone: the phone asked for it, not a CLI request.
 PHONE_ROUTE = 'android-phone'
 
@@ -67,6 +69,56 @@ def _options(request):
     return parsed, site
 
 
+def _host(value):
+    """The lower-case host of an HTTPS origin or of a bare host name; None for anything else (a path or query)."""
+    from .totp import https_origin
+    if not isinstance(value, str) or len(value) > 256 or '?' in value or '#' in value:
+        return None
+    url = value if '://' in value else 'https://' + value
+    try:
+        return https_origin(url)[1] if urlsplit(url).path in ('', '/') else None
+    except Exception:
+        return None
+
+
+def pairing_limits(request):
+    """The site hosts and group paths a pairing may use (empty: no limit) in the order given, or an error text.
+
+    The CLI uses it too, to refuse a bad limit before it asks the broker and to check the broker's echo."""
+    sites, groups = request.get('sites', []), request.get('groups', [])
+    if (not isinstance(sites, list) or not isinstance(groups, list) or len(sites) > MAX_LIMITS
+            or len(groups) > MAX_LIMITS):
+        return f'name at most {MAX_LIMITS} sites and {MAX_LIMITS} groups'
+    hosts = [_host(site) for site in sites]
+    if None in hosts:
+        return 'name each site as an HTTPS origin or a host name, for example example.com'
+    paths = [group.strip('/') if isinstance(group, str) and len(group) <= 256 else '' for group in groups]
+    if '' in paths:
+        return 'name each group by its path, for example Internet/Shopping'
+    return tuple(dict.fromkeys(hosts)), tuple(dict.fromkeys(paths))
+
+
+def _on_sites(site, hosts):
+    """A site is allowed when its host is a named host or a subdomain of one."""
+    host = _host(site)
+    return not hosts or host is not None and any(host == name or host.endswith('.' + name) for name in hosts)
+
+
+def _groups(vault, paths):
+    """The uuids of the named groups, or an error text. A path that names no group, or more than one (an unnamed
+    ancestor, a name with a slash), is refused: the grant then holds each group by its identity, with its subgroups."""
+    from collections import Counter
+    from .writes import WriteError, group_for
+    try:
+        found = tuple(group_for(vault, path, exclude_recycle_bin=True).uuid for path in paths)
+    except WriteError:
+        found = ()
+    counts = Counter(group.uuid for group in vault.groups) if found else {}
+    if len(found) != len(paths) or any(counts[uuid] != 1 for uuid in found):
+        return 'each group must name exactly one vault group outside the recycle bin, by its full path'
+    return found
+
+
 class Mobile:
     def __init__(self, broker):
         self.broker = broker
@@ -85,6 +137,19 @@ class Mobile:
                 self.grants.pop(device, None)
                 self.pending = {k: p for k, p in self.pending.items() if p.device != device}
             return dict(ok=True, device=device)
+        limits = pairing_limits(request)
+        if isinstance(limits, str):
+            return dict(ok=False, error=limits)
+        sites, groups = limits
+        # An early answer about the groups when the vault is open and not busy (a merge holds it for minutes):
+        # the approval checks them again in any case.
+        if groups and self.broker._vault_lock.acquire(timeout=1):
+            try:
+                found = None if self.broker.locked else _groups(self.broker.vault, groups)
+            finally:
+                self.broker._vault_lock.release()
+            if isinstance(found, str):
+                return dict(ok=False, error=found)
         if not base or self.broker.unlock_blocked or not getattr(self.broker, 'mobile_tls', False):
             return dict(ok=False, error='an unblocked broker HTTPS listener is required for Android pairing')
         with self.lock:
@@ -96,8 +161,10 @@ class Mobile:
             self.pending[token] = SimpleNamespace(device=device, until=now + 600, challenges={}, creates={},
                                                    key=secrets.token_bytes(32), selections={}, attested=None,
                                                    passwords=request.get('passwords') is True,
-                                                   register=request.get('register') is True)
-        return dict(ok=True, device=device, pairing_url=base + PAIR + '?token=' + token)
+                                                   register=request.get('register') is True,
+                                                   sites=sites, groups=groups, group_ids=())
+        return dict(ok=True, device=device, pairing_url=base + PAIR + '?token=' + token, sites=list(sites),
+                    groups=list(groups))
 
     def pairing_code(self, token):
         with self.lock:
@@ -109,6 +176,14 @@ class Mobile:
                 rights.append('create passkeys')
             if item.passwords:
                 rights.append('receive passwords and authenticator codes')
+            if item.sites:
+                rights.append('only on ' + ', '.join(item.sites) + ' (and their subdomains)')
+            if item.groups:
+                # Quoted, so that a group name with a comma cannot look like two groups.
+                names = [json.dumps(group, ensure_ascii=False) for group in item.groups]
+                rights.append('only for entries in the groups ' + ', '.join(names) + ' and their subgroups')
+                if item.register:
+                    rights.append('new passkeys go to the group ' + names[0])
             return ' '.join(re.findall('....', item.device)) + ' — ' + ', '.join(rights)
 
     def approve(self, token):
@@ -116,6 +191,9 @@ class Mobile:
             item = self.pending.pop(token, None)
             if not item or item.until <= self.broker.clock() or self.broker.locked:
                 return False
+            item.group_ids = _groups(self.broker.vault, item.groups)
+            if isinstance(item.group_ids, str):
+                return item.group_ids
             self.grants[item.device] = item
             return True
 
@@ -193,6 +271,9 @@ class Mobile:
                 raise ValueError
         else:
             return DENIED
+        # A phone limited to some sites gets nothing on others.
+        if not _on_sites(site, grant.sites):
+            return DENIED
         if kind == 'create':
             if not grant.register or selected is not None:
                 return DENIED
@@ -205,7 +286,8 @@ class Mobile:
             grant.creates[tag] = now + 600
             record = SimpleNamespace(parsed=parsed, origin=request['origin'],
                                      candidates=[({'title': parsed['rp_id']}, None, None)])
-            result = self.broker.passkey_window._save(record, 0, entry_origin=site)
+            # A phone limited to groups saves its new passkeys in the first one, where it can use them.
+            result = self.broker.passkey_window._save(record, 0, entry_origin=site, groups=grant.group_ids)
             if "hash" in request:
                 result["response"]["clientDataJSON"] = ""
             return dict(ok=True, credential=result)
@@ -226,7 +308,7 @@ class Mobile:
                 return DENIED
         binding = lookup.encode() + json.dumps(request, sort_keys=True).encode()
         for entry in live_entries(self.broker.vault):
-            if not _usable(entry):
+            if not _usable(entry) or grant.group_ids and not _in_groups(entry, grant.group_ids):
                 continue
             name = entry.username or ''
             if kind == 'get':

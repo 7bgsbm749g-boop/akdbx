@@ -20,9 +20,10 @@ from akdbx import android_attestation, mobile, passkeys as pk
 from akdbx.broker import Broker
 from akdbx.broker_identity import Identity
 from akdbx.local_https import start_local_unlock_server
+from akdbx.versions import live_entries
 from test_android_attestation import Phone
 from test_broker import RecordingTyper
-from test_local_https import free_port, post
+from test_local_https import free_port, get, post
 from test_windows_unlock import certificates  # noqa: F401
 from test_writes import MASTER, template  # noqa: F401
 
@@ -49,9 +50,9 @@ class Device:
         broker.mobile.attest = functools.partial(android_attestation.describe, roots=self.phone.roots,
                                                  apps=self.phone.apps)
 
-    def pair(self, *, register=False, passwords=False):
+    def pair(self, *, register=False, passwords=False, **limits):
         receipt = self.broker.dispatch(dict(action='android-pair', device=self.code,
-                                            register=register, passwords=passwords))
+                                            register=register, passwords=passwords, **limits))
         url = urlsplit(receipt['pairing_url'])
         return url.path + '?' + url.query
 
@@ -100,7 +101,9 @@ def device(tmp_path, certificates, template):  # noqa: F811
     broker = Broker(None, RecordingTyper())
     server, _ = start_local_unlock_server(broker, database, None, f'https://localhost:{free_port()}', cert, key)
     try:
-        yield Device(broker, server, cert)
+        d = Device(broker, server, cert)
+        d.database = database
+        yield d
     finally:
         server.shutdown()
         server.server_close()
@@ -210,6 +213,141 @@ def test_cli_pairing_is_opt_in_and_restricts_output(capsys):
         result = json.loads(capsys.readouterr().out)
         assert set(result) == ({'device', 'ok', 'pairing_url'} if command == 'pair' else {'device', 'ok'})
         assert actions[-1] == dict(action='android-' + command, device=code, passwords=False, register=False)
+
+
+def _add_groups(d, *names):
+    """Groups made in the vault file before its first unlock: a path of names, '/' between them."""
+    vault = PyKeePass(str(d.database), password=MASTER)
+    made = {}
+    for name in names:
+        parent = vault.root_group
+        for depth, part in enumerate(name, 1):
+            parent = next((g for g in parent.subgroups if g.name == part), None) or vault.add_group(parent, part)
+            made[name[:depth]] = parent
+    return vault, made
+
+
+def test_a_phone_limited_to_sites_and_groups_gets_nothing_else(device):
+    d = device
+    vault, made = _add_groups(d, ('Internet', 'Shopping'), ('Internet/Shopping',))
+    vault.add_entry(made[('Internet',)], 'Mail', 'mail-test', 'mail-password', url=WEB)
+    vault.add_entry(made[('Internet', 'Shopping')], 'Shop', 'shop-test', 'shop-password', url=WEB)
+    vault.save()
+
+    def names(kind='password', **limits):
+        assert d.approve(d.pair(passwords=True, **limits)) == 200
+        reply = d.call(kind=kind, origin=WEB)
+        return reply if reply == mobile.DENIED else sorted(c['username'] for c in reply['choices'])
+
+    # A path that names two groups (a group name with a slash) is refused on the page of a locked vault, and by
+    # the pair command once the vault is open.
+    assert d.approve(d.pair(groups=['Internet/Shopping'])) == 409 and b'exactly one vault group' in d.page
+    for groups in (['Internet/Shopping'], ['Missing']):
+        assert d.broker.dispatch(dict(action='android-pair', device=d.code, groups=groups))['ok'] is False
+    # A named host covers its subdomains; another site gets nothing.
+    assert names(sites=['https://example.com']) == ['mail-test', 'mobile-test', 'shop-test']
+    assert d.call(kind='password', origin='https://other.example') == mobile.DENIED
+    assert names(sites=['other.example']) == mobile.DENIED
+    # A group covers its own entries and its subgroups; the top-level entry is outside it.
+    assert names(groups=['Internet']) == names(groups=['Internet/']) == ['mail-test', 'shop-test']
+    # An authenticator code follows the same limits.
+    assert names('totp', sites=['example.com']) == ['mobile-test']
+    assert names('totp', groups=['Internet']) == [] and names('totp', sites=['example.net']) == mobile.DENIED
+    # The private page names the limits in the order given; bad limits are refused before a link exists.
+    receipt = d.broker.dispatch(dict(action='android-pair', device=d.code, sites=['example.com', 'b.example.net/'],
+                                     groups=['Internet']))
+    assert receipt['sites'] == ['example.com', 'b.example.net'] and receipt['groups'] == ['Internet']
+    path = urlsplit(receipt['pairing_url'])
+    code, page = get(d.server.server_port, d.cert, path.path + '?' + path.query,
+                     urlsplit(d.server.local_origin).netloc)
+    assert code == 200 and b'only on example.com, b.example.net' in page and b'unless its permissions' in page
+    assert b'<p style="white-space: pre-wrap"><strong>' in page
+    assert 'groups "Internet" and their subgroups' in d.broker.mobile.pairing_code(path.query.split('=')[1])
+    for bad in (dict(sites=['http://example.com']), dict(sites=['a b']), dict(groups=['']), dict(groups=['/']),
+                dict(sites=['x.test'] * 33), dict(sites='example.com'), dict(sites=['https://example.com/login']),
+                dict(sites=['example.com?a=b']), dict(sites=['example.com#top'])):
+        assert d.broker.dispatch(dict(action='android-pair', device=d.code, **bad))['ok'] is False
+
+
+def test_a_phone_limited_to_groups_saves_its_passkeys_in_the_first_and_uses_them(device):
+    d = device
+    vault, made = _add_groups(d, ('Zeta',), ('Alpha',), ('Other',))
+    vault.save()
+    assert d.approve(d.pair(register=True, sites=['example.com'], groups=['Zeta', 'Alpha'])) == 200
+    assert 'new passkeys go to the group "Zeta"' in d.broker.mobile.pairing_code(
+        urlsplit(d.broker.dispatch(dict(action='android-pair', device=d.code, register=True,
+                                        groups=['Zeta', 'Alpha']))['pairing_url']).query.split('=')[1])
+    # The grant holds the groups themselves: a rename and a move after the approval keep them.
+    live = d.broker.vault
+    zeta = live.find_groups(name='Zeta', first=True)
+    zeta.name = 'Renamed'
+    live.move_group(zeta, live.find_groups(name='Other', first=True))
+    rp = Fido2Server(PublicKeyCredentialRpEntity(id=RP, name='Test'), verify_origin={APP, WEB}.__contains__)
+    user = PublicKeyCredentialUserEntity(id=b'1234', name='Alice')
+
+    def register(**extra):
+        opts, state = rp.register_begin(user, **extra)
+        result = d.call(kind='create', origin=APP, options=json.dumps(dict(opts.public_key)))
+        return result if result == mobile.DENIED else rp.register_complete(state, result['credential']).credential_data
+
+    cred = register()
+    assert [e.group.uuid for e in live_entries(d.broker.vault) if pk.stored(e)] == [zeta.uuid]
+    # A site outside the limit gets no new passkey.
+    other = Fido2Server(PublicKeyCredentialRpEntity(id='example.net', name='Other'), verify_origin=APP.__eq__)
+    opts, _ = other.register_begin(user)
+    assert d.call(kind='create', origin=APP, options=json.dumps(dict(opts.public_key))) == mobile.DENIED
+
+    def sign_in():
+        opts, state = rp.authenticate_begin([cred])
+        data = pk.client_data_json('webauthn.get', opts.public_key.challenge, WEB)
+        request = dict(kind='get', origin=WEB, options=json.dumps(dict(opts.public_key)),
+                       hash=pk.b64url(hashlib.sha256(data).digest()))
+        choices = d.call(**request)['choices']
+        if not choices:
+            return None
+        reply = d.call(**request, selection=choices[0]['selection'])['credential']
+        reply['response']['clientDataJSON'] = pk.b64url(data)
+        return rp.authenticate_complete(state, [cred], reply)
+
+    # The same phone signs in with the passkey it saved. A phone limited to another group does not see it, and
+    # the site's exclusion of that passkey does not stop this phone from making its own.
+    assert sign_in() == cred
+    assert d.approve(d.pair(register=True, groups=['Alpha'])) == 200
+    assert sign_in() is None
+    assert register(credentials=[cred]) != mobile.DENIED
+    assert sorted(e.group.name for e in live_entries(d.broker.vault) if pk.stored(e)) == ['Alpha', 'Renamed']
+    # A phone with no limit holds every passkey, so the exclusion stops it.
+    assert d.approve(d.pair(register=True)) == 200
+    assert register(credentials=[cred]) == mobile.DENIED
+    # A destination group that is gone after the approval saves nothing.
+    assert d.approve(d.pair(register=True, groups=['Other/Renamed'])) == 200
+    live = d.broker.vault
+    live.delete_group(live.find_groups(uuid=zeta.uuid, first=True))
+    assert register() == mobile.DENIED
+
+
+def test_the_pair_command_refuses_a_broker_that_ignores_limits(capsys):
+    from akdbx import android_cli, cli
+    code = 'ab' * 16
+    replies = [dict(ok=True, device=code, pairing_url=WEB + mobile.PAIR + '?token=' + 'A' * 43)]
+    args = cli.parser().parse_args(['android', 'pair', code, '--site', 'https://example.com/', '--group', 'Internet'])
+    assert android_cli.run(args, lambda payload: replies[-1]) != 0
+    assert 'cannot limit a phone' in capsys.readouterr().out
+    # The broker must echo the limits as the CLI reads them.
+    replies.append(dict(replies[0], sites=['other.example'], groups=['Internet']))
+    assert android_cli.run(args, lambda payload: replies[-1]) != 0
+    assert 'cannot limit a phone' in capsys.readouterr().out
+    sent = []
+    replies.append(dict(replies[0], sites=['example.com'], groups=['Internet']))
+    assert android_cli.run(args, lambda payload: sent.append(payload) or replies[-1]) == 0
+    assert sent[-1]['sites'] == ['https://example.com/'] and sent[-1]['groups'] == ['Internet']
+    assert json.loads(capsys.readouterr().out)['groups'] == ['Internet']
+    # A bad limit is refused before the broker is asked; the broker's own refusal is shown as it is.
+    bad = cli.parser().parse_args(['android', 'pair', code, '--site', 'example.com/login'])
+    assert android_cli.run(bad, lambda payload: sent.append(payload)) != 0 and len(sent) == 1
+    assert 'HTTPS origin or a host name' in capsys.readouterr().out
+    assert android_cli.run(args, lambda payload: dict(ok=False, error='each group must name one group')) != 0
+    assert 'each group must name one group' in capsys.readouterr().out
 
 
 def test_challenges_and_selections_do_not_survive_reapproval(device):
