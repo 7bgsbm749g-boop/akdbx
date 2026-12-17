@@ -311,8 +311,8 @@ def test_darwin_refuses_ambiguous_or_incomplete_snapshot(monkeypatch, case):
         elif case == 'unknown-layout':
             data = bytes(data[:24]) + bytes(4) + bytes(data[28:])
         elif case == 'foreign':
-            uid = os.getuid()
-            monkeypatch.setattr(os, 'getuid', lambda: uid + 1)
+            real = os.getuid()
+            monkeypatch.setattr(os, 'getuid', lambda: real + 1)
         else:
             deadline = 0
         parse(data, local, remote, deadline, uid)

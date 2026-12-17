@@ -26,6 +26,7 @@ from akdbx import browser_slots, cli, devtools_handoff, native_cli, runtime  # n
 from akdbx.broker import CONNECTION_ERROR, Broker, serve  # noqa: E402
 from akdbx.protocol import (RECEIVE_FLAGS, ProtocolError, receive_message, receive_message_with_fds,  # noqa: E402
                             send_message)
+from akdbx import target  # noqa: E402
 from akdbx.target import TargetError  # noqa: E402
 from fake_devtools import FRAME, PAGE, PATH, TOP, CardPage, DevTools  # noqa: E402
 from test_broker import Entry, RecordingTyper, Vault  # noqa: E402
@@ -207,7 +208,7 @@ def test_truncated_or_other_control_data_is_refused_and_the_descriptor_closed(ki
 
 
 def test_a_plain_read_drops_a_passed_descriptor():
-    """The kernel closes a descriptor that a reader without a control buffer does not take."""
+    """A plain read closes a descriptor passed with the message (the kernel on Linux, the reader on macOS)."""
     a, b = socket.socketpair()
     kept, witness = socket.socketpair()
     with a, b, witness:
@@ -567,7 +568,8 @@ def test_an_isolated_broker_does_not_offer_the_routes_that_it_refuses(tmp_path, 
     assert not {'native', 'window'} & set(status['sms_fill_routes'])
     # A broker of the desktop user itself is unchanged.
     monkeypatch.setattr(runtime, '_client_uid', None)
-    assert 'target_slot_protocol' in Broker(Vault([Entry(url=TOP)]), RecordingTyper()).dispatch({'action': 'ping'})
+    own = Broker(Vault([Entry(url=TOP)]), RecordingTyper()).dispatch({'action': 'ping'})
+    assert target.capabilities().items() <= own.items()
 
 
 def test_the_cli_names_the_isolation_for_a_native_or_slot_window_pin(monkeypatch, capsys):

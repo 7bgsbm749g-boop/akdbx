@@ -69,8 +69,16 @@ def _decode(sock, deadline, read) -> dict[str, Any]:
 
 
 def receive_message(sock: socket.socket, *, deadline: float | None = None) -> dict[str, Any]:
-    # A plain read: the kernel closes any descriptor that a peer passed with the message.
-    return _decode(sock, deadline, _read_exact)
+    """One message; any descriptor that a peer passed with it is closed."""
+    # Linux closes such a descriptor in a plain read. XNU puts it in the reader's table even without a
+    # control buffer, so on macOS the reader takes each one and closes it.
+    if sys.platform != 'darwin':
+        return _decode(sock, deadline, _read_exact)
+    fds: list[int] = []
+    try:
+        return _decode(sock, deadline, _fd_reader(fds, None))
+    finally:
+        close_fds(fds)
 
 
 # Linux marks received descriptors close-on-exec in the receive itself, and closes those that do not fit in
@@ -91,8 +99,18 @@ def receive_message_with_fds(sock: socket.socket, *, deadline: float | None = No
     is every one after any other error.
     """
     fds: list[int] = []
+    try:
+        return _decode(sock, deadline, _fd_reader(fds, max_fds)), fds
+    except BaseException:
+        close_fds(fds)
+        raise
+
+
+def _fd_reader(fds: list[int], max_fds: int | None):
+    """A read that adds each passed descriptor to ``fds``; with ``max_fds`` None it refuses none of them."""
     # Room for one more descriptor than allowed: one too many is then counted, not truncated.
-    room = max(max_fds + 1, DARWIN_ROOM) if sys.platform == 'darwin' else max_fds + 1
+    room = (max_fds or 0) + 1
+    room = max(room, DARWIN_ROOM) if sys.platform == 'darwin' else room
     space = socket.CMSG_SPACE(room * array.array('i').itemsize)
 
     def read(sock, size, deadline):
@@ -116,7 +134,7 @@ def receive_message_with_fds(sock: socket.socket, *, deadline: float | None = No
                             os.set_inheritable(fd, False)
                 else:
                     refused = True
-            if refused or len(fds) > max_fds:
+            if max_fds is not None and (refused or len(fds) > max_fds):
                 raise ProtocolError("passed descriptors refused")
             if not chunk:
                 raise ProtocolError("connection closed")
@@ -124,11 +142,7 @@ def receive_message_with_fds(sock: socket.socket, *, deadline: float | None = No
             remaining -= len(chunk)
         return b"".join(chunks)
 
-    try:
-        return _decode(sock, deadline, read), fds
-    except BaseException:
-        close_fds(fds)
-        raise
+    return read
 
 
 def close_fds(fds: list[int]) -> None:
