@@ -107,7 +107,7 @@ from `list-password-frames`. The broker checks the actual frame URL.
 The native hit tests and Chrome out-of-process iframe checks described below
 apply to the CDP route. The extension uses the DOM checks only. Neither route
 refuses a click-through cover over a field from 0.61.4 ([Firefox covers](../../../docs/firefox.md#covers),
-[visibility checks](../../../README.md#visibility-checks-what-they-stop)).
+[visibility checks](https://docs.akdbx.org/security/#visibility-checks-what-they-stop)).
 Frames of other sites, shadow DOM and unannotated fields must be refused,
 except a field whose purpose you verified (see
 [Field without an autocomplete hint](#field-without-an-autocomplete-hint-0540)).

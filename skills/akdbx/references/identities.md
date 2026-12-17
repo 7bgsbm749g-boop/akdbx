@@ -186,7 +186,7 @@ unless you give an explicit field purpose (below).
 The broker also refuses a hidden, unfocused, covered, ambiguous, or changed
 field. A cover means one that takes pointer events at the field centre; from
 0.61.4 no route refuses a click-through cover (`pointer-events: none`)
-([visibility checks](../../../README.md#visibility-checks-what-they-stop)). It uses the retained DOM element and sends no keys, focus changes,
+([visibility checks](https://docs.akdbx.org/security/#visibility-checks-what-they-stop)). It uses the retained DOM element and sends no keys, focus changes,
 clipboard data or form submission. By default the fill sends no events.
 For a form that tracks edits, use
 `fill-identity --notify-page` to send bubbling `input` and `change` events

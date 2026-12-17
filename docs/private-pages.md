@@ -155,7 +155,7 @@ socket, `agentic-kdbx-unlock.sock` beside a legacy `agentic-kdbx.sock`, or
 host's capture request from the same user. It serves no page and cannot
 unlock the vault. Register the native host with that socket on both Linux
 routes. On macOS register the capture socket `~/Library/Application Support/akdbx/run/u`
-for the default broker. See [private import](../skills/akdbx/references/private-import.md).
+for the default broker. See [private import](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/private-import.md).
 
 ## Unlock from another device
 
@@ -589,7 +589,7 @@ it controls and serve a matching statement there; your check of the shown
 origin against `akdbx status` is the only guard at that point. This is the
 trust on first use that earlier builds did not have, limited to the moment you
 confirm. akdbx does not protect against a malicious process of your own OS
-user in general (see [Security model](../README.md#security-model)); such a
+user in general (see [Security model](security.md#security-model)); such a
 process could also have rewritten an unpacked extension folder before. Every
 check after the confirmation is unchanged.
 
@@ -818,7 +818,7 @@ While the link is blocked, `status` and locked responses report
 `unlock_blocked: true` and contain no unlock link; `status` names only the
 link's origin (`unlock_origin`), which the CLI checks before it asks for a new
 link. The broker sends an `akdbx.unlock-blocked` event to each waiting
-[unlock notification](../skills/akdbx/references/unlock-notifications.md)
+[unlock notification](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/unlock-notifications.md)
 subscription that opted in; the subscription keeps waiting and later sends
 the normal unlock event.
 
@@ -869,5 +869,5 @@ stopped backend, so this route needs no certificate.
 The page on this route opens only through Tailscale, not on a plain loopback
 origin: a loopback origin on Linux requires `--tls-cert` and `--tls-key`.
 Windows has no such route, because Tailscale Serve on Windows cannot proxy to a
-Unix socket. See the [setup reference](../skills/akdbx/references/vps-setup.md#tailscale-web-page)
+Unix socket. See the [setup reference](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/vps-setup.md#tailscale-web-page)
 for checks and migration.

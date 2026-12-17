@@ -1430,7 +1430,7 @@ class Setup:
                 return
         if graphical:
             self.say('Wayland login needs the desktop to import its environment into systemd and start '
-                     'graphical-session.target. For standalone Hyprland, see the login hook in the README.')
+                     'graphical-session.target. For standalone Hyprland, see the login hook at https://docs.akdbx.org/unlock/#private-unlock-page.')
         if broker['running'] is False:
             commands = []
             if graphical:
