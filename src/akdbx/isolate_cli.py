@@ -68,7 +68,8 @@ NO_UNIT = {'present': False, 'enabled': False, 'runtime': False, 'active': False
 
 def add_parser(commands):
     command = commands.add_parser(
-        COMMAND, help='Linux (as root) or Windows (as an administrator): run a desktop user\'s broker in its own account',
+        COMMAND, help=('Linux or macOS (as root) or Windows (as an administrator): run a desktop user\'s broker in '
+                       'its own account'),
         description=(
             'Linux: run as root (for example sudo "$(command -v akdbx)" isolate). Creates the system account '
             'akdbx-USER, installs akdbx for it in /opt/akdbx/USER/venv from the release wheel (checked against '
@@ -76,7 +77,11 @@ def add_parser(commands):
             'writes and starts the system unit akdbx-USER.service, and writes /etc/akdbx/client-UID.json so that '
             "the user's CLI and browser extension host use that broker. Run it again to update the install or the "
             'settings. Values come from the flags, then from the last run, then from the answers that akdbx setup '
-            'saved for the user. Windows: run as an administrator (elevated). Creates the local account akdbx-USER, '
+            'saved for the user. macOS 13 or newer: run as root. Creates the hidden account _akdbx-USER, installs '
+            'akdbx for it in /opt/akdbx/USER/venv with a Python whose files only root can change (--python), gives '
+            "it a copy of the vault, stops the user's own LaunchAgent, writes and starts the LaunchDaemon "
+            "org.akdbx.USER, writes /private/etc/akdbx/client-UID.json and the user's lock watch LaunchAgent "
+            '(docs/macos.md). Windows: run as an administrator (elevated). Creates the local account akdbx-USER, '
             'installs akdbx for it in %ProgramFiles%\\akdbx\\akdbx-USER\\lib with a Python for all users '
             '(--python), gives the account the vault in place (access entries) or, with --vault-place move, a copy in '
             'its profile, enables its relay registration (Windows uses only '
@@ -91,7 +96,8 @@ def add_parser(commands):
                          help=('keep (default): the vault stays in your folder, and POSIX ACLs (Windows: access '
                                'entries) give the broker account access, so KeePassXC and sync tools keep working; '
                                'move: the broker account gets its own copy in its home (Windows: its profile), and '
-                               'your file is no longer used until --undo copies it back'))
+                               'your file is no longer used until --undo copies it back. macOS: move only (the '
+                               'default there)'))
     command.add_argument('--access', choices=ACCESS,
                          help=('how the unlock page is reached (default: the one akdbx setup saved; local is refused); '
                                'Windows: relay only, whatever akdbx setup saved'))
@@ -108,13 +114,16 @@ def add_parser(commands):
                          help='Windows: the broker has no secret sinks')
     command.add_argument('--wheel', type=Path, help='install this akdbx wheel instead of the release wheel')
     command.add_argument('--python', type=Path,
-                         help=('root-owned Python for the install (default: the last run\'s, else /usr/bin/python3); '
+                         help=('root-owned Python for the install (default: the last run\'s, else /usr/bin/python3; '
+                               'macOS: /Library/Frameworks/Python.framework/Versions/Current/bin/python3, whose files '
+                               'must all belong to root); '
                                'Windows: a Python for all users that only administrators can change (default: the '
                                'last run\'s, else the Python of this command)'))
     command.add_argument('--undo', action='store_true',
-                         help=("stop the broker account's unit, put the trust file back as it was, give the vault "
-                               "back (its ownership and ACL entries, or the moved copy) and start the user's own "
-                               'broker again if it ran before; the account, its home and the install stay'))
+                         help=("stop the broker account's unit (macOS: its LaunchDaemon and the lock watch), put the "
+                               "trust file back as it was, give the vault back (its ownership and ACL entries, or the "
+                               "moved copy) and start the user's own broker again if it ran before; the account, its "
+                               'home and the install stay'))
     command.add_argument('--dry-run', action='store_true', help='show the planned changes; change nothing')
     command.add_argument('--json', action='store_true', help='print a machine-readable summary on stdout')
 
@@ -215,9 +224,12 @@ def chown_tree(directory, name, uid, gid, changed):
 
 
 def vault_state(fd, info):
-    """The group, mode and access ACL entries (None: no ACL) of an open vault file, for :func:`put_vault_state`."""
+    """The group, mode and access ACL entries (None: no ACL) of an open vault file, for :func:`put_vault_state`.
+
+    Only Linux keeps POSIX ACLs; on macOS the state is the group and mode.
+    """
     try:
-        acl = posix_acl.read(fd)
+        acl = posix_acl.read(fd) if sys.platform.startswith('linux') else None
     except posix_acl.AclError:
         acl = None
     return {'gid': info.st_gid, 'mode': stat.S_IMODE(info.st_mode),
@@ -228,6 +240,9 @@ def put_vault_state(fd, state):
     """Give an open vault file the group, mode and access ACL that :func:`vault_state` saw."""
     if state.get('gid') is not None:
         os.fchown(fd, -1, state['gid'])
+    if not sys.platform.startswith('linux'):
+        os.fchmod(fd, state['mode'])
+        return
     try:
         if state.get('acl'):
             os.setxattr(fd, posix_acl.ACCESS, posix_acl.pack([tuple(entry) for entry in state['acl']]))
@@ -447,6 +462,8 @@ def unit_text(account, home, runtime, argv):
 
 
 class Isolation:
+    unit_kind = 'the system unit'
+
     def __init__(self, args, *, runner=run_command, paths=None, users=None, euid=None, which=shutil.which,
                  sleep=time.sleep, fetch=None, out=sys.stdout, platform=sys.platform):
         if users is None and platform == 'linux':
@@ -522,7 +539,7 @@ class Isolation:
     # -- who and what
     def resolve(self):
         if self.platform != 'linux':
-            raise Refusal('akdbx isolate is for Linux and Windows; macOS isolation comes later')
+            raise Refusal('akdbx isolate is for Linux, macOS and Windows')
         if self.euid() != 0:
             raise Refusal('run akdbx isolate as root, for example: sudo "$(command -v akdbx)" isolate')
         name = self.args.user or os.environ.get('SUDO_USER')
@@ -812,7 +829,7 @@ class Isolation:
         self.plan_install()
         self.unit_state = self.user_unit_state()
         try:
-            unit_text(self.account, self.home, self.runtime, self.serve_argv())
+            self.service_text()
         except ValueError as exc:
             raise Refusal(f'the system unit cannot name these paths: {exc}') from None
         others = self.broker_processes()
@@ -1143,6 +1160,42 @@ class Isolation:
             argv += ['--ssh-agent']
         return argv
 
+    def service_text(self):
+        return unit_text(self.account, self.home, self.runtime, self.serve_argv())
+
+    def log_hint(self):
+        return f'journalctl -u {self.unit_name}'
+
+    def unlock_socket(self):
+        return self.socket.with_name('akdbx-unlock.sock')
+
+    def start_service(self, verb):
+        systemctl = self.tool('systemctl')
+
+        def start():
+            self.checked([systemctl, 'daemon-reload'], timeout=60)
+            self.checked([systemctl, 'enable', self.unit_name], timeout=60)
+            self.checked([systemctl, verb, self.unit_name], timeout=60)
+        self.change(f'enable and {verb} {self.unit_name}', start)
+
+    def session_helpers(self):
+        """Helpers that run in the desktop user's session (none on Linux: the broker follows the session itself)."""
+
+    def stop_service(self):
+        if os.path.lexists(self.unit_path):
+            self.checked([self.tool('systemctl'), 'stop', self.unit_name], timeout=60)
+
+    def remove_service(self):
+        systemctl = self.tool('systemctl')
+        if os.path.lexists(self.unit_path):
+            self.check_unit()
+
+            def stop():
+                self.checked([systemctl, 'disable', '--now', self.unit_name], timeout=60)
+                self.unit_path.unlink()
+                self.checked([systemctl, 'daemon-reload'], timeout=60)
+            self.change(f'stop, disable and remove {self.unit_name}', stop)
+
     def write_unit(self, text):
         self.check_unit()
         current = self.unit_path.read_text(encoding='utf-8') if self.unit_path.is_file() else None
@@ -1150,7 +1203,7 @@ class Isolation:
             return False
         self.restart_pending = True
         self.save_record()
-        self.change(f'write the system unit {self.unit_path}', lambda: write_root_file(self.unit_path, text))
+        self.change(f'write {self.unit_kind} {self.unit_path}', lambda: write_root_file(self.unit_path, text))
         return True
 
     def write_if_changed(self, path, text, what):
@@ -1183,13 +1236,13 @@ class Isolation:
                     continue
             if time.monotonic() > deadline:
                 raise Refusal(f'{self.user.pw_name} could not reach the isolated broker ({detail}); '
-                              f'see journalctl -u {self.unit_name}')
+                              f'see {self.log_hint()}')
             self.sleep(0.5)
         if self.ssh_agent:
             if value.get('ssh_agent') and value.get('ssh_auth_sock'):
                 self.ssh_socket = value['ssh_auth_sock']
             else:
-                self.note(f'the broker runs without its SSH agent; see journalctl -u {self.unit_name}')
+                self.note(f'the broker runs without its SSH agent; see {self.log_hint()}')
         return value
 
     def location_problem(self):
@@ -1220,8 +1273,7 @@ class Isolation:
 
     def release(self, record):
         """Stop the broker account's unit and give the last run's vault placement back, before a new one."""
-        if os.path.lexists(self.unit_path):
-            self.checked([self.tool('systemctl'), 'stop', self.unit_name], timeout=60)
+        self.stop_service()
         self.release_vault(record)
 
     def execute(self):
@@ -1254,7 +1306,7 @@ class Isolation:
                     self.origin = 'https://NEW-NAME.<relay>'
                 else:
                     self.origin = self.change(f'enable the relay registration of {self.account}', self.relay_origin)
-            self.write_unit(unit_text(self.account, self.home, self.runtime, self.serve_argv()))
+            self.write_unit(self.service_text())
             if not self.dry:
                 problem = self.location_problem()
                 if problem and problem[0] == 'open':
@@ -1266,14 +1318,8 @@ class Isolation:
             self.save_record()
         # A changed unit, install, relay registration or vault file needs a restart (the vault is then locked
         # again); so does one that an earlier run planned but did not finish.
-        verb = 'restart' if self.restart_pending else 'start'
-        systemctl = self.tool('systemctl')
-
-        def start():
-            self.checked([systemctl, 'daemon-reload'], timeout=60)
-            self.checked([systemctl, 'enable', self.unit_name], timeout=60)
-            self.checked([systemctl, verb, self.unit_name], timeout=60)
-        self.change(f'enable and {verb} {self.unit_name}', start)
+        self.start_service('restart' if self.restart_pending else 'start')
+        self.session_helpers()
         status = None
         if not self.dry:
             status = self.wait_and_check(uid)
@@ -1296,7 +1342,7 @@ class Isolation:
 
     def next_steps(self, first, routes_changed=False):
         """What the administrator and the user do next; ``first``: no earlier run of this record reached a broker."""
-        unlock = self.socket.with_name('akdbx-unlock.sock')
+        unlock = self.unlock_socket()
         if self.access == 'tailscale':
             self.next.append(
                 f'Point Tailscale Serve at the broker\'s Unix socket: first run sudo tailscale serve status. If port '
@@ -1325,26 +1371,29 @@ class Isolation:
             self.next.append(f'Your vault now lives in {self.served_vault.parent}; your old file is not used until '
                              '--undo copies the vault back. Do not edit it in KeePassXC: changes there do not reach '
                              'the broker.')
-        cdp = str(self.cdp_profile) if self.cdp_profile else None
         if first or routes_changed:
-            if cdp is None:
-                routes = ('Pins use the browser extension route: akdbx setup saved no CDP profile for you. To use the '
-                          'CDP route, run akdbx setup with a CDP profile, then run this command again.')
-            else:
-                routes = ((f'Pins use the CDP route by default, with the Chrome of {cdp}. '
-                           if self.default_route == 'cdp' else
-                           f'Pins use the browser extension route by default. With --route cdp they use the Chrome of '
-                           f'{cdp}. ')
-                          + 'Your akdbx CLI connects to that Chrome and passes the connection to the broker, so run '
-                            'akdbx 0.77.0 or newer as you.')
-            self.next.append(routes + ' Window pins (X11), native field pins (AT-SPI) and Android devices over adb '
-                                      'are not available with a broker in its own account (the Android credential '
-                                      'provider pairs over HTTPS and is not part of this refusal).')
+            self.next.append(self.routes_note())
         if first:
             self.next.append('The broker account keeps its own SMS sources (none at its first start), not those of '
                              'your own broker: add them there.')
         for line in self.next:
             self.say('next: ' + line)
+
+    def routes_note(self):
+        cdp = str(self.cdp_profile) if self.cdp_profile else None
+        if cdp is None:
+            routes = ('Pins use the browser extension route: akdbx setup saved no CDP profile for you. To use the '
+                      'CDP route, run akdbx setup with a CDP profile, then run this command again.')
+        else:
+            routes = ((f'Pins use the CDP route by default, with the Chrome of {cdp}. '
+                       if self.default_route == 'cdp' else
+                       f'Pins use the browser extension route by default. With --route cdp they use the Chrome of '
+                       f'{cdp}. ')
+                      + 'Your akdbx CLI connects to that Chrome and passes the connection to the broker, so run '
+                        'akdbx 0.77.0 or newer as you.')
+        return routes + (' Window pins (X11), native field pins (AT-SPI) and Android devices over adb are not '
+                         'available with a broker in its own account (the Android credential provider pairs over '
+                         'HTTPS and is not part of this refusal).')
 
     # -- undo
     def undo(self):
@@ -1355,15 +1404,7 @@ class Isolation:
         if record is None:
             raise Refusal(f'{self.user.pw_name} has no isolated broker (no {path})')
         self.recorded = True
-        systemctl = self.tool('systemctl')
-        if os.path.lexists(self.unit_path):
-            self.check_unit()
-
-            def stop():
-                self.checked([systemctl, 'disable', '--now', self.unit_name], timeout=60)
-                self.unit_path.unlink()
-                self.checked([systemctl, 'daemon-reload'], timeout=60)
-            self.change(f'stop, disable and remove {self.unit_name}', stop)
+        self.remove_service()
         trust = self.paths.trust(self.user.pw_uid)
         if record.get('trust_before') is not None:
             self.write_if_changed(trust, record['trust_before'], 'the earlier trust file')
@@ -1382,7 +1423,14 @@ class Isolation:
             record['given_back'] = True
             if not self.dry:
                 write_root_file(path, json.dumps(record, indent=2) + '\n', 0o600)
-        state = record.get('user_unit') or NO_UNIT
+        self.restore_own_broker(record.get('user_unit') or NO_UNIT)
+        self.change(f'remove the record {path}', path.unlink)
+        self.undo_steps(record)
+        return {'ok': True, 'dry_run': self.dry, 'undone': True, 'user': self.user.pw_name, 'changes': self.changes,
+                'notes': self.notes, 'next': self.next}
+
+    def restore_own_broker(self, state):
+        """Enable and start the user's own broker again as it was before the first run."""
         runtime = ['--runtime'] if state.get('runtime') else []
         if state.get('enabled'):
             self.change(f"enable {self.user.pw_name}'s own broker ({USER_UNIT})",
@@ -1395,10 +1443,6 @@ class Isolation:
                                   f'{self.user.pw_name}, see journalctl --user -u {USER_UNIT}, fix it, and run --undo '
                                   'again')
             self.change(f"start {self.user.pw_name}'s own broker ({USER_UNIT})", start)
-        self.change(f'remove the record {path}', path.unlink)
-        self.undo_steps(record)
-        return {'ok': True, 'dry_run': self.dry, 'undone': True, 'user': self.user.pw_name, 'changes': self.changes,
-                'notes': self.notes, 'next': self.next}
 
     def user_broker_runs(self):
         """The user's own broker service still runs a moment after its start (a simple service can fail late)."""
@@ -1419,12 +1463,12 @@ class Isolation:
         for port in ports:
             if port == own:
                 self.next.append(f'If sudo tailscale serve status shows port {own} with '
-                                 f'"unix:{self.socket.with_name("akdbx-unlock.sock")}", or does not show port {own} '
+                                 f'"unix:{self.unlock_socket()}", or does not show port {own} '
                                  f'at all, point it back at your own broker: sudo tailscale serve --bg --https={own} '
                                  f'https://127.0.0.1:{saved["local_port"]}')
             else:
                 self.next.append(f'If sudo tailscale serve status still shows port {port} with '
-                                 f'"unix:{self.socket.with_name("akdbx-unlock.sock")}", remove that route of the '
+                                 f'"unix:{self.unlock_socket()}", remove that route of the '
                                  f'broker account: sudo tailscale serve --https={port} off')
         self.next.append(f"As {self.user.pw_name}, run 'akdbx status' to check that your own broker answers.")
         self.next.append(EXTENSION_PAIRING.format(who='your own broker'))
@@ -1432,10 +1476,13 @@ class Isolation:
                          "YOUR_BROKER_SOCKET extension refresh again.")
         if record.get('vault_place') == 'move' and not record.get('moved'):
             self.next.append(f'The vault was not moved: {record["vault"]} is still your current vault.')
-        self.next.append(f'The account {self.account}, its home {self.home} and {self.venv.parent} stay. To remove '
-                         f'them: sudo userdel {self.account} && sudo rm -rf {self.home} {self.venv.parent}')
+        self.next.append(self.leftovers_note())
         for line in self.next:
             self.say('next: ' + line)
+
+    def leftovers_note(self):
+        return (f'The account {self.account}, its home {self.home} and {self.venv.parent} stay. To remove them: '
+                f'sudo userdel {self.account} && sudo rm -rf {self.home} {self.venv.parent}')
 
     def release_vault(self, record):
         """Give back the vault placement of a record: files, ACL entries and the snapshot folder."""
@@ -1552,10 +1599,15 @@ class Isolation:
 
 
 def run(args, **options):
-    if options.get('platform', sys.platform) == 'win32':
+    platform = options.get('platform', sys.platform)
+    if platform == 'win32':
         from .isolate_windows import run as run_windows
         return run_windows(args, **{key: value for key, value in options.items() if key != 'platform'})
-    isolation = Isolation(args, **options)
+    if platform == 'darwin':
+        from .isolate_macos import MacIsolation as kind
+    else:
+        kind = Isolation
+    isolation = kind(args, **options)
     # Folders that this command makes must be readable by the broker account and the desktop user, whatever the
     # administrator's umask (for example 077). Files get their modes explicitly.
     umask = os.umask(0o022)
