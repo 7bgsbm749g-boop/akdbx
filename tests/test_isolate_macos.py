@@ -511,6 +511,24 @@ def test_without_a_login_session_a_second_run_keeps_the_checked_login_setting(ma
     assert all(call.split()[0] in {'print', 'print-disabled'} for call in mac.runner.launchctl())
 
 
+def test_without_a_login_session_a_launch_agent_made_after_the_first_run_stops_the_run(mac):
+    agent = mac.agents / 'org.akdbx.broker.plist'
+    text = agent.read_bytes()
+    agent.unlink()
+    mac.runner.loaded.discard(AGENT)
+    mac.make().execute()
+    # The user makes the LaunchAgent again later: no run has checked its login setting.
+    agent.write_bytes(text)
+    mac.runner.session = False
+    mac.runner.loaded.clear()
+    before = mac.record.read_bytes()
+    isolation = mac.make(wheel=None, vault=None)
+    isolation.installed_version = lambda: __version__
+    with pytest.raises(Refusal, match='log in as alice and run this again'):
+        isolation.execute()
+    assert mac.record.read_bytes() == before
+
+
 def test_a_dry_run_shows_every_change_and_makes_none(mac):
     result = mac.make(dry_run=True).execute()
     text = '\n'.join(result['changes'])
