@@ -14,10 +14,28 @@ from urllib.parse import urlsplit
 
 from . import android_lifecycle, android_setup, page_lifetime
 from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
-                           WEBVIEW_DELIVERY, load_devices)
+                           WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, load_devices)
 
 DELIVERIES = {DELIVERY, CHROME_DELIVERY, WEBVIEW_DELIVERY}
 APP_APPROVAL_PROTOCOL = 1
+
+
+def _webview_page_arg(args, caps):
+    """Validate --page and return it, or None when it was not given.
+
+    Refuses a page value unless the running broker advertises exactly the
+    web-view page-selection protocol this CLI speaks."""
+    page = getattr(args, 'page', None)
+    if page is None:
+        return None
+    version = caps.get('android_webview_pages')
+    # type() excludes bool (True == 1): only this exact integer protocol is this feature.
+    if type(version) is not int or version != WEBVIEW_PAGES_PROTOCOL:
+        raise AndroidError('broker lacks Android web-view page selection (--page); require broker '
+                           '0.86.2 or newer; request not sent')
+    if not re.fullmatch('[0-9a-f]{16}', page):
+        raise AndroidError('--page is a page value from android inspect')
+    return page
 
 COMMAND = 'android'
 FILL_ERROR = re.compile(r"(autofill (not started|outcome uncertain|failed)|vault locked|identity record|card record"
@@ -48,6 +66,8 @@ def add_parser(commands):
     sub.add_parser('devices', help='list configured devices and whether each is reachable')
     inspect = sub.add_parser('inspect', help='read-only: the focused app, its verified site and its text fields')
     inspect.add_argument('--device', required=True, help='device name from android devices')
+    inspect.add_argument('--page', help='page value from a several-pages inspection, to read that one web '
+                                        "page's fields when an app shows several focused pages in its web view")
     pin = sub.add_parser('pin', help='pin one field (two in login mode) for 30 seconds')
     pin.add_argument('--device', required=True)
     pin.add_argument('--mode', required=True, choices=MODES)
@@ -56,6 +76,8 @@ def add_parser(commands):
                           'field (username), code field (totp or sms), or selected card, identity or read field. Tap a page field first')
     pin.add_argument('--purpose', help='card or identity field name, such as cc-number or email')
     pin.add_argument('--username-field', help='field value of the username field; login mode only')
+    pin.add_argument('--page', help='page value from android inspect, to choose one web page when an app '
+                                    'shows several focused pages in its web view')
 
     pin.add_argument('--app-site', help=('exact HTTPS origin whose Digital Asset Links name this app; needed for '
                                          'native fields of apps other than Chrome and Google account sign-in'))
@@ -101,7 +123,17 @@ def valid(command, response):
     if command == 'devices':
         return set(response) == {'ok', 'devices'} and isinstance(response['devices'], list)
     if command == 'inspect':
-        return set(response) <= {'ok', 'device', 'app', 'speak_password', 'site', 'site_note', 'fields'}
+        if not set(response) <= {'ok', 'device', 'app', 'speak_password', 'site', 'site_note', 'fields', 'pages'}:
+            return False
+        pages = response.get('pages')
+        if pages is None:
+            return True
+        # Several focused web pages: each is {page key, origin}; the operator reads one
+        # page's fields with "inspect --page", so the list stays small whatever the count.
+        return (isinstance(pages, list)
+                and all(isinstance(p, dict) and set(p) == {'page', 'origin'}
+                        and isinstance(p.get('page'), str) and re.fullmatch('[0-9a-f]{16}', p['page']) is not None
+                        and _short(p.get('origin')) for p in pages))
     if command == 'pin':
         base = {'ok', 'target', 'expires_in', 'android_delivery', 'mode', 'origin', 'site_source', 'package'}
         # A web view page pin also says how the app is trusted (0.64.0).
@@ -222,6 +254,9 @@ def _request(args, request, leases):
             payload = {'action': 'android-devices'}
         elif command == 'inspect':
             payload = {'action': 'android-inspect', 'device': args.device}
+            page = _webview_page_arg(args, caps)
+            if page is not None:
+                payload['page'] = page
         elif command == 'pin':
             if (args.username_field is None) == (args.mode == 'login'):
                 print(json.dumps({'ok': False, 'error': '--username-field is required in login mode and only there; '
@@ -235,6 +270,9 @@ def _request(args, request, leases):
                 payload['purpose'] = args.purpose
             if args.app_site is not None:
                 payload['app_site'] = args.app_site
+            page = _webview_page_arg(args, caps)
+            if page is not None:
+                payload['page'] = page
 
         elif command == 'approve-app':
             payload = {'action': 'android-request-app-approval', 'android_protocol': PROTOCOL, 'device': args.device,

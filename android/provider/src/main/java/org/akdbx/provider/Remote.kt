@@ -95,6 +95,15 @@ internal class Remote private constructor(val origin: String, val pin: String, v
     private val client = transport.newBuilder().certificatePinner(
         CertificatePinner.Builder().add(origin.toHttpUrl().host, pin).build()).build()
 
+    // A passkey registration makes the broker commit the vault, which re-runs the vault's Argon2
+    // KDF; a hardened vault (e.g. 119 iterations) holds the socket open, without writing a byte,
+    // well past the default timeouts, so the READ timeout must cover it. Only the signed create
+    // call uses these longer deadlines: discovery, Digital Asset Links checks and sign-in keep the
+    // short ones, so a slow site or broker cannot tie up the provider's worker for minutes.
+    private val registerClient = client.newBuilder()
+        .connectTimeout(30, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(150, TimeUnit.SECONDS).callTimeout(180, TimeUnit.SECONDS).build()
+
     fun save(context: Context, status: JSONObject) {
         context.config.edit().putString("origin", origin).putString("pin", pin)
             .putBoolean("register", status.getBoolean("register"))
@@ -102,11 +111,11 @@ internal class Remote private constructor(val origin: String, val pin: String, v
             .putString("code", code).putBoolean("local", false).apply()
     }
 
-    private fun post(body: JSONObject): JSONObject {
+    private fun post(body: JSONObject, slow: Boolean = false): JSONObject {
         body.put("public", store().getCertificate(DEVICE).publicKey.encoded.url64())
         val req = Request.Builder().url("$origin/android/v1")
             .post(body.toString().toByteArray().toRequestBody("application/json".toMediaType())).build()
-        return client.newCall(req).execute().use {
+        return (if (slow) registerClient else client).newCall(req).execute().use {
             require(it.isSuccessful)
             val source = it.body!!.source()
             require(!source.request(1024 * 1024))
@@ -117,6 +126,8 @@ internal class Remote private constructor(val origin: String, val pin: String, v
     fun check() = call(JSONObject().put("kind", "status"))
 
     override fun call(request: JSONObject): JSONObject {
+        // Only a registration commits the vault and can take minutes; the nonce fetch stays quick.
+        val slow = request.optString("kind") == "create"
         val data = JSONObject(request.toString()).put("nonce", post(JSONObject()).getString("nonce")).toString()
         val signature = Signature.getInstance("SHA256withECDSA").run {
             initSign(store().getKey(DEVICE, null) as PrivateKey)
@@ -124,6 +135,6 @@ internal class Remote private constructor(val origin: String, val pin: String, v
             update(data.toByteArray())
             sign()
         }
-        return post(JSONObject().put("message", data).put("signature", signature.url64()))
+        return post(JSONObject().put("message", data).put("signature", signature.url64()), slow = slow)
     }
 }

@@ -88,6 +88,7 @@ def target_capabilities():
                 android_fill_modes=['login', 'username', 'password', 'totp', 'sms', 'card', 'identity', 'read'],
                 android_webview_protocol=1, android_webview_delivery='android-webview-verified-dom-v1',
                 android_webview_modes=['login', 'username', 'password', 'totp'],
+                android_webview_pages=1,
                 android_devices_configured=False, android_managed_emulators=sys.platform.startswith('linux'),
                 sms_protocol=1, sms_notifications_supported=True, sms_notifications_protocol=1, sms_notifications_any_text=True, sms_source_kinds=['shortcut', 'twilio', 'webhook'], sms_sources_configured=0,
                 sms_fill_routes=['extension', 'native', 'window'], sms_message_ttl=600, code_protocol=1, code_browser_configured=False, code_delivery='cdp-code-element-v1', **NativeFields().capabilities())

@@ -252,7 +252,7 @@ For generated passwords the existing password field check applies.
 | Chrome tab or Custom Tab (`com.android.chrome`, Google signing key) | Set on the element after the typed check proves the connection is Chrome's (`android-chrome-verified-dom-v1`) | The exact origin of the one visible, focused tab; its host must match Chrome's address bar (which hides `www.` and shows Unicode hosts) |
 | Google account sign-in (`com.google.android.gms`, Google signing lineage) | Accessibility helper (`android-accessibility-set-text-v1`) | `https://accounts.google.com`: the email pin, and `android google-sign-in` |
 | Any other app, native fields | Accessibility helper | The site named with `--app-site https://...`, only if that site's `/.well-known/assetlinks.json` shares its credentials with the app's package and current signing certificate (`delegate_permission/common.get_login_creds`; App Links alone are not enough) |
-| Any other app, a sign-in page in its web view, with web contents debugging on (0.64.0) | Set on the element after the typed check proves the connection is that app's web view (`android-webview-verified-dom-v1`) | The exact origin of the web view's one visible, focused page (`site_source: "webview"`), and the app must be proven for it: that site's Digital Asset Links name the app's package and signer (`app_proof: "asset-links"`), or the user approved the app for the login (`app_proof: "approval"`); pin with the CSS selectors that `android inspect` lists |
+| Any other app, a sign-in page in its web view, with web contents debugging on (0.64.0) | Set on the element after the typed check proves the connection is that app's web view (`android-webview-verified-dom-v1`) | The exact origin of the web view's focused page (`site_source: "webview"`); when several pages are focused, `android inspect` lists them under `pages` (each with its `origin` and a `page` value), and you read one page's fields with `android inspect --page` and pin it with `--page`. The app must be proven for the page: that site's Digital Asset Links name the app's package and signer (`app_proof: "asset-links"`), or the user approved the app for the login (`app_proof: "approval"`); pin with the CSS selectors that `android inspect` lists |
 | Any other app, a sign-in page in its web view, no debugging (0.64.0) | Accessibility helper | No site: only a login the user approved for this exact app (package and signing certificate) on a private page (`site_source: "app-approval"`, origin `androidapp://PACKAGE`); see [Sign-in in an app's web view](#sign-in-in-an-apps-web-view-0640) |
 
 Web views inside apps take sign-in values only (login, username, password,
@@ -276,6 +276,17 @@ One rule for every app: prove first, otherwise approve once. Require
      `site.app_proof: "approval"` (and `site_note`), do step 2 first, then pin
      by the same selectors: the fill needs both the approval and a page of the
      login's own site.
+   - `site: null` with a `pages` list (`android_webview_pages: 1`): the app's
+     web view shows more than one focused web page (a sign-in page and the app's
+     own page both report focus). Each entry has only its `origin` and a `page`
+     value, no fields. Choose the one whose `origin` is the sign-in site and run
+     `akdbx android inspect --device NAME --page PAGE` for that one page's fields
+     (the single-page shape above), then pin by its selectors with `--page PAGE`.
+     The read and the pin each read the chosen page live and check its origin
+     and the app proof; the typed-key proof, that the connection is this app's
+     focused web view, runs when akdbx delivers the value at fill. A page's
+     address alone still proves nothing; a `--page` that is gone or whose live
+     origin is not the entry's ends in a refusal, never a wrong fill.
    - `site.source: "app-approval"` (origin `androidapp://PACKAGE`): the page's
      site cannot be read. Continue with step 2 once per app and login.
 2. `akdbx search QUERY`, then `akdbx android approve-app --device NAME
@@ -302,13 +313,23 @@ login, another package or another signing certificate gets
 `ORIGIN_MISMATCH`; an app re-signed with a new key needs the user to remove
 the old approval in KeePassXC and approve again.
 
+An approval binds to the signing certificate, so a **debug build is only as
+safe as its keystore.** A debug APK is signed with the local Android debug
+keystore, whose password is public and whose key file sits on the developer's
+machine; anyone who can read, copy or share that keystore can sign another app
+with the same key and match the approval. Approve a debug build (which `inspect`
+reports as `debuggable: true`) only for test logins, never a real account; use a
+release-signed build for a real account. The private page shows the signing
+key's fingerprint for this reason.
+
 The fill refuses before any value moves when the entry's URL and additional
 URLs do not include that site, when the pinned app, activity, task, signer,
 field or device boot changed, when the field is hidden (for example behind
-the keyboard) or in a frame, when a password would go into a field that is
-not a password field, or when the app is debuggable. A fill whose value the
+the keyboard) or in a frame, or when a password would go into a field that is
+not a password field. A fill whose value the
 field does not hold afterwards (for example a page cleared or cut it) is
-reported as `uncertain`.
+reported as `uncertain`. `akdbx android inspect` still reports `debuggable:
+true` for a debug build, so the operator always sees it.
 
 ## Google Play and GitHub Mobile
 
@@ -400,5 +421,79 @@ reported as `uncertain`.
   Chrome pages are read through DevTools. For other apps' web views the helper
   may briefly open and close the system volume panel to make the app rebuild
   its accessibility tree; it presses Back only while that panel is focused.
-- Not supported: fields in frames, split one-character code boxes,
-  passkeys, Android Autofill and Credential Manager prompts.
+- The `akdbx android` adb route (this page) does not fill: fields in frames,
+  split one-character code boxes, passkeys, or Android Autofill and Credential
+  Manager prompts. These are limits of the adb accessibility and Chrome
+  DevTools path, not of Android itself: the separate akdbx Android
+  credential-provider app answers passkeys and acts as the device Credential
+  Manager in verified app WebViews (see [Passkeys through the Android
+  credential-provider app](#passkeys-through-the-android-credential-provider-app)).
+
+## Passkeys through the Android credential-provider app
+
+This is a separate mechanism from the `akdbx android` adb route above. The
+akdbx Android credential-provider app is installed on the device and paired
+with the broker over HTTPS; it does not use adb, the accessibility helper or
+Chrome's DevTools socket, and an agent does not drive it. Once paired, a
+verified app WebView's `navigator.credentials.create` and `get` are answered
+by akdbx as the device Credential Manager, so passkeys are created in and used
+from the vault instead of the platform or Google Play Services passkey store.
+Full device setup, build and test steps are in
+[AKDBX for Android](../../../docs/android-provider.md).
+
+Requirements: the broker runs an unblocked HTTPS listener the phone reaches
+with a pinned TLS public key (the akdbx relay, or Tailscale Serve with the
+broker's own key; a proxy with a different key does not work). `akdbx status`
+shows `android_app_approval_protocol: 1`
+(`android_app_approval: "private-page-master-password-v1"`). New passkeys use
+the same ES256 (P-256) KeePassXC format as the extension route
+(`passkey_algorithms: ["ES256"]`). The provider is not a `passkey_routes`
+entry: the extension answers WebAuthn in a desktop browser, while the provider
+answers Credential Manager on the phone. On the phone the app must be installed
+with a screen lock set and AKDBX enabled as a credential provider in Android's
+settings (Android 14 or later); pairing alone does not route Credential Manager
+to it, and the `android_app_approval_*` status fields describe the adb
+app-approval feature, not provider readiness. Full device setup is in the setup
+guide.
+
+Pairing (the user always approves on a private page; unlike a web-view sign-in,
+there is no Digital Asset Links shortcut):
+
+1. The app shows a public device code. On the broker computer run `akdbx
+   android pair CODE`. By itself this allows only passkey sign-in (`get`). Add
+   `--register` to allow new passkeys (`create`) and `--passwords` to allow
+   passwords and current authenticator codes; `--register` needs a writable
+   broker vault. The receipt returns a private `pairing_url` valid for ten
+   minutes.
+2. Give the user that private link; they check the broker, device code and the
+   listed rights, then enter the master password (and any key) to approve —
+   never open the page or enter the password yourself. The approval also unlocks
+   a locked broker. Because approval needs the master password, you can never
+   approve your own request, and nothing is granted until the user does. The
+   phone's **Check approval** then completes pairing.
+3. `akdbx android unpair CODE` revokes the phone; **Forget this broker** in the
+   app removes the device key. Re-pair with **Show device code** after a lock
+   or restart. After the broker address or TLS public key changes, the user
+   must **Forget this broker** first and pair again; **Show device code** reuses
+   the saved address and pin and cannot reach a new one.
+
+A request is answered only after the phone proves possession of its paired
+signing key over the broker's TLS channel with a one-use challenge, and the
+broker rechecks the selected account each time. A WebView registration presents
+the origin `android:apk-key-hash:HASH` (HASH derived from the app's signing
+certificate), which the relying party must accept, and Android checks that the
+site's Digital Asset Links (`delegate_permission/common.get_login_creds`) name
+the app; both authorize *this caller* to act for the site, so an app cannot ask
+for a passkey on a site it is not authorized for. The passkey itself belongs to
+the relying party, not the app: the broker selects it by relying-party id, and
+the same credential works from the browser or any other authorized caller. The host app
+must enable `WEB_AUTHENTICATION_SUPPORT_FOR_APP` and use an explicit passkey
+action; conditional (autofill) mediation and form autofill inside a WebView are
+not supported. The private key, credential ID and signatures never reach the
+agent.
+
+**Approve only a device and app you trust with every matching account.** A
+paired client can request signatures for any site it is authorized for and,
+with the optional rights, read passwords and authenticator codes or register
+new passkeys. Pairing proves possession of the device key, not the integrity
+of the app.

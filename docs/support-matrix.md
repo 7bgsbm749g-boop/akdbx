@@ -490,7 +490,11 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   and a real click in the window in Chrome for Testing and Firefox 153 and 161
   (`test_a_person_registers_and_signs_in_with_a_click_in_the_passkey_window`,
   `test_firefox_passkey_window_registers_and_signs_in_with_a_real_click`).
-  Not supported: the CDP route, child frames, native apps, Android, Safari.
+  Not supported on this extension route: the CDP route, child frames, native
+  apps, Android, Safari. On Android, the separate akdbx credential-provider app
+  answers passkeys as the device Credential Manager in verified app WebViews
+  (over HTTPS pairing, not a browser fill route); see
+  [AKDBX for Android](android-provider.md).
   ✗ not built: a virtual USB security key (CTAP2 over `/dev/uhid`) for apps
   outside the browser.
 - **AK** Keys in KeeAgent format (`KeeAgent.settings` and a key attachment;

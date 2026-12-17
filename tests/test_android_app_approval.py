@@ -181,7 +181,6 @@ def test_agent_cannot_approve_its_own_request(app_vault):
 @pytest.mark.parametrize('scene_change, error', [
     ({'package': 'com.android.chrome'}, 'Chrome pages'),
     ({'package': 'com.google.android.gms'}, 'Google'),
-    ({'debuggable': True}, 'debuggable'),
     ({'speak_password': True}, 'speak_password'),
 ])
 def test_requests_for_apps_that_cannot_be_approved_are_refused(app_vault, scene_change, error):
@@ -190,6 +189,19 @@ def test_requests_for_apps_that_cannot_be_approved_are_refused(app_vault, scene_
     scene['context'] = context(**scene_change)
     response = request_approval(broker)
     assert response['ok'] is False and error in response['error'] and path.read_bytes() == before
+
+
+def test_a_debuggable_app_can_be_approved_and_fill(app_vault):
+    # A debug build is debuggable; it is approved and fills like any other app. Reaching a
+    # debuggable app's memory needs adb/shell access, which akdbx's delivery path already trusts.
+    broker, scene, _, socket = app_vault
+    scene['context'] = context(debuggable=True)
+    result = request_approval(broker)
+    assert result['ok'] and result['state'] == 'pending'
+    code, body = approve(socket, result)
+    assert code == 200 and 'Approved' in body
+    response = fill(broker, pin(broker, mode='password', field='22')['target'])
+    assert response == {'ok': True, 'filled': 'password', 'target_delivery': DELIVERY}
 
 
 # ----- prove first: a web view with a debugging connection --------------------
@@ -237,6 +249,25 @@ def test_a_web_view_page_of_the_sites_own_app_is_proven_over_its_own_socket(devi
     assert request['app'] == {'package': PACKAGE, 'signers': [OTHER_SIGNER], 'activity': 'com.example.app/.Login'}
     assert 'address_bar' not in request and request['task_id'] == 12
     assert SECRET not in json.dumps(FakeAdb.requests)
+
+
+def test_a_debuggable_apps_web_view_still_proves_and_fills(device_file):
+    # A debug build is debuggable; its own web view is still inspected, pinned and filled over its
+    # debugging socket, and inspect reports debuggable: true. (The on-device helper's matching
+    # debuggable check is removed in Helper.java and the rebuilt dex, covered by the dex fingerprint.)
+    cdp = FakeCDP('https://example.com/login')
+    scene = {'context': context(debuggable=True), 'fields': list(WEB), 'sockets': [SOCKET]}
+    broker = make_broker(device_file, scene, fetch=linked)
+    broker.android.cdp_factory = lambda adb, socket_name=android_route.CHROME_SOCKET: cdp
+    cdp.scene = scene
+    inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
+    assert inspected['app']['debuggable'] is True
+    assert inspected['site'] == {'origin': 'https://example.com', 'source': 'webview', 'app_proof': 'asset-links'}
+    pinned = pin(broker, mode='password', field='#password')
+    assert pinned['ok'] and pinned['site_source'] == 'webview' and pinned['android_delivery'] == WEBVIEW_DELIVERY
+    response = fill(broker, pin(broker, mode='password', field='#password')['target'], query='synthetic-user')
+    assert response == {'ok': True, 'filled': 'password', 'target_delivery': WEBVIEW_DELIVERY}
+    assert cdp.set_values() == [SECRET]
 
 
 @pytest.mark.parametrize('fetch', [lambda url: b'[]', lambda url: statements(signer='CD' * 32),
