@@ -374,7 +374,6 @@ def test_a_web_field_inside_an_app_takes_no_asset_link_site(device_file):
 
 @pytest.mark.parametrize('scene_change, request_change, error', [
     ({'speak_password': True}, {}, 'speak_password 0'),
-    ({'debuggable': True}, {}, 'debuggable'),
     ({}, {'mode': 'password', 'field': '21'}, 'password value needs a password field'),
     ({}, {'mode': 'username', 'field': '22'}, 'not a password field'),
     ({}, {'mode': 'password', 'field': '99'}, 'field not found'),
@@ -390,6 +389,14 @@ def test_unsafe_or_wrong_targets_are_refused(device_file, scene_change, request_
 def test_hidden_field_is_refused(device_file):
     broker, _ = app_broker(device_file, fields=[field('22', password=True, visible=False)])
     assert 'visible' in pin(broker, mode='password', field='22', app_site='https://example.com')['error']
+
+
+def test_a_debuggable_app_is_not_refused(device_file):
+    # A debuggable app (any debug build) fills like any other; inspect still reports debuggable: true.
+    # Reaching its memory needs adb/shell access, which akdbx's own delivery path already trusts.
+    broker, _ = app_broker(device_file, {'debuggable': True})
+    pinned = pin(broker, mode='password', field='22', app_site='https://example.com')
+    assert pinned['ok'] and fill(broker, 'synthetic-user', pinned['target'])['ok']
 
 
 def test_fill_stops_before_any_value_when_the_device_changed(device_file):

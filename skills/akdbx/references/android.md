@@ -302,13 +302,23 @@ login, another package or another signing certificate gets
 `ORIGIN_MISMATCH`; an app re-signed with a new key needs the user to remove
 the old approval in KeePassXC and approve again.
 
+An approval binds to the signing certificate, so a **debug build is only as
+safe as its keystore.** A debug APK is signed with the local Android debug
+keystore, whose password is public and whose key file sits on the developer's
+machine; anyone who can read, copy or share that keystore can sign another app
+with the same key and match the approval. Approve a debug build (which `inspect`
+reports as `debuggable: true`) only for test logins, never a real account; use a
+release-signed build for a real account. The private page shows the signing
+key's fingerprint for this reason.
+
 The fill refuses before any value moves when the entry's URL and additional
 URLs do not include that site, when the pinned app, activity, task, signer,
 field or device boot changed, when the field is hidden (for example behind
-the keyboard) or in a frame, when a password would go into a field that is
-not a password field, or when the app is debuggable. A fill whose value the
+the keyboard) or in a frame, or when a password would go into a field that is
+not a password field. A fill whose value the
 field does not hold afterwards (for example a page cleared or cut it) is
-reported as `uncertain`.
+reported as `uncertain`. `akdbx android inspect` still reports `debuggable:
+true` for a debug build, so the operator always sees it.
 
 ## Google Play and GitHub Mobile
 
@@ -428,9 +438,15 @@ shows `android_app_approval_protocol: 1`
 the same ES256 (P-256) KeePassXC format as the extension route
 (`passkey_algorithms: ["ES256"]`). The provider is not a `passkey_routes`
 entry: the extension answers WebAuthn in a desktop browser, while the provider
-answers Credential Manager on the phone.
+answers Credential Manager on the phone. On the phone the app must be installed
+with a screen lock set and AKDBX enabled as a credential provider in Android's
+settings (Android 14 or later); pairing alone does not route Credential Manager
+to it, and the `android_app_approval_*` status fields describe the adb
+app-approval feature, not provider readiness. Full device setup is in the setup
+guide.
 
-Pairing (prove first, otherwise approve once, as for a web-view sign-in above):
+Pairing (the user always approves on a private page; unlike a web-view sign-in,
+there is no Digital Asset Links shortcut):
 
 1. The app shows a public device code. On the broker computer run `akdbx
    android pair CODE`. By itself this allows only passkey sign-in (`get`). Add
@@ -438,21 +454,26 @@ Pairing (prove first, otherwise approve once, as for a web-view sign-in above):
    passwords and current authenticator codes; `--register` needs a writable
    broker vault. The receipt returns a private `pairing_url` valid for ten
    minutes.
-2. Open that private link yourself, check the broker, device code and the
-   listed rights, then enter the master password (and any key) to approve. The
-   approval also unlocks a locked broker. Because approval needs the master
-   password, you can never approve your own request, and nothing is granted
-   until you do. Select **Check approval** in the app.
+2. Give the user that private link; they check the broker, device code and the
+   listed rights, then enter the master password (and any key) to approve —
+   never open the page or enter the password yourself. The approval also unlocks
+   a locked broker. Because approval needs the master password, you can never
+   approve your own request, and nothing is granted until the user does. The
+   phone's **Check approval** then completes pairing.
 3. `akdbx android unpair CODE` revokes the phone; **Forget this broker** in the
    app removes the device key. Re-pair with **Show device code** after a lock
-   or restart, and after the broker address or TLS public key changes.
+   or restart. After the broker address or TLS public key changes, the user
+   must **Forget this broker** first and pair again; **Show device code** reuses
+   the saved address and pin and cannot reach a new one.
 
 A request is answered only after the phone proves possession of its paired
 signing key over the broker's TLS channel with a one-use challenge, and the
-broker rechecks the selected account each time. A WebView registration binds
-the relying-party domain to the app's package and signing certificate through
-the site's Digital Asset Links (the `android:apk-key-hash` association), so an
-app cannot create or use a passkey for a site it does not own. The host app
+broker rechecks the selected account each time. A WebView registration presents
+the origin `android:apk-key-hash:HASH` (HASH derived from the app's signing
+certificate), which the relying party must accept, and Android checks that the
+site's Digital Asset Links (`delegate_permission/common.get_login_creds`) name
+the app; both tie the credential to this app's package and signing certificate,
+so an app cannot create or use a passkey for a site it does not own. The host app
 must enable `WEB_AUTHENTICATION_SUPPORT_FOR_APP` and use an explicit passkey
 action; conditional (autofill) mediation and form autofill inside a WebView are
 not supported. The private key, credential ID and signatures never reach the
