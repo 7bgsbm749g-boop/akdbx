@@ -437,7 +437,7 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   extension 0.5.0 to 0.15.x had an opt-in pixel check for covers; from 0.53.0
   it is removed, because a page could beat it and the page gets the value
   anyway. A read pin uses the DOM hit test on both routes. See
-  [Visibility checks](../README.md#visibility-checks-what-they-stop).
+  [Visibility checks](security.md#visibility-checks-what-they-stop).
 - **AH** From fill extension 0.19.0 the Release workflow signs the one
   generic Firefox build per release (`python -m akdbx.firefox_signing`, with
   the GitHub Actions secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`) and
@@ -471,7 +471,7 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   guard ([Browser extension trust](private-pages.md#browser-extension-trust)).
 - **AJ** akdbx answers WebAuthn (`navigator.credentials.create` and `get`)
   for one agent pin in one top document, through the paired extension
-  ([passkeys](../skills/akdbx/references/passkeys.md)). The credential is
+  ([passkeys](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/passkeys.md)). The credential is
   saved in KeePassXC's passkey attributes. Tests: `tests/test_passkeys.py`
   (authenticator data, the `none` attestation object, ES256, EdDSA and RS256
   signatures and KeePassXC storage, each checked by python-fido2's relying
@@ -505,7 +505,7 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   through `git-setup` and checked with `git verify-commit`, and a commit on a
   locked vault that fails at once with the akdbx hint (Windows' `ssh-keygen`
   would otherwise wait for a passphrase on the console). See
-  [SSH keys and Git signing](../skills/akdbx/references/ssh.md).
+  [SSH keys and Git signing](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/ssh.md).
 - **AL** After an unlock, the page sets up a FIDO2 security key or a passkey
   through WebAuthn PRF; the broker saves the vault's unlock keys encrypted
   with the key's secret in its private state folder, and the next unlock page
@@ -523,4 +523,4 @@ job, for the reason given. Only `test_relay_integration.py` and `test_android_em
   through the broker account. Window pins, native field pins and
   Android devices over adb refuse with such a broker (the Android credential
   provider pairs over HTTPS and is not part of that refusal). See
-  [Broker in its own account](../README.md#broker-in-its-own-account-linux-0730).
+  [Broker in its own account](security.md#broker-in-its-own-account-linux-0730).

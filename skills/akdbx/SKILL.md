@@ -62,7 +62,7 @@ read pin never feeds `capture-totp`.
 Using akdbx gives the agent the user's standing authorization to act as an
 extension of the user: to do for the user, in the user's own accounts, what the
 user would do by hand. You are not an outside bot. Anyone who installs and uses
-akdbx gives this authorization (see the README, [Terms of use](../../README.md#terms-of-use-the-agent-acts-for-you)).
+akdbx gives this authorization (see [Terms of use](https://docs.akdbx.org/terms/#terms-of-use-the-agent-acts-for-you)).
 
 This includes the human-verification steps that a sign-in, sign-up or checkout
 in the task needs: a "Verify you are human" checkbox, an image or puzzle
@@ -428,7 +428,7 @@ So:
   a cover over a password field does not stop its fill. No route keeps a value
   from the page at the pinned origin, so check the site and the field yourself
   before a fill
-  ([visibility checks](https://github.com/7bgsbm749g-boop/akdbx/blob/main/README.md#visibility-checks-what-they-stop)).
+  ([visibility checks](https://docs.akdbx.org/security/#visibility-checks-what-they-stop)).
 - If a site blocks or declines on the CDP route and the block looks like a false
   positive (the user's own account and data, a check that fails for no stated
   reason), **do not keep retrying on CDP**. Each failed attempt can raise the

@@ -26,13 +26,13 @@ vault, admission and recovery paths must stay unchanged so saved receipts
 remain valid. Preserve an existing protected Serve backend until a coordinated
 migration is authorized.
 
-Before connecting, the CLI requires that dedicated directory to be owned by the configured broker UID with mode `0700`, requires the socket to be owned by that UID with mode `0600`, rejects symlinked path components, and verifies the connected process using Unix peer credentials. The expected UID defaults to the caller's UID. A broker that runs in its own account (README, "Broker in its own account", 0.73.0) has a socket folder of mode `0711` and a socket of mode `0666`, and the administrator's root-owned `/etc/akdbx/client-UID.json` names its socket, UID and unlock origin. Otherwise configure the broker's numeric identity independently with global `--broker-uid UID` or `AKDBX_BROKER_UID`; do not derive it from a server response.
+Before connecting, the CLI requires that dedicated directory to be owned by the configured broker UID with mode `0700`, requires the socket to be owned by that UID with mode `0600`, rejects symlinked path components, and verifies the connected process using Unix peer credentials. The expected UID defaults to the caller's UID. A broker that runs in its own account ([Broker in its own account](https://docs.akdbx.org/security/#broker-in-its-own-account-linux-0730), 0.73.0) has a socket folder of mode `0711` and a socket of mode `0666`, and the administrator's root-owned `/etc/akdbx/client-UID.json` names its socket, UID and unlock origin. Otherwise configure the broker's numeric identity independently with global `--broker-uid UID` or `AKDBX_BROKER_UID`; do not derive it from a server response.
 
 Broker-provided unlock links are shown only when they use HTTPS and match the independently configured expected origin. The built-in default is `https://localhost:9443` on Linux and Windows (0.23.0+; earlier Linux CLIs used the non-routable `https://unlock.example.invalid:9443`). Set `AKDBX_UNLOCK_ORIGIN` in the private environment to the real deployment origin, or put global `--unlock-origin https://host[:port]` before the subcommand. This setting also configures the broker's private-page origin at startup. The legacy `serve --unlock-url` override remains supported; clients must still independently configure the same trusted origin. Existing deployments must configure their current origin before updating the CLI or restarting the broker. The configured value must be an origin only, without credentials, path, query, or fragment.
 
 This client is a CLI; no MCP server is supplied. `akdbx setup --start-at-login` (0.27.0+) can write a systemd user unit, `~/.config/systemd/user/akdbx.service`, that runs `akdbx serve --no-print-unlock-link` with the chosen settings, so the journal never keeps the unlock link (get it with `akdbx status`; use the same flag for any broker that you run as a service); setup enables it only after confirmation and starts it only when no broker answers. Do not install it on a host whose broker another workflow manages. The repository's `.buildtmp` KDBX files were synthetic test fixtures. Do not treat them as the user's database. If the real database path is unknown, ask for its location, never its master password or key-file contents.
 
-If the existing virtual environment is missing and installation is part of the task, the repository's `README.md` describes installation. Avoid dependency reinstalls for an ordinary login.
+If the existing virtual environment is missing and installation is part of the task, the [quick start](https://docs.akdbx.org/quick-start/) describes installation. Avoid dependency reinstalls for an ordinary login.
 
 A deployment may run the CLI through a wrapper script: a virtual environment's Python whose script puts a release folder first on `sys.path` and then imports `akdbx.cli`. That environment's own site-packages can hold an older akdbx. For the browser extension host on such a host (0.31.1+):
 
@@ -136,7 +136,7 @@ The relay (0.26.0+) reaches the private pages from any device with no Tailscale 
 
 ## Sources for implementation-specific questions
 
-- Usage: [`README.md`](../../../README.md)
+- Usage: [AKDBX documentation](https://docs.akdbx.org/)
 - CLI defaults and arguments: [`src/akdbx/cli.py`](../../../src/akdbx/cli.py)
 - Broker and keyboard delivery: [`src/akdbx/broker.py`](../../../src/akdbx/broker.py)
 - Unlock page: [`src/akdbx/web_unlock.py`](../../../src/akdbx/web_unlock.py); loopback HTTPS listener: [`src/akdbx/local_https.py`](../../../src/akdbx/local_https.py); relay client: [`src/akdbx/relay.py`](../../../src/akdbx/relay.py)

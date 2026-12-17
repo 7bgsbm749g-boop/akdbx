@@ -89,7 +89,7 @@ Serve and the [browser native host for authenticator capture](#authenticator-cap
   `<iframe>` owners and captures secrets in the top document, as the CDP route
   does. Neither route refuses a click-through cover (from 0.61.4). The experimental Enhanced
   security pixel check of fill extension 0.5.0 to 0.15.x is removed after
-  0.52.0 ([visibility checks](../README.md#visibility-checks-what-they-stop)).
+  0.52.0 ([visibility checks](security.md#visibility-checks-what-they-stop)).
   Pairing is held in memory only: a
   browser or broker restart needs a new pairing with the master password.
 
@@ -98,7 +98,7 @@ Serve and the [browser native host for authenticator capture](#authenticator-cap
 A program that runs as your Windows user can stop a broker of that user, change
 the files that start it, and start a fake broker that shows a fake unlock page.
 A broker in its own Windows account stops this, as on Linux
-([Broker in its own account](../README.md#broker-in-its-own-account-linux-0730)):
+([Broker in its own account](security.md#broker-in-its-own-account-linux-0730)):
 programs of your user cannot open its process or its files, and they can use
 its pipes only as clients (from 0.83.0 they can add an instance of its SSH
 agent pipe, which reaches no key: see `--ssh-agent` below). 0.79.0
@@ -138,7 +138,7 @@ parts after it describe what it does, for a setup by hand.
   that the command reported; `--json` prints it as `service`), then run the
   command with the new `--relay-url`. `--ssh-agent` (0.83.0; or the answer
   that `akdbx setup --ssh-agent` saved, and later the last run's) adds the
-  broker's [SSH agent](../skills/akdbx/references/ssh.md) on the pipe
+  broker's [SSH agent](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/ssh.md) on the pipe
   `\\.\pipe\akdbx-USER-ssh` (`--json` prints it as `ssh_auth_sock`; with
   the Windows OpenSSH client, `akdbx ssh env --shell powershell` and
   `akdbx ssh git-setup` use it); `--no-ssh-agent` removes it. Windows OpenSSH
@@ -393,7 +393,7 @@ parts after it describe what it does, for a setup by hand.
   "Always notify" (the top position), so that no program can use the
   auto-elevation of Windows tools to become administrator without a prompt on
   the secure desktop; a standard account for daily work is better.
-- The [memory block](../README.md#security-model) of 0.66.0 applies in the broker account as well.
+- The [memory block](security.md#security-model) of 0.66.0 applies in the broker account as well.
 - CI (`windows-isolated`) starts a real broker in a second local account with
   `--client-sid` of the runner's account, which unlocks and searches through the
   trust file's pipe. The same user without administrator rights (the token that
@@ -433,7 +433,7 @@ sends one to a WinForms or WPF control yet. UWP, WinUI and Qt controls are not
 proven. Legacy numeric HWND pins support usernames, TOTP and SMS codes.
 Browser pages keep using DOM delivery. The caller asserts the service used by
 the native app; an HWND cannot attest a tab, URL or DOM field. See
-[Native desktop fields](../skills/akdbx/references/native-fields.md).
+[Native desktop fields](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/native-fields.md).
 
 ## Install and prepare private files
 
@@ -464,7 +464,7 @@ root is trusted on Linux.
 each change: the system check, the vault and key-file checks, the
 certificate, the access method, a logon task, the extension host and build,
 the capture host and the skill junction. It works the same way as on Linux;
-see [Quick start: akdbx setup](../README.md#quick-start-akdbx-setup).
+see [Quick start: akdbx setup](quick-start.md#quick-start-akdbx-setup).
 
 ```powershell
 .\.venv\Scripts\akdbx.exe setup
@@ -672,7 +672,7 @@ costs and how an interrupted rotation finishes.
 From 0.22.0 the Chromium native host that captures a website's authenticator
 setup QR also runs on Windows. The extension and the review flow are the same
 as on Linux; see the skill's
-[private import reference](../skills/akdbx/references/private-import.md).
+[private import reference](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/private-import.md).
 
 The broker serves a separate capture pipe whose name is its RPC pipe name plus
 `-capture` (for example `\\.\pipe\akdbx-SID-SESSION-capture`). The pipe
@@ -725,7 +725,7 @@ your everyday Helium, Chrome, Edge, Chromium, Brave or Firefox 153+, without a r
 debugging port gives every process of the same user full control of that
 profile; the extension route removes that need. Agents use it with
 `--route extension`, and you can click the extension yourself to fill a
-focused field. See the skill's [extension route](../skills/akdbx/references/extension.md)
+focused field. See the skill's [extension route](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md)
 for the commands, capabilities and security model.
 
 From 0.49.0, `--browser chromium` shares Helium’s registry registration and
@@ -880,8 +880,8 @@ and field with the authorized browser tool, focus the field, then:
 is needed. If the URL contains a private token, pass `--top-url-file FILE` in
 place of `--top-url`; the file must be a private file of the current user. Login pins add `--mode login --username-selector USERNAME_SELECTOR`
 with the username focused. The skill's
-[password field delivery](../skills/akdbx/references/target-fill.md) and
-[password writes](../skills/akdbx/references/password-writes.md) references
+[password field delivery](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/target-fill.md) and
+[password writes](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/password-writes.md) references
 apply without change. The CLI checks `status` first and refuses a
 password-bearing request before dispatch when the broker has no password
 browser profile.
@@ -972,8 +972,8 @@ permissions.
 ## Merge and admission
 
 `merge`, `admit` and `merge-status` follow the Linux contract in the skill's
-[merge](../skills/akdbx/references/merge.md) and
-[snapshot admission](../skills/akdbx/references/snapshot-admission.md)
+[merge](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/merge.md) and
+[snapshot admission](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/snapshot-admission.md)
 references: the same request checks, receipts, verification order and failure
 states. Snapshot admission keeps its review status: read that reference before
 any use.
