@@ -34,21 +34,26 @@ def xdo(*args, timeout=12):
 
 
 def visible_window(name, timeout):
-    """The newest visible window with this title.
+    """The last visible window with this title that xdotool lists.
 
     xdotool exits 1 when no window matches yet, and also when a window closes while it reads
     the window tree (an X BadWindow error ends the process, even with --sync). A starting
     browser opens and closes windows, so search again until the deadline.
     """
     deadline = time.monotonic() + timeout
-    while True:
-        found = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', name], text=True,
-                               capture_output=True, timeout=12)
+    error = 'no search finished'
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            found = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', name], text=True,
+                                   capture_output=True, timeout=min(12, left))
+        except subprocess.TimeoutExpired:
+            error = 'the last search did not finish'
+            continue
         if found.returncode == 0 and found.stdout.split():
             return found.stdout.split()[-1]
-        if time.monotonic() > deadline:
-            raise AssertionError(f'no visible window named {name!r}: {found.stderr.strip()}')
-        time.sleep(.25)
+        error = found.stderr.strip() or f'exit status {found.returncode}'
+        time.sleep(max(0, min(.25, deadline - time.monotonic())))
+    raise AssertionError(f'no visible window named {name!r} within {timeout} s: {error}')
 
 
 @contextlib.contextmanager
