@@ -2,6 +2,8 @@ package org.akdbx.provider
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import org.json.JSONArray
 import okhttp3.CertificatePinner
@@ -11,11 +13,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.Signature
+import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -24,6 +28,7 @@ fun ByteArray.hash() = MessageDigest.getInstance("SHA-256").digest(this)
 fun ByteArray.url64(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(this)
 fun String.bytes64(): ByteArray = Base64.getUrlDecoder().decode(this)
 fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+private fun ByteArray.has(part: ByteArray) = (0..size - part.size).any { i -> part.indices.all { this[i + it] == part[it] } }
 
 val Context.config get() = getSharedPreferences("provider", Context.MODE_PRIVATE)
 val Context.localMode get() = config.getBoolean("local", false)
@@ -39,6 +44,7 @@ private const val OLD_DEVICE = "akdbx-device-v1"
 // One unlock lets the key sign for this long: a sign-in signs twice (the account list, then the choice).
 const val AUTH_SECONDS = 60
 private val domain = "akdbx-android-v1\u0000".toByteArray()
+private const val ATTESTATION = "1.3.6.1.4.1.11129.2.1.17"
 internal val http = OkHttpClient.Builder()
     .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
     .callTimeout(15, TimeUnit.SECONDS).build()
@@ -71,10 +77,19 @@ internal class Remote private constructor(val origin: String, val pin: String, v
 
         /** A pairing of an older version, whose key works without the user's unlock, is removed. */
         fun upgrade(context: Context): Boolean {
-            if (!context.config.contains("pin") || hasKey()) return false
-            forget(context)
-            return true
+            if (!context.config.contains("pin")) return false
+            // Only a missing key shows an older pairing: a failed Keystore lookup keeps the pairing.
+            val present = runCatching { store().containsAlias(DEVICE) }.getOrNull() ?: return false
+            return !present && runCatching { forget(context) }.isSuccess
         }
+
+        // The key of an unfinished pairing with this broker stays, so that an approval of its device code still works.
+        private fun reusable(challenge: ByteArray, userAuth: Boolean): Boolean = runCatching {
+            val leaf = store().getCertificate(DEVICE) as X509Certificate
+            val key = store().getKey(DEVICE, null) as PrivateKey
+            val info = KeyFactory.getInstance(key.algorithm, "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java)
+            info.isUserAuthenticationRequired == userAuth && leaf.getExtensionValue(ATTESTATION).has(challenge)
+        }.getOrDefault(false)
 
         // The key is made in the phone's secure hardware and attested for this broker's TLS key. Each use needs
         // the user's biometric or screen lock, except in the instrumented lab, which cannot unlock.
@@ -105,11 +120,19 @@ internal class Remote private constructor(val origin: String, val pin: String, v
                     require(response.isSuccessful)
                     response.handshake!!.peerCertificates.first()
                 }
-            // A new connection gets a new key, attested for this broker.
-            store().deleteEntry(OLD_DEVICE)
-            store().deleteEntry(DEVICE)
-            generate((domain + cert.publicKey.encoded).hash(), userAuth)
-            val public = store().getCertificate(DEVICE).publicKey.encoded
+            // A connection to another broker gets a new key, attested for that broker.
+            val challenge = (domain + cert.publicKey.encoded).hash()
+            val public = try {
+                if (!reusable(challenge, userAuth)) {
+                    store().deleteEntry(OLD_DEVICE)
+                    store().deleteEntry(DEVICE)
+                    generate(challenge, userAuth)
+                }
+                store().getCertificate(DEVICE).publicKey.encoded
+            } catch (e: Exception) {
+                throw Refusal("This phone could not make its device key in its secure hardware. Connect the phone " +
+                    "to the internet and try again, also after a system update. A device vault works without it.")
+            }
             val device = (domain + cert.publicKey.encoded + public).hash().hex().take(32)
             return Remote(origin, CertificatePinner.pin(cert), device, transport)
         }
@@ -167,12 +190,20 @@ internal class Remote private constructor(val origin: String, val pin: String, v
     fun check() = call(JSONObject().put("kind", "status").put("attestation",
         JSONArray(store().getCertificateChain(DEVICE).map { it.encoded.url64() })))
 
+    // The key signs only within its unlock: initSign throws UserNotAuthenticatedException before any request.
+    private fun signer(): Signature = try {
+        Signature.getInstance("SHA256withECDSA").apply { initSign(store().getKey(DEVICE, null) as PrivateKey) }
+    } catch (e: KeyPermanentlyInvalidatedException) {
+        throw Refusal("The device key stopped working because the screen lock was removed or reset. " +
+            "Forget this broker and pair again.")
+    }
+
     override fun call(request: JSONObject): JSONObject {
         // Only a registration commits the vault and can take minutes; the nonce fetch stays quick.
         val slow = request.optString("kind") == "create"
+        val signer = signer()
         val data = JSONObject(request.toString()).put("nonce", post(JSONObject()).getString("nonce")).toString()
-        val signature = Signature.getInstance("SHA256withECDSA").run {
-            initSign(store().getKey(DEVICE, null) as PrivateKey)
+        val signature = signer.run {
             update(domain)
             update(data.toByteArray())
             sign()

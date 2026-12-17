@@ -217,7 +217,8 @@ def handle_pairing(handler, state):
             send(HTTPStatus.NOT_FOUND, '<p>This pairing request expired. Open akdbx in the browser again.</p>')
             return True
         if mobile:
-            send(HTTPStatus.OK, '<p>Android is paired until the vault locks or the broker restarts.</p>', SUCCESS_TITLE)
+            send(HTTPStatus.OK, '<p>Approved. Select Check approval on the phone to finish the pairing. It lasts '
+                                'until the vault locks or the broker restarts.</p>', SUCCESS_TITLE)
             return True
         send(HTTPStatus.OK, '<p>The extension stays paired until the browser or the broker restarts. '
                             'You may close this page.</p>', SUCCESS_TITLE)

@@ -93,7 +93,8 @@ def device(tmp_path, certificates, template):  # noqa: F811
     database = tmp_path / 'test.kdbx'
     shutil.copyfile(template, database)
     vault = PyKeePass(str(database), password=MASTER)
-    vault.add_entry(vault.root_group, 'Mobile test', 'mobile-test', 'test-password', url=WEB)
+    entry = vault.add_entry(vault.root_group, 'Mobile test', 'mobile-test', 'test-password', url=WEB)
+    entry.otp = 'otpauth://totp/Mobile?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'  # RFC 6238 test key
     vault.save()
     broker = Broker(None, RecordingTyper())
     server, _ = start_local_unlock_server(broker, database, None, f'https://localhost:{free_port()}', cert, key)
@@ -140,6 +141,7 @@ def test_native_registration_and_browser_assertion(device):
     result = d.call(**create)
     assert 'PRIVATE KEY' not in json.dumps(result)
     cred = rp.register_complete(state, result['credential']).credential_data
+    assert not d.broker.fill_log.lines  # a registration delivers no secret
     assert d.call(**create) == mobile.DENIED
     opts, state = rp.authenticate_begin([cred])
     data = pk.client_data_json('webauthn.get', opts.public_key.challenge, WEB) + b' '
@@ -149,6 +151,9 @@ def test_native_registration_and_browser_assertion(device):
     ref = d.call(**request)['choices'][0]['selection']
     assert d.call(**dict(request, hash=pk.b64url(bytes(32))), selection=ref) == mobile.DENIED
     reply = d.call(**request, selection=ref)['credential']
+    line = dict(d.broker.fill_log.lines[-1])
+    assert line['mode'] == 'passkey' and line['route'] == mobile.PHONE_ROUTE and line['outcome'] == 'filled'
+    assert reply['response']['signature'] not in json.dumps(line)
     reply['response']['clientDataJSON'] = pk.b64url(data)
     assert rp.authenticate_complete(state, [cred], reply) == cred
 
@@ -247,7 +252,8 @@ def test_android_keystore_to_loopback_broker(device):
             for line in process.stdout:
                 if line.startswith('INSTRUMENTATION_STATUS: code='):
                     d.code = line.strip().split('=')[-1]
-                    assert d.approve(d.pair(passwords=True)) == 200
+                    # The lab's own call after the approval sends the attestation of the emulator's key.
+                    assert d.approve(d.pair(passwords=True), attest=False) == 200
                     run('shell', 'run-as', 'org.akdbx.provider.debug', 'touch', 'cache/broker-approved')
                 if line.strip() == 'INSTRUMENTATION_CODE: -1':
                     assert process.wait(timeout=10) == 0
@@ -290,6 +296,13 @@ def test_each_delivery_to_the_phone_adds_a_fill_log_line(device):
     assert line['action'] == 'android-phone' and line['route'] == mobile.PHONE_ROUTE
     assert line['outcome'] == 'filled' and line['mode'] == 'password' and line['session'] is None
     assert line['entry'] == {'title': 'Mobile test', 'site': WEB} and line['target_site'] == WEB
+    # An authenticator code too.
+    request = dict(kind='totp', origin=WEB)
+    selection = next(c['selection'] for c in d.call(**request)['choices'] if c['username'] == 'mobile-test')
+    assert d.call(**request, selection=selection)['code'].isdigit()
+    assert len(d.broker.fill_log.lines) == 2
+    line = dict(d.broker.fill_log.lines[-1])
+    assert line['mode'] == 'totp' and line['route'] == mobile.PHONE_ROUTE and line['outcome'] == 'filled'
     # The review of fills that named no session shows it.
     review = d.broker.dispatch({'action': 'fill-session-start', 'label': 'check'})
     ended = d.broker.dispatch({'action': 'fill-session-end', 'fill_session': review['fill_session']})

@@ -1,7 +1,9 @@
 # AKDBX for Android
 
 Android 14 or later can use AKDBX as a credential provider and an autofill service.
-An Android 15 emulator works too. Set a screen lock first. Use a passkey on a
+An Android 15 emulator works with a device vault only: a paired broker checks
+that the phone's secure hardware made its key, and an emulator has no such
+hardware. Set a screen lock first. Use a passkey on a
 test account before relying on it for access. Keep another way to sign in.
 
 AKDBX follows the phone's light or dark theme by default. Tap the half-filled

@@ -133,10 +133,10 @@ class RequestActivity : Screen() {
             choices.forEach { choice ->
                 val name = choice.getString("username").ifEmpty { "Unnamed account" }
                 button(name + "\n" + choice.getString("title")) {
-                    fun complete() = work("Completing request", error, {
+                    // The unlock of "Verify and continue" usually still holds; after it ends, the user unlocks again.
+                    keyWork(name, caller.destination, "Completing request", error, {
                         vault.call(request.put("selection", choice.getString("selection")))
                     }, ::deliver)
-                    if (local) complete() else unlockKey(name, caller.destination) { complete() }
                 }
             }
             button("Cancel") { finish() }
