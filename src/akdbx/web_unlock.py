@@ -699,6 +699,10 @@ class UnlockState:
         self.unlock_lock = threading.Lock()
         # Security-key quick unlock setups, kept next to the unlock-link block.
         self.quick = QuickUnlock(broker.unlock_notifications, vault_id(database))
+        approvals = getattr(broker, 'fill_approvals', None)
+        if approvals is not None:
+            # The fill budget and its passkeys belong to one vault file too.
+            approvals.vault = vault_id(database)
         # The replies to the private pages' forms, for a page that loses one.
         self.results = PageResults()
         # Restore a block from before a restart before the page serves.

@@ -40,7 +40,8 @@ def _webview_page_arg(args, caps):
 COMMAND = 'android'
 FILL_ERROR = re.compile(r"(autofill (not started|outcome uncertain|failed)|vault locked|identity record|card record"
                         r"|passwordless record|captured secret record|save outcome uncertain|request failed"
-                        r"|mode must|unknown or expired handle|invalid handle|fill budget reached)[^\n]{0,300}")
+                        r"|mode must|unknown or expired handle|invalid handle|fill budget reached"
+                        r"|the fill budget state cannot be read)[^\n]{0,300}")
 FILLS = {'fill', 'fill-totp', 'google-sign-in'}
 # Response budgets in seconds. The fill-start deadline stays 4 seconds; a fill
 # that started may take the helper's whole run (android_route.FILL_REPLY_TIMEOUT).

@@ -136,7 +136,7 @@ def valid_receipt(args, response):
             return False
         if args.command in {'pin-identity-target', 'fill-identity'} and response == TARGET_REFUSED:
             return True
-        if args.command == 'fill-identity' and response == fill_approvals.REFUSED:
+        if args.command == 'fill-identity' and response in fill_approvals.REFUSALS:
             return True
         if args.command == 'pin-identity-target' and reasons.valid_refusal(response, 'identity fill'):
             return True

@@ -55,20 +55,26 @@ akdbx approve --handle HANDLE --label 'sign in to example.com' [--minutes 60]
 ```
 
 with the handle of the refused fill (repeat `--handle` for up to 32 entries).
-It gives you the private link. The page names the entries (title, account and
-site), the task and the time. Approve only a task that you asked for: select
+It gives you the private link. The page names the entries (the kind, title and
+group; the account and site of a login; the brand and last four digits of a
+card), the task and the time. Approve only a task that you asked for: select
 **Approve with your passkey** and confirm on the phone or the key. The broker
 checks the passkey's signature over a one-time challenge of that page, its
 address, and that you confirmed it (user verification). Then the agent fills
 again. An approval lasts the minutes that it names (at most 24 hours), or
-until the broker restarts.
+until the broker restarts. A change to the vault (an edit, a save or a merge)
+before you approve ends the link; the agent then asks again.
 
 ## Status and removal
 
 `akdbx approver status` shows whether a passkey is set up, how many new entries
 were filled in the last 24 hours, and the open approvals. `akdbx approver
 remove` prints a private link that needs the master password; it removes every
-approval passkey, and fills then have no budget.
+approval passkey of the vault, and fills then have no budget.
+
+The passkey and the budget belong to one vault file. A broker started with
+another vault has no budget until you set up a passkey for that vault, and it
+keeps the setup of the first vault.
 
 The broker keeps the passkey's public key and which entries it filled and when
 (the entry IDs, no titles and no secrets) in its private state folder, beside

@@ -50,12 +50,14 @@ def handle_fill_approvals(handler, state):
             send(HTTPStatus.CONFLICT, '<p>No approval passkey is set up for this address. Set one up with '
                                       '<code>akdbx approver enroll</code>.</p>')
             return True
-        rows = ''.join(f'<li><strong>{html.escape(title)}</strong> {html.escape(user)} <code>{html.escape(site)}</code></li>'
-                       for title, user, site in page.entries)
+        rows = ''.join(f'<li style="white-space: pre-wrap">{kind} <strong>{html.escape(title)}</strong>'
+                       + (f', group <code>{html.escape(group)}</code>' if group else '')
+                       + (f', {html.escape(detail)}' if detail else '') + '</li>'
+                       for kind, title, group, detail in page.entries)
         label = f' for the task <strong>{html.escape(page.label)}</strong>' if page.label else ''
         send(HTTPStatus.OK, (
-            f'<p>An agent asks to fill these entries{label}. They were not filled recently, so they need your '
-            f'approval. The approval lasts {page.minutes} minutes. Approve only a task that you asked for.</p>'
+            f'<p>An agent asks for your approval to fill these entries{label}. The approval lasts {page.minutes} '
+            'minutes. Approve only a task that you asked for.</p>'
             f'<ul>{rows}</ul>'
             f'<p><button type="button" data-fill-approve data-action="{APPROVE_ROUTE}" '
             f'data-token="{html.escape(token, quote=True)}" data-rp="{html.escape(rp_id, quote=True)}" '

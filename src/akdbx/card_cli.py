@@ -250,7 +250,7 @@ def run(args, request):
                 return 1
         response = request(payload, **(fill_reply(caps) if args.command == 'fill-card' else {}), **handoff)
         if not valid_receipt(args.command, response, args) and not (
-                args.command == 'fill-card' and response == fill_approvals.REFUSED):
+                args.command == 'fill-card' and response in fill_approvals.REFUSALS):
             raise ValueError
     except Exception:
         print('Card operation outcome unconfirmed; response withheld. Do not retry a fill automatically.', file=sys.stderr)

@@ -1091,7 +1091,8 @@ in the log. `akdbx fill-log` prints the whole log.
 When the user set up an approval passkey (0.91.0), a fill of an entry that was
 not filled in the last 30 days is refused after 3 new entries in 24 hours, with
 an error that starts `fill budget reached`. Nothing was filled, and the handle
-and the pin are still valid. Ask the user for an approval:
+and the pin were not used up, but they still expire (the handle after 5
+minutes, the pin after 30 seconds). Ask the user for an approval:
 
 ```bash
 akdbx approve --handle 'HANDLE' --label 'sign in to example.com'
@@ -1100,8 +1101,10 @@ akdbx approve --handle 'HANDLE' --label 'sign in to example.com'
 
 Name every entry that the task still needs with `--handle` (up to 32), so the
 user approves once. Give the link only to the user, say which entries and why,
-and wait for them to approve it on their phone or security key. Then fill
-again. If the link expired, search again for new handles. Never ask the user to
+and wait for them to approve it on their phone or security key. Then pin the
+field again and fill. The approval is for the entry, so if the handle expired,
+search again: a new handle of the same entry fills. If the link expired, or
+the vault changed before the user approved, run `akdbx approve` again. Never ask the user to
 remove the passkey or to change the budget. `akdbx approver status` shows the
 budget without secrets.
 

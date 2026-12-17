@@ -48,12 +48,12 @@ class Lab:
     def __init__(self, broker, server, cert, now):
         self.broker, self.server, self.cert, self.now = broker, server, cert, now
         self.host = urlsplit(server.local_origin).netloc
-        self.delivered = True
+        self.delivered, self.stub = True, True
         real = broker._dispatch_request
 
         def dispatch(request, delivery_ready=None):
             # A fill route that delivers (or not), so the budget is all that this test checks.
-            if request.get('action') in fill_approvals.ACTIONS:
+            if self.stub and request.get('action') in fill_approvals.ACTIONS:
                 self.broker._resolve(request['handle'])
                 return {'ok': True, 'filled': 'totp'} if self.delivered else {'ok': False, 'error': 'no target'}
             return real(request, delivery_ready=delivery_ready)
@@ -139,8 +139,21 @@ def test_the_budget_limits_new_entries_after_a_passkey_is_set_up(lab):
     assert lab.fill(entries[1])[1] == REFUSED
     # The state is saved: a new broker process keeps the passkey and the uses.
     again = fill_approvals.FillApprovals(lab.broker, lab.broker.unlock_notifications, clock=lambda: lab.now[0])
-    assert again.hold('fill', entries[1]) == (None, REFUSED)
+    again.vault = lab.broker.fill_approvals.vault
+    assert again.vault and again.hold('fill', entries[1]) == (None, REFUSED)
     assert again.hold('fill', entries[5])[0].kind == 'recent'
+    # The budget belongs to the vault file: a broker started with another vault has none.
+    again.vault = 'another vault'
+    assert again.hold('fill', entries[1]) == (None, None)
+    # Two fills of one new entry at the same time take one place, even when the first delivers nothing.
+    lab.now[0] += DAY + 1
+    approvals = lab.broker.fill_approvals
+    first, second = approvals.hold('fill', entries[2])[0], approvals.hold('fill', entries[2])[0]
+    assert first.kind == second.kind == 'new'
+    approvals.settle(first, False)
+    approvals.settle(second, True)
+    assert approvals.hold('fill', entries[2])[0].kind == 'recent'
+    assert lab.broker.dispatch({'action': 'approver-status'})['new_today'] == 1
 
 
 def test_an_approval_page_names_the_entries_and_needs_the_passkey(lab):
@@ -158,6 +171,7 @@ def test_an_approval_page_names_the_entries_and_needs_the_passkey(lab):
     path = path.path + '?' + path.query
     code, page = lab.page(path)
     assert code == 200 and b'Entry 3' in page and b'sign in to site3' in page and b'30 minutes' in page
+    assert b'Login <strong>Entry 3</strong>, user3 https://site3.example' in page
     challenge = re.search(rb'data-challenge="([^"]+)"', page).group(1).decode()
     token = path.split('token=')[1]
     origin = lab.server.local_origin
@@ -185,6 +199,43 @@ def test_an_approval_page_names_the_entries_and_needs_the_passkey(lab):
     for _ in range(2):
         lab.page(path, dict(token=path.split('token=')[1], **passkey.answer(challenge, 'https://localhost:1')))
     assert lab.page(path)[0] == 404
+    # A change to the vault ends an open link: its page could describe an entry as it was.
+    path = lab.link(action='approve', handles=[lab.broker._new_handle(entries[4])])
+    assert lab.page(path)[0] == 200
+    lab.broker.writes.invalidate_revision()
+    assert lab.page(path)[0] == 404
+
+
+def test_a_real_password_fill_keeps_its_pin_when_refused_and_fills_once_approved(lab, monkeypatch):
+    import test_broker
+    passkey = Passkey()
+    assert lab.setup(lab.unlock_for_setup(), passkey)[0] == 200
+    entries = [lab.entry(n) for n in range(6)]
+    for entry in entries[:3]:
+        assert lab.fill(entry)[1]['ok']
+    # The real password route from here on, with a pin of the entry's page.
+    lab.stub = False
+    monkeypatch.setattr(test_broker.Entry, 'url', 'https://site4.example')
+    pin = test_broker.target_request(lab.broker, 'password')
+    handle = lab.broker._new_handle(entries[4])
+    request = dict(action='fill', handle=handle, mode='password', **pin)
+    assert lab.broker.dispatch(dict(request)) == REFUSED and lab.broker.typer.events == []
+    # One approval names two entries; the agent fills one of them with the same handle and pin.
+    receipt = lab.broker.dispatch(dict(action='approve', handles=[handle, lab.broker._new_handle(entries[5])],
+                                       minutes=5))
+    path = urlsplit(receipt['private_url'])
+    path = path.path + '?' + path.query
+    challenge = re.search(rb'data-challenge="([^"]+)"', lab.page(path)[1]).group(1).decode()
+    answer = passkey.answer(challenge, lab.server.local_origin)
+    assert lab.page(path, dict(token=path.split('token=')[1], **answer))[0] == 200
+    reply = lab.broker.dispatch(dict(request))
+    assert reply['ok'] and reply['filled'] == 'password'
+    assert lab.broker.typer.events == [('type', 'test-password')]
+    assert lab.broker.dispatch({'action': 'approver-status'})['new_today'] == 3
+    # When the approval ends, the entry that was not filled needs a new one.
+    lab.now[0] += 5 * 60 + 1
+    lab.stub = True
+    assert lab.fill(entries[5])[1] == REFUSED and lab.fill(entries[4])[1]['ok']
 
 
 def test_the_setup_refuses_a_passkey_that_the_vault_holds_and_removal_needs_the_password(lab):
