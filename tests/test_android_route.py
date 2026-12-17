@@ -871,14 +871,19 @@ def test_webview_several_focused_pages_are_listed_and_chosen_with_page(device_fi
         {'id': 'P2', 'url': 'https://dogile.example/', 'fields': [{'selector': '#x', 'type': 'text', 'focused': False}]},
     ])
     broker, _ = webview_broker(device_file, {SOCKET: fake})
+    # Step one: the list carries only each page's key and origin, no fields and no URL.
     inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
     assert inspected['site'] is None and 'more than one' in inspected['site_note'] and 'fields' not in inspected
     by_origin = {p['origin']: p for p in inspected['pages']}
     assert set(by_origin) == {'https://login.microsoftonline.com', 'https://dogile.example'}
     login = by_origin['https://login.microsoftonline.com']
-    assert login['page'] == android_route._page_key(SOCKET, 'P1') and login['fields'][0]['focused'] is True
+    assert login['page'] == android_route._page_key(SOCKET, 'P1') and set(login) == {'page', 'origin'}
     # No URL leaks: only the origin.
     assert '/saml2' not in json.dumps(inspected) and fake.closed
+    # Step two: inspect --page reads only the chosen page's fields, in the single-page shape.
+    one = broker.dispatch({'action': 'android-inspect', 'device': 'phone', 'page': login['page']})
+    assert one['site'] == {'origin': 'https://login.microsoftonline.com', 'source': 'webview', 'app_proof': 'approval'}
+    assert 'pages' not in one and one['fields'][0]['field'] == '#i0116'
     # Without --page the pin refuses with a short note that points to inspect; never a wrong fill.
     refused = pin(broker, mode='username', field='#i0116')
     assert refused['ok'] is False and 'more than one' in refused['error'] and len(refused['error']) <= 300
@@ -938,6 +943,18 @@ def test_webview_pages_are_gathered_across_sockets(device_file):
     assert a.closed and b.closed
 
 
+def test_webview_incomplete_scan_refuses_rather_than_looking_unambiguous(device_file, monkeypatch):
+    # The shared attach budget runs out before every socket is scanned: the candidate set may be
+    # incomplete, so inspect must refuse, never present a partial list as the whole truth.
+    a = WebViewCDP([{'id': 'P1', 'url': 'https://login.example/', 'fields': LOGIN_FIELD}])
+    b = WebViewCDP([{'id': 'P1', 'url': 'https://other.example/', 'fields': LOGIN_FIELD}])
+    sockets = {'webview_devtools_remote_10': a, 'webview_devtools_remote_20': b}
+    broker, _ = webview_broker(device_file, sockets)
+    monkeypatch.setattr(android_route, 'TAB_ATTACH_BUDGET', 0.0)
+    assert 'too many tabs' in broker.dispatch({'action': 'android-inspect', 'device': 'phone'})['site_note']
+    assert a.closed and b.closed
+
+
 def test_node_id_fill_is_blocked_when_the_web_view_shows_several_pages(device_file):
     # Security: an approved debuggable app must not fall through to the accessibility
     # fill (which has no page-origin check) when its web view shows several pages.
@@ -984,14 +1001,36 @@ def test_cli_pin_page_needs_broker_support_and_a_valid_key(capsys):
     assert code == 1 and [r['action'] for r in sent] == ['ping'] and 'page value' in out.out
 
 
+@pytest.mark.parametrize('version', [0, 2, True, 'yes', None])
+def test_cli_page_gate_requires_the_exact_protocol_version(capsys, version):
+    # A different (or bool, or missing) android_webview_pages value is not this protocol: refuse, send nothing.
+    for command in ('pin', 'inspect'):
+        argv = ['android', command, '--device', 'phone', '--page', 'a' * 16]
+        if command == 'pin':
+            argv += ['--mode', 'username', '--field', '#u']
+        code, sent, out = run_cli(argv, [], capsys, capabilities={**caps(), 'android_webview_pages': version})
+        assert code == 1 and [r['action'] for r in sent] == ['ping'] and '0.86.2' in out.out
+
+
+def test_cli_inspect_page_is_sent_only_with_broker_support(capsys):
+    argv = ['android', 'inspect', '--device', 'phone', '--page', 'a' * 16]
+    one = dict(ok=True, device='phone', app={}, speak_password=False,
+               site={'origin': 'https://login.example', 'source': 'webview', 'app_proof': 'approval'},
+               fields=[{'field': '#i0116', 'kind': 'app'}])
+    code, sent, _ = run_cli(argv, [one], capsys, capabilities={**caps(), 'android_webview_pages': 1})
+    assert code == 0 and sent[1]['action'] == 'android-inspect' and sent[1]['page'] == 'a' * 16
+
+
 def test_cli_accepts_the_several_pages_inspection_shape(capsys):
-    pages = [{'page': 'a' * 16, 'origin': 'https://login.example', 'fields': []},
-             {'page': 'b' * 16, 'origin': 'https://other.example', 'fields': []}]
+    pages = [{'page': 'a' * 16, 'origin': 'https://login.example'},
+             {'page': 'b' * 16, 'origin': 'https://other.example'}]
     shape = dict(ok=True, device='phone', app={}, speak_password=False, site=None,
                  site_note=android_route.SEVERAL_PAGES_NOTE, pages=pages)
     assert android_cli.valid('inspect', shape)
-    assert not android_cli.valid('inspect', dict(shape, pages=[{'page': 'nothex', 'origin': 'x', 'fields': []}]))
-    assert not android_cli.valid('inspect', dict(shape, pages=[{'page': 'a' * 16, 'origin': 'https://x'}]))
+    # Each entry is exactly {page, origin}: a bad key, a missing origin, or a field read in the list is refused.
+    assert not android_cli.valid('inspect', dict(shape, pages=[{'page': 'nothex', 'origin': 'x'}]))
+    assert not android_cli.valid('inspect', dict(shape, pages=[{'page': 'a' * 16}]))
+    assert not android_cli.valid('inspect', dict(shape, pages=[{'page': 'a' * 16, 'origin': 'https://x', 'fields': []}]))
     code, _, out = run_cli(['android', 'inspect', '--device', 'phone'], [shape], capsys)
     assert code == 0 and json.loads(out.out)['pages'] == pages
 
