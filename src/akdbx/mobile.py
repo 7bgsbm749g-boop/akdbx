@@ -34,6 +34,7 @@ DOMAIN = b'akdbx-android-v1\0'
 DEVICE = re.compile('[0-9a-f]{32}')
 MAX_BODY = 96 * 1024
 DENIED = {'ok': False}
+MAX_LIMITS = 32
 # The fill log's route for a delivery to a paired phone: the phone asked for it, not a CLI request.
 PHONE_ROUTE = 'android-phone'
 
@@ -67,6 +68,43 @@ def _options(request):
     return parsed, site
 
 
+def _host(value):
+    """The lower-case host of an HTTPS origin or of a bare host name; None for anything else."""
+    from .totp import https_origin
+    if not isinstance(value, str) or len(value) > 256:
+        return None
+    try:
+        return https_origin(value if '://' in value else 'https://' + value)[1]
+    except Exception:
+        return None
+
+
+def _limits(request):
+    """The site hosts and group paths a pairing may use (empty: no limit), or an error text."""
+    sites, groups = request.get('sites', []), request.get('groups', [])
+    if (not isinstance(sites, list) or not isinstance(groups, list) or len(sites) > MAX_LIMITS
+            or len(groups) > MAX_LIMITS):
+        return f'name at most {MAX_LIMITS} sites and {MAX_LIMITS} groups'
+    hosts = [_host(site) for site in sites]
+    if None in hosts:
+        return 'name each site as an HTTPS origin or a host name, for example example.com'
+    paths = [group.strip('/') if isinstance(group, str) and len(group) <= 256 else '' for group in groups]
+    if '' in paths:
+        return 'name each group by its path, for example Internet/Shopping'
+    return tuple(sorted(set(hosts))), tuple(sorted(set(paths)))
+
+
+def _on_sites(site, hosts):
+    """A site is allowed when its host is a named host or a subdomain of one."""
+    host = _host(site)
+    return not hosts or host is not None and any(host == name or host.endswith('.' + name) for name in hosts)
+
+
+def _in_groups(entry, groups):
+    path = '/'.join(entry.path[:-1])
+    return not groups or any(path == group or path.startswith(group + '/') for group in groups)
+
+
 class Mobile:
     def __init__(self, broker):
         self.broker = broker
@@ -87,6 +125,10 @@ class Mobile:
             return dict(ok=True, device=device)
         if not base or self.broker.unlock_blocked or not getattr(self.broker, 'mobile_tls', False):
             return dict(ok=False, error='an unblocked broker HTTPS listener is required for Android pairing')
+        limits = _limits(request)
+        if isinstance(limits, str):
+            return dict(ok=False, error=limits)
+        sites, groups = limits
         with self.lock:
             now = self.broker.clock()
             self.pending = {k: p for k, p in self.pending.items() if p.until > now and p.device != device}
@@ -96,8 +138,10 @@ class Mobile:
             self.pending[token] = SimpleNamespace(device=device, until=now + 600, challenges={}, creates={},
                                                    key=secrets.token_bytes(32), selections={}, attested=None,
                                                    passwords=request.get('passwords') is True,
-                                                   register=request.get('register') is True)
-        return dict(ok=True, device=device, pairing_url=base + PAIR + '?token=' + token)
+                                                   register=request.get('register') is True,
+                                                   sites=sites, groups=groups)
+        return dict(ok=True, device=device, pairing_url=base + PAIR + '?token=' + token, sites=list(sites),
+                    groups=list(groups))
 
     def pairing_code(self, token):
         with self.lock:
@@ -109,6 +153,10 @@ class Mobile:
                 rights.append('create passkeys')
             if item.passwords:
                 rights.append('receive passwords and authenticator codes')
+            if item.sites:
+                rights.append('only on ' + ', '.join(item.sites) + ' (and their subdomains)')
+            if item.groups:
+                rights.append('only for entries in the groups ' + ', '.join(item.groups))
             return ' '.join(re.findall('....', item.device)) + ' — ' + ', '.join(rights)
 
     def approve(self, token):
@@ -193,6 +241,9 @@ class Mobile:
                 raise ValueError
         else:
             return DENIED
+        # A phone limited to some sites gets nothing on others.
+        if not _on_sites(site, grant.sites):
+            return DENIED
         if kind == 'create':
             if not grant.register or selected is not None:
                 return DENIED
@@ -226,7 +277,7 @@ class Mobile:
                 return DENIED
         binding = lookup.encode() + json.dumps(request, sort_keys=True).encode()
         for entry in live_entries(self.broker.vault):
-            if not _usable(entry):
+            if not _usable(entry) or not _in_groups(entry, grant.groups):
                 continue
             name = entry.username or ''
             if kind == 'get':

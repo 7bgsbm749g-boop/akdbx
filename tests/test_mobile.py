@@ -49,9 +49,9 @@ class Device:
         broker.mobile.attest = functools.partial(android_attestation.describe, roots=self.phone.roots,
                                                  apps=self.phone.apps)
 
-    def pair(self, *, register=False, passwords=False):
+    def pair(self, *, register=False, passwords=False, **limits):
         receipt = self.broker.dispatch(dict(action='android-pair', device=self.code,
-                                            register=register, passwords=passwords))
+                                            register=register, passwords=passwords, **limits))
         url = urlsplit(receipt['pairing_url'])
         return url.path + '?' + url.query
 
@@ -210,6 +210,45 @@ def test_cli_pairing_is_opt_in_and_restricts_output(capsys):
         result = json.loads(capsys.readouterr().out)
         assert set(result) == ({'device', 'ok', 'pairing_url'} if command == 'pair' else {'device', 'ok'})
         assert actions[-1] == dict(action='android-' + command, device=code, passwords=False, register=False)
+
+
+def test_a_phone_limited_to_sites_and_groups_gets_nothing_else(device):
+    d = device
+    request = dict(kind='password', origin=WEB)
+    # A named host covers its subdomains; another site gets nothing.
+    assert d.approve(d.pair(passwords=True, sites=['https://example.com'])) == 200
+    assert [c['username'] for c in d.call(**request)['choices']] == ['mobile-test']
+    assert d.call(kind='password', origin='https://other.example') == mobile.DENIED
+    assert d.approve(d.pair(passwords=True, sites=['other.example'])) == 200
+    assert d.call(**request) == mobile.DENIED
+    # A group limit hides the entries outside it (the test entry is at the top level).
+    assert d.approve(d.pair(passwords=True, groups=['Internet'])) == 200
+    assert d.call(**request)['choices'] == []
+    assert d.approve(d.pair(passwords=True, groups=['Internet/'])) == 200
+    assert d.call(**request)['choices'] == []
+    # The private page names the limits; bad limits are refused before a link exists.
+    receipt = d.broker.dispatch(dict(action='android-pair', device=d.code, sites=['example.com'], groups=['A/B']))
+    assert receipt['sites'] == ['example.com'] and receipt['groups'] == ['A/B']
+    token = receipt['pairing_url'].split('token=')[1]
+    assert 'only on example.com' in d.broker.mobile.pairing_code(token)
+    assert 'groups A/B' in d.broker.mobile.pairing_code(token)
+    for bad in (dict(sites=['http://example.com']), dict(sites=['a b']), dict(groups=['']), dict(groups=['/']),
+                dict(sites=['x.test'] * 33), dict(sites='example.com')):
+        assert d.broker.dispatch(dict(action='android-pair', device=d.code, **bad))['ok'] is False
+
+
+def test_the_pair_command_refuses_a_broker_that_ignores_limits(capsys):
+    from akdbx import android_cli, cli
+    code = 'ab' * 16
+    replies = [dict(ok=True, device=code, pairing_url=WEB + mobile.PAIR + '?token=' + 'A' * 43)]
+    args = cli.parser().parse_args(['android', 'pair', code, '--site', 'example.com', '--group', 'Internet'])
+    assert android_cli.run(args, lambda payload: replies[-1]) != 0
+    assert 'cannot limit a phone' in capsys.readouterr().out
+    sent = []
+    replies.append(dict(replies[0], sites=['example.com'], groups=['Internet']))
+    assert android_cli.run(args, lambda payload: sent.append(payload) or replies[-1]) == 0
+    assert sent[-1]['sites'] == ['example.com'] and sent[-1]['groups'] == ['Internet']
+    assert json.loads(capsys.readouterr().out)['groups'] == ['Internet']
 
 
 def test_challenges_and_selections_do_not_survive_reapproval(device):
