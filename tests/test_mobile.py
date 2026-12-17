@@ -15,7 +15,7 @@ from fido2.server import Fido2Server
 from fido2.webauthn import PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity
 from pykeepass import PyKeePass
 
-from akdbx import mobile, passkeys as pk
+from akdbx import android_remote, mobile, passkeys as pk
 from akdbx.broker import Broker
 from akdbx.broker_identity import Identity
 from akdbx.local_https import start_local_unlock_server
@@ -30,16 +30,19 @@ APP = 'android:apk-key-hash:' + pk.b64url(hashlib.sha256(b'test certificate').di
 
 
 class Device:
-    def __init__(self, broker, server, cert):
+    def __init__(self, broker, server, cert, *, remote=False):
+        self.remote = remote
+        self.domain = android_remote.DOMAIN if remote else mobile.DOMAIN
         self.broker, self.server, self.cert = broker, server, cert
         self.key = pk.new_key()
         public = self.key.public_key().public_bytes(serialization.Encoding.DER,
                                                      serialization.PublicFormat.SubjectPublicKeyInfo)
         self.public = pk.b64url(public)
-        self.code = hashlib.sha256(mobile.DOMAIN + server.context.mobile_tls_key + public).hexdigest()[:32]
+        self.code = hashlib.sha256(self.domain + server.context.mobile_tls_key + public).hexdigest()[:32]
 
     def pair(self, *, register=False, passwords=False):
-        receipt = self.broker.dispatch(dict(action='android-pair', device=self.code,
+        receipt = self.broker.dispatch(dict(action='android-remote-pair' if self.remote else 'android-pair',
+                                            device=self.code,
                                             register=register, passwords=passwords))
         url = urlsplit(receipt['pairing_url'])
         return url.path + '?' + url.query
@@ -49,6 +52,8 @@ class Device:
                     urlsplit(self.server.local_origin).netloc, self.server.local_origin)[0]
 
     def send(self, body, headers=None):
+        if self.remote:
+            body = dict(body, remote=True)
         conn = HTTPSConnection('localhost', self.server.server_port,
                                context=ssl.create_default_context(cafile=str(self.cert)), timeout=15)
         try:
@@ -64,7 +69,7 @@ class Device:
     def signed(self, request):
         nonce = self.send(dict(public=self.public))['nonce']
         message = json.dumps(dict(request, nonce=nonce))
-        sig = self.key.sign(mobile.DOMAIN + message.encode(), ec.ECDSA(hashes.SHA256()))
+        sig = self.key.sign(self.domain + message.encode(), ec.ECDSA(hashes.SHA256()))
         return dict(public=self.public, message=message, signature=pk.b64url(sig))
 
     def call(self, **request):
@@ -183,11 +188,11 @@ def test_cli_pairing_is_opt_in_and_restricts_output(capsys):
         return dict(ok=True, device=code, pairing_url=WEB + mobile.PAIR + '?token=' + 'A' * 43,
                     password='ignored')
 
-    for command in ('pair', 'unpair'):
+    for command in ('pair', 'remote-pair', 'unpair'):
         args = cli.parser().parse_args(['android', command, code])
         assert android_cli.run(args, request) == 0
         result = json.loads(capsys.readouterr().out)
-        assert set(result) == ({'device', 'ok', 'pairing_url'} if command == 'pair' else {'device', 'ok'})
+        assert set(result) == ({'device', 'ok', 'pairing_url'} if command != 'unpair' else {'device', 'ok'})
         assert actions[-1] == dict(action='android-' + command, device=code, passwords=False, register=False)
 
 
@@ -241,3 +246,121 @@ def test_selection_invalid_after_same_metadata_revision(device):
     selection = d.call(**request)['choices'][0]['selection']
     d.broker.writes.invalidate_revision()
     assert d.call(**request, selection=selection) == mobile.DENIED
+
+
+def test_attended_remote_is_separate_and_single_use(device, capsys):
+    from akdbx import android_cli, cli
+
+    d = Device(device.broker, device.server, device.cert, remote=True)
+    assert device.approve(device.pair(passwords=True, register=True)) == 200
+    assert device.call(kind='remote-start') == mobile.DENIED
+    assert d.broker.dispatch(dict(action='android-remote-pair', device=d.code, passwords=True)) == mobile.DENIED
+    url = d.pair()
+    token = url.split('token=')[1]
+    assert 'remote assistance only' in d.broker.mobile.pairing_code(token)
+    assert d.approve(url) == 200
+    idle = d.broker.session.deadline
+    for kind in ('get', 'create', 'password', 'totp', 'status'):
+        assert d.call(kind=kind, origin=WEB) == mobile.DENIED
+
+    def command(op, value=None, code=0):
+        args = cli.parser().parse_args(['android', 'remote', d.code, op] + ([value] if value else []))
+        assert android_cli.run(args, d.broker.dispatch) == code
+        return json.loads(capsys.readouterr().out)
+
+    assert command('status') == dict(ok=True, online=False, busy=False)
+    command('tap', 'Next', code=1)
+    session = d.call(kind='remote-start')['session']
+    assert d.call(kind='remote-start') == mobile.DENIED
+    assert command('status')['online']
+    command('scroll', 'sideways', code=1)
+    tap = command('tap', 'Next')
+    assert tap['state'] == 'pending' and 'Next' not in str(tap)
+    command('tap', 'Next', code=1)
+    assert d.call(kind='remote-next', session='stale') == mobile.DENIED
+    key = tap['id']
+    assert d.call(kind='remote-next', session=session)['request'] == dict(id=key, op='tap', value='Next')
+    receipt = dict(kind='remote-result', session=session, id=key, result='performed')
+    assert d.call(**receipt) == mobile.DENIED
+    approval = d.signed(dict(kind='remote-approve', session=session, id=key))
+    assert d.send(approval) == dict(ok=True, id=key)
+    assert d.send(approval) == mobile.DENIED
+    assert d.call(kind='remote-approve', session=session, id=key) == mobile.DENIED
+    assert d.call(**receipt)['ok']
+    assert d.call(**receipt) == mobile.DENIED
+    assert command('status', key)['state'] == 'performed'
+    key = command('scroll', 'down')['id']
+    assert d.call(kind='remote-result', session=session, id=key, result='declined')['ok']
+    assert command('status', key)['state'] == 'declined'
+    assert d.broker.session.deadline == idle
+    d.broker.lock()
+    command('status', code=1)
+    assert d.send(dict(public=d.public)) == mobile.DENIED
+
+
+def test_remote_disconnect_and_expiry():
+    room = android_remote.Assistance(300)
+    session = room.phone(dict(kind='remote-start'), 0)['session']
+    poll = dict(kind='remote-next', session=session)
+    scroll = dict(op='scroll', value='up')
+    for state, start in (('expired', 0), ('uncertain', 40)):
+        key = room.control(scroll, start)['id']
+        if state == 'uncertain':
+            assert room.phone(dict(kind='remote-approve', id=key, session=session), start)['ok']
+        for i in range(start + 10, start + 41, 10):
+            assert room.phone(poll, i)['ok']
+        assert room.control(dict(op='status', value=key), start + 40)['state'] == state
+        assert room.phone(dict(kind='remote-approve', id=key, session=session), start + 40) == mobile.DENIED
+    assert room.phone(poll, 92) == mobile.DENIED
+    assert room.control(scroll, 92) == mobile.DENIED
+    assert room.phone(dict(kind='remote-start'), 93) == mobile.DENIED
+    assert android_remote.Assistance(300).phone(dict(kind='remote-start'), 300) == mobile.DENIED
+
+
+def test_remote_stop_only_ends_the_current_session(device):
+    d = Device(device.broker, device.server, device.cert, remote=True)
+    assert d.approve(d.pair()) == 200
+    session = d.call(kind='remote-start')['session']
+    assert d.call(kind='remote-stop', session='unrelated') == mobile.DENIED
+    assert d.call(kind='remote-stop', session=session) == dict(ok=True)
+    assert d.send(dict(public=d.public)) == mobile.DENIED
+
+
+def test_remote_receipts_and_pairing_pages_after_stop(device):
+    d = Device(device.broker, device.server, device.cert, remote=True)
+
+    def approve_page(path):
+        origin = d.server.local_origin
+        return post(d.server.server_port, d.cert, path, urlencode(dict(password=MASTER, confirmed='yes')),
+                    urlsplit(origin).netloc, origin)
+
+    def command(op, value=None):
+        return d.broker.dispatch(dict(action='android-remote', device=d.code, op=op, value=value))
+
+    path = d.pair()
+    status, body = approve_page(path)
+    assert status == 200 and b'one session' in body and b'five minutes' in body
+    status, body = approve_page(path)
+    assert status == 404 and b'android remote-pair CODE' in body and b'android pair CODE' in body
+    assert b'Android is paired until the vault locks' in approve_page(device.pair())[1]
+
+    session = d.call(kind='remote-start')['session']
+    done = command('tap', 'Next')['id']
+    assert d.call(kind='remote-approve', session=session, id=done)['ok']
+    assert d.call(kind='remote-result', session=session, id=done, result='performed')['ok']
+    last = command('scroll', 'up')['id']
+    assert d.call(kind='remote-approve', session=session, id=last)['ok']
+    assert d.call(kind='remote-stop', session=session)['ok']
+    assert command('tap', 'Next') == command('status') == mobile.DENIED
+    assert d.send(dict(public=d.public)) == mobile.DENIED
+    assert command('status', done) == dict(ok=True, id=done, state='performed')
+    assert command('status', last) == dict(ok=True, id=last, state='uncertain')
+    assert d.approve(d.pair()) == 200
+    session = d.call(kind='remote-start')['session']
+    waiting = command('tap', 'Next')['id']
+    assert d.call(kind='remote-stop', session=session)['ok']
+    assert command('status', waiting)['state'] == 'expired'
+    assert command('status', done)['state'] == 'performed'
+    clock = d.broker.clock
+    d.broker.clock = lambda: clock() + 61
+    assert command('status', done) == mobile.DENIED

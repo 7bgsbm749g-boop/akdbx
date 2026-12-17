@@ -12,7 +12,7 @@ import time
 
 from urllib.parse import urlsplit
 
-from . import android_lifecycle, android_setup, page_lifetime
+from . import android_lifecycle, android_remote, android_setup, page_lifetime
 from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
                            WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, load_devices)
 
@@ -62,6 +62,11 @@ def add_parser(commands):
     pair.add_argument('code', help='public device code displayed by the Android app')
     pair.add_argument('--register', action='store_true', help='allow new passkeys')
     pair.add_argument('--passwords', action='store_true', help='allow passwords and authenticator codes')
+    sub.add_parser('remote-pair', help='pair AKDBX Remote for attended navigation only').add_argument('code')
+    remote = sub.add_parser('remote', help='request a tap or scroll in a session started on the phone')
+    remote.add_argument('code', help='device code shown by AKDBX Remote')
+    remote.add_argument('op', choices=['status', 'tap', 'scroll'])
+    remote.add_argument('value', nargs='?', help='request ID for status, public button label for tap, up or down for scroll')
     sub.add_parser('unpair', help='revoke Android provider access').add_argument('code')
     sub.add_parser('devices', help='list configured devices and whether each is reachable')
     inspect = sub.add_parser('inspect', help='read-only: the focused app, its verified site and its text fields')
@@ -175,19 +180,36 @@ def _approval_receipt(response):
 def run(args, request):
     command = args.android_command
     try:
-        if command in ('pair', 'unpair'):
+        if command in ('pair', 'unpair', 'remote-pair', 'remote'):
             code = args.code.lower().replace(' ', '').replace('-', '')
             if not re.fullmatch('[0-9a-f]{32}', code):
                 raise AndroidError('use the 32 hexadecimal digits shown by AKDBX')
+            if command == 'remote':
+                result = request(dict(action='android-remote', device=code, op=args.op, value=args.value))
+                if not isinstance(result, dict) or result.get('ok') is not True:
+                    raise AndroidError('Remote request refused. Check pairing, session, pending request and arguments.')
+                if args.op == 'status' and args.value is None:
+                    if type(result.get('online')) is not bool or type(result.get('busy')) is not bool:
+                        raise AndroidError('invalid Remote session status')
+                    reply = dict(ok=True, online=result['online'], busy=result['busy'])
+                else:
+                    key = result.get('id')
+                    if (not isinstance(key, str) or not re.fullmatch('[0-9a-f]{32}', key)
+                            or (args.op == 'status' and key != args.value)
+                            or result.get('state') not in android_remote.STATES):
+                        raise AndroidError('invalid Remote receipt')
+                    reply = dict(ok=True, id=key, state=result['state'])
+                print(json.dumps(reply))
+                return 0
             result = request(dict(action='android-' + command, device=code,
                                   register=getattr(args, 'register', False), passwords=getattr(args, 'passwords', False)))
             if (not isinstance(result, dict) or result.get('ok') is not True or result.get('device') != code or
-                    (command == 'pair' and not re.fullmatch(
+                    (command != 'unpair' and not re.fullmatch(
                         r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}',
                         str(result.get('pairing_url'))))):
                 raise AndroidError('Android pairing request failed. Check the broker HTTPS listener and unlock block.')
             reply = dict(ok=True, device=code)
-            if command == 'pair':
+            if command != 'unpair':
                 reply['pairing_url'] = result['pairing_url']
             print(json.dumps(reply))
             return 0
