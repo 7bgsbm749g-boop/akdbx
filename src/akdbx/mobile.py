@@ -104,7 +104,8 @@ class Mobile:
         # Locking stops vault admission before it clears the device grants.
         session = self.broker.session
         with session.condition:
-            if session.closing or session.deadline is None or session.due():
+            # As in Broker.lock, active work can renew an elapsed idle deadline.
+            if session.closing or session.deadline is None or (session.due() and not session.active_work):
                 return None
             return self.grants.get(device)
 

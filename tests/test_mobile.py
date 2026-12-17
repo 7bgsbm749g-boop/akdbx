@@ -223,6 +223,25 @@ def test_lock_stops_reporting_approval_before_grants_are_removed(device, monkeyp
     assert observed['wait']['state'] == 'subscribed' and not sent
 
 
+def test_late_pairing_wait_during_work_that_renews_the_idle_deadline(device):
+    broker = device.broker
+    assert device.approve(device.pair()) == 200
+    sent = []
+    broker.pairing_notifications.close()
+    broker.pairing_notifications = PairingNotifications(sender=lambda url, body: sent.append(body))
+
+    def work():
+        with broker.session.condition:
+            broker.session.deadline = 0
+        return broker.dispatch(dict(action='subscribe-pairing', code=device.code, notification_protocol=1,
+                                    webhook_url='https://callback.example/late'))
+
+    receipt = broker.session.run(work, pytest.fail)
+    assert not broker.session.due()
+    wait_for(lambda: broker.pairing_notifications.status(receipt['subscription_id'])['state'] == 'delivered')
+    assert [event['event'] for event in sent] == ['akdbx.android-paired']
+
+
 def test_browser_only_broker_refused_before_reading_android_callback(capsys):
     from akdbx import cli, pairing_cli
     from akdbx.pairing_notifications import capabilities
