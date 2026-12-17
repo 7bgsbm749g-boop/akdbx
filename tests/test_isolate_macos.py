@@ -738,6 +738,18 @@ def test_undo_keeps_its_record_until_it_removes_each_inherited_entry(mac, monkey
         mac.make(undo=True).undo()
     assert mac.record.exists() and mac.acl.of(made) == [inherited]
     monkeypatch.setattr(macos_acl, 'remove', remove)
+    # A file whose ACL cannot be read is not reported as one that keeps the entry.
+    entries = macos_acl.entries
+
+    def unreadable(fd):
+        if FakeAcl.key(fd) == locked:
+            raise OSError(errno.EIO, 'cannot read the ACL: EIO')
+        return entries(fd)
+    monkeypatch.setattr(macos_acl, 'entries', unreadable)
+    with pytest.raises(Refusal, match='notes.txt .*could not be checked') as refused:
+        mac.make(undo=True).undo()
+    assert 'keeps its ACL entry' not in str(refused.value) and mac.record.exists()
+    monkeypatch.setattr(macos_acl, 'entries', entries)
     assert mac.make(undo=True).undo()['undone']
     assert not mac.record.exists() and mac.acl.of(made) == []
 

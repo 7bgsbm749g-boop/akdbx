@@ -105,9 +105,11 @@ def test_a_folder_above_a_private_folder_may_let_others_list_and_search_it_only(
     subprocess.run(['/bin/chmod', '+a', 'daemon allow list,search,readattr,readextattr,readsecurity', str(above)],
                    check=True)
     os.close(runtime.open_private_runtime_directory(folder)[1])
-    for rights in ('add_file', 'delete_child', 'writesecurity', 'list,search,file_inherit', 'list,directory_inherit'):
+    for entry in ('daemon allow add_file', 'daemon allow delete_child', 'daemon allow writesecurity',
+                  'daemon allow list,search,file_inherit', 'daemon allow list,directory_inherit',
+                  'everyone allow list,search', 'staff allow list'):
         subprocess.run(['/bin/chmod', '-N', str(above)], check=True)
-        subprocess.run(['/bin/chmod', '+a', f'daemon allow {rights}', str(above)], check=True)
+        subprocess.run(['/bin/chmod', '+a', entry, str(above)], check=True)
         with pytest.raises(PermissionError, match='ACL'):
             runtime.open_private_runtime_directory(folder)
 

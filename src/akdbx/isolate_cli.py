@@ -1541,6 +1541,7 @@ class Isolation:
         uid, gid = self.user.pw_uid, self.user.pw_gid
         vault = Path(record['vault'])
         changed = []
+        self.restored_vault = None  # the identity of the file whose state this puts back
         try:
             chain = Chain(vault.parent, directory=True)
         except FileNotFoundError:
@@ -1563,6 +1564,7 @@ class Isolation:
             try:
                 if stat.S_ISREG(os.fstat(fd).st_mode):
                     put_vault_state(fd, before)
+                    self.restored_vault = os.fstat(fd)
             finally:
                 os.close(fd)
         return changed

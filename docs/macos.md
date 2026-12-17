@@ -35,7 +35,7 @@ python3 -m venv .venv
 Use an existing local KDBX file in a directory owned by your user, without
 symlink components or writable ancestors owned by other users. Vaults and
 private keys must be regular private files (mode 0600); the vault must have
-one hard link. Extended allow ACLs on private files or their trusted path components are refused, including inherited grants; deny-only ACLs are accepted, and a folder above a private path may have allow entries that only let others list and search it (as mode `0755` does). A broker in its own account also accepts allow entries for its account and the desktop user on the vault, its folders and its key file (see [Broker in its own account](#broker-in-its-own-account-0870)). Keep other editors and sync writers away during saves, as on
+one hard link. Extended allow ACLs on private files or their trusted path components are refused, including inherited grants; deny-only ACLs are accepted, and a folder above a private path may have allow entries that only let one account (not a group) list and search it. A broker in its own account also accepts allow entries for its account and the desktop user on the vault, its folders and its key file (see [Broker in its own account](#broker-in-its-own-account-0870)). Keep other editors and sync writers away during saves, as on
 Linux. The broker never changes permissions on an existing vault for you.
 Do not use a path through `/tmp` or `/var`, which are symlinks on macOS; use
 the actual home directory or the physical path returned by `pwd -P`.
