@@ -90,6 +90,11 @@ def _outcome(response):
     return None
 
 
+def delivered(response):
+    """True when a fill's reply says that a secret was, or may have been, delivered."""
+    return isinstance(response, dict) and _outcome(response) is not None
+
+
 def _mode(action, request, response, note):
     mode = note.get('mode', request.get('mode', request.get('field')))
     if mode is None:

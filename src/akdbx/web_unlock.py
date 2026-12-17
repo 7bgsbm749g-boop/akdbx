@@ -50,7 +50,8 @@ MAX_HTTP_CONNECTIONS = 8
 # (0.69.0) and the authenticator import page (0.69.0). The script asks one of them again for a
 # reply that it lost (page_results).
 RESULT_ROUTES = frozenset({'/', '/write', '/totp', '/card', '/identity', '/url', '/processor', '/app',
-                           '/extension/pair', '/android/pair', '/quick-unlock', '/totp/import'})
+                           '/extension/pair', '/android/pair', '/quick-unlock', '/totp/import', '/approver',
+                           '/approver/setup', '/approve'})
 # The kind of write whose token each save or approval page carries (writes.issued).
 WRITE_ROUTES = {'/write': 'password', '/totp': 'totp', '/totp/import': 'totp', '/card': 'card',
                 '/identity': 'identity', '/url': 'url', '/processor': 'processor', '/app': 'app'}
@@ -767,6 +768,8 @@ class UnlockState:
             return self.quick.issued(token)
         if path == '/android/pair':
             return self.broker.mobile.pairing_code(token) is not None
+        if path in ('/approver', '/approver/setup', '/approve'):
+            return self.broker.fill_approvals.issued(path, token)
         if path == '/extension/pair':
             extension = getattr(self.broker, 'extension', None)
             return extension is not None and extension.pairing_issued(token)
@@ -844,6 +847,8 @@ class UnlockState:
             extension.revoke_pairings()
         if getattr(self.broker, 'mobile', None):
             self.broker.mobile.revoke_pairings()
+        if getattr(self.broker, 'fill_approvals', None):
+            self.broker.fill_approvals.revoke_pairings()
 
     def record_failure(self, attempt: int) -> bool:
         """Count one wrong password or key. Return True when it blocked the link."""
@@ -1242,9 +1247,10 @@ def handler_for(state: UnlockState):
             from .mobile import handle_mobile
             from .sms_web import handle_sms
             from .approval_web import handle_approval
+            from .fill_approvals_web import handle_fill_approvals
             if (handle_mobile(self, state) or handle_import(self, state) or handle_pairing(self, state)
                     or handle_sms(self, state)
-                    or handle_approval(self, state)):
+                    or handle_approval(self, state) or handle_fill_approvals(self, state)):
                 return True
             route = urlsplit(self.path).path
             kind = {'/write': 'password', '/totp': 'totp', '/card': 'card', '/identity': 'identity'}.get(route)

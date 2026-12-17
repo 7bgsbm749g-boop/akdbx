@@ -26,7 +26,7 @@ from .web_unlock import start_unlock_server
 from .local_https import is_loopback_origin, reload_certificate, start_local_unlock_server
 from .notifications import validate_webhook_url
 from .writes import BLANK_ENTRY_MINUTES_DEFAULT, BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
-from . import capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
+from . import approvals_cli, capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, devtools_handoff, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import isolate_cli, site_access_cli
 from . import client_trust, memory_guard
@@ -461,6 +461,7 @@ def parser() -> argparse.ArgumentParser:
     card_cli.add_parsers(commands)
     pairing_cli.add_parsers(commands)
     fill_log_cli.add_parsers(commands)
+    approvals_cli.add_parsers(commands)
     write_cli.add_parsers(commands)
     identity_cli.add_parsers(commands)
     extension_host.add_parser(commands)
@@ -1348,6 +1349,9 @@ def _command(args, *, blank_entry: bool) -> int:
     if args.command in write_cli.COMMANDS:
         return write_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
                                                          expected_unlock_origin=args.unlock_origin))
+    if args.command in approvals_cli.COMMANDS:
+        return approvals_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
+                                                             expected_unlock_origin=args.unlock_origin))
     if args.command in fill_log_cli.COMMANDS:
         return fill_log_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
                                                             expected_unlock_origin=args.unlock_origin))

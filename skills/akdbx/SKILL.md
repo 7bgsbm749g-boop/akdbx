@@ -1086,6 +1086,25 @@ that they look for the program that made the fill. Do not change it yourself
 from this computer. Fills that the user starts in the extension popup are not
 in the log. `akdbx fill-log` prints the whole log.
 
+## Fill budget: ask the user to approve
+
+When the user set up an approval passkey (0.91.0), a fill of an entry that was
+not filled in the last 30 days is refused after 3 new entries in 24 hours, with
+an error that starts `fill budget reached`. Nothing was filled, and the handle
+and the pin are still valid. Ask the user for an approval:
+
+```bash
+akdbx approve --handle 'HANDLE' --label 'sign in to example.com'
+# {"ok": true, "private_url": "https://.../approve?token=...", "entries": 1, "minutes": 60}
+```
+
+Name every entry that the task still needs with `--handle` (up to 32), so the
+user approves once. Give the link only to the user, say which entries and why,
+and wait for them to approve it on their phone or security key. Then fill
+again. If the link expired, search again for new handles. Never ask the user to
+remove the passkey or to change the budget. `akdbx approver status` shows the
+budget without secrets.
+
 ## Reporting
 
 Report the site and account used and whether the result was verified (signed

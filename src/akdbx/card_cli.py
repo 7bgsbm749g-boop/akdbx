@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from .browser_card import CARD_PURPOSE_FIELDS, CARD_PURPOSE_PROTOCOL, DELIVERY, failure
 from .cards import CARD_EDIT_PROTOCOL, EDIT_ERRORS, FILL_FIELDS
 from .card_notifications import RESULTS
-from . import browser_slots, card_processor, devtools_handoff, page_lifetime, page_url, reasons
+from . import browser_slots, card_processor, devtools_handoff, fill_approvals, page_lifetime, page_url, reasons
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES
 from .android_route import CHROME_DELIVERY as ANDROID_CHROME_DELIVERY, DELIVERY as ANDROID_DELIVERY, fill_reply
 from .native_fields import DELIVERY as NATIVE_DELIVERY
@@ -249,7 +249,8 @@ def run(args, request):
                 print(json.dumps(dict(ok=False, error=str(exc))))
                 return 1
         response = request(payload, **(fill_reply(caps) if args.command == 'fill-card' else {}), **handoff)
-        if not valid_receipt(args.command, response, args):
+        if not valid_receipt(args.command, response, args) and not (
+                args.command == 'fill-card' and response == fill_approvals.REFUSED):
             raise ValueError
     except Exception:
         print('Card operation outcome unconfirmed; response withheld. Do not retry a fill automatically.', file=sys.stderr)

@@ -945,6 +945,56 @@ SCRIPT = r""""use strict";
       button.disabled = unknown;  // The broker may have used the one-time token.
     }
   });
+  // Fill approvals (fill_approvals): the approval passkey is made after the master password page, and
+  // each approval page asks it to sign the broker's one-time challenge. The broker checks both.
+  document.addEventListener("click", async event => {
+    const button = event.target.closest("[data-approver-setup], [data-fill-approve]");
+    if (!button || button.disabled) return;
+    const status = document.getElementById("approval-status");
+    const token = button.getAttribute("data-token"), rp = button.getAttribute("data-rp");
+    const fields = new URLSearchParams({token});
+    let sent = false;
+    button.disabled = true;
+    try {
+      if (!PUBLIC_KEY) throw new Error("This browser cannot use a passkey here.");
+      setStatus(status, "Confirm with your passkey or security key.", "");
+      if (button.matches("[data-approver-setup]")) {
+        const created = await navigator.credentials.create({publicKey: {
+          rp: {id: rp, name: "akdbx"}, challenge: crypto.getRandomValues(new Uint8Array(32)), timeout: 120000,
+          user: {id: crypto.getRandomValues(new Uint8Array(16)), name: "akdbx approvals",
+                 displayName: "akdbx fill approvals"},
+          pubKeyCredParams: [{type: "public-key", alg: -7}, {type: "public-key", alg: -8}, {type: "public-key", alg: -257}],
+          authenticatorSelection: {userVerification: "required", residentKey: "discouraged"}}}).catch(() => null);
+        const key = created && created.response.getPublicKey?.();
+        if (!key) throw new Error("No passkey was made, or this browser cannot give its public key. Try again.");
+        fields.set("credential", toB64u(created.rawId));
+        fields.set("public_key", toB64u(key));
+        fields.set("alg", String(created.response.getPublicKeyAlgorithm()));
+      } else {
+        const assertion = await navigator.credentials.get({publicKey: {
+          challenge: fromB64u(button.getAttribute("data-challenge")), rpId: rp, timeout: 120000,
+          allowCredentials: JSON.parse(button.getAttribute("data-credentials"))
+            .map(id => ({type: "public-key", id: fromB64u(id)})),
+          userVerification: "required"}}).catch(() => null);
+        if (!assertion) throw new Error("The passkey did not answer. Try again.");
+        fields.set("credential", toB64u(assertion.rawId));
+        fields.set("client", toB64u(assertion.response.clientDataJSON));
+        fields.set("auth", toB64u(assertion.response.authenticatorData));
+        fields.set("signature", toB64u(assertion.response.signature));
+      }
+      sent = true;
+      const page = await request(button.getAttribute("data-action") + "?token=" + encodeURIComponent(token), fields);
+      document.querySelector("main > .sheet").replaceWith(page.querySelector("main > .sheet"));
+      document.title = page.title;
+    } catch (error) {
+      // After the request: only the broker's own answer says whether anything changed.
+      const unknown = sent && !(error instanceof NothingDone);
+      setStatus(status, unknown ? "Could not confirm the result. Ask the agent for a new link to check it." :
+        error instanceof NothingDone ? NOTHING_CHANGED :
+        error && error.message ? error.message : "The passkey step failed. Try again.", "is-error");
+      button.disabled = unknown;
+    }
+  });
   // The box under the security key setup saves whether later unlocks show it.
   document.addEventListener("change", async event => {
     const box = event.target.closest("[data-quick-offer]");
