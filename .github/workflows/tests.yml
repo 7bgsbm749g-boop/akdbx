@@ -608,6 +608,7 @@ jobs:
             https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg
           echo "8373e58da4ea146b3eb1c1f9834f19a319440b6b679b06050b1f9ee3237aa8e4  $RUNNER_TEMP/python.pkg" | shasum -a 256 --check
           sudo installer -pkg "$RUNNER_TEMP/python.pkg" -target /
+          sudo "/Applications/Python 3.12/Install Certificates.command"
           sudo chown -R root:wheel /Library/Frameworks/Python.framework
           sudo chmod -R go-w /Library/Frameworks/Python.framework
       - name: sudo akdbx isolate, a second run, the lock watch and --undo

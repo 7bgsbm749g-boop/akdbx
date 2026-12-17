@@ -67,6 +67,9 @@ class Runner:
     def __init__(self, users, groups, paths):
         self.users, self.groups, self.paths, self.calls = users, groups, paths, []
         self.loaded = {AGENT}  # launchd jobs that are loaded
+        self.stopped = set()  # loaded jobs that do not run
+        self.exits = set()  # jobs that exit right after their start
+        self.certificates = '1'
         self.disabled = set()
         self.session = True  # the user has a GUI login session
         self.user_ids = {'root': 0, 'daemon': 1, '_www': 70}
@@ -90,6 +93,8 @@ class Runner:
             if verb == 'print':
                 if target == f'gui/{UID}':
                     code = 0 if self.session else 113
+                elif target in self.loaded and target in self.stopped:
+                    out = f'{target} = {{\n\tstate = not running\n}}\n'
                 elif target in self.loaded:
                     out = f'{target} = {{\n\tstate = running\n\tpid = 4242\n}}\n'
                 else:
@@ -110,9 +115,15 @@ class Runner:
                 if job in self.loaded:
                     return subprocess.CompletedProcess(argv, 5, '', 'Bootstrap failed: 5: Input/output error')
                 self.loaded.add(job)
+                if job in self.exits:
+                    self.stopped.add(job)
                 if job == DAEMON:
                     self.broker_starts()
             elif verb == 'kickstart':
+                if target in self.exits:
+                    self.stopped.add(target)
+                else:
+                    self.stopped.discard(target)
                 if target == DAEMON:
                     self.broker_starts()
         elif tool == 'dscl':
@@ -131,13 +142,15 @@ class Runner:
                 if 'UniqueID' in user and 'PrimaryGroupID' in user and 'NFSHomeDirectory' in user:
                     self.users.account = (int(user['UniqueID']), int(user['PrimaryGroupID']))
         elif tool == 'ps':
-            # The broker of akdbx setup's LaunchAgent, while it is loaded, then the other processes.
+            # The broker of akdbx setup's LaunchAgent, while it runs, then the other processes.
             own = f'  4242 {UID} /usr/bin/python3 -m akdbx.cli serve /Users/alice/vault.kdbx\n'
-            out = (own if AGENT in self.loaded else '') + ''.join(line + '\n' for line in self.processes)
+            runs = AGENT in self.loaded and AGENT not in self.stopped
+            out = (own if runs else '') + ''.join(line + '\n' for line in self.processes)
         elif argv[-4:-1] == ['-m', 'venv', '--clear']:
             python = Path(argv[-1]) / 'bin' / 'python'
             python.parent.mkdir(parents=True, exist_ok=True)
             python.write_text('')
+            (Path(argv[-1]) / 'pyvenv.cfg').write_text(f'home = {os.path.dirname(argv[0])}\nversion = 3.12.10\n')
         elif 'relay' in argv and 'enable' in argv:
             out = json.dumps(self.relay)
         elif argv[-1] == 'status':
@@ -147,6 +160,8 @@ class Runner:
             out = json.dumps(answer)
         elif '-c' in argv and 'sys.version_info' in argv[argv.index('-c') + 1]:
             out = '3.12.10'
+        elif '-c' in argv and 'get_default_verify_paths' in argv[argv.index('-c') + 1]:
+            out = self.certificates
         elif '-c' in argv and 'RelayStore' in argv[argv.index('-c') + 1]:
             out = ''
         elif '-c' in argv and 'akdbx.__version__' in argv[argv.index('-c') + 1]:
@@ -263,8 +278,126 @@ def test_a_first_run_makes_the_hidden_account_the_daemon_the_trust_file_and_the_
     text = ' '.join(result['next'])
     assert 'CDP pins are not yet available' in text and f'unix:{mac.base / "run" / "u"}' in text
     record = json.loads(mac.record.read_text())
-    assert record['user_unit'] == {'present': True, 'enabled': True, 'runtime': False, 'active': True}
+    assert record['user_unit'] == {'present': True, 'enabled': True, 'runtime': False, 'active': True, 'loaded': True}
     assert record['moved'] and record['completed'] and record['cdp_profile'] is None
+    assert record['watch_reload'] is False
+
+
+def test_a_lock_watch_written_by_hand_is_refused_before_any_change(mac):
+    # As the manual setup of 0.87.0 wrote it.
+    _agent(mac.watch, 'org.akdbx.lock-watch', ProgramArguments=['/Users/alice/.venv/bin/akdbx', 'lock-watch'],
+           RunAtLoad=True, KeepAlive=True)
+    before = mac.watch.read_bytes()
+    isolation = mac.make()
+    with pytest.raises(Refusal, match='was not written by akdbx isolate .* rm '):
+        isolation.execute()
+    assert isolation.changes == [] and mac.watch.read_bytes() == before and AGENT in mac.runner.loaded
+    assert not mac.paths.etc.exists()
+
+
+def test_the_own_broker_must_stay_off_at_login_or_the_run_stops(mac):
+    mac.runner.fail = {'disable'}
+    isolation = mac.make()
+    with pytest.raises(Refusal, match="did not keep alice's own broker .* from starting at login"):
+        isolation.execute()
+    # The disable comes first: the own broker still runs, and --undo gives back what the record names.
+    assert AGENT in mac.runner.loaded and not mac.daemon.exists()
+    mac.runner.fail = set()
+    assert mac.make(undo=True).undo()['undone']
+
+
+def test_a_stopped_own_broker_is_unloaded_and_undo_does_not_start_it(mac):
+    mac.runner.stopped.add(AGENT)  # loaded by launchd, but it exited
+    mac.make().execute()
+    record = json.loads(mac.record.read_text())
+    assert record['user_unit'] == {'present': True, 'enabled': True, 'runtime': False, 'active': False,
+                                   'loaded': True}
+    assert f'bootout {AGENT}' in mac.runner.launchctl() and AGENT not in mac.runner.loaded
+    mac.runner.calls.clear()
+    mac.make(undo=True).undo()
+    calls = mac.runner.launchctl()
+    assert f'enable {AGENT}' in calls and not any(call.startswith('bootstrap gui/') for call in calls)
+
+
+def test_a_retried_undo_starts_an_own_broker_that_exited_after_its_start(mac):
+    mac.make().execute()
+    mac.runner.exits.add(AGENT)
+    with pytest.raises(Refusal, match='did not keep running'):
+        mac.make(undo=True).undo()
+    assert mac.record.exists() and AGENT in mac.runner.loaded
+    mac.runner.exits.clear()  # the administrator fixed the cause
+    mac.runner.calls.clear()
+    assert mac.make(undo=True).undo()['undone']
+    assert f'kickstart {AGENT}' in mac.runner.launchctl() and AGENT not in mac.runner.stopped
+
+
+def test_an_interrupted_lock_watch_update_is_loaded_by_the_next_run(mac):
+    mac.make().execute()
+    record = json.loads(mac.record.read_text())
+    record['watch_reload'] = True  # a run that stopped after it wrote the watch and before launchd loaded it
+    mac.record.write_text(json.dumps(record))
+    mac.runner.calls.clear()
+    isolation = mac.make(wheel=None, vault=None)
+    isolation.installed_version = lambda: __version__
+    isolation.execute()
+    calls = mac.runner.launchctl()
+    assert f'bootout {WATCH}' in calls and f'bootstrap gui/{UID} {mac.watch}' in calls
+    assert json.loads(mac.record.read_text())['watch_reload'] is False
+
+
+def test_another_python_of_the_same_version_makes_the_install_again(mac):
+    mac.make().execute()
+    venv = mac.paths.install / 'alice' / 'venv'
+    (venv / 'pyvenv.cfg').write_text('home = /Library/Frameworks/Python.framework/Versions/3.12/bin\n')
+    mac.runner.calls.clear()
+    mac.make().execute()
+    assert any(call[-4:-1] == ['-m', 'venv', '--clear'] for call in mac.runner.calls)
+
+
+def test_relay_access_registers_the_broker_account_and_names_its_origin(mac):
+    origin = mac.runner.relay['origin']
+    result = mac.make(access='relay', tailscale_name=None).execute()
+    assert result['origin'] == origin
+    enable = next(call for call in mac.runner.calls if 'relay' in call and 'enable' in call)
+    assert enable[:4] == ['/usr/bin/sudo', '-n', '-u', '_akdbx-alice'] and f'HOME={mac.base / "home"}' in enable
+    argv = plistlib.loads(mac.daemon.read_bytes())['ProgramArguments']
+    assert '--relay' in argv and '--unlock-origin' not in argv
+    assert json.loads(mac.trust.read_text())['unlock_origin'] == origin
+    # A second run with the same registration restarts nothing.
+    mac.runner.relay['changed'] = False
+    mac.runner.calls.clear()
+    isolation = mac.make(wheel=None, vault=None, access=None, tailscale_name=None)
+    isolation.installed_version = lambda: __version__
+    again = isolation.execute()
+    assert again['access'] == 'relay' and again['origin'] == origin
+    assert not any(call.startswith(('bootout', 'bootstrap')) for call in mac.runner.launchctl())
+    assert mac.make(undo=True).undo()['undone'] and not mac.trust.exists()
+
+
+@pytest.mark.parametrize('found, refused', [('0', True), ('1', False)])
+def test_relay_access_needs_a_python_with_root_certificates(tmp_path, monkeypatch, found, refused):
+    python = Path(os.path.realpath(tmp_path)) / 'Versions' / '3.12' / 'bin' / 'python3.12'
+    python.parent.mkdir(parents=True)
+    python.write_text('')
+    monkeypatch.setattr(Isolation, 'check_python', lambda self: python)
+    monkeypatch.setattr('akdbx.isolate_macos.unsafe_entry', lambda top, owner=0: None)
+    calls = []
+
+    def runner(argv, *, timeout=120, umask=None):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, found + '\n', '')
+    isolation = MacIsolation(_args(python=python), runner=runner, paths=MacPaths(tmp_path / 'system'), users=None,
+                             groups=None, euid=lambda: 0, out=io.StringIO(), platform='darwin')
+    isolation.python_choice, isolation.access = python, 'relay'
+    if refused:
+        with pytest.raises(Refusal, match='no root certificates.*Install Certificates.command'):
+            isolation.check_python()
+    else:
+        assert isolation.check_python() == python
+    assert calls and calls[0][:2] == [python, '-I']
+    isolation.access = 'tailscale'  # Tailscale access makes no HTTPS connection of its own
+    calls.clear()
+    assert isolation.check_python() == python and calls == []
 
 
 def test_the_account_and_its_group_take_the_highest_id_that_no_account_or_group_has(mac):
@@ -479,9 +612,15 @@ def _existing(user, uid):
     """What an isolated broker of ``user`` would change, where it exists already."""
     import pwd
     found = []
+    import grp
     try:
         pwd.getpwnam('_akdbx-' + user)
         found.append('the account _akdbx-' + user)
+    except KeyError:
+        pass
+    try:
+        grp.getgrnam('_akdbx-' + user)
+        found.append('the group _akdbx-' + user)
     except KeyError:
         pass
     agents = Path.home() / 'Library' / 'LaunchAgents'
@@ -491,6 +630,17 @@ def _existing(user, uid):
         if os.path.lexists(path):
             found.append(str(path))
     return found
+
+
+def _job(target):
+    """(loaded, running) of a launchd job, as the user sees it."""
+    result = subprocess.run(['launchctl', 'print', target], capture_output=True, text=True, timeout=30)
+    return result.returncode == 0, re.search(r'^\s*state = running\s*$', result.stdout, re.M) is not None
+
+
+def _disabled(uid, label):
+    result = subprocess.run(['launchctl', 'print-disabled', f'gui/{uid}'], capture_output=True, text=True, timeout=30)
+    return re.search(rf'"{re.escape(label)}"\s*=>\s*(true|disabled)', result.stdout) is not None
 
 
 def test_isolate_and_undo_on_a_real_mac():
@@ -517,6 +667,8 @@ def test_isolate_and_undo_on_a_real_mac():
     vault.chmod(0o600)
     original = vault.read_bytes()
     watch = Path.home() / 'Library' / 'LaunchAgents' / 'org.akdbx.lock-watch.plist'
+    own_agent = Path.home() / 'Library' / 'LaunchAgents' / 'org.akdbx.broker.plist'
+    own = f'gui/{uid}/org.akdbx.broker'
     session = subprocess.run(['launchctl', 'print', f'gui/{uid}'], capture_output=True, timeout=30).returncode == 0
     isolate = [sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); from akdbx.cli import main; '
                'sys.exit(main(sys.argv[2:]))', src, 'isolate', '--user', user, '--json']
@@ -535,6 +687,14 @@ def test_isolate_and_undo_on_a_real_mac():
         assert value['ok'], own.stdout + own.stderr
         return value
     try:
+        if session:
+            # A disposable own broker in the format of akdbx setup's LaunchAgent, with a program that only waits:
+            # the command must stop it, keep it off at login, and start it again at --undo.
+            from akdbx import launch_agent
+            own_agent.parent.mkdir(parents=True, exist_ok=True)
+            own_agent.write_bytes(launch_agent.configuration(['/bin/sleep', '86400'], {}))
+            subprocess.run(['launchctl', 'bootstrap', f'gui/{uid}', str(own_agent)], check=True, timeout=60)
+            assert _job(own) == (True, True)
         summary = isolated('--vault', vault, '--no-keyfile', '--access', 'tailscale', '--tailscale-name',
                            'ci.tailnet.ts.net', '--wheel', os.environ['AKDBX_TEST_WHEEL'], '--python',
                            os.environ['AKDBX_TEST_PYTHON'])
@@ -543,6 +703,8 @@ def test_isolate_and_undo_on_a_real_mac():
         assert summary['vault_place'] == 'move' and summary['vault'] == f'/private/var/akdbx/{user}/home/vault/vault.kdbx'
         broker = pwd.getpwnam(account)
         assert 400 < broker.pw_uid < 500
+        if session:
+            assert _job(own) == (False, False) and _disabled(uid, 'org.akdbx.broker')
         trust = json.loads(Path(f'/private/etc/akdbx/client-{uid}.json').read_text())
         assert trust['broker_uid'] == broker.pw_uid and trust['socket'] == f'/private/var/akdbx/{user}/run/s'
         # The desktop user's own CLI follows the trust file to the broker in its own account.
@@ -563,11 +725,16 @@ def test_isolate_and_undo_on_a_real_mac():
         assert undo['undone'] and not Path(f'/private/etc/akdbx/client-{uid}.json').exists()
         assert not Path(f'/Library/LaunchDaemons/org.akdbx.{user}.plist').exists() and not watch.exists()
         assert vault.read_bytes() == original and os.stat(vault).st_uid == uid
+        if session:
+            assert _job(own) == (True, True) and not _disabled(uid, 'org.akdbx.broker')
         assert subprocess.run(['launchctl', 'print', f'system/org.akdbx.{user}'], capture_output=True,
                               timeout=30).returncode != 0
     finally:
         # Nothing of this existed before the test (see _existing).
         _sudo('launchctl', 'bootout', f'gui/{uid}/org.akdbx.lock-watch', check=False)
+        _sudo('launchctl', 'bootout', own, check=False)
+        _sudo('launchctl', 'enable', own, check=False)
+        _sudo('rm', '-f', own_agent, check=False)
         _sudo('launchctl', 'bootout', f'system/org.akdbx.{user}', check=False)
         _sudo('rm', '-f', f'/Library/LaunchDaemons/org.akdbx.{user}.plist', f'/private/etc/akdbx/client-{uid}.json',
               f'/private/etc/akdbx/isolated-{uid}.json', watch, check=False)

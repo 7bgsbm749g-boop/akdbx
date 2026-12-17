@@ -32,6 +32,11 @@ DEFAULT_PYTHON = Path('/Library/Frameworks/Python.framework/Versions/Current/bin
 # Hidden accounts: macOS shows no account with an ID below 500 at login.
 FIRST_ID, LAST_ID = 401, 499
 STOP_CHECKS = 40  # quarter-second checks that launchd has removed a job after bootout
+# Whether the Python's OpenSSL finds root certificates (the python.org Python has none until its
+# Install Certificates.command runs).
+CERTIFICATES = ('import os, ssl; p = ssl.get_default_verify_paths(); '
+                'print(int(bool(p.cafile and os.path.isfile(p.cafile) or p.capath and os.path.isdir(p.capath) '
+                'and os.listdir(p.capath))))')
 
 
 class MacPaths:
@@ -150,6 +155,7 @@ class MacIsolation(Isolation):
             import pwd as users
         super().__init__(args, users=users, paths=paths or MacPaths(), **options)
         self.groups = groups or grp
+        self.watch_reload = False  # a written lock watch that launchd has not loaded yet
 
     # -- commands
     def _as(self, name, home, argv):
@@ -232,21 +238,29 @@ class MacIsolation(Isolation):
         super().settings()
         if self.args.python is None and not (self.previous or {}).get('python'):
             self.python_choice = DEFAULT_PYTHON
+        self.watch_reload = bool((self.previous or {}).get('watch_reload'))
         # CDP pins are not yet available with a broker in its own account on macOS: pins use the extension.
         self.cdp_profile, self.default_route = None, 'extension'
 
+    def record(self):
+        return {**super().record(), 'watch_reload': self.watch_reload}
+
     # -- checks before the first change
     def user_unit_state(self):
-        """Whether akdbx setup's LaunchAgent exists, is enabled at login and is loaded in the user's session."""
+        """Whether akdbx setup's LaunchAgent exists, is enabled at login, is loaded in the user's session, and runs.
+
+        A loaded job can be stopped (launchd keeps it after its exit): ``active`` is only a running one.
+        """
         present = os.path.lexists(self.agents / f'{OWN_LABEL}.plist')
-        loaded = self.launchctl('print', f'gui/{self.user.pw_uid}/{OWN_LABEL}', check=False, timeout=30)
-        active = loaded.returncode == 0
+        result = self.launchctl('print', f'gui/{self.user.pw_uid}/{OWN_LABEL}', check=False, timeout=30)
+        loaded = result.returncode == 0
+        active = loaded and re.search(r'^\s*state = running\s*$', result.stdout or '', re.M) is not None
         if active:
-            present = True
-            found = re.search(r'^\s*pid = (\d+)', loaded.stdout or '', re.M)
+            found = re.search(r'^\s*pid = (\d+)', result.stdout or '', re.M)
             self.unit_pid = int(found.group(1)) if found else 0
+        present = present or loaded
         return {'present': present, 'enabled': present and not self.disabled(OWN_LABEL), 'runtime': False,
-                'active': active}
+                'active': active, 'loaded': loaded}
 
     def disabled(self, label):
         result = self.launchctl('print-disabled', f'gui/{self.user.pw_uid}', check=False, timeout=30)
@@ -278,6 +292,31 @@ class MacIsolation(Isolation):
             if not isinstance(value, dict) or value.get('Comment') != MARKER:
                 raise Refusal(f'{self.unit_path} exists and was not written by akdbx isolate')
 
+    def check_watch(self):
+        """A lock watch LaunchAgent that this command did not write (one set up by hand) is the user's: refuse it."""
+        path = self.agents / f'{WATCH_LABEL}.plist'
+        if not os.path.lexists(path):
+            return
+        try:
+            value = read_plist(path, self.user.pw_uid)
+        except (Refusal, OSError):
+            value = None
+        if not isinstance(value, dict) or value.get('Comment') != MARKER:
+            raise Refusal(f'{path} exists and was not written by akdbx isolate (a lock watch set up by hand?). As '
+                          f'{self.user.pw_name}, stop and remove it (launchctl bootout gui/{self.user.pw_uid}/'
+                          f'{WATCH_LABEL}; rm {path}), then run this again: akdbx isolate writes its own')
+
+    def built_with(self, python):
+        """Whether the install's environment was made from ``python``: another Python of the same version is a new
+        install, so the Python that this run checked is the one the broker runs."""
+        try:
+            text = (self.venv / 'pyvenv.cfg').read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError):
+            return False
+        home = next((line.split('=', 1)[1].strip() for line in text.splitlines()
+                     if '=' in line and line.split('=', 1)[0].strip() == 'home'), '')
+        return bool(home) and os.path.realpath(home) == os.path.realpath(python.parent)
+
     def check_python(self):
         if not os.path.exists(self.python_choice):
             raise Refusal(f'{self.python_choice} does not exist. Install Python 3.11 or newer from python.org and make '
@@ -297,6 +336,12 @@ class MacIsolation(Isolation):
             raise Refusal(f'{bad} must belong to root and be writable by root only: the broker would run code that '
                           f'another user can change. Fix it with: sudo chown -R root:wheel {prefix} && sudo chmod -R '
                           f'go-w {prefix} (or name another Python with --python)')
+        if self.access == 'relay':
+            result = self.run([python, '-I', '-c', CERTIFICATES], timeout=60)
+            if result.returncode != 0 or result.stdout.strip() != '1':
+                raise Refusal(f'{python} finds no root certificates, so the broker account cannot reach the relay over '
+                              'HTTPS. For the python.org Python, run its Install Certificates.command with sudo (in '
+                              '/Applications/Python 3.X), then the chown and chmod again; or use --access tailscale')
         return python
 
     def preflight(self):
@@ -307,6 +352,7 @@ class MacIsolation(Isolation):
             raise Refusal('a broker in its own account on macOS needs macOS 13 or newer (the CLI opens its socket '
                           'folder for search only)')
         self.check_unit()
+        self.check_watch()
         self.check_files()
         if self.snapshots:
             raise Refusal('a vault with a bound snapshot folder (admit --snapshot-dir) cannot move into a broker '
@@ -326,14 +372,15 @@ class MacIsolation(Isolation):
     def stop_own_broker(self):
         state = self.unit_state
         job = f'gui/{self.user.pw_uid}/{OWN_LABEL}'
-        if state['active']:
-            self.change(f"stop {self.user.pw_name}'s own broker ({OWN_LABEL})", lambda: self.launchctl('bootout', job))
         if state['enabled']:
             def disable():
-                if self.launchctl('disable', job, check=False).returncode != 0:
-                    self.note(f"{self.user.pw_name}'s own broker could still start at their next login: as "
-                              f'{self.user.pw_name}, run launchctl disable {job}')
+                self.launchctl('disable', job, check=False)
+                if not self.disabled(OWN_LABEL):
+                    raise Refusal(f"launchd did not keep {self.user.pw_name}'s own broker ({OWN_LABEL}) from starting "
+                                  f'at login; log in as {self.user.pw_name} and run this again')
             self.change(f"keep {self.user.pw_name}'s own broker from starting at login ({OWN_LABEL})", disable)
+        if state.get('loaded'):
+            self.change(f"stop {self.user.pw_name}'s own broker ({OWN_LABEL})", lambda: self.launchctl('bootout', job))
 
     def used_ids(self):
         dscl = self.tool('dscl')
@@ -488,18 +535,23 @@ class MacIsolation(Isolation):
             pass
         domain = f'gui/{self.user.pw_uid}'
         target = f'{domain}/{WATCH_LABEL}'
-        changed = current != data
-        if changed:
-            self.change(f'write the lock watch LaunchAgent {path} for {self.user.pw_name}',
-                        lambda: write_user_file(self.agents, path.name, data, self.user.pw_uid, self.user.pw_gid))
+        if current != data:
+            def write():
+                # A stop between the write and the reload leaves the old job loaded: the record keeps the reload.
+                self.watch_reload = True
+                self.save_record()
+                write_user_file(self.agents, path.name, data, self.user.pw_uid, self.user.pw_gid)
+            self.change(f'write the lock watch LaunchAgent {path} for {self.user.pw_name}', write)
         if self.dry:
             return
         if not self.loaded(domain):
             self.note(f'the lock watch starts at the next login of {self.user.pw_name} (no login session now); '
                       'until then the broker locks only after its idle time')
+            self.watch_reload = False  # launchd loads the file at that login
+            self.save_record()
             return
         loaded = self.loaded(target)
-        if loaded and not changed:
+        if loaded and not self.watch_reload:
             return
 
         def load():
@@ -507,6 +559,8 @@ class MacIsolation(Isolation):
             if loaded:
                 self.boot_out(target)
             self.launchctl('bootstrap', domain, path)
+            self.watch_reload = False
+            self.save_record()
         self.change(f'load the lock watch in the login session of {self.user.pw_name}', load)
 
     def remove_service(self):
@@ -545,7 +599,10 @@ class MacIsolation(Isolation):
                 return
 
             def start():
-                if not self.loaded(job):
+                # A job that a retried --undo finds loaded can have exited: kickstart starts it again.
+                if self.loaded(job):
+                    self.launchctl('kickstart', job)
+                else:
                     self.launchctl('bootstrap', domain, self.agents / f'{OWN_LABEL}.plist')
                 if not self.user_broker_runs():
                     raise Refusal(f"{self.user.pw_name}'s own broker did not keep running after its start; as "

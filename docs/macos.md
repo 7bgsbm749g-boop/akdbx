@@ -219,10 +219,14 @@ First install a Python 3.11 or newer whose files only root can change. The
 broker account runs it, so a file of it that another user can change would run
 that user's code in the broker. The python.org installer lets the `admin` group
 change its framework, and Homebrew's Python belongs to your user. Install
-Python from python.org, then make its framework root's only:
+Python from python.org. Then install its root certificates (this Python does
+not use the macOS keychain, and relay access needs them), and only after that
+make its framework root's only: the certificate step makes the certificate
+file group-writable. Use the folder of the version that you installed:
 
 ```sh
-sudo chown -R root:wheel /Library/Frameworks/Python.framework &&
+sudo "/Applications/Python 3.12/Install Certificates.command" &&
+  sudo chown -R root:wheel /Library/Frameworks/Python.framework &&
   sudo chmod -R go-w /Library/Frameworks/Python.framework
 ```
 
@@ -234,7 +238,9 @@ users can write. Then, as `alice`:
 sudo "$(command -v akdbx)" isolate --access tailscale --tailscale-name NAME.TAILNET.ts.net
 ```
 
-or `--access relay` for the akdbx relay. Values come from the flags, then from
+or `--access relay` for the akdbx relay. If you set up a broker in its own
+account by hand (0.87.0), remove that LaunchDaemon and lock watch LaunchAgent
+first: the command refuses such files that it did not write. Values come from the flags, then from
 the last run, then from the answers that `akdbx setup` saved for you (in the
 config folder that its LaunchAgent names). `--dry-run` shows the planned
 changes and makes none; `--json` prints a summary. The command:
@@ -267,8 +273,8 @@ changes and makes none; `--json` prints a summary. The command:
    `~/Library/LaunchAgents/org.akdbx.lock-watch.plist` and loads it in your
    login session (without a login session, it starts at your next login).
 
-Run it again to update the install or the settings: a run without changes
-restarts nothing. `sudo akdbx isolate --undo` removes the lock watch and the
+Run it again to update the install or the settings: a run with no new setting
+restarts nothing (`--wheel` installs that wheel again, and the broker restarts). `sudo akdbx isolate --undo` removes the lock watch and the
 LaunchDaemon, puts the trust file back as it was, copies the broker's vault,
 merge records and backups back to your folder (your old file is kept beside it
 when it differs), and starts your own broker again if it ran before. The

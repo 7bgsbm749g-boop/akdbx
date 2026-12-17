@@ -770,6 +770,10 @@ class Isolation:
         result = self.run([python, '-I', '-c', PYTHON_VERSION], timeout=60)
         return result.stdout.strip() if result.returncode == 0 else None
 
+    def built_with(self, python):
+        """Whether the install was made with ``python``; here only the version above tells Pythons apart."""
+        return True
+
     def installed_version(self):
         if not self.python.exists():
             return None
@@ -809,7 +813,8 @@ class Isolation:
             raise Refusal(f'{self.base_python} is Python {self.base_version or "of an unknown version"}; akdbx needs '
                           'Python 3.11 or newer: name one with --python')
         # An install made with another Python (an earlier --python) is made again with this one.
-        self.rebuild = not self.python.exists() or self.python_version(self.python) != self.base_version
+        self.rebuild = (not self.python.exists() or self.python_version(self.python) != self.base_version
+                        or not self.built_with(self.base_python))
         if self.args.wheel is None and not self.rebuild and self.installed_version() == __version__:
             return
         if self.args.wheel is not None:
