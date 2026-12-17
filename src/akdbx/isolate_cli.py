@@ -174,6 +174,19 @@ def at_least(version, wanted):
     return not found or tuple(map(int, found.groups())) >= wanted
 
 
+def wheel_version(path):
+    """The version in the METADATA of an akdbx wheel, or None (pip refuses a wheel without one)."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as wheel:
+            names = [name for name in wheel.namelist() if re.fullmatch(r'akdbx-[^/]+\.dist-info/METADATA', name)]
+            text = wheel.read(names[0])[:65536].decode('utf-8', 'replace') if len(names) == 1 else ''
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return None
+    found = re.search(r'^Version: *(\S+)', text, re.M)
+    return found.group(1) if found else None
+
+
 def no_cdp_note(from_option):
     """The routes note of a broker account with no CDP profile."""
     if from_option:
@@ -546,8 +559,7 @@ class Isolation:
         self.completed = False  # a run of this record reached a working broker
         self.vault_before = None  # the vault's mode and access ACL before the first placement
         self.applied_routes = None  # [CDP profile, default route] of the last run that reached a working broker
-        self.stale_cdp = False  # the broker that this run started takes no Chrome connection (an older --wheel)
-        self.broker_status = None
+        self.broker_version = None  # of the akdbx that this run leaves installed (plan_install)
         self.recorded = False  # a record of this run exists: --undo can reverse it
         self.granted, self.snapshots, self.tailscale_ports = [], [], []
         self.previous = None
@@ -861,6 +873,8 @@ class Isolation:
 
     def plan_install(self):
         """Check the Python and get the wheel now, before the user's broker stops."""
+        # Without --wheel the run leaves this akdbx installed: the release wheel, or the install that has it.
+        self.broker_version = __version__ if self.args.wheel is None else wheel_version(self.absolute(self.args.wheel))
         self.base_python = self.check_python()
         self.base_version = self.python_version(self.base_python)
         try:
@@ -1216,13 +1230,12 @@ class Isolation:
         if self.access == 'tailscale':
             argv += ['--unlock-origin', self.origin]
         # Pending unlock subscriptions must outlive a restart; the runtime folder does not.
+        cdp, route = self.routes()
         argv += ['serve', str(self.served_vault), '--client-uid', str(self.user.pw_uid), '--no-print-unlock-link',
-                 '--default-fill-route', self.default_route, '--notification-state',
-                 str(self.home / 'unlock-notifications.json')]
-        if self.cdp_profile is not None:
+                 '--default-fill-route', route, '--notification-state', str(self.home / 'unlock-notifications.json')]
+        if cdp is not None:
             # Only a path for the capabilities: the broker account never opens it.
-            argv += ['--password-browser-profile', str(self.cdp_profile),
-                     '--card-browser-profile', str(self.cdp_profile)]
+            argv += ['--password-browser-profile', cdp, '--card-browser-profile', cdp]
         if self.access == 'relay':
             argv += ['--relay']
         if self.served_key is not None:
@@ -1394,17 +1407,13 @@ class Isolation:
         self.session_helpers()
         status = None
         if not self.dry:
-            status = self.broker_status = self.wait_and_check(uid)
+            status = self.wait_and_check(uid)
             self.restart_pending = False
             first = not self.completed
             self.completed = True
             # The route note compares with the routes of the last broker that answered, not with a failed run's.
-            # A broker of an older akdbx (--wheel) takes no Chrome connection: its pins stay on the extension
-            # route, and its routes do not count as applied.
-            self.stale_cdp = (self.cdp_profile is not None and isinstance(status, dict)
-                              and not at_least(status.get('version'), self.cdp_since()))
             routes_changed = self.applied_routes != self.routes()
-            self.applied_routes = None if self.stale_cdp else self.routes()
+            self.applied_routes = self.routes()
             self.save_record()
         else:
             first, routes_changed = not self.completed, self.applied_routes != self.routes()
@@ -1415,7 +1424,14 @@ class Isolation:
                 'status': status, 'changes': self.changes, 'notes': self.notes, 'next': self.next}
 
     def routes(self):
+        """[CDP profile, default route] as the installed broker uses them: an older one (--wheel) takes no Chrome
+        connection, so its pins use the extension route."""
+        if self.stale_cdp():
+            return [None, 'extension']
         return [str(self.cdp_profile) if self.cdp_profile else None, self.default_route]
+
+    def stale_cdp(self):
+        return self.cdp_profile is not None and not at_least(self.broker_version, self.cdp_since())
 
     def next_steps(self, first, routes_changed=False):
         """What the administrator and the user do next; ``first``: no earlier run of this record reached a broker."""
@@ -1448,9 +1464,8 @@ class Isolation:
             self.next.append(f'Your vault now lives in {self.served_vault.parent}; your old file is not used until '
                              '--undo copies the vault back. Do not edit it in KeePassXC: changes there do not reach '
                              'the broker.')
-        if self.stale_cdp:
-            version = (self.broker_status or {}).get('version')
-            self.next.append(f'The installed broker {version} takes no Chrome connection with a broker in its own '
+        if self.stale_cdp():
+            self.next.append(f'The installed broker {self.broker_version} takes no Chrome connection with a broker in its own '
                              f'account, so pins use the browser extension route. Run this command of akdbx '
                              f'{self.CDP_VERSION} or newer without --wheel to install a broker with the CDP route.')
         elif first or routes_changed:

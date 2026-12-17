@@ -37,7 +37,8 @@ from pathlib import Path
 
 from . import __version__
 from .isolate_cli import (EXTENSION_PAIRING, MIN_PYTHON, PYTHON_VERSION, RECORD_VERSION, RELEASE_URL, SUMS_LIMIT,
-                          WHEEL_LIMIT, Refusal, _stamp, aside_name, at_least, choose_routes, no_cdp_note)
+                          WHEEL_LIMIT, Refusal, _stamp, aside_name, at_least, choose_routes, no_cdp_note,
+                          wheel_version)
 from .setup_cli import MARKER as SETUP_MARKER, TASK_NAME
 from .sink_helper import MAX_CONFIG as SINKS_LIMIT, SinkError
 from .ssh_agent import WINDOWS_SUFFIX as AGENT_SUFFIX
@@ -130,19 +131,6 @@ def write_file(path, data):
 
 def command_line(argv):
     return subprocess.list2cmdline([str(part) for part in argv])
-
-
-def wheel_version(path):
-    """The version in the METADATA of an akdbx wheel, or None (pip refuses a wheel without one)."""
-    import zipfile
-    try:
-        with zipfile.ZipFile(path) as wheel:
-            names = [name for name in wheel.namelist() if re.fullmatch(r'akdbx-[^/]+\.dist-info/METADATA', name)]
-            text = wheel.read(names[0])[:65536].decode('utf-8', 'replace') if len(names) == 1 else ''
-    except (OSError, ValueError, zipfile.BadZipFile):
-        return None
-    found = re.search(r'^Version: *(\S+)', text, re.M)
-    return found.group(1) if found else None
 
 
 def has_cdp_route(version):

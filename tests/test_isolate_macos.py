@@ -383,12 +383,19 @@ def test_a_cdp_profile_goes_to_the_daemon_and_later_runs_keep_it(mac):
     assert any('--no-cdp-profile chose no CDP profile' in line for line in result['next'])
 
 
-def test_a_broker_of_an_older_wheel_is_named_instead_of_the_cdp_route(mac):
-    mac.runner.status = [dict(STATUS, version='0.92.0')]
-    result = mac.make(cdp_profile=mac.home / 'chrome-cdp').execute()
-    assert any(line.startswith('The installed broker 0.92.0 takes no Chrome connection') and 'akdbx 0.93.0 or newer'
-               in line for line in result['next'])
-    assert json.loads(mac.record.read_text())['applied_routes'] is None
+def test_a_broker_of_an_older_wheel_is_named_instead_of_the_cdp_route(mac, tmp_path):
+    import zipfile
+    wheel = tmp_path / 'old' / 'akdbx-0.92.0-py3-none-any.whl'
+    wheel.parent.mkdir()
+    with zipfile.ZipFile(wheel, 'w') as archive:
+        archive.writestr('akdbx-0.92.0.dist-info/METADATA', 'Metadata-Version: 2.1\nName: akdbx\nVersion: 0.92.0\n')
+    for dry in (True, False):
+        result = mac.make(cdp_profile=mac.home / 'chrome-cdp', wheel=wheel, dry_run=dry).execute()
+        assert any(line.startswith('The installed broker 0.92.0 takes no Chrome connection')
+                   and 'akdbx 0.93.0 or newer' in line for line in result['next'])
+    argv = plistlib.loads(mac.daemon.read_bytes())['ProgramArguments']
+    assert '--password-browser-profile' not in argv and argv[argv.index('--default-fill-route') + 1] == 'extension'
+    assert json.loads(mac.record.read_text())['applied_routes'] == [None, 'extension']
 
 
 def test_a_lock_watch_written_by_hand_is_refused_before_any_change(mac):
