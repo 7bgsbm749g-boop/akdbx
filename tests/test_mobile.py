@@ -324,3 +324,43 @@ def test_remote_stop_only_ends_the_current_session(device):
     assert d.call(kind='remote-stop', session='unrelated') == mobile.DENIED
     assert d.call(kind='remote-stop', session=session) == dict(ok=True)
     assert d.send(dict(public=d.public)) == mobile.DENIED
+
+
+def test_remote_receipts_and_pairing_pages_after_stop(device):
+    d = Device(device.broker, device.server, device.cert, remote=True)
+
+    def approve_page(path):
+        origin = d.server.local_origin
+        return post(d.server.server_port, d.cert, path, urlencode(dict(password=MASTER, confirmed='yes')),
+                    urlsplit(origin).netloc, origin)
+
+    def command(op, value=None):
+        return d.broker.dispatch(dict(action='android-remote', device=d.code, op=op, value=value))
+
+    path = d.pair()
+    status, body = approve_page(path)
+    assert status == 200 and b'one session' in body and b'five minutes' in body
+    status, body = approve_page(path)
+    assert status == 404 and b'android remote-pair CODE' in body and b'android pair CODE' in body
+    assert b'Android is paired until the vault locks' in approve_page(device.pair())[1]
+
+    session = d.call(kind='remote-start')['session']
+    done = command('tap', 'Next')['id']
+    assert d.call(kind='remote-approve', session=session, id=done)['ok']
+    assert d.call(kind='remote-result', session=session, id=done, result='performed')['ok']
+    last = command('scroll', 'up')['id']
+    assert d.call(kind='remote-approve', session=session, id=last)['ok']
+    assert d.call(kind='remote-stop', session=session)['ok']
+    assert command('tap', 'Next') == command('status') == mobile.DENIED
+    assert d.send(dict(public=d.public)) == mobile.DENIED
+    assert command('status', done) == dict(ok=True, id=done, state='performed')
+    assert command('status', last) == dict(ok=True, id=last, state='uncertain')
+    assert d.approve(d.pair()) == 200
+    session = d.call(kind='remote-start')['session']
+    waiting = command('tap', 'Next')['id']
+    assert d.call(kind='remote-stop', session=session)['ok']
+    assert command('status', waiting)['state'] == 'expired'
+    assert command('status', done)['state'] == 'performed'
+    clock = d.broker.clock
+    d.broker.clock = lambda: clock() + 61
+    assert command('status', done) == mobile.DENIED

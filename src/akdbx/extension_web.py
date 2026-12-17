@@ -44,8 +44,9 @@ def handle_pairing(handler, state):
 
     def send(status, body, title=FORM_TITLE):
         if mobile and status == HTTPStatus.NOT_FOUND:
-            body = ('<p>This Android link has expired or is invalid. Use <code>akdbx android pair</code> '
-                    'with the code on the device for a new ten-minute link.</p>')
+            body = ('<p>This Android link has expired or is invalid. For AKDBX Remote, use '
+                    '<code>akdbx android remote-pair CODE</code>. For the password manager, use '
+                    '<code>akdbx android pair CODE</code>. Use the code on the device for a new ten-minute link.</p>')
         if mobile and title == FORM_TITLE:
             title = 'Pair an Android device'
         handler._send(status, _page(title, body))
@@ -53,6 +54,7 @@ def handle_pairing(handler, state):
     identity = handler._identity()
     token = handler._token()
     code = hub.pairing_code(token)
+    remote = mobile and hub.remote_pairing(token)
     if not identity or code is None or handler.command not in {'GET', 'POST'}:
         send(HTTPStatus.NOT_FOUND, '<p>This pairing link is not valid any more. A link expires after one hour '
                                    'or when the broker restarts, the unlock link is blocked or a new unlock link is made.</p><p>Click the akdbx extension button again, then '
@@ -83,7 +85,7 @@ def handle_pairing(handler, state):
         # state and then replaces the sheet with the result page (success or error).
         if mobile:
             scope = ('AKDBX Remote can receive navigation requests for you to approve on the device. '
-                     'This pairing gives it no credentials.' if hub.remote_pairing(token) else
+                     'This pairing gives it no credentials.' if remote else
                      'This app can request credentials for any matching site in your vault.')
             return (f'{message}<p>Approve only your trusted AKDBX app. Check the device code and permissions. '
                     f'{scope}</p>'
@@ -220,7 +222,10 @@ def handle_pairing(handler, state):
             send(HTTPStatus.NOT_FOUND, '<p>This pairing request expired. Open akdbx in the browser again.</p>')
             return True
         if mobile:
-            send(HTTPStatus.OK, '<p>Android is paired until the vault locks or the broker restarts.</p>', SUCCESS_TITLE)
+            message = ('<p>AKDBX Remote is paired for one session. Choose an app on the device within five '
+                       'minutes to start. Pair again after the session ends, the vault locks or the broker restarts.</p>'
+                       if remote else '<p>Android is paired until the vault locks or the broker restarts.</p>')
+            send(HTTPStatus.OK, message, SUCCESS_TITLE)
             return True
         send(HTTPStatus.OK, '<p>The extension stays paired until the browser or the broker restarts. '
                             'You may close this page.</p>', SUCCESS_TITLE)

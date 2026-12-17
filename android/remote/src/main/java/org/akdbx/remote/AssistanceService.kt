@@ -176,8 +176,8 @@ class AssistanceService : AccessibilityService() {
             val value = request.getString("value")
             val action = when (request.getString("op")) {
                 "scroll" -> when (value) {
-                    "up" -> Node.ACTION_SCROLL_BACKWARD
-                    "down" -> Node.ACTION_SCROLL_FORWARD
+                    "up" -> Node.AccessibilityAction.ACTION_SCROLL_UP.id
+                    "down" -> Node.AccessibilityAction.ACTION_SCROLL_DOWN.id
                     else -> error("Unknown direction")
                 }
                 "tap" -> {

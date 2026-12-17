@@ -59,8 +59,8 @@ akdbx android remote CODE tap "Next"
 Check the app and the proposed action in the bar. Select **Allow once** or
 **Decline**. If you cannot see the intended control, decline. A tap requires
 one visible, enabled, clickable control with that exact text. Icons, editable
-fields and duplicate matches do not work. A scroll requires one matching
-scroll area. Use `akdbx android remote CODE scroll down` or replace `down`
+fields and duplicate matches do not work. A scroll requires one area that
+supports the requested vertical direction. Use `akdbx android remote CODE scroll down` or replace `down`
 with `up`.
 
 The initial receipt says `pending`. Use its `id` in
@@ -79,6 +79,10 @@ The initial receipt says `pending`. Use its `id` in
 A request expires after 30 seconds. If the result is uncertain or the
 connection drops, check the device before you try again. An action can
 complete before the broker receives the result.
+
+After assistance stops, you can check an action by ID for one more minute.
+An unfinished approval becomes `uncertain`. A request still waiting for
+approval becomes `expired`. Locking or restarting the broker clears receipts.
 
 ## Stop assistance
 

@@ -21,6 +21,15 @@ class Assistance:
     receipts: dict = field(default_factory=dict)
     deadline: float = 0
 
+    @property
+    def until(self):
+        return self.online_until if self.session else self.expires
+
+    def end(self):
+        """Finalize outstanding work before dropping the device grant."""
+        self._expire(self.deadline)
+        return self.receipts
+
     def _expire(self, now):
         if self.pending and now >= self.deadline:
             key = self.pending['id']

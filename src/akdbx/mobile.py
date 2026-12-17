@@ -65,6 +65,24 @@ class Mobile:
         self.lock = threading.Lock()
         self.pending = {}
         self.grants = {}
+        self.recent = {}
+
+    def _retire(self, device, now):
+        """Keep only request IDs and outcomes, never authorization or button labels."""
+        grant = self.grants.pop(device, None)
+        if grant and grant.remote:
+            until = min(now, grant.remote.until) + 60
+            self.recent = {k: v for k, v in self.recent.items() if v[0] > now}
+            if until > now:
+                for key, state in grant.remote.end().items():
+                    self.recent[device, key] = until, state
+
+    def _grant(self, device, now):
+        grant = self.grants.get(device)
+        if grant and grant.remote and now >= grant.remote.until:
+            self._retire(device, now)
+            return None
+        return grant
 
     def control(self, request):
         device = request.get('device')
@@ -73,13 +91,19 @@ class Mobile:
         base = self.broker.writes.public_base
         if request['action'] == 'android-remote':
             with self.lock:
-                grant = self.grants.get(device)
+                now = self.broker.clock()
+                grant = self._grant(device, now)
+                key = request.get('value')
+                if request.get('op') == 'status' and isinstance(key, str):
+                    receipt = self.recent.get((device, key))
+                    if receipt and now < receipt[0]:
+                        return dict(ok=True, id=key, state=receipt[1])
                 if not grant or not grant.remote:
                     return DENIED
-                return grant.remote.control(request, self.broker.clock())
+                return grant.remote.control(request, now)
         if request['action'] == 'android-unpair':
             with self.broker._vault_lock, self.lock:
-                self.grants.pop(device, None)
+                self._retire(device, self.broker.clock())
                 self.pending = {k: p for k, p in self.pending.items() if p.device != device}
             return dict(ok=True, device=device)
         if not base or self.broker.unlock_blocked or not getattr(self.broker, 'mobile_tls', False):
@@ -121,7 +145,9 @@ class Mobile:
             item = self.pending.pop(token, None)
             if not item or item.until <= self.broker.clock() or self.broker.locked:
                 return False
-            item.remote = android_remote.Assistance(self.broker.clock() + 300) if item.remote else None
+            now = self.broker.clock()
+            self._retire(item.device, now)
+            item.remote = android_remote.Assistance(now + 300) if item.remote else None
             self.grants[item.device] = item
             return True
 
@@ -130,6 +156,7 @@ class Mobile:
             self.pending.clear()
             if all_devices:
                 self.grants.clear()
+                self.recent.clear()
 
     def call(self, body, tls_key):
         """Only for the TLS handler. Exceptions and broker errors stay private."""
@@ -143,12 +170,9 @@ class Mobile:
             domain = android_remote.DOMAIN if remote else DOMAIN
             device = hashlib.sha256(domain + tls_key + public).hexdigest()[:32]
             with self.lock:
-                grant = self.grants.get(device)
-                if not grant or bool(grant.remote) != remote:
-                    return DENIED
                 now = self.broker.clock()
-                if grant.remote and now >= grant.remote.expires:
-                    self.grants.pop(device)
+                grant = self._grant(device, now)
+                if not grant or bool(grant.remote) != remote:
                     return DENIED
                 if set(body) == ({'public', 'remote'} if remote else {'public'}):
                     grant.challenges = {k: t for k, t in grant.challenges.items() if t > now}
@@ -173,7 +197,7 @@ class Mobile:
                     if grant.remote:
                         if (request.get('kind') == 'remote-stop' and grant.remote.session
                                 and request.get('session') == grant.remote.session):
-                            self.grants.pop(device)
+                            self._retire(device, self.broker.clock())
                             return dict(ok=True)
                         return grant.remote.phone(request, self.broker.clock())
                 return self._perform(grant, request)
