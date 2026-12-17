@@ -164,7 +164,13 @@ def _validate_trusted_ancestor(info: os.stat_result, path: Path, owner_uid: int,
         from .macos import require_private_acl
         if fd is None:
             raise RuntimeError('macOS ancestry checks require an open descriptor')
-        require_private_acl(fd)
+        try:
+            require_private_acl(fd)
+        except PermissionError:
+            # A folder above may let one account list and search it (`isolate --vault-place keep` gives the
+            # broker account that); an entry for a group, or one that allows a change, still refuses.
+            from .macos_acl import require_read_only
+            require_read_only(fd)
     if info.st_mode & 0o022:
         # Root-owned sticky directories such as /tmp prevent another UID from
         # renaming a child it does not own. Other writable ancestors can be
