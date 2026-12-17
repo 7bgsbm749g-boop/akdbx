@@ -106,7 +106,8 @@ class MainActivity : Screen() {
         label(remote.code.chunked(4).joinToString(" "), 18, bold = true).typeface = Typeface.MONOSPACE
         label("On the broker computer, run this command and open the private link it returns.")
         label("akdbx android pair ${remote.code}", 14).typeface = Typeface.MONOSPACE
-        label("By default, this device can use and create passkeys and receive passwords and codes. Check the device code and permissions on the private page before you approve.")
+        label("Check the device code and permissions before you approve. By default, this device can use and create passkeys and receive passwords and codes.")
+        label("If an older desktop version lists only “use passkeys”, add --register --passwords to the command and open the new link for full access.")
         button("Check approval", true) { check(remote) }
         button("Cancel") { home() }
     }

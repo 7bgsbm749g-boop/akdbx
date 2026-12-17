@@ -200,6 +200,29 @@ def test_android_pairing_wait_survives_restart_and_concurrent_approval(device, t
     assert all(body['event'] == 'akdbx.android-paired' for body in sent)
 
 
+def test_lock_stops_reporting_approval_before_grants_are_removed(device, monkeypatch):
+    broker = device.broker
+    assert device.approve(device.pair()) == 200
+    sent = []
+    broker.pairing_notifications.close()
+    broker.pairing_notifications = PairingNotifications(sender=lambda *args: sent.append(args))
+    revoke = broker.mobile.revoke_pairings
+    observed = {}
+
+    def during_lock(*, all_devices):
+        assert broker.locked and device.code in broker.mobile.grants
+        observed['status'] = broker.dispatch(dict(action='android-pairing-status', device=device.code))
+        observed['wait'] = broker.dispatch(dict(action='subscribe-pairing', code=device.code,
+                                                notification_protocol=1, webhook_url='https://callback.example/lock'))
+        revoke(all_devices=all_devices)
+
+    monkeypatch.setattr(broker.mobile, 'revoke_pairings', during_lock)
+    broker.lock()
+    assert observed['status'] == dict(ok=True, device=device.code, paired=False, pending=False,
+                                      register=False, passwords=False)
+    assert observed['wait']['state'] == 'subscribed' and not sent
+
+
 def test_browser_only_broker_refused_before_reading_android_callback(capsys):
     from akdbx import cli, pairing_cli
     from akdbx.pairing_notifications import capabilities

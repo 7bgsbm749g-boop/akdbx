@@ -77,7 +77,7 @@ class Mobile:
             return dict(ok=False, error='use the 32 hexadecimal digits shown by AKDBX')
         if request['action'] == 'android-pairing-status':
             with self.lock:
-                grant = self.grants.get(device)
+                grant = self._active_grant(device)
                 return dict(ok=True, device=device, paired=grant is not None, pending=self._pending(device),
                             register=bool(grant and grant.register), passwords=bool(grant and grant.passwords))
         base = self.broker.writes.public_base
@@ -100,6 +100,14 @@ class Mobile:
                                                    register=request.get('register', True) is True)
         return dict(ok=True, device=device, pairing_url=base + PAIR + '?token=' + token)
 
+    def _active_grant(self, device):
+        # Locking stops vault admission before it clears the device grants.
+        session = self.broker.session
+        with session.condition:
+            if session.closing or session.deadline is None or session.due():
+                return None
+            return self.grants.get(device)
+
     def _pending(self, device):
         now = self.broker.clock()
         return any(p.device == device and p.until > now for p in self.pending.values())
@@ -109,7 +117,7 @@ class Mobile:
         # with the old grant until the user approves the new rights.
         with self.lock:
             device = request['code']
-            paired = device in self.grants and not self._pending(device)
+            paired = self._active_grant(device) is not None and not self._pending(device)
             return self.broker.pairing_notifications.subscribe_android(request, paired=paired)
 
     def pairing_code(self, token):
