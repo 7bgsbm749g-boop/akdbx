@@ -96,8 +96,8 @@ def add_parser(commands):
                          help=('keep (default): the vault stays in your folder, and POSIX ACLs (Windows: access '
                                'entries) give the broker account access, so KeePassXC and sync tools keep working; '
                                'move: the broker account gets its own copy in its home (Windows: its profile), and '
-                               'your file is no longer used until --undo copies it back. macOS: move only (the '
-                               'default there)'))
+                               'your file is no longer used until --undo copies it back. macOS: move is the default, '
+                               'and keep gives the broker account macOS ACL entries'))
     command.add_argument('--access', choices=ACCESS,
                          help=('how the unlock page is reached (default: the one akdbx setup saved; local is refused); '
                                'Windows: relay only, whatever akdbx setup saved'))
@@ -226,14 +226,21 @@ def chown_tree(directory, name, uid, gid, changed):
 def vault_state(fd, info):
     """The group, mode and access ACL entries (None: no ACL) of an open vault file, for :func:`put_vault_state`.
 
-    Only Linux keeps POSIX ACLs; on macOS the state is the group and mode.
+    Linux keeps POSIX ACLs; macOS keeps its extended ACL under 'macos_acl'.
     """
     try:
         acl = posix_acl.read(fd) if sys.platform.startswith('linux') else None
     except posix_acl.AclError:
         acl = None
-    return {'gid': info.st_gid, 'mode': stat.S_IMODE(info.st_mode),
-            'acl': [list(entry) for entry in acl] if acl else None}
+    state = {'gid': info.st_gid, 'mode': stat.S_IMODE(info.st_mode),
+             'acl': [list(entry) for entry in acl] if acl else None}
+    if sys.platform == 'darwin':
+        from . import macos_acl
+        try:
+            state['macos_acl'] = macos_acl.state(fd)
+        except OSError:
+            pass  # without it, the ACL is left as it is
+    return state
 
 
 def put_vault_state(fd, state):
@@ -241,6 +248,9 @@ def put_vault_state(fd, state):
     if state.get('gid') is not None:
         os.fchown(fd, -1, state['gid'])
     if not sys.platform.startswith('linux'):
+        if sys.platform == 'darwin' and 'macos_acl' in state:
+            from . import macos_acl
+            macos_acl.put_state(fd, state['macos_acl'])
         os.fchmod(fd, state['mode'])
         return
     try:
@@ -463,6 +473,8 @@ def unit_text(account, home, runtime, argv):
 
 class Isolation:
     unit_kind = 'the system unit'
+    default_place = 'keep'  # the vault place of a first run without --vault-place
+    acl_kind = 'POSIX ACLs'
 
     def __init__(self, args, *, runner=run_command, paths=None, users=None, euid=None, which=shutil.which,
                  sleep=time.sleep, fetch=None, out=sys.stdout, platform=sys.platform):
@@ -628,7 +640,7 @@ class Isolation:
                 else None
             self.keyfile = None if self.args.no_keyfile else asked_key or (self.absolute(saved_key) if saved_key
                                                                             else None)
-            self.place = self.args.vault_place or 'keep'
+            self.place = self.args.vault_place or self.default_place
         access = self.args.access or prior.get('access') or saved.get('access') or 'local'
         if access not in ACCESS:
             raise Refusal(LOCAL_REFUSAL if access == 'local' else
@@ -1012,10 +1024,19 @@ class Isolation:
             if info.st_uid == self.user.pw_uid:
                 self.grant(path, fd, uid, posix_acl.READ | posix_acl.EXECUTE, 'access')
 
+    def grant_vault_folder(self, path, fd, uid):
+        """The broker account makes, renames and removes files in the vault folder; both users get its new files."""
+        rw = posix_acl.READ | posix_acl.WRITE
+        self.grant(path, fd, uid, rw | posix_acl.EXECUTE, 'access')
+        self.grant(path, fd, uid, rw, 'default')
+        self.grant(path, fd, self.user.pw_uid, rw, 'default-user')
+
+    def grant_file(self, path, fd, uid, *, write):
+        """Give the broker account read (and write) access to a file; True when its ACL changed."""
+        return self.grant(path, fd, uid, posix_acl.READ | (posix_acl.WRITE if write else 0), 'access')
+
     def keep_vault(self, uid, gid):
         """Give the broker account the vault in place: ACLs, and the vault's akdbx files."""
-        rwx = posix_acl.READ | posix_acl.WRITE | posix_acl.EXECUTE
-        rw = posix_acl.READ | posix_acl.WRITE
         changed = []
         with Chain(self.vault) as chain:
             path, fd, info = chain.leaf
@@ -1027,12 +1048,10 @@ class Isolation:
                 self.save_record()
             folder_path, folder, _ = chain.folders[-1]
             self.grant_folders(chain.folders[1:-1], uid)
-            self.grant(folder_path, folder, uid, rwx, 'access')
-            self.grant(folder_path, folder, uid, rw, 'default')
-            self.grant(folder_path, folder, self.user.pw_uid, rw, 'default-user')
+            self.grant_vault_folder(folder_path, folder, uid)
             # A vault that the broker saved belongs to the account already. An entry would only change the file's
             # ctime, which the running broker reads as a change on disk.
-            if info.st_uid != uid and self.grant(path, fd, uid, rw, 'access'):
+            if info.st_uid != uid and self.grant_file(path, fd, uid, write=True):
                 self.restart_pending = True
             prefix = '.' + self.vault.name + '.akdbx'
             for name in os.listdir(folder):
@@ -1041,7 +1060,7 @@ class Isolation:
         if self.keyfile is not None:
             with Chain(self.keyfile) as chain:
                 self.grant_folders(chain.folders[1:], uid)
-                if self.grant(chain.leaf[0], chain.leaf[1], uid, posix_acl.READ, 'access'):
+                if self.grant_file(chain.leaf[0], chain.leaf[1], uid, write=False):
                     self.restart_pending = True
         return changed
 
@@ -1298,7 +1317,8 @@ class Isolation:
             uid, gid = self.account_ids()
             self.install()
             if self.place == 'keep':
-                self.change(f'give {self.account} access to {self.vault} in place (POSIX ACLs) and its akdbx files',
+                self.change(f'give {self.account} access to {self.vault} in place ({self.acl_kind}) and its akdbx '
+                            'files',
                             lambda: self.keep_vault(uid, gid))
             elif not self.moved:
                 self.change(f'copy {self.vault} and its merge records into {self.served_vault.parent} (your file is '

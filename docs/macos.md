@@ -35,7 +35,7 @@ python3 -m venv .venv
 Use an existing local KDBX file in a directory owned by your user, without
 symlink components or writable ancestors owned by other users. Vaults and
 private keys must be regular private files (mode 0600); the vault must have
-one hard link. Extended allow ACLs on private files or their trusted path components are refused, including inherited grants; deny-only ACLs are accepted. Keep other editors and sync writers away during saves, as on
+one hard link. Extended allow ACLs on private files or their trusted path components are refused, including inherited grants; deny-only ACLs are accepted. A broker in its own account also accepts allow entries for its account and the desktop user on the vault, its key file and their folders (see [Broker in its own account](#broker-in-its-own-account-0870)). Keep other editors and sync writers away during saves, as on
 Linux. The broker never changes permissions on an existing vault for you.
 Do not use a path through `/tmp` or `/var`, which are symlinks on macOS; use
 the actual home directory or the physical path returned by `pwd -P`.
@@ -276,12 +276,22 @@ changes and makes none; `--json` prints a summary. The command:
    stops before any change. Later runs, after one that completed, also work
    while you are logged out.
 4. Copies the vault, its key file and its merge records into
-   `/private/var/akdbx/alice/home`. The broker uses only that copy: do not edit
-   your old file, which is not used until `--undo` copies the vault back. The
-   vault cannot stay in your folder yet: on macOS the broker refuses a vault
-   folder that gives another account access through an ACL, so
-   `--vault-place keep` and a vault with a bound snapshot folder (`admit
-   --snapshot-dir`) are refused.
+   `/private/var/akdbx/alice/home` (`--vault-place move`, the default). The
+   broker uses only that copy: do not edit your old file, which is not used
+   until `--undo` copies the vault back. With `--vault-place keep` (0.92.0),
+   the vault stays in your folder: the command gives `_akdbx-alice` macOS ACL
+   entries (list and search on your folders above the vault; list, add, rename
+   and remove files in the vault folder, and read and write on the files that
+   you make there; read and write on the vault; read on its key file) and the
+   vault's akdbx files (`.vault.kdbx.akdbx…`). Each vault that the broker saves
+   belongs to `_akdbx-alice` and gets an entry that gives you read and write
+   access, so KeePassXC and sync tools can still open and save it. The broker
+   account can read and write each file that you make in the vault folder, so
+   keep the vault in a folder of its own. macOS privacy protection keeps the
+   broker account out of Desktop, Documents, Downloads, iCloud Drive and
+   `~/Library/CloudStorage`, so the command refuses to keep a vault or key file
+   there. A vault with a bound snapshot folder (`admit --snapshot-dir`) is
+   refused in both places.
 5. With `--access relay`, enables the relay registration of the broker account.
 6. Writes and starts the LaunchDaemon
    `/Library/LaunchDaemons/org.akdbx.alice.plist`, which runs the broker as
@@ -299,7 +309,9 @@ Run it again to update the install or the settings: a run with no new setting
 restarts nothing (`--wheel` installs that wheel again, and the broker restarts). `sudo akdbx isolate --undo` removes the lock watch and the
 LaunchDaemon, puts the trust file back as it was, copies the broker's vault,
 merge records and backups back to your folder (your old file is kept beside it
-when it differs), and starts your own broker again if it ran before. The
+when it differs) or, with `--vault-place keep`, gives the vault and its akdbx
+files back to you, puts the vault's ACL back as it was and removes the ACL
+entries that it added, and starts your own broker again if it ran before. The
 account, its folder and the install stay; `--undo` prints the commands that
 remove them.
 

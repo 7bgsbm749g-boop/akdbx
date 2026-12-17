@@ -6,10 +6,11 @@ that account, and the trust file is in /private/etc/akdbx. The broker runs
 outside the user's login session, so a LaunchAgent of the user runs
 `akdbx lock-watch`, which reports the session's lock events to the broker.
 
-The vault moves into the account's home: the macOS broker refuses a vault
-folder that gives another account access through an ACL, so the vault cannot
-stay in the user's folder. The install needs a Python whose files only root
-can change (the broker account runs it).
+By default the vault moves into the account's home. With --vault-place keep
+it stays in the user's folder, and macOS ACL entries (macos_acl) give the
+account access there; a broker in its own account accepts entries for itself
+and the user only. The install needs a Python whose files only root can
+change (the broker account runs it).
 """
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ import secrets
 import stat
 from pathlib import Path
 
-from .isolate_cli import _NOFOLLOW, O_DIR, STATE_LIMIT, Chain, Isolation, Refusal
+from . import macos_acl
+from .isolate_cli import _NOFOLLOW, O_DIR, O_FILE, STATE_LIMIT, Chain, Isolation, Refusal
 
 ACCOUNT_PREFIX = '_akdbx-'
 USER_NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}')
@@ -32,6 +34,9 @@ DEFAULT_PYTHON = Path('/Library/Frameworks/Python.framework/Versions/Current/bin
 # Hidden accounts: macOS shows no account with an ID below 500 at login.
 FIRST_ID, LAST_ID = 401, 499
 STOP_CHECKS = 40  # quarter-second checks that launchd has removed a job after bootout
+# macOS privacy protection (TCC) keeps programs out of these folders of a user's home unless that user allows
+# them; the broker's LaunchDaemon cannot ask, so a vault there cannot stay in place.
+PRIVATE_FOLDERS = ('Desktop', 'Documents', 'Downloads', 'Library/Mobile Documents', 'Library/CloudStorage')
 # Whether the Python's OpenSSL finds root certificates (the python.org Python has none until its
 # Install Certificates.command runs).
 # A CA file counts when OpenSSL loads certificates from it; a CA folder (loaded only when a connection needs it)
@@ -160,6 +165,8 @@ def remove_user_file(path, uid):
 
 class MacIsolation(Isolation):
     unit_kind = 'the LaunchDaemon'
+    default_place = 'move'
+    acl_kind = 'macOS ACL entries'
 
     def __init__(self, args, *, users=None, groups=None, paths=None, **options):
         if users is None:
@@ -239,13 +246,6 @@ class MacIsolation(Isolation):
         return self._config_home
 
     def settings(self):
-        # The vault moves into the broker account: the macOS broker refuses a vault folder that gives another
-        # account access through an ACL.
-        if self.args.vault_place == 'keep':
-            raise Refusal('on macOS the vault cannot stay in your folder yet: the broker refuses a vault folder that '
-                          'gives another account access through an ACL. Use --vault-place move (the default): the '
-                          'broker account gets a copy, and --undo copies it back')
-        self.args.vault_place = 'move'
         super().settings()
         if self.args.python is None and not (self.previous or {}).get('python'):
             self.python_choice = DEFAULT_PYTHON
@@ -382,8 +382,15 @@ class MacIsolation(Isolation):
         self.check_watch()
         self.check_files()
         if self.snapshots:
-            raise Refusal('a vault with a bound snapshot folder (admit --snapshot-dir) cannot move into a broker '
+            raise Refusal('a vault with a bound snapshot folder (admit --snapshot-dir) cannot be used by a broker '
                           'account on macOS yet')
+        if self.place == 'keep':
+            for path in filter(None, (self.vault, self.keyfile)):
+                folder = self.private_folder(path)
+                if folder is not None:
+                    raise Refusal(f'{path} is in {folder}, which macOS privacy protection keeps closed to the broker '
+                                  'account: keep the vault and its key file in another folder, or use '
+                                  '--vault-place move')
         # Before the wheel download: without a login session the run can stop here.
         self.unit_state = self.user_unit_state()
         self.plan_install()
@@ -395,6 +402,84 @@ class MacIsolation(Isolation):
         if others:
             raise Refusal(f'{self.user.pw_name} runs a broker outside its LaunchAgent (process '
                           f'{", ".join(map(str, others))}): stop it first (Ctrl-C locks it), then run this again')
+
+    def private_folder(self, path):
+        """The folder of the user's home that macOS privacy protection keeps ``path`` in, or None."""
+        text = str(path).casefold()  # macOS volumes ignore letter case by default
+        for name in PRIVATE_FOLDERS:
+            folder = Path(self.user.pw_dir) / name
+            if text == str(folder).casefold() or text.startswith(str(folder).casefold() + '/'):
+                return folder
+        return None
+
+    # -- the vault in place: macOS ACL entries
+    def grant(self, path, fd, uid, permissions, kind, flags=0):
+        """Allow ``uid`` the ``permissions`` with an explicit entry; True when the ACL changed.
+
+        The record gets the entry before the change, so that --undo removes it even when this run stops
+        right after the change. An entry that was there before is not recorded: --undo leaves it.
+        """
+        if macos_acl.Entry(macos_acl.ALLOW, uid, permissions, flags) in macos_acl.entries(fd):
+            return False
+        item = [str(path), kind, permissions, flags]
+        if item not in self.granted:
+            self.granted.append(item)
+            self.save_record()
+        return macos_acl.add(fd, uid, permissions, flags)
+
+    def grant_folders(self, items, uid):
+        # Only folders of the desktop user get an entry; the broker needs list and search on each.
+        for path, fd, info in items:
+            if info.st_uid == self.user.pw_uid:
+                self.grant(path, fd, uid, macos_acl.PASS, 'pass')
+
+    def grant_vault_folder(self, path, fd, uid):
+        """The broker account makes, renames and removes files in the vault folder, and reads and writes the
+        files that the user makes there (an inherited entry). A vault that the broker saves gets an entry for
+        the user (persistence._share_with_client)."""
+        self.grant(path, fd, uid, macos_acl.FOLDER, 'folder')
+        self.grant(path, fd, uid, macos_acl.FILE, 'files', macos_acl.FILE_INHERIT | macos_acl.ONLY_INHERIT)
+
+    def grant_file(self, path, fd, uid, *, write):
+        return self.grant(path, fd, uid, macos_acl.FILE if write else macos_acl.READ | macos_acl.LOOK, 'file')
+
+    def restore_acls(self, record):
+        """Remove each ACL entry that a run added, the last one first."""
+        account = self.account_uid()
+        for path_text, kind, permissions, flags in reversed(record.get('granted', [])):
+            try:
+                chain = Chain(Path(path_text), directory=kind != 'file')
+            except (FileNotFoundError, Refusal) as exc:
+                self.note(f'the ACL of {path_text} is left as it is ({exc})')
+                continue
+            with chain:
+                if account is not None:
+                    macos_acl.remove(chain.leaf[1], account, permissions, flags)
+
+    def give_back(self, record):
+        changed = super().give_back(record)
+        account = self.account_uid()
+        vault = Path(record['vault'])
+        if account is None:
+            return changed
+        try:
+            chain = Chain(vault.parent, directory=True)
+        except (FileNotFoundError, Refusal):
+            return changed
+        # Each file made in the vault folder while the broker had it got the account's inherited entry.
+        with chain:
+            folder = chain.leaf[1]
+            for name in os.listdir(folder):
+                try:
+                    fd = os.open(name, O_FILE, dir_fd=folder)
+                except OSError:
+                    continue
+                try:
+                    if stat.S_ISREG(os.fstat(fd).st_mode):
+                        macos_acl.remove(fd, account, macos_acl.FILE, macos_acl.INHERITED)
+                finally:
+                    os.close(fd)
+        return changed
 
     # -- steps
     def stop_own_broker(self):
