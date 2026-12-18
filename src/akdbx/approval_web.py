@@ -224,7 +224,7 @@ def _read_form(handler, writes):
 def handle_approval(handler, state) -> bool:
     from .unlock_keys import ChallengeChanged, held_keys_match, vault_seed
     from .hardware_key import HardwareKeyError
-    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, NO_CHALLENGE, _page, _submit, computer_name,
+    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, NO_CHALLENGE, _page, _submit, display_name,
                              hardware_problem, keys_section, parse_unlock_body, unlock_credentials)
     from .writes import expiry_text
     page_kind = PAGES.get(urlsplit(handler.path).path)
@@ -237,8 +237,10 @@ def handle_approval(handler, state) -> bool:
     page = None
 
     def send(status, body, title=None):
-        # A processor page names its own mode in the title.
-        handler._send(status, _page(title or getattr(page, 'title', None) or page_kind.title, body))
+        # A processor page names its own mode in the title. Only a page of a pending request
+        # (``page``, set once the token matched one) names the broker.
+        handler._send(status, _page(title or getattr(page, 'title', None) or page_kind.title, body,
+                                    named=page is not None))
 
     def current():
         """The pending request of this token; call under the vault lock."""
@@ -417,7 +419,7 @@ def handle_approval(handler, state) -> bool:
                 # No response, or one for another challenge: not a failed attempt.
                 state.cancel_attempt(attempt)
                 send(HTTPStatus.CONFLICT, form(HARDWARE_CHANGED if isinstance(exc, ChallengeChanged)
-                                               else hardware_problem(exc, computer_name())))
+                                               else hardware_problem(exc, display_name())))
                 return True
             except Exception:
                 state.cancel_attempt(attempt)

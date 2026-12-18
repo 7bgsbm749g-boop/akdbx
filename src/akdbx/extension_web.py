@@ -32,7 +32,7 @@ def handle_pairing(handler, state):
     from .unlock_keys import ChallengeChanged
     from .hardware_key import TOUCH_TIMEOUT, HardwareKeyError
     from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, OPEN_FAILED, _page, _submit, body_limit, browsing_first, read_body,
-                             call_opener, computer_name, hardware_problem, is_multipart, keys_section,
+                             call_opener, display_name, hardware_problem, is_multipart, keys_section,
                              parse_unlock_body, unlock_credentials)
     from .fill_approvals import APPROVER_ROUTE
     from .mobile import PAIR
@@ -55,7 +55,8 @@ def handle_pairing(handler, state):
                     '<code>remove</code>) again for a new ten-minute link.</p>')
         if approver and title == FORM_TITLE:
             title = 'Fill approval passkey'
-        handler._send(status, _page(title, body))
+        # Only a page of a valid pairing link names the broker.
+        handler._send(status, _page(title, body, named=code is not None and status != HTTPStatus.NOT_FOUND))
 
     identity = handler._identity()
     token = handler._token()
@@ -201,7 +202,7 @@ def handle_pairing(handler, state):
                         # No response, or one for another challenge: not a failed attempt.
                         state.cancel_attempt(attempt)
                         send(HTTPStatus.CONFLICT, form(HARDWARE_CHANGED if isinstance(exc, ChallengeChanged)
-                                                       else hardware_problem(exc, computer_name()), keys_open=True,
+                                                       else hardware_problem(exc, display_name()), keys_open=True,
                                                        browsing_key=browsing))
                         return True
                     if not is_wrong_credentials(exc):

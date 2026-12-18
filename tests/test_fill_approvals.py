@@ -186,6 +186,7 @@ def test_an_approval_page_names_the_entries_and_needs_the_passkey(lab):
     code, page = lab.page(path)
     assert code == 200 and b'Entry 3' in page and b'sign in to site3' in page and b'30 minutes' in page
     assert b'Login <strong>Entry 3</strong>, user3 https://site3.example' in page
+    assert b'class="portal-broker">akdbx on <strong>' in page
     challenge = re.search(rb'data-challenge="([^"]+)"', page).group(1).decode()
     token = path.split('token=')[1]
     origin = lab.server.local_origin

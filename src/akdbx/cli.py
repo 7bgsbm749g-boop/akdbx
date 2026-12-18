@@ -31,6 +31,7 @@ from . import android_cli, android_route, browser_slots, devtools_handoff, page_
 from . import isolate_cli, site_access_cli
 from . import client_trust, memory_guard
 from . import ssh_agent, ssh_cli
+from . import codename_cli
 from . import processor_cli, reasons
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES as FILL_ROUTES
@@ -472,6 +473,7 @@ def parser() -> argparse.ArgumentParser:
     passkey_cli.add_parsers(commands)
     sms_cli.add_parsers(commands)
     relay_cli.add_parser(commands)
+    codename_cli.add_parser(commands)
     setup_cli.add_parser(commands)
     isolate_cli.add_parser(commands)
     android_cli.add_parser(commands)
@@ -1088,6 +1090,9 @@ def main(argv: list[str] | None = None) -> int:
         return relay_cli.run(args, lambda: request(args.socket, {'action': 'relay-status'},
                                                    broker_uid=args.broker_uid,
                                                    expected_unlock_origin=args.unlock_origin))
+    if args.command == codename_cli.COMMAND:
+        return codename_cli.run(args, broker_status=lambda: request(
+            args.socket, {'action': 'ping'}, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin))
     if args.command == 'lock-watch':
         from . import lock_watch
         return lock_watch.run(Path(args.socket), args.broker_uid)

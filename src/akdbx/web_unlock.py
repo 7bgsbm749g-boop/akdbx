@@ -3,7 +3,6 @@ from __future__ import annotations
 import html
 import json
 import os
-import platform
 import re
 import secrets
 import socket
@@ -24,6 +23,7 @@ from .extension_route import EXTENSION_ORIGIN
 from . import page_results
 from .page_results import REQUEST_HEADER, RESULT_HEADER, PageResults, request_id
 from .portal import content_security_policy, field, render
+from .broker_name import computer_name, display_name  # noqa: F401 (computer_name: other modules import it here)
 from .writes import ENTRY_METADATA_FIELDS, expiry_text, group_paths
 from .quick_unlock import (ALGORITHMS, MAX_CREDENTIAL_ID, MAX_RECORDS, PRF_BYTES, BadAssertion, QuickUnlock,
                            MAX_STORED, QuickUnlockError, Stale, b64u, unb64u, vault_id)
@@ -269,7 +269,7 @@ def quick_setup_section(state, message: str = '', error: bool = False) -> str:
         return ''
     token, salt = state.quick.new_setup(rp)
     count = state.quick.count(rp)
-    name = html.escape(f'akdbx on {computer_name()}', quote=True)
+    name = html.escape(f'akdbx on {display_name()}', quote=True)
     common = f' data-token="{html.escape(token, quote=True)}" data-rp="{html.escape(rp, quote=True)}"'
     note = (f'<p class="error" role="alert">{html.escape(message)}</p>' if error else
             f'<p class="quick-done" role="status">{html.escape(message)}</p>') if message else ''
@@ -365,7 +365,7 @@ def keys_section(state, *, open_section: bool = False, browsing_key: bool = Fals
     seed = read_challenge(state.database) if seed is None else seed or None
     if seed is not None:
         names.append('hardware key')
-        computer = html.escape(computer_name())
+        computer = html.escape(display_name())
         try:
             here = hardware_key.available()
         except Exception:
@@ -380,7 +380,7 @@ def keys_section(state, *, open_section: bool = False, browsing_key: bool = Fals
                           f' data-hardware-proof="{html.escape(_compact(identity.sign_hardware(seed.hex())), quote=True)}"')
             except Exception:
                 signed = ''
-        touch = html.escape(f'Touch the hardware key on {computer_name()} when it flashes.', quote=True)
+        touch = html.escape(f'Touch the hardware key on {display_name()} when it flashes.', quote=True)
         choice = ''
         if here:
             # Both routes stay selectable; after the broker found no usable key, this computer comes first.
@@ -934,8 +934,9 @@ OPEN_FAILED = ("Could not open the vault. This attempt did not count toward the 
                "Check that the database file is available, then try again.")
 
 
-def _page(title: str, body: str) -> bytes:
-    return render(title, body)
+def _page(title: str, body: str, *, named: bool = False) -> bytes:
+    """``named``: the page was opened by a valid link, so it shows the broker's name."""
+    return render(title, body, display_name() if named else None)
 
 
 CARD_FORM = {'name', 'number', 'month', 'year', 'csc', 'confirmed'}
@@ -1112,24 +1113,6 @@ def _identity_title(op) -> str:
                       'this identity. Leave it empty to keep the current title.</p>')
 
 
-def computer_name(windows: bool | None = None) -> str:
-    """The short name of this computer, for the page text only (never for a check).
-
-    Windows: COMPUTERNAME, else ``platform.node()``. Linux: the host name before
-    the first dot. The caller escapes it.
-    """
-    windows = os.name == 'nt' if windows is None else windows
-    try:
-        if windows:
-            name = os.environ.get('COMPUTERNAME', '') or platform.node()
-        else:
-            name = socket.gethostname()
-    except Exception:
-        name = ''
-    name = (name or '').strip().split('.', 1)[0][:63]
-    return name or 'this computer'
-
-
 IDENTITY_ROUTE = '/.well-known/akdbx-identity'
 # The akdbx extension's service worker sends this Origin; its manifest key fixes the ID.
 EXTENSION_PAGE_ORIGIN = EXTENSION_ORIGIN.rstrip('/')
@@ -1165,7 +1148,7 @@ def handler_for(state: UnlockState):
             # Text only: _identity() still decides who may unlock. The loopback
             # HTTPS listener has no login to show; the legacy Tailscale socket
             # route shows the Tailscale login too.
-            computer = html.escape(computer_name())
+            computer = html.escape(display_name())
             if getattr(self.server, 'local_origin', None) is not None:
                 return f'Unlock the vault on <strong>{computer}</strong>.'
             login = html.escape(self._identity())
@@ -1724,7 +1707,7 @@ def handler_for(state: UnlockState):
                             state.cancel_attempt(attempt)
                             self._send(HTTPStatus.CONFLICT, self._unlock_page(
                                 submitted_token, HARDWARE_CHANGED if isinstance(exc, ChallengeChanged)
-                                else hardware_problem(exc, computer_name()), keys_open=True,
+                                else hardware_problem(exc, display_name()), keys_open=True,
                                 browsing_key=browsing, show_setup=show_setup is not None))
                             return
                         if not is_wrong_credentials(exc):

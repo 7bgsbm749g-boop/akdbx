@@ -34,8 +34,9 @@ def handle_fill_approvals(handler, state):
     approvals = broker.fill_approvals
     rp_id, origin = state.rp_id, state.origin
 
-    def send(status, body):
-        handler._send(status, _page(TITLE[route], body))
+    def send(status, body, named=False):
+        # ``named``: a valid link opened the page, so it names the broker.
+        handler._send(status, _page(TITLE[route], body, named=named))
 
     token = handler._token()
     if not handler._identity() or handler.command not in ({'GET', 'POST'} if route == APPROVE_ROUTE else {'POST'}):
@@ -55,7 +56,7 @@ def handle_fill_approvals(handler, state):
                        + (f', {html.escape(detail)}' if detail else '') + '</li>'
                        for kind, title, group, detail in page.entries)
         label = f' for the task <strong>{html.escape(page.label)}</strong>' if page.label else ''
-        send(HTTPStatus.OK, (
+        send(HTTPStatus.OK, named=True, body=(
             f'<p>An agent asks for your approval to fill these entries{label}. The approval lasts {page.minutes} '
             'minutes. Approve only a task that you asked for.</p>'
             f'<ul>{rows}</ul>'
@@ -100,7 +101,8 @@ def handle_fill_approvals(handler, state):
         if error:
             send(HTTPStatus.CONFLICT, f'<p>Not approved: {html.escape(error)}.</p>')
         else:
-            send(HTTPStatus.OK, '<p>Approved. The agent can fill these entries now. You may close this page.</p>')
+            send(HTTPStatus.OK, '<p>Approved. The agent can fill these entries now. You may close this page.</p>',
+                 named=True)
         return True
     # The setup checks the open vault's passkeys: the vault must stay open until it ends.
     with state.unlock_lock:
@@ -132,5 +134,5 @@ def handle_fill_approvals(handler, state):
                                                  'approver enroll</code> again.</p>')
             return True
     send(HTTPStatus.OK, '<p>Approval passkey set up. From now on, a fill of an entry that was not filled in the last '
-                        '30 days needs your approval, after 3 new entries in a day.</p>')
+                        '30 days needs your approval, after 3 new entries in a day.</p>', named=True)
     return True

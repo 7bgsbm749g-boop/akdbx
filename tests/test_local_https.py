@@ -10,7 +10,7 @@ from urllib.parse import urlencode, urlsplit
 import pytest
 from pykeepass import PyKeePass, create_database
 
-from akdbx import cli, web_unlock
+from akdbx import broker_name, cli, web_unlock
 from akdbx.broker import Broker
 from akdbx.local_https import start_local_unlock_server
 from test_broker import RecordingTyper
@@ -254,7 +254,7 @@ def get(port, cafile, path, host):
 
 @pytest.mark.parametrize('given', ['https://node.tailnet.ts.net', 'https://node.tailnet.ts.net:443'])
 def test_a_port_443_origin_has_no_port_and_the_page_names_the_computer(given, private_pair, tmp_path, monkeypatch):
-    monkeypatch.setattr(web_unlock, 'computer_name', lambda: 'box<&>')
+    monkeypatch.setattr(broker_name, 'computer_name', lambda: 'box<&>')
     cert, key = private_pair
     port = free_port()
     broker = Broker(None, RecordingTyper())
