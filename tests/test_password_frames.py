@@ -194,7 +194,11 @@ def frame_eval(env, frame_id, expression, gesture=False):
 
 
 def frame_with(env, origin, path_ok=lambda url: url.endswith('/form')):
-    found = [fid for fid, r in frames(env).items() if r['frame'].get('securityOrigin') == origin
+    # A frame sandboxed without allow-same-origin has an opaque origin ("://" in Chrome 159, which also moves it to
+    # a process of its own): its document URL still names the site that the scenario loads in it.
+    found = [fid for fid, r in frames(env).items()
+             if (r['frame'].get('securityOrigin') == origin
+                 or password_frames.document_url(r['frame']).startswith(origin + '/'))
              and path_ok(password_frames.document_url(r['frame']))]
     assert len(found) == 1, found
     return found[0]

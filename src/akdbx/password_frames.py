@@ -151,6 +151,9 @@ def chain(frames, frame_id):
     return path[::-1]
 
 
+OPAQUE_ORIGINS = ('://', 'null')  # how CDP and the web serialize an opaque origin
+
+
 def check_chain(path, top_url, frame_origin):
     """Apply the same-site child-frame policy; return the comparable proof."""
     if len(path) < 2 or len(path) > MAX_DEPTH + 1:
@@ -159,6 +162,10 @@ def check_chain(path, top_url, frame_origin):
         raise Refusal('page-changed')
     origins, sites = [], set()
     for hop in path:
+        if hop is not path[0] and hop['frame'].get('securityOrigin') in OPAQUE_ORIGINS:
+            # Sandboxed without allow-same-origin: Chrome 159 reports the opaque origin, which older versions
+            # left to the owner check.
+            raise Refusal('frame-owner')
         _, origin = _origin_of(hop['frame'])
         origins.append(origin)
         sites.add(_site(hop['frame']))
