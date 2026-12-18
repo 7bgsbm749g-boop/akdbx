@@ -12,7 +12,6 @@ from urllib.parse import urlencode, urlsplit
 import pytest
 
 from pykeepass.exceptions import CredentialsError
-import akdbx.broker_name as broker_name
 import akdbx.web_unlock as web_unlock
 from akdbx.broker import Broker
 from akdbx.web_unlock import start_unlock_server
@@ -1179,6 +1178,8 @@ def test_restored_block_resends_the_blocked_notice_to_opted_in_subscribers(tmp_p
 
 
 def test_unlock_page_names_the_computer_and_the_tailscale_login(tmp_path, monkeypatch):
+    # Imported here: frozen old brokers in test_admission import this module with old code.
+    from akdbx import broker_name
     monkeypatch.setattr(broker_name, "computer_name", lambda: "box<1>")
     broker = Broker(None, RecordingTyper())
     socket_path = tmp_path / "private" / "unlock.sock"
@@ -1197,6 +1198,7 @@ def test_unlock_page_names_the_computer_and_the_tailscale_login(tmp_path, monkey
 
 
 def test_computer_name_is_the_short_machine_name(monkeypatch):
+    from akdbx import broker_name
     monkeypatch.setattr(broker_name.socket, "gethostname", lambda: "Build-Box.example.lan")
     assert web_unlock.computer_name(windows=False) == "Build-Box"
     monkeypatch.setenv("COMPUTERNAME", "DESKTOP-AB12")
