@@ -461,6 +461,57 @@ Costs of one rotation:
   follows the new origin by itself; an older extension needs a rebuild and a
   reload.
 
+## Which broker a page belongs to
+
+Each broker serves its pages from its own origin, so two brokers (for example
+a laptop and a server) can show the same kind of page. From 0.94.0, the
+extension pairing page, the Android pairing page, the approval pages and the
+fill approval pages show the broker's name above their title, for example
+"akdbx on **DESKTOP-AB12**". The unlock page names it in its first line, and
+the hardware key and passkey texts use it too. A page shows the name only when
+a valid link opened it: a not-found or invalid-request page, which anyone who
+knows the origin can open, names no computer.
+
+The name is the computer name, or a codename that you set:
+
+```sh
+akdbx codename set "Laptop"   # pages show "akdbx on Laptop" at once
+akdbx codename show           # shown name, codename and computer name
+akdbx codename clear          # back to the computer name
+```
+
+A codename has 1 to 40 letters, numbers, punctuation marks, symbols and single
+spaces, after NFC normalization. Combining marks (accents, vowel signs, the
+emoji keycap) must follow a visible character, and one emoji presentation
+selector may follow a visible character, as emoji pickers type it. Control,
+bidi, other format (such as zero-width joiners) and separator characters are
+refused, and so are invisible ones (the combining grapheme joiner, other
+variation selectors, fillers and blank glyphs), so a name cannot hide text.
+Pages clip the name line, so stacked marks cannot cover the page title, and
+pages isolate the name from the text around it, so a right-to-left name cannot
+reorder that text.
+
+The running broker saves the codename in its own account, as `codename.json`
+in its broker identity folder (see below), with the same folder and file
+checks; every broker of that account shows it. So the command also works for a
+broker in its own account (`akdbx isolate`, on every platform). With no broker
+running, `akdbx codename` saves the file of your account, which a broker of
+your account shows at its next page (an isolated broker must be running). A
+broker older than 0.94.0 shows no name: the command then saves the file and
+says to restart the broker. A
+file that fails a check is not shown: pages fall back to the computer name, and
+`akdbx codename show` and the `broker_name` field of `akdbx status` (`shown`,
+`codename`, `computer_name`, and `error` when the file cannot be used) say why;
+`computer_name` is `null` when the computer has no host name.
+The passkey label of a quick unlock is saved when the key is set up, so a new
+codename changes only labels of keys set up after it. With no computer name
+(an empty host name), pages say "the broker computer".
+
+Any client that the broker accepts can set the codename, also a process of
+your desktop account when the broker runs in its own account. That gives no
+access: the name is page text, never a check, and any page can copy it. The origin, which
+the extension checks, and the pairing code stay the checks.
+
 ## Browser extension trust
 
 The browser extension opens pairing and unlock links only on one trusted

@@ -263,7 +263,10 @@ reload and no approval. This covers a relay port move, `akdbx relay rotate`,
   "origin": ..., "seq": ..., "key_id": ...}`; `seq` goes up by one each time
   the origin changes. It sends the statement in the `identity` field of its
   `attached` and `state` messages. `status` shows `extension_trust`
-  (`key_id`, `origin`, `seq`).
+  (`key_id`, `origin`, `seq`) and `broker_name` (`shown`: the computer name
+  or the user's `akdbx codename`, which the pairing and approval pages show
+  as "akdbx on NAME"; page text only, never a check; `computer_name` is
+  `null` with no host name).
 - **First use (fill extension 0.19.0, a generic build with no address).**
   With no saved trust, the popup shows the origin that the native host's
   signed statement names ("This extension does not trust a broker address

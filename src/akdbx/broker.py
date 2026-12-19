@@ -532,7 +532,7 @@ class Broker:
             self.lock()
             return {'ok': True, 'locked': True}
         if action in {'ping', 'relay-status', 'list-password-frames', 'capture-page-shape', 'android-devices',
-                      'android-inspect', 'merge-status'}:
+                      'android-inspect', 'merge-status', 'codename'}:
             return self._dispatch_operation(request, delivery_ready)
         if action in {'sms-wait', 'passkey-result'}:
             connected = delivery_ready or (lambda: True)
@@ -540,6 +540,13 @@ class Broker:
         return self.session.run(lambda: self._dispatch_operation(request, delivery_ready),
                                 self._locked_response, activity=action not in {
                                     'write-status', 'sms-wait', 'sms-subscription-status', 'passkey-result', 'ssh-list'})
+
+    def _name_status(self):
+        # A broker that serves its private pages names itself on them (broker_name).
+        if not isinstance(getattr(self.writes, 'public_base', None), str):
+            return {}
+        from . import broker_name
+        return {'broker_name': broker_name.status()}
 
     def _dispatch_operation(self, request, delivery_ready):
         action = request.get('action')
@@ -642,6 +649,15 @@ class Broker:
         if delivery_ready is None:
             delivery_ready = lambda: True
         action = request.get("action")
+        if action == 'codename':
+            # `akdbx codename`: the broker's own account holds the file that its pages read, also when
+            # the broker runs in an account of its own. Page text only; never a check.
+            from . import broker_name
+            op = request.get('op')
+            if (set(request) - {'action', 'op', 'name'} or op not in {'show', 'set', 'clear'}
+                    or ('name' in request) != (op == 'set')):
+                return {'ok': False, 'error': 'invalid codename request', 'codename_protocol': 1}
+            return {**broker_name.apply(op, request.get('name')), 'codename_protocol': 1}
         if action == "relay-status":
             # For `akdbx relay status`: the relay state and the origin of the
             # running private page, and never a private URL. The CLI's own
@@ -653,7 +669,7 @@ class Broker:
                     **({"relay": self.relay.status()} if self.relay is not None else {}),
                     **({"active_origin": origin} if isinstance(origin, str) else {})}
         if action == "ping":
-            return devtools_handoff.restrict({"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **devtools_handoff.capabilities(self), **fill_log.capabilities(), **fill_approvals.capabilities(), **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})})
+            return devtools_handoff.restrict({"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **devtools_handoff.capabilities(self), **fill_log.capabilities(), **fill_approvals.capabilities(), **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **self._name_status(), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})})
         if action == 'capture-page-shape':
             # Read-only: the structure of one field for a test fixture; no vault access, value or pin.
             from . import page_shape

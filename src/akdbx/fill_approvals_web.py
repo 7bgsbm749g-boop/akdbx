@@ -12,7 +12,7 @@ import json
 from http import HTTPStatus
 from urllib.parse import parse_qs, urlsplit
 
-from .fill_approvals import APPROVE_ROUTE, SETUP_ROUTE, unb64u
+from .fill_approvals import APPROVE_ROUTE, GONE_ERROR, SETUP_ROUTE, unb64u
 
 MAX_BODY = 12 * 1024
 FIELDS = {SETUP_ROUTE: {'token', 'credential', 'public_key', 'alg'},
@@ -34,8 +34,9 @@ def handle_fill_approvals(handler, state):
     approvals = broker.fill_approvals
     rp_id, origin = state.rp_id, state.origin
 
-    def send(status, body):
-        handler._send(status, _page(TITLE[route], body))
+    def send(status, body, named=False):
+        # ``named``: a valid link opened the page, so it names the broker.
+        handler._send(status, _page(TITLE[route], body, named=named))
 
     token = handler._token()
     if not handler._identity() or handler.command not in ({'GET', 'POST'} if route == APPROVE_ROUTE else {'POST'}):
@@ -48,14 +49,14 @@ def handle_fill_approvals(handler, state):
             return True
         if not page.credentials:
             send(HTTPStatus.CONFLICT, '<p>No approval passkey is set up for this address. Set one up with '
-                                      '<code>akdbx approver enroll</code>.</p>')
+                                      '<code>akdbx approver enroll</code>.</p>', named=True)
             return True
         rows = ''.join(f'<li style="white-space: pre-wrap">{kind} <strong>{html.escape(title)}</strong>'
                        + (f', group <code>{html.escape(group)}</code>' if group else '')
                        + (f', {html.escape(detail)}' if detail else '') + '</li>'
                        for kind, title, group, detail in page.entries)
         label = f' for the task <strong>{html.escape(page.label)}</strong>' if page.label else ''
-        send(HTTPStatus.OK, (
+        send(HTTPStatus.OK, named=True, body=(
             f'<p>An agent asks for your approval to fill these entries{label}. The approval lasts {page.minutes} '
             'minutes. Approve only a task that you asked for.</p>'
             f'<ul>{rows}</ul>'
@@ -85,6 +86,10 @@ def handle_fill_approvals(handler, state):
         if parse_qs(urlsplit(handler.path).query, keep_blank_values=True) != {'token': [values['token']]}:
             raise ValueError
         credential = unb64u(values['credential'], limit=MAX_CREDENTIAL_ID)
+        if route == APPROVE_ROUTE:
+            # Decoded before the token check, so a malformed answer gets the unnamed rejection page.
+            answer = (unb64u(values['client'], limit=4096), unb64u(values['auth'], limit=4096),
+                      unb64u(values['signature'], limit=1024))
     except Exception:
         send(HTTPStatus.BAD_REQUEST, '<p>The request was rejected.</p>')
         return True
@@ -93,14 +98,15 @@ def handle_fill_approvals(handler, state):
         return True
     if route == APPROVE_ROUTE:
         try:
-            error = approvals.grant(token, rp_id, origin, credential, unb64u(values['client'], limit=4096),
-                                    unb64u(values['auth'], limit=4096), unb64u(values['signature'], limit=1024))
+            error = approvals.grant(token, rp_id, origin, credential, *answer)
         except ValueError:
             error = 'the passkey answer is not valid for this approval'
         if error:
-            send(HTTPStatus.CONFLICT, f'<p>Not approved: {html.escape(error)}.</p>')
+            # A pending approval's page keeps the broker's name after a refused answer.
+            send(HTTPStatus.CONFLICT, f'<p>Not approved: {html.escape(error)}.</p>', named=error != GONE_ERROR)
         else:
-            send(HTTPStatus.OK, '<p>Approved. The agent can fill these entries now. You may close this page.</p>')
+            send(HTTPStatus.OK, '<p>Approved. The agent can fill these entries now. You may close this page.</p>',
+                 named=True)
         return True
     # The setup checks the open vault's passkeys: the vault must stay open until it ends.
     with state.unlock_lock:
@@ -125,12 +131,12 @@ def handle_fill_approvals(handler, state):
             approvals.enroll(rp_id, credential, unb64u(values['public_key'], limit=4096), alg, held)
         except ValueError as exc:
             send(HTTPStatus.CONFLICT, f'<p>Not set up: {html.escape(str(exc))}. Run <code>akdbx approver enroll</code> '
-                                      'again.</p>')
+                                      'again.</p>', named=True)
             return True
         except OSError:
             send(HTTPStatus.SERVICE_UNAVAILABLE, '<p>The approval passkey could not be saved. Run <code>akdbx '
-                                                 'approver enroll</code> again.</p>')
+                                                 'approver enroll</code> again.</p>', named=True)
             return True
     send(HTTPStatus.OK, '<p>Approval passkey set up. From now on, a fill of an entry that was not filled in the last '
-                        '30 days needs your approval, after 3 new entries in a day.</p>')
+                        '30 days needs your approval, after 3 new entries in a day.</p>', named=True)
     return True

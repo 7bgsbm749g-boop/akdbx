@@ -42,6 +42,7 @@ main {
   box-shadow: 0 36px 80px #0008, 0 4px 16px #0007, inset 0 1px 0 #ffffff07;
 }
 .sheet::before { content: ""; position: absolute; height: 1px; top: -1px; left: 18%; right: 18%; background: linear-gradient(90deg, transparent, #ffffff36, transparent); }
+.portal-broker { margin: 0 0 8px; padding: 2px 0; overflow: hidden; color: #ffffff8c; font-size: 11px; line-height: 1.5; letter-spacing: .12px; overflow-wrap: anywhere; }
 h1 { margin: 0 0 18px; font-size: 18px; line-height: 1.4; font-weight: 450; letter-spacing: -.4px; overflow-wrap: anywhere; }
 p { color: #ffffffb3; font-size: 13px; line-height: 1.65; margin: 0 0 18px; overflow-wrap: anywhere; }
 p:last-child { margin-bottom: 0; }
@@ -1136,8 +1137,15 @@ def field(label: str, name: str, *, kind: str = "password",
             f'{control}{note}</div>')
 
 
-def render(title: str, body: str) -> bytes:
-    """Wrap server-generated, already escaped form markup in the shared shell."""
+def render(title: str, body: str, broker: str | None = None) -> bytes:
+    """Wrap server-generated, already escaped form markup in the shared shell.
+
+    ``broker``: the name of the broker that serves the page (broker_name), shown
+    above the title. Only pages that a valid link opened pass it: a page that
+    anyone can reach (not found, invalid request) does not name the computer.
+    """
+    named = (f'<div class="portal-broker">akdbx on <strong><bdi>{html.escape(broker)}</bdi></strong></div>'
+             if broker else '')
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -1148,5 +1156,5 @@ def render(title: str, body: str) -> bytes:
 <svg class="grain" xmlns="http://www.w3.org/2000/svg"><filter id="portal-grain">
 <feTurbulence type="fractalNoise" baseFrequency=".95" numOctaves="3" stitchTiles="stitch"/>
 </filter><rect width="100%" height="100%" filter="url(#portal-grain)" opacity=".16"/></svg></div>
-<main><section class="sheet" aria-labelledby="portal-title"><h1 id="portal-title">{html.escape(title)}</h1>
+<main><section class="sheet" aria-labelledby="portal-title">{named}<h1 id="portal-title">{html.escape(title)}</h1>
 {body}</section></main><script>{SCRIPT}</script></body></html>""".encode("utf-8")

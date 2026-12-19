@@ -176,6 +176,9 @@ def verify_assertion(record, rp_id, origin, challenge_ok, client, authenticator,
     return count
 
 
+# grant()'s answer for a token with no pending approval.
+GONE_ERROR = 'this approval link was used or has expired'
+
 class FillApprovals:
     """The fill budget of one broker, and the links and approvals that change it."""
 
@@ -478,7 +481,7 @@ class FillApprovals:
             item = self.pending.get(token) if isinstance(token, str) else None
             now = self.clock()
             if item is None or item.until <= now:
-                return 'this approval link was used or has expired'
+                return GONE_ERROR
             state = self._load()
             record = next((a for a in self._approvers(state, rp_id) if a['credential'] == b64u(credential)), None)
 
