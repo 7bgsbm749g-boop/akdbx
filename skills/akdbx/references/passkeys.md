@@ -105,7 +105,7 @@ its **Cancel** and pin. An agent desktop slot's browser shows the same window.
 
 - A new ES256 (P-256) credential with `none` attestation and akdbx's own
   AAGUID (provider ID) `dc7e23c2-babe-49f3-a060-9b92e818e504`, from broker
-  0.94.0 and the Android provider of the same version. A site that looks
+  0.95.0 and the Android provider of the same version. A site that looks
   provider IDs up in FIDO's Metadata Service can show the name akdbx when that
   list has this ID. A site can also use the ID to recognise akdbx passkeys and
   refuse them (some company accounts keep a list of allowed or blocked

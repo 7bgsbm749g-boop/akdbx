@@ -11,7 +11,7 @@ entry, and signs with a key that never leaves it. A new credential is saved
 in the entry in KeePassXC's passkey format (`KPEX_PASSKEY_*` attributes),
 first as pending and then, after `commit-passkey --site-accepted`, as the
 entry's passkey, so KeePassXC and other KeePass apps can use it too.
-`passkey-result` gives the receipt. From 0.94.0 a new passkey carries
+`passkey-result` gives the receipt. From 0.95.0 a new passkey carries
 akdbx's own provider ID (AAGUID `dc7e23c2-babe-49f3-a060-9b92e818e504`), so a
 site that names passkey providers can show akdbx for it. Status:
 `passkey_protocol: 1`. Details:
