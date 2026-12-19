@@ -27,13 +27,11 @@ FILE_VERSION = 1
 MAX_LENGTH = 40
 MAX_FILE = 4096
 # Letters, numbers, punctuation, symbols and the plain space: no control, format (bidi) or
-# separator characters, which could hide or reorder text. Combining marks only after a letter,
-# never the same mark twice in a row, and at most MAX_MARKS nonspacing (stacking) marks on one
-# letter: scripts that need marks work, but marks cannot pile up. Spacing marks (Mc) sit beside
-# their letter and are not counted.
+# separator characters, which could hide or reorder text. Combining marks (accents, vowel signs,
+# the keycap) attach to the visible character before them, never to a space or the start. The page
+# clips the name line, so stacked marks cannot cover the text around it.
 _ALLOWED = ('L', 'N', 'P', 'S')
-MAX_MARKS = 3
-# One emoji presentation selector (VS15, VS16) may follow a symbol, as emoji pickers type it.
+# One emoji presentation selector (VS15, VS16) may follow a visible character, as emoji pickers type it.
 _EMOJI_SELECTORS = {0xFE0E, 0xFE0F}
 # Invisible characters that the categories above let through: default-ignorable marks and fillers
 # (combining grapheme joiner, Khmer inherent vowels, variation selectors, Mongolian free variation
@@ -96,26 +94,27 @@ def check(value):
     name = unicodedata.normalize('NFC', value).strip()
     if not 1 <= len(name) <= MAX_LENGTH:
         raise ValueError(f'the codename must have 1 to {MAX_LENGTH} characters')
-    refused = ValueError('the codename may use letters, numbers, punctuation, symbols, accents on letters '
-                         'and single spaces only')
+    refused = ValueError('the codename may use letters, numbers, punctuation, symbols, accents and '
+                         'single spaces only')
     if '  ' in name:
         raise refused
-    stacked, base, previous = 0, None, None
+    previous = None  # 'base', 'mark' or 'selector'; None at the start and after a space
     for c in name:
         category = unicodedata.category(c)
-        if ord(c) in _EMOJI_SELECTORS and previous is not None and unicodedata.category(previous) == 'So':
-            pass  # one selector right after a symbol; a second one follows a mark and is refused
+        if ord(c) in _EMOJI_SELECTORS and previous == 'base':
+            previous = 'selector'
         elif ord(c) in _INVISIBLE:
             raise refused
-        elif category in ('Mn', 'Mc'):
-            stacked += category == 'Mn'
-            if base != 'L' or c == previous or stacked > MAX_MARKS:
+        elif category[0] == 'M':
+            if previous is None:
                 raise refused
-        elif c != ' ' and not category.startswith(_ALLOWED):
-            raise refused
+            previous = 'mark'
+        elif c == ' ':
+            previous = None
+        elif category.startswith(_ALLOWED):
+            previous = 'base'
         else:
-            stacked, base = 0, category[0]
-        previous = c
+            raise refused
     return name
 
 

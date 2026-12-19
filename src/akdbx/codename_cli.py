@@ -75,8 +75,8 @@ def run(args, broker, *, store=None):
         return 1
     result = broker_name.apply(op, getattr(args, 'name', None), store)
     code = _exit(result)
-    if answer is not None and op != 'show' and result.get('ok'):
-        # A broker older than the codename request runs: it shows no name until it restarts.
-        result['note'] = 'the running broker is older than akdbx 0.94.0; restart it to show the name'
+    if answer is not None and result.get('ok'):
+        # A broker older than the codename request runs: its pages show no name until it restarts.
+        result['note'] = 'the running broker is older than akdbx 0.94.0 and shows no name; restart it to show the name'
     _print({**result, 'running': answer is not None})
     return code

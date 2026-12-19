@@ -1,6 +1,7 @@
 """The broker's codename: saved per account, shown on the pages of valid links, else the computer name."""
 import json
 import os
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,10 @@ def computer(monkeypatch):
     ('\u1000\u103c\u103d\u1031\u1038', '\u1000\u103c\u103d\u1031\u1038'),  # Burmese: four marks, one stacking
     ('\u05e9\u05b8\u05bc\u05c1', '\u05e9\u05b8\u05bc\u05c1'),  # Hebrew: three stacking marks
     ('\U0001f5a5\ufe0f Desktop', '\U0001f5a5\ufe0f Desktop'),  # an emoji as pickers type it
+    ('\u2139\ufe0f \u203c\ufe0f \u2194\ufe0f', '\u2139\ufe0f \u203c\ufe0f \u2194\ufe0f'),  # emoji on letter, punctuation, math bases
+    ('1\ufe0f\u20e3', '1\ufe0f\u20e3'),  # a keycap emoji
+    ('\u101c\u103e\u102f\u1036\u1037', '\u101c\u103e\u102f\u1036\u1037'),  # Burmese: four stacking marks
+    ('q\u0301\u0302\u0303\u0304', 'q\u0301\u0302\u0303\u0304'),  # stacked marks: the page clips the name line
     ('x' * broker_name.MAX_LENGTH, 'x' * broker_name.MAX_LENGTH),
 ])
 def test_a_codename_is_normalized(given, saved):
@@ -30,10 +35,9 @@ def test_a_codename_is_normalized(given, saved):
 
 @pytest.mark.parametrize('given', [
     '', '   ', 'x' * (broker_name.MAX_LENGTH + 1), 'two  spaces', 'tab\there', 'line\nbreak',
-    'evil\u202eexe', 'zero\u200bwidth', '1\u0301', '\u0301x', 'a \u0301', 'a\u2028b',
-    'zwj\u200dname', 'a\u034fb', 'a\ufe0f', 'Lap\u2800top', '\u3164x',
-    'q\u0335\u0335', 'q\u0301\u0302\u0303\u0304', 'a\u17b4', 'b\U0001d159c',
-    'x\ufe0f', '\ufe0fx', '\u2601\ufe0f\ufe0f', '\u2601\ufe0f\u0301', 7, None,
+    'evil\u202eexe', 'zero\u200bwidth', '\u0301x', 'a \u0301', 'a\u2028b',
+    'zwj\u200dname', 'a\u034fb', 'Lap\u2800top', '\u3164x', 'a\u17b4', 'b\U0001d159c',
+    '\ufe0fx', '\u2601\ufe0f\ufe0f', '\u2601\u0301\ufe0f', '1 \u20e3', 7, None,
 ])
 def test_a_codename_that_could_hide_or_reorder_text_is_refused(given):
     with pytest.raises(ValueError):
@@ -52,6 +56,8 @@ def test_an_older_brokers_locked_answer_lets_the_cli_save_this_accounts_file(cap
     assert run('set', 'Laptop', lambda payload: {'ok': False, 'error': 'vault locked'}) == 0
     printed = json.loads(capsys.readouterr().out)
     assert printed['running'] is True and 'restart' in printed['note'] and broker_name.display_name() == 'Laptop'
+    assert run('show', None, lambda payload: {'ok': False, 'error': 'unknown action'}) == 0
+    assert 'restart' in json.loads(capsys.readouterr().out)['note']
 
 
 def test_the_codename_replaces_the_computer_name_and_clears(tmp_path, computer):
@@ -87,6 +93,7 @@ def test_the_shell_names_the_broker_escaped_only_when_asked():
     page = render('Pair', '<p>body</p>', 'box<&>"').decode()
     assert '<div class="portal-broker">akdbx on <strong><bdi>box&lt;&amp;&gt;&quot;</bdi></strong></div><h1' in page
     assert 'class="portal-broker"' not in render('Not found', '<p>Not found.</p>').decode()
+    assert re.search(r'\.portal-broker \{[^}]*overflow: hidden', page)  # stacked marks stay on the name line
 
 
 def test_the_pairing_page_names_the_broker_only_for_a_valid_link(computer):

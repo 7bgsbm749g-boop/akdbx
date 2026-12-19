@@ -481,14 +481,15 @@ akdbx codename clear          # back to the computer name
 ```
 
 A codename has 1 to 40 letters, numbers, punctuation marks, symbols and single
-spaces, after NFC normalization. Combining marks (accents, vowel signs) are
-allowed only after a letter, never the same mark twice in a row, and at most
-three stacking marks on one letter; one emoji presentation selector may follow
-a symbol. Control, bidi, other format (such as zero-width joiners) and
-separator characters are refused, and so are invisible ones (the combining
-grapheme joiner, other variation selectors, fillers and blank glyphs), so a
-name cannot hide or stack text. Pages also isolate the name from the text
-around it, so a right-to-left name cannot reorder that text.
+spaces, after NFC normalization. Combining marks (accents, vowel signs, the
+emoji keycap) must follow a visible character, and one emoji presentation
+selector may follow a visible character, as emoji pickers type it. Control,
+bidi, other format (such as zero-width joiners) and separator characters are
+refused, and so are invisible ones (the combining grapheme joiner, other
+variation selectors, fillers and blank glyphs), so a name cannot hide text.
+Pages clip the name line, so stacked marks cannot cover the page title, and
+pages isolate the name from the text around it, so a right-to-left name cannot
+reorder that text.
 
 The running broker saves the codename in its own account, as `codename.json`
 in its broker identity folder (see below), with the same folder and file
