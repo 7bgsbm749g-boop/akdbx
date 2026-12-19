@@ -17,6 +17,12 @@ site that names passkey providers can show akdbx for it. Status:
 `passkey_protocol: 1`. Details:
 [passkeys](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/passkeys.md).
 
+From 0.96.0 an account whose only sign-in is a passkey gets its entry from
+`create-passwordless-entry --auth-method passkey` (no password; search shows
+`passwordless: true`, `auth_method: "passkey"`), and then its passkey from
+`pin-passkey --mode create`. Status: `passkey` in `passwordless_auth_methods`.
+See [passwordless accounts](passwordless.md#passkey-only-accounts-0960).
+
 From 0.60.0 (fill extension 0.23.0) the person using the paired extension in
 their own browser approves the same passkeys without an agent: with no armed
 pin and the vault unlocked, a page's passkey call opens a small **akdbx

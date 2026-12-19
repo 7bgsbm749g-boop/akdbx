@@ -1,5 +1,19 @@
 # Passwordless accounts
 
+## Passkey-only accounts (0.96.0)
+
+`create-passwordless-entry --title TITLE --username ACCOUNT --url SITE --group GROUP
+--auth-method passkey` saves an account whose only sign-in is a passkey (no
+password, no SSO provider, no emailed code). The entry has an empty Password
+field, `akdbx.passwordless: "v1"` and `akdbx.auth-method: "passkey"`; search
+returns `passwordless: true` and `auth_method: "passkey"`. Password and login
+fills, password updates and generation refuse it; username-only fill works.
+Register the passkey into it with `pin-passkey --mode create`, then
+`passkey-result` and `commit-passkey --site-accepted` (the first commit needs no
+`--replace`); sign in with `pin-passkey --mode get`. See [passkeys](passkeys.md).
+Require `passkey` in `passwordless_auth_methods` (broker 0.96.0+); the CLI checks
+it before it sends, and an older broker refuses the method and saves nothing.
+
 ## Passwordless email-code identity records (0.9.1)
 
 `create-passwordless-entry --title TITLE --username ACCOUNT --url SITE --group GROUP
