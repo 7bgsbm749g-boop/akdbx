@@ -27,14 +27,19 @@ FILE_VERSION = 1
 MAX_LENGTH = 40
 MAX_FILE = 4096
 # Letters, numbers, punctuation, symbols and the plain space: no control, format (bidi) or
-# separator characters, which could hide or reorder text. Combining marks only right after a
-# letter, at most MAX_MARKS in a row, so scripts that need them work but marks cannot stack.
+# separator characters, which could hide or reorder text. Combining marks only after a letter,
+# never the same mark twice in a row, and at most MAX_MARKS nonspacing (stacking) marks on one
+# letter: scripts that need marks work, but marks cannot pile up. Spacing marks (Mc) sit beside
+# their letter and are not counted.
 _ALLOWED = ('L', 'N', 'P', 'S')
 MAX_MARKS = 3
-# Invisible characters that the categories above let through: the combining grapheme joiner,
-# variation selectors, Mongolian free variation selectors, Hangul fillers and the blank braille cell.
-_INVISIBLE = ({0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800} | set(range(0x180B, 0x1810))
-              | set(range(0xFE00, 0xFE10)) | set(range(0xE0100, 0xE01F0)))
+# One emoji presentation selector (VS15, VS16) may follow a symbol, as emoji pickers type it.
+_EMOJI_SELECTORS = {0xFE0E, 0xFE0F}
+# Invisible characters that the categories above let through: default-ignorable marks and fillers
+# (combining grapheme joiner, Khmer inherent vowels, variation selectors, Mongolian free variation
+# selectors, Hangul and Khitan fillers) and blank glyphs (braille blank, musical null notehead).
+_INVISIBLE = ({0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, 0x16FE4, 0x2800, 0x1D159}
+              | set(range(0x180B, 0x1810)) | set(range(0xFE00, 0xFE10)) | set(range(0xE0100, 0xE01F0)))
 
 
 class CodenameError(Exception):
@@ -95,19 +100,22 @@ def check(value):
                          'and single spaces only')
     if '  ' in name:
         raise refused
-    marks, base = 0, None
+    stacked, base, previous = 0, None, None
     for c in name:
-        if ord(c) in _INVISIBLE:
-            raise refused
         category = unicodedata.category(c)
-        if category in ('Mn', 'Mc'):
-            marks += 1
-            if base != 'L' or marks > MAX_MARKS:
-                raise refused
-            continue
-        if c != ' ' and not category.startswith(_ALLOWED):
+        if ord(c) in _EMOJI_SELECTORS and previous is not None and unicodedata.category(previous) == 'So':
+            pass  # one selector right after a symbol; a second one follows a mark and is refused
+        elif ord(c) in _INVISIBLE:
             raise refused
-        marks, base = 0, category[0]
+        elif category in ('Mn', 'Mc'):
+            stacked += category == 'Mn'
+            if base != 'L' or c == previous or stacked > MAX_MARKS:
+                raise refused
+        elif c != ' ' and not category.startswith(_ALLOWED):
+            raise refused
+        else:
+            stacked, base = 0, category[0]
+        previous = c
     return name
 
 

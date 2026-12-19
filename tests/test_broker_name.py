@@ -19,7 +19,9 @@ def computer(monkeypatch):
     ('Bu\u0308ro', 'B\u00fcro'),  # NFC joins the combining mark to its letter
     ('\u0938\u0930\u094d\u0935\u0930', '\u0938\u0930\u094d\u0935\u0930'),  # Devanagari: a virama after a letter
     ('\u0e40\u0e0b\u0e34\u0e23\u0e4c\u0e1f', '\u0e40\u0e0b\u0e34\u0e23\u0e4c\u0e1f'),  # Thai vowel and tone marks
-    ('\u1000\u103c\u103d\u1031', '\u1000\u103c\u103d\u1031'),  # Burmese: three marks on one letter
+    ('\u1000\u103c\u103d\u1031\u1038', '\u1000\u103c\u103d\u1031\u1038'),  # Burmese: four marks, one stacking
+    ('\u05e9\u05b8\u05bc\u05c1', '\u05e9\u05b8\u05bc\u05c1'),  # Hebrew: three stacking marks
+    ('\U0001f5a5\ufe0f Desktop', '\U0001f5a5\ufe0f Desktop'),  # an emoji as pickers type it
     ('x' * broker_name.MAX_LENGTH, 'x' * broker_name.MAX_LENGTH),
 ])
 def test_a_codename_is_normalized(given, saved):
@@ -30,7 +32,8 @@ def test_a_codename_is_normalized(given, saved):
     '', '   ', 'x' * (broker_name.MAX_LENGTH + 1), 'two  spaces', 'tab\there', 'line\nbreak',
     'evil\u202eexe', 'zero\u200bwidth', '1\u0301', '\u0301x', 'a \u0301', 'a\u2028b',
     'zwj\u200dname', 'a\u034fb', 'a\ufe0f', 'Lap\u2800top', '\u3164x',
-    'q\u0335\u0335\u0335\u0335', 7, None,
+    'q\u0335\u0335', 'q\u0301\u0302\u0303\u0304', 'a\u17b4', 'b\U0001d159c',
+    'x\ufe0f', '\ufe0fx', '\u2601\ufe0f\ufe0f', '\u2601\ufe0f\u0301', 7, None,
 ])
 def test_a_codename_that_could_hide_or_reorder_text_is_refused(given):
     with pytest.raises(ValueError):
@@ -47,7 +50,8 @@ def test_an_older_brokers_locked_answer_lets_the_cli_save_this_accounts_file(cap
     from akdbx import client_trust
     monkeypatch.setattr(client_trust, 'load', lambda: None)
     assert run('set', 'Laptop', lambda payload: {'ok': False, 'error': 'vault locked'}) == 0
-    assert json.loads(capsys.readouterr().out)['running'] is True and broker_name.display_name() == 'Laptop'
+    printed = json.loads(capsys.readouterr().out)
+    assert printed['running'] is True and 'restart' in printed['note'] and broker_name.display_name() == 'Laptop'
 
 
 def test_the_codename_replaces_the_computer_name_and_clears(tmp_path, computer):
@@ -155,7 +159,7 @@ def test_an_isolated_broker_that_does_not_answer_is_never_renamed_here(capsys, m
     def refused(payload):
         raise PermissionError('peer')
     assert run('show', None, refused) == 1
-    assert 'codename show' in json.loads(capsys.readouterr().out)['error']
+    assert 'PermissionError: peer' in json.loads(capsys.readouterr().out)['error']
     assert not broker_name.CodenameStore().path.exists()
 
 

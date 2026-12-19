@@ -56,8 +56,10 @@ def run(args, broker, *, store=None):
     except Exception as exc:
         if not _not_running(exc):
             # The broker may run, and may have saved the name before its answer failed a check.
-            _print({'ok': False, 'error': f'the broker did not answer as expected ({type(exc).__name__}); '
-                                          "run 'akdbx codename show' to see the shown name"})
+            detail = f'{type(exc).__name__}: {exc}' if isinstance(exc, (ValueError, PermissionError)) and str(exc) \
+                else type(exc).__name__
+            advice = '' if op == 'show' else "; run 'akdbx codename show' to see the shown name"
+            _print({'ok': False, 'error': f'the broker did not answer as expected ({detail}){advice}'})
             return 1
         answer = None
     if isinstance(answer, dict) and answer.get('codename_protocol') == PROTOCOL:
@@ -73,5 +75,8 @@ def run(args, broker, *, store=None):
         return 1
     result = broker_name.apply(op, getattr(args, 'name', None), store)
     code = _exit(result)
+    if answer is not None and op != 'show' and result.get('ok'):
+        # A broker older than the codename request runs: it shows no name until it restarts.
+        result['note'] = 'the running broker is older than akdbx 0.94.0; restart it to show the name'
     _print({**result, 'running': answer is not None})
     return code
