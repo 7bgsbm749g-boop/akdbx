@@ -49,8 +49,8 @@ src/browser/BrowserService.cpp, src/browser/BrowserPasskeys.cpp):
   akdbx raised would make the next KeePassXC sign-in look like a cloned key to
   a website that checks counters. Synced passkeys use 0 for the same reason.
 * Attestation is ``none`` with akdbx's own AAGUID (``AAGUID`` below). A
-  website that looks provider IDs up in the community AAGUID list can name
-  akdbx. With ``none`` attestation there is no certificate, so the ID makes no
+  website that looks provider IDs up (FIDO Metadata Service) can name akdbx
+  once that list has this ID. With ``none`` attestation there is no certificate, so the ID makes no
   claim of a certified device model. Flags: user present and user verified (the
   vault is open and an agent pin approved this one request), backup eligible and backed up (the
   credential is in a KDBX file that the user copies and syncs), as KeePassXC.

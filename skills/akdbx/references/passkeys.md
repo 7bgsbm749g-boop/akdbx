@@ -106,8 +106,8 @@ its **Cancel** and pin. An agent desktop slot's browser shows the same window.
 - A new ES256 (P-256) credential with `none` attestation and akdbx's own
   AAGUID (provider ID) `dc7e23c2-babe-49f3-a060-9b92e818e504`, from the
   desktop broker and the Android provider. A site that looks provider IDs up
-  in the community AAGUID list (passkeydeveloper/passkey-authenticator-aaguids)
-  can show the name akdbx when the list has this ID. With `none` attestation there is no certificate, so
+  in FIDO's Metadata Service can show the name akdbx when that list has this
+  ID. With `none` attestation there is no certificate, so
   akdbx makes no claim to be a certified device model: a site that demands
   attestation from a known key model (some company accounts) refuses it. A
   passkey made before akdbx had this ID keeps the all-zero ID at its website.
