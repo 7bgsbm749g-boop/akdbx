@@ -66,6 +66,7 @@ internal fun webViewPasskeyLab(context: Context) {
             return data
         }
         checkData(response, "create", first)
+        check(response.getString("authenticatorData").bytes64().copyOfRange(37, 53).contentEquals(AAGUID))
         val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(response.getString("publicKey").bytes64()))
 
         val second = ByteArray(32) { (it + 1).toByte() }.url64()

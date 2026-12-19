@@ -48,9 +48,11 @@ src/browser/BrowserService.cpp, src/browser/BrowserPasskeys.cpp):
 * The signature counter is always 0. KeePassXC never counts, and a counter that
   akdbx raised would make the next KeePassXC sign-in look like a cloned key to
   a website that checks counters. Synced passkeys use 0 for the same reason.
-* Attestation is ``none`` with an all-zero AAGUID: akdbx makes no claim about
-  a device model. Flags: user present and user verified (the vault is open and
-  an agent pin approved this one request), backup eligible and backed up (the
+* Attestation is ``none`` with akdbx's own AAGUID (``AAGUID`` below). A
+  website that looks provider IDs up in the community AAGUID list can name
+  akdbx. With ``none`` attestation there is no certificate, so the ID makes no
+  claim of a certified device model. Flags: user present and user verified (the
+  vault is open and an agent pin approved this one request), backup eligible and backed up (the
   credential is in a KDBX file that the user copies and syncs), as KeePassXC.
 
 New credentials use ES256 (ECDSA P-256 with SHA-256), which every WebAuthn
@@ -66,6 +68,7 @@ import json
 import re
 import secrets
 import threading
+import uuid
 from urllib.parse import urlsplit
 
 from .public_suffix import registrable_domain
@@ -100,7 +103,8 @@ PROTECTED = (CREDENTIAL_ID, PRIVATE_KEY, USER_HANDLE)
 WRITTEN = (USERNAME, CREDENTIAL_ID, PRIVATE_KEY, RELYING_PARTY, USER_HANDLE, FLAG_BE, FLAG_BS)
 TAG = 'Passkey'
 
-AAGUID = bytes(16)
+# akdbx's provider ID in new credentials. The Android provider writes the same value.
+AAGUID = uuid.UUID('dc7e23c2-babe-49f3-a060-9b92e818e504').bytes
 ES256, EDDSA, RS256 = -7, -8, -257
 UP, UV, BE, BS, AT = 0x01, 0x04, 0x08, 0x10, 0x40
 B64URL = re.compile(r'[A-Za-z0-9_-]*')
