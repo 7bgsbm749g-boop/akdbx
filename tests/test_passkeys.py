@@ -86,7 +86,8 @@ def test_a_registration_passes_a_real_relying_party_and_its_assertions_verify():
     auth = rp.register_complete(state, response)  # Origin, challenge, RP ID hash, flags, attestation 'none'.
     credential = auth.credential_data
     assert credential.credential_id == base64.urlsafe_b64decode(credential_id + '=')
-    assert len(credential.credential_id) == 32 and credential.aaguid == bytes(16)
+    assert len(credential.credential_id) == 32 and credential.aaguid == passkeys.AAGUID
+    assert str(credential.aaguid) == 'dc7e23c2-babe-49f3-a060-9b92e818e504'
     assert auth.is_user_present() and auth.is_user_verified() and auth.is_backup_eligible() and auth.is_backed_up()
     assert auth.counter == 0
     assert response['clientExtensionResults'] == {'credProps': {'rk': True}}
