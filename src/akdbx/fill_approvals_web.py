@@ -12,7 +12,7 @@ import json
 from http import HTTPStatus
 from urllib.parse import parse_qs, urlsplit
 
-from .fill_approvals import APPROVE_ROUTE, SETUP_ROUTE, unb64u
+from .fill_approvals import APPROVE_ROUTE, GONE_ERROR, SETUP_ROUTE, unb64u
 
 MAX_BODY = 12 * 1024
 FIELDS = {SETUP_ROUTE: {'token', 'credential', 'public_key', 'alg'},
@@ -49,7 +49,7 @@ def handle_fill_approvals(handler, state):
             return True
         if not page.credentials:
             send(HTTPStatus.CONFLICT, '<p>No approval passkey is set up for this address. Set one up with '
-                                      '<code>akdbx approver enroll</code>.</p>')
+                                      '<code>akdbx approver enroll</code>.</p>', named=True)
             return True
         rows = ''.join(f'<li style="white-space: pre-wrap">{kind} <strong>{html.escape(title)}</strong>'
                        + (f', group <code>{html.escape(group)}</code>' if group else '')
@@ -99,7 +99,8 @@ def handle_fill_approvals(handler, state):
         except ValueError:
             error = 'the passkey answer is not valid for this approval'
         if error:
-            send(HTTPStatus.CONFLICT, f'<p>Not approved: {html.escape(error)}.</p>')
+            # A pending approval's page keeps the broker's name after a refused answer.
+            send(HTTPStatus.CONFLICT, f'<p>Not approved: {html.escape(error)}.</p>', named=error != GONE_ERROR)
         else:
             send(HTTPStatus.OK, '<p>Approved. The agent can fill these entries now. You may close this page.</p>',
                  named=True)
@@ -127,11 +128,11 @@ def handle_fill_approvals(handler, state):
             approvals.enroll(rp_id, credential, unb64u(values['public_key'], limit=4096), alg, held)
         except ValueError as exc:
             send(HTTPStatus.CONFLICT, f'<p>Not set up: {html.escape(str(exc))}. Run <code>akdbx approver enroll</code> '
-                                      'again.</p>')
+                                      'again.</p>', named=True)
             return True
         except OSError:
             send(HTTPStatus.SERVICE_UNAVAILABLE, '<p>The approval passkey could not be saved. Run <code>akdbx '
-                                                 'approver enroll</code> again.</p>')
+                                                 'approver enroll</code> again.</p>', named=True)
             return True
     send(HTTPStatus.OK, '<p>Approval passkey set up. From now on, a fill of an entry that was not filled in the last '
                         '30 days needs your approval, after 3 new entries in a day.</p>', named=True)

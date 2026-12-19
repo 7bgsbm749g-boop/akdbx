@@ -467,7 +467,7 @@ Each broker serves its pages from its own origin, so two brokers (for example
 a laptop and a server) can show the same kind of page. From 0.94.0, the
 extension pairing page, the Android pairing page, the approval pages and the
 fill approval pages show the broker's name above their title, for example
-"akdbx on **LAPTOP-DU3CI80G**". The unlock page names it in its first line, and
+"akdbx on **DESKTOP-AB12**". The unlock page names it in its first line, and
 the hardware key and passkey texts use it too. A page shows the name only when
 a valid link opened it: a not-found or invalid-request page, which anyone who
 knows the origin can open, names no computer.
@@ -481,17 +481,24 @@ akdbx codename clear          # back to the computer name
 ```
 
 A codename has 1 to 40 letters, numbers, punctuation marks, symbols and single
-spaces, after NFC normalization; control, bidi, other format and combining
-characters are refused, so a name cannot hide or reorder text. It is saved in
-`codename.json` in the broker identity folder (see below), with the same folder
-and file checks, and every broker of this account shows it. A file that fails a
-check is not shown: pages fall back to the computer name, and `akdbx codename
-show` and the `broker_name` field of `akdbx status` (`shown`, `codename`,
-`computer_name`, and `error` when the file cannot be used) say why. A broker
-in its own account (`akdbx isolate`) reads its own account's file: run `akdbx
-codename set` as that account; `show` from your account reports the running
-broker's name. The passkey label of a quick unlock is saved when the key is
-set up, so a new codename changes only labels of keys set up after it.
+spaces, after NFC normalization. Combining marks (accents, vowel signs) are
+allowed only right after a letter, at most two in a row; control, bidi, other
+format (such as zero-width joiners) and separator characters are refused, so a
+name cannot hide or stack text. Pages also isolate the name from the text
+around it, so a right-to-left name cannot reorder that text.
+
+The running broker saves the codename in its own account, as `codename.json`
+in its broker identity folder (see below), with the same folder and file
+checks; every broker of that account shows it. So the command also works for a
+broker in its own account (`akdbx isolate`, on every platform). With no broker
+running, `akdbx codename` saves the file of your account, which a broker of
+your account shows at its next page (an isolated broker must be running). A
+file that fails a check is not shown: pages fall back to the computer name, and
+`akdbx codename show` and the `broker_name` field of `akdbx status` (`shown`,
+`codename`, `computer_name`, and `error` when the file cannot be used) say why.
+The passkey label of a quick unlock is saved when the key is set up, so a new
+codename changes only labels of keys set up after it. With no computer name
+(an empty host name), pages say "the broker computer".
 
 The name is page text, never a check: any page can copy it. The origin, which
 the extension checks, and the pairing code stay the checks.

@@ -1091,8 +1091,8 @@ def main(argv: list[str] | None = None) -> int:
                                                    broker_uid=args.broker_uid,
                                                    expected_unlock_origin=args.unlock_origin))
     if args.command == codename_cli.COMMAND:
-        return codename_cli.run(args, broker_status=lambda: request(
-            args.socket, {'action': 'ping'}, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin))
+        return codename_cli.run(args, lambda payload: request(
+            args.socket, payload, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin))
     if args.command == 'lock-watch':
         from . import lock_watch
         return lock_watch.run(Path(args.socket), args.broker_uid)

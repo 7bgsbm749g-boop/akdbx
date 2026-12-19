@@ -1144,7 +1144,7 @@ def render(title: str, body: str, broker: str | None = None) -> bytes:
     above the title. Only pages that a valid link opened pass it: a page that
     anyone can reach (not found, invalid request) does not name the computer.
     """
-    named = (f'<div class="portal-broker">akdbx on <strong>{html.escape(broker)}</strong></div>'
+    named = (f'<div class="portal-broker">akdbx on <strong><bdi>{html.escape(broker)}</bdi></strong></div>'
              if broker else '')
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">

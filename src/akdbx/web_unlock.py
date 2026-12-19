@@ -386,7 +386,7 @@ def keys_section(state, *, open_section: bool = False, browsing_key: bool = Fals
             # Both routes stay selectable; after the broker found no usable key, this computer comes first.
             choice = ('<div class="hardware-route" role="radiogroup" aria-label="Where the key is">'
                       f'<label><input type="radio" name="hardware_route" value="broker" data-route="broker"'
-                      f'{"" if browsing_key else " checked"}><span>Plugged into <strong>{computer}</strong></span></label>'
+                      f'{"" if browsing_key else " checked"}><span>Plugged into <strong><bdi>{computer}</bdi></strong></span></label>'
                       '<label><input type="radio" name="hardware_route" value="browser" data-route="extension"'
                       f'{" checked" if browsing_key else ""}><span>Plugged into this computer (akdbx extension)</span></label></div>')
             where = 'Touch the key when it flashes.'
@@ -1150,9 +1150,9 @@ def handler_for(state: UnlockState):
             # route shows the Tailscale login too.
             computer = html.escape(display_name())
             if getattr(self.server, 'local_origin', None) is not None:
-                return f'Unlock the vault on <strong>{computer}</strong>.'
+                return f'Unlock the vault on <strong><bdi>{computer}</bdi></strong>.'
             login = html.escape(self._identity())
-            return f'Unlock the vault on <strong>{computer}</strong> as <strong>{login}</strong>.'
+            return f'Unlock the vault on <strong><bdi>{computer}</bdi></strong> as <strong>{login}</strong>.'
 
         def _token(self) -> str:
             return parse_qs(urlsplit(self.path).query).get("token", [""])[0]

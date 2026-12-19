@@ -15,8 +15,10 @@ def computer(monkeypatch):
 
 
 @pytest.mark.parametrize('given, saved', [
-    ('Laptop', 'Laptop'), ('  VPS (Hetzner)  ', 'VPS (Hetzner)'), ('Büro-PC #2', 'Büro-PC #2'),
-    ('Büro', 'Büro'),  # NFC joins the combining mark to its letter
+    ('Laptop', 'Laptop'), ('  VPS (Hetzner)  ', 'VPS (Hetzner)'), ('B\u00fcro-PC #2', 'B\u00fcro-PC #2'),
+    ('Bu\u0308ro', 'B\u00fcro'),  # NFC joins the combining mark to its letter
+    ('\u0938\u0930\u094d\u0935\u0930', '\u0938\u0930\u094d\u0935\u0930'),  # Devanagari: a virama after a letter
+    ('\u0e40\u0e0b\u0e34\u0e23\u0e4c\u0e1f', '\u0e40\u0e0b\u0e34\u0e23\u0e4c\u0e1f'),  # Thai vowel and tone marks
     ('x' * broker_name.MAX_LENGTH, 'x' * broker_name.MAX_LENGTH),
 ])
 def test_a_codename_is_normalized(given, saved):
@@ -25,7 +27,8 @@ def test_a_codename_is_normalized(given, saved):
 
 @pytest.mark.parametrize('given', [
     '', '   ', 'x' * (broker_name.MAX_LENGTH + 1), 'two  spaces', 'tab\there', 'line\nbreak',
-    'evil‮exe', 'zero​width', 'q̵', 'a b', 7, None,
+    'evil\u202eexe', 'zero\u200bwidth', 'q\u0335\u0335\u0335', '1\u0301', '\u0301x', 'a \u0301', 'a\u2028b',
+    'zwj\u200dname', 7, None,
 ])
 def test_a_codename_that_could_hide_or_reorder_text_is_refused(given):
     with pytest.raises(ValueError):
@@ -46,7 +49,7 @@ def test_the_codename_replaces_the_computer_name_and_clears(tmp_path, computer):
 def test_a_malformed_codename_file_falls_back_and_is_reported(tmp_path, computer):
     store = broker_name.CodenameStore(tmp_path / 'broker-identity')
     store.save('Laptop')
-    store.path.write_text(json.dumps({'version': 1, 'codename': 'evil‮exe'}))
+    store.path.write_text(json.dumps({'version': 1, 'codename': 'evil\u202eexe'}))
     assert broker_name.display_name(store) == 'build-box'
     status = broker_name.status(store)
     assert status['shown'] == 'build-box' and status['codename'] is None and 'malformed' in status['error']
@@ -63,7 +66,7 @@ def test_a_codename_in_a_folder_others_can_write_is_not_shown(tmp_path, computer
 
 def test_the_shell_names_the_broker_escaped_only_when_asked():
     page = render('Pair', '<p>body</p>', 'box<&>"').decode()
-    assert '<div class="portal-broker">akdbx on <strong>box&lt;&amp;&gt;&quot;</strong></div><h1' in page
+    assert '<div class="portal-broker">akdbx on <strong><bdi>box&lt;&amp;&gt;&quot;</bdi></strong></div><h1' in page
     assert 'class="portal-broker"' not in render('Not found', '<p>Not found.</p>').decode()
 
 
@@ -77,38 +80,70 @@ def test_the_pairing_page_names_the_broker_only_for_a_valid_link(computer):
     state = UnlockState(broker, None, None, lambda *_: None)
     page = PageHandler('/extension/pair?token=' + info['url'].split('token=')[1])
     assert handle_pairing(page, state) and page.sent[0][0] == 200
-    assert 'akdbx on <strong>build-box</strong>' in page.sent[0][1]
+    assert 'akdbx on <strong><bdi>build-box</bdi></strong>' in page.sent[0][1]
     broker_name.CodenameStore().save('Laptop')
     page = PageHandler(page.path)
     handle_pairing(page, state)
-    assert 'akdbx on <strong>Laptop</strong>' in page.sent[0][1] and 'build-box' not in page.sent[0][1]
+    assert 'akdbx on <strong><bdi>Laptop</bdi></strong>' in page.sent[0][1] and 'build-box' not in page.sent[0][1]
     wrong = PageHandler('/extension/pair?token=not-a-token')
     handle_pairing(wrong, state)
     assert wrong.sent[0][0] == 404 and 'class="portal-broker"' not in wrong.sent[0][1]
 
 
-def run(command, name=None, **kwargs):
-    return codename_cli.run(SimpleNamespace(codename_command=command, name=name), **kwargs)
+def run(command, name=None, broker=None):
+    def stopped(payload):
+        raise FileNotFoundError
+    return codename_cli.run(SimpleNamespace(codename_command=command, name=name), broker or stopped)
 
 
-def test_the_command_sets_shows_and_clears(capsys, computer, monkeypatch):
+def test_with_no_broker_the_command_sets_shows_and_clears_this_accounts_file(capsys, computer, monkeypatch):
     from akdbx import client_trust
     monkeypatch.setattr(client_trust, 'load', lambda: None)
     assert run('set', 'Laptop') == 0
     assert json.loads(capsys.readouterr().out) == {'ok': True, 'shown': 'Laptop', 'codename': 'Laptop',
-                                                   'computer_name': 'build-box'}
-    assert run('set', 'evil‮exe') == 2
+                                                   'computer_name': 'build-box', 'running': False}
+    assert run('set', 'evil\u202eexe') == 2
     assert 'letters, numbers' in json.loads(capsys.readouterr().out)['error']
     assert run('show') == 0 and json.loads(capsys.readouterr().out)['shown'] == 'Laptop'
     assert run('clear') == 0 and json.loads(capsys.readouterr().out)['codename'] is None
 
 
-def test_an_isolated_broker_is_renamed_in_its_own_account(capsys, monkeypatch):
+def test_the_running_broker_saves_the_name_its_pages_show(capsys, computer, monkeypatch):
+    from akdbx import client_trust
+    from test_extension_route import make_broker
+    monkeypatch.setattr(client_trust, 'load', lambda: {'broker_uid': 1})  # also a broker in its own account
+    broker = make_broker(locked=True)
+    assert run('set', 'Server', broker.dispatch) == 0
+    assert json.loads(capsys.readouterr().out) == {'ok': True, 'shown': 'Server', 'codename': 'Server',
+                                                   'computer_name': 'build-box'}
+    assert broker_name.display_name() == 'Server'
+    assert run('set', 'two  spaces', broker.dispatch) == 2
+    assert run('clear', None, broker.dispatch) == 0
+    capsys.readouterr()
+    assert broker_name.display_name() == 'build-box'
+    for bad in ({'op': 'set'}, {'op': 'show', 'name': 'x'}, {'op': 'rename', 'name': 'x'},
+                {'op': 'set', 'name': 'x', 'x': 1}):
+        assert broker.dispatch({'action': 'codename', **bad}) == {'ok': False, 'error': 'invalid codename request'}
+
+
+def test_an_isolated_broker_that_does_not_answer_is_never_renamed_here(capsys, monkeypatch):
     from akdbx import client_trust
     monkeypatch.setattr(client_trust, 'load', lambda: {'broker_uid': 1})
-    assert run('set', 'Laptop') == 2
-    assert 'as that account' in json.loads(capsys.readouterr().out)['error']
+    assert run('set', 'Laptop') == 1
+    assert 'did not answer' in json.loads(capsys.readouterr().out)['error']
+    assert run('set', 'Laptop', lambda payload: {'ok': False, 'error': 'unknown action'}) == 1
+    capsys.readouterr()
+
+    def refused(payload):
+        raise PermissionError('peer')
+    assert run('show', None, refused) == 1
+    assert 'nothing was changed' in json.loads(capsys.readouterr().out)['error']
     assert not broker_name.CodenameStore().path.exists()
-    named = {'shown': 'Server', 'codename': 'Server', 'computer_name': 'srv'}
-    assert run('show', broker_status=lambda: {'ok': True, 'broker_name': named}) == 0
-    assert json.loads(capsys.readouterr().out) == {'ok': True, 'isolated': True, **named}
+
+
+def test_a_broker_with_an_unusable_codename_file_reports_it(capsys, computer, monkeypatch):
+    from akdbx import client_trust
+    monkeypatch.setattr(client_trust, 'load', lambda: {'broker_uid': 1})
+    named = {'ok': False, 'shown': 'build-box', 'codename': None, 'computer_name': 'build-box', 'error': 'malformed'}
+    assert run('show', None, lambda payload: dict(named)) == 1
+    assert json.loads(capsys.readouterr().out) == named

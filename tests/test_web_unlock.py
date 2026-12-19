@@ -1188,7 +1188,7 @@ def test_unlock_page_names_the_computer_and_the_tailscale_login(tmp_path, monkey
         path = urlsplit(url).path + "?" + urlsplit(url).query
         status, _, page = call(socket_path, "GET", path, identity="owner<x>@example.test")
         assert status == 200
-        assert (b"<p>Unlock the vault on <strong>box&lt;1&gt;</strong> as "
+        assert (b"<p>Unlock the vault on <strong><bdi>box&lt;1&gt;</bdi></strong> as "
                 b"<strong>owner&lt;x&gt;@example.test</strong>.</p>") in page
         assert b"Unlocking for" not in page and b"local user" not in page
         assert call(socket_path, "GET", path, identity=False)[0] == 404  # the identity check is unchanged
@@ -1207,7 +1207,7 @@ def test_computer_name_is_the_short_machine_name(monkeypatch):
     monkeypatch.setattr(broker_name.platform, "node", lambda: "desk-two")
     assert web_unlock.computer_name(windows=True) == "desk-two"
     monkeypatch.setattr(web_unlock.socket, "gethostname", lambda: "")
-    assert web_unlock.computer_name(windows=False) == "this computer"
+    assert web_unlock.computer_name(windows=False) == "the broker computer"
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Linux and macOS state folder rules')

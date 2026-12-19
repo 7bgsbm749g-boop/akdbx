@@ -532,7 +532,7 @@ class Broker:
             self.lock()
             return {'ok': True, 'locked': True}
         if action in {'ping', 'relay-status', 'list-password-frames', 'capture-page-shape', 'android-devices',
-                      'android-inspect', 'merge-status'}:
+                      'android-inspect', 'merge-status', 'codename'}:
             return self._dispatch_operation(request, delivery_ready)
         if action in {'sms-wait', 'passkey-result'}:
             connected = delivery_ready or (lambda: True)
@@ -542,8 +542,8 @@ class Broker:
                                     'write-status', 'sms-wait', 'sms-subscription-status', 'passkey-result', 'ssh-list'})
 
     def _name_status(self):
-        # Next to extension_trust: a broker that serves its private pages names itself on them (broker_name).
-        if getattr(self.extension, 'identity', None) is None:
+        # A broker that serves its private pages names itself on them (broker_name).
+        if not isinstance(getattr(self.writes, 'public_base', None), str):
             return {}
         from . import broker_name
         return {'broker_name': broker_name.status()}
@@ -649,6 +649,15 @@ class Broker:
         if delivery_ready is None:
             delivery_ready = lambda: True
         action = request.get("action")
+        if action == 'codename':
+            # `akdbx codename`: the broker's own account holds the file that its pages read, also when
+            # the broker runs in an account of its own. Page text only; never a check.
+            from . import broker_name
+            op = request.get('op')
+            if (set(request) - {'action', 'op', 'name'} or op not in {'show', 'set', 'clear'}
+                    or ('name' in request) != (op == 'set')):
+                return {'ok': False, 'error': 'invalid codename request'}
+            return broker_name.apply(op, request.get('name'))
         if action == "relay-status":
             # For `akdbx relay status`: the relay state and the origin of the
             # running private page, and never a private URL. The CLI's own

@@ -26,9 +26,11 @@ FILE_NAME = 'codename.json'
 FILE_VERSION = 1
 MAX_LENGTH = 40
 MAX_FILE = 4096
-# Letters, numbers, punctuation, symbols and the plain space only: no control, format (bidi),
-# separator or combining characters, which could hide, stack or reorder text.
+# Letters, numbers, punctuation, symbols and the plain space: no control, format (bidi) or
+# separator characters, which could hide or reorder text. Combining marks only right after a
+# letter, at most MAX_MARKS in a row, so scripts that need them work but marks cannot stack.
 _ALLOWED = ('L', 'N', 'P', 'S')
+MAX_MARKS = 2
 
 
 class CodenameError(Exception):
@@ -85,8 +87,21 @@ def check(value):
     name = unicodedata.normalize('NFC', value).strip()
     if not 1 <= len(name) <= MAX_LENGTH:
         raise ValueError(f'the codename must have 1 to {MAX_LENGTH} characters')
-    if '  ' in name or any(c != ' ' and not unicodedata.category(c).startswith(_ALLOWED) for c in name):
-        raise ValueError('the codename may use letters, numbers, punctuation, symbols and single spaces only')
+    refused = ValueError('the codename may use letters, numbers, punctuation, symbols, accents on letters '
+                         'and single spaces only')
+    if '  ' in name:
+        raise refused
+    marks, base = 0, None
+    for c in name:
+        category = unicodedata.category(c)
+        if category in ('Mn', 'Mc'):
+            marks += 1
+            if base != 'L' or marks > MAX_MARKS:
+                raise refused
+            continue
+        if c != ' ' and not category.startswith(_ALLOWED):
+            raise refused
+        marks, base = 0, category[0]
     return name
 
 
@@ -105,7 +120,7 @@ def computer_name(windows: bool | None = None) -> str:
     except Exception:
         name = ''
     name = (name or '').strip().split('.', 1)[0][:63]
-    return name or 'this computer'
+    return name or 'the broker computer'
 
 
 def read(store=None):
@@ -122,6 +137,25 @@ def display_name(store=None):
     """The codename if one is set and readable, else the computer name. Page text only."""
     codename, _ = read(store)
     return codename or computer_name()
+
+
+def apply(op, name=None, store=None):
+    """``codename set|clear|show`` in this process's account: the answer that the CLI prints."""
+    try:
+        store = store or CodenameStore()
+        if op == 'set':
+            try:
+                store.save(name)
+            except ValueError as exc:
+                return {'ok': False, 'invalid': True, 'error': str(exc)}
+        elif op == 'clear':
+            store.clear()
+    except CodenameError as exc:
+        return {'ok': False, 'error': str(exc)}
+    except OSError as exc:
+        return {'ok': False, 'error': f'the codename could not be saved ({exc.strerror or exc})'}
+    result = status(store)
+    return {'ok': 'error' not in result, **result}
 
 
 def status(store=None):
