@@ -104,16 +104,19 @@ its **Cancel** and pin. An agent desktop slot's browser shows the same window.
 ## What the website sees
 
 - A new ES256 (P-256) credential with `none` attestation and akdbx's own
-  AAGUID (provider ID) `dc7e23c2-babe-49f3-a060-9b92e818e504`, from the
-  desktop broker and the Android provider. A site that looks provider IDs up
-  in FIDO's Metadata Service can show the name akdbx when that list has this
-  ID. With `none` attestation there is no certificate, so
-  akdbx makes no claim to be a certified device model: a site that demands
-  attestation from a known key model (some company accounts) refuses it. A
-  passkey made before akdbx had this ID keeps the all-zero ID at its website.
+  AAGUID (provider ID) `dc7e23c2-babe-49f3-a060-9b92e818e504`, from broker
+  0.94.0 and the Android provider of the same version. A site that looks
+  provider IDs up in FIDO's Metadata Service can show the name akdbx when that
+  list has this ID. A site can also use the ID to recognise akdbx passkeys and
+  refuse them (some company accounts keep a list of allowed or blocked
+  provider IDs). With `none` attestation there is no certificate, so akdbx
+  makes no claim to be a certified device model: a site that demands
+  attestation from a known key model refuses it. A passkey made by an older
+  broker or Android app keeps the all-zero ID at its website.
 - Flags: user present, user verified, backup eligible and backed up, as
-  KeePassXC sets them. The vault is open and an agent pin approved this one
-  request.
+  KeePassXC sets them. A passkey in the Android device vault, or one made from
+  a paired phone, is backup eligible but not backed up. The vault is open and
+  an agent pin approved this one request.
 - The signature counter is always 0, as in KeePassXC and synced passkeys. A
   counter that akdbx raised would make the next KeePassXC sign-in with the same
   passkey look like a cloned key to a site that checks counters.

@@ -50,10 +50,12 @@ src/browser/BrowserService.cpp, src/browser/BrowserPasskeys.cpp):
   a website that checks counters. Synced passkeys use 0 for the same reason.
 * Attestation is ``none`` with akdbx's own AAGUID (``AAGUID`` below). A
   website that looks provider IDs up (FIDO Metadata Service) can name akdbx
-  once that list has this ID. With ``none`` attestation there is no certificate, so the ID makes no
-  claim of a certified device model. Flags: user present and user verified (the
-  vault is open and an agent pin approved this one request), backup eligible and backed up (the
-  credential is in a KDBX file that the user copies and syncs), as KeePassXC.
+  once that list has this ID. With ``none`` attestation there is no
+  certificate, so the ID makes no claim of a certified device model. Flags:
+  user present and user verified (the vault is open and an agent pin approved
+  this one request), backup eligible and backed up (the credential is in a KDBX
+  file that the user copies and syncs), as KeePassXC. A registration from a
+  paired phone (``backed_up=False``) is backup eligible but not backed up.
 
 New credentials use ES256 (ECDSA P-256 with SHA-256), which every WebAuthn
 relying party accepts. A sign-in also works with an Ed25519 or RSA key that
