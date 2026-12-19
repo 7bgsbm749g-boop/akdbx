@@ -27,7 +27,7 @@ session.
 | Phone (SMS) verification code, or set up a phone number for codes | [SMS](references/sms.md), [SMS notifications](references/sms-notifications.md) |
 | Wait for the user on a private page (save page, SMS setup, pairing, unlock) | [Resume on a private page result](#resume-on-a-private-page-result) |
 | Add an authenticator app to a website account (enrollment, such as GitHub 2FA) | [Automatic authenticator enrollment](references/totp-enrollment.md) |
-| Create or change a password, save SSO/email-code accounts, add an origin, edit, move or delete an entry, create a group, store a key file | [Password writes](references/password-writes.md), [write-result notifications](references/write-notifications.md) |
+| Create or change a password, save SSO, email-code or passkey-only accounts, add an origin, edit, move or delete an entry, create a group, store a key file | [Password writes](references/password-writes.md), [write-result notifications](references/write-notifications.md) |
 | Capture a secret a site shows once | [Secret capture](references/secret-capture.md) |
 | Use a vault SSH key for ssh, or sign Git commits with it | [SSH keys and Git signing](references/ssh.md) |
 | Vault locked: wait for unlock | [Unlock notifications](references/unlock-notifications.md) |
@@ -585,7 +585,7 @@ or probe them by filling each one.
 
 A missing site password is a discovery step, not a blocker. Look at the site's
 real sign-in options and check for a matching saved Google, Apple, GitHub,
-organization SSO or email-code identity, and for existing sessions, before you
+organization SSO, email-code or passkey-only identity, and for existing sessions, before you
 ask the user. A provider button plus an unambiguous saved identity for the known
 account email is enough to try that route. Example: GitHub has no saved
 password but offers **Continue with Google**, and the GitHub account email
@@ -602,6 +602,9 @@ Entry flags in search results:
 - `passwordless: true` with `auth_method: "email_code"`: the site emails a
   one-time code. Use the emailed-code workflow below. Never save the code or
   invent a password.
+- `passwordless: true` with `auth_method: "passkey"` (0.96.0+): the site's only
+  sign-in is a passkey. Sign in with `pin-passkey --mode get` when the entry has
+  `passkey_configured: true`. Never invent a password.
 - `totp_configured: true`: the entry has an authenticator key.
 - `totp_pending: true`: `capture-totp` saved a new key that `commit-totp` has
   not yet made the entry's authenticator (an enrollment is in progress).
@@ -736,7 +739,10 @@ document only, also in a slot's Chrome without DevTools. Before you click the
 site's button, pin the tab document: `pin-passkey --mode create` to add a
 security key (two-factor setup) or a passkey when the task authorizes it, or
 `--mode get` at sign-in and at "verify it's you" prompts for an entry with
-`passkey_configured: true`. The pin answers one WebAuthn call in that document
+`passkey_configured: true`. A passkey-only account (no password, no SSO, no
+emailed code) first needs its entry: `create-passwordless-entry --auth-method
+passkey` (0.96.0+), then `pin-passkey --mode create` on a fresh search handle of
+it. The pin answers one WebAuthn call in that document
 within 60 seconds. Without a pin, fill extension 0.23.0+ opens the person's
 **akdbx passkey** window: never click in it; press its **Cancel**, then pin. Then
 `passkey-result --target TARGET` (`pending` or `signed`), check the site's
@@ -920,7 +926,10 @@ capability checks and recovery. In short:
   google|github|apple` saves the metadata with an empty password (`apple` needs
   broker 0.61.9+). An SSO entry saved with the wrong provider: `edit-entry
   --auth-method PROVIDER -- HANDLE` (0.61.9+, `sso_auth_method_edit_protocol: 1`). **Email-code account:** `create-passwordless-entry
-  --auth-method email_code`. Never invent a password, copy a provider password,
+  --auth-method email_code`. **Passkey-only account** (the site signs in only
+  with a passkey): `create-passwordless-entry --auth-method passkey` (broker
+  0.96.0+), then register the passkey into it with `pin-passkey --mode create`
+  ([passkeys](references/passkeys.md#passkey-only-accounts-0960)). Never invent a password, copy a provider password,
   or store a one-time code.
 - **Another exact origin for a login:** `add-url` / `remove-url` (metadata only,
   same registrable domain only, with the user's authorization). An origin on

@@ -34,7 +34,9 @@ SSO_AUTH_METHODS = ('google', 'github', 'apple')
 # Notes text create-sso-entry writes; edit-entry --auth-method rewrites it only while it is unchanged.
 SSO_LABELS = {'google': 'Google SSO', 'github': 'GitHub SSO', 'apple': 'Apple SSO'}
 SSO_MARKER = 'akdbx.passwordless-sso'
-PASSWORDLESS_AUTH_METHODS = ('email_code',)
+# passkey (0.96.0): the site's only sign-in is a WebAuthn passkey that pin-passkey registers into this entry.
+PASSWORDLESS_AUTH_METHODS = ('email_code', 'passkey')
+PASSWORDLESS_LABELS = {'email_code': 'Email code', 'passkey': 'Passkey'}
 PASSWORDLESS_MARKER = 'akdbx.passwordless'
 AUTH_METHOD = 'akdbx.auth-method'
 
@@ -899,7 +901,7 @@ class WriteManager:
                 raise WriteError('duplicate site/account; select an existing entry')
             entry = _append_entry(candidate, group, values, '',
                                   notes=sso_note(method) if method in SSO_LABELS else
-                                  'Sign-in method: Email code. No separate site password.')
+                                  f'Sign-in method: {PASSWORDLESS_LABELS[method]}. No separate site password.')
             entry.set_custom_property(marker, 'v1')
             entry.set_custom_property(AUTH_METHOD, method)
 

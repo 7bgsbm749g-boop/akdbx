@@ -228,6 +228,38 @@ Recovery codes that the site shows next are secrets: the rules of
 [authenticator enrollment](totp-enrollment.md#recovery-codes-and-other-steps)
 apply.
 
+## Passkey-only accounts (0.96.0)
+
+Some sites have no password, no SSO provider and no emailed code: the account
+signs in only with a passkey. `pin-passkey` registers only into an existing
+entry, so make the entry first, with no password:
+
+```bash
+akdbx create-passwordless-entry --auth-method passkey \
+  --title 'VERIFIED_SITE_TITLE' --username 'ACCOUNT_NAME' \
+  --url 'https://verified.example.test/login' --group 'EXACT_EXISTING_GROUP'
+```
+
+Require `passwordless_identity_supported: true`, integer
+`passwordless_identity_protocol: 1` and `passkey` in `passwordless_auth_methods`
+(broker 0.96.0+). The CLI checks them before it sends; an older broker is
+refused with "require broker 0.96.0 or newer", and an older broker that gets the
+request directly answers "passwordless auth_method must be email_code" and saves
+nothing. Receipt: `{"ok": true, "state": "saved", "metadata": {...},
+"auth_method": "passkey", "passwordless": true}`. Search shows the entry with
+`passwordless: true` and `auth_method: "passkey"`. Password and login fills,
+password updates and generation refuse it; username-only fill works (for a
+sign-in form that asks for the account name before the passkey).
+
+Then search again for a fresh handle and register as in
+[Enroll](#enroll-security-key-two-factor-sign-in): `pin-passkey --mode create`
+with the entry's exact title, username, URL and group, click the site's button
+(at sign-up, or **Add passkey** in its settings), `passkey-result`, and after
+the site accepts it `commit-passkey --site-accepted`. The first commit needs no
+`--replace`. Later sign-ins use `pin-passkey --mode get`. If the site refuses
+the registration, `commit-passkey --discard`; the entry stays, ready for a new
+pin. Use the account name that the site will show as the entry's username.
+
 ## Sign in, or confirm "verify it's you"
 
 When the site asks for the security key (at sign-in after the password, or at

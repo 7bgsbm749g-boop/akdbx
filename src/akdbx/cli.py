@@ -43,6 +43,8 @@ DEFAULT_UNLOCK_ORIGIN = "https://unlock.example.invalid:9443"
 IDENTITY_CREATES = ('create-sso-entry', 'create-passwordless-entry')
 # The broker's writes.SSO_AUTH_METHODS (tests keep them equal); an older broker refuses a newer method.
 SSO_AUTH_METHODS = ('google', 'github', 'apple')
+# The broker's writes.PASSWORDLESS_AUTH_METHODS (tests keep them equal); the CLI checks the broker's list first.
+PASSWORDLESS_AUTH_METHODS = ('email_code', 'passkey')
 URL_CHANGES = ('add-url', 'remove-url')
 CROSS_SITE_ACTION = 'request-cross-site-url'
 CROSS_SITE_APPROVAL = 'private-page-master-password-v1'
@@ -603,7 +605,7 @@ def parser() -> argparse.ArgumentParser:
         help_text = {
             'create-entry': 'prepare a private new-entry form with either all destination fields or none',
             'create-sso-entry': 'save a Google, GitHub or Apple SSO identity (no password form)',
-            'create-passwordless-entry': 'save an email-code identity (no password or saved code)',
+            'create-passwordless-entry': 'save an email-code or passkey-only identity (no password or saved code)',
             'generate-password': 'stage a broker-generated password for an existing entry',
             'generate-entry': 'stage a broker-generated password for a new entry',
             'setup-totp': 'import an authenticator key through a private page for an existing entry; never pass keys on the command line',
@@ -619,7 +621,10 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument('--auth-method', required=True, choices=SSO_AUTH_METHODS,
                                  help='verified SSO provider (apple: Sign in with Apple; broker 0.61.9+); no separate site password')
         if name == 'create-passwordless-entry':
-            command.add_argument('--auth-method', required=True, choices=('email_code',), help='verified native email-code sign-in; no separate site password; never save the code')
+            command.add_argument('--auth-method', required=True, choices=PASSWORDLESS_AUTH_METHODS,
+                                 help='email_code: verified native email-code sign-in, never save the code; '
+                                      'passkey: the site signs in only with a passkey (broker 0.96.0+), then register '
+                                      'it with pin-passkey --mode create; no separate site password')
         if name in ('generate-password', 'generate-entry'):
             command.add_argument('--length', type=int, default=24)
             command.add_argument('--symbols', default='!@#$%*-_+=?', help='allowed ASCII punctuation; empty for letters and digits')
@@ -1732,7 +1737,7 @@ def _command(args, *, blank_entry: bool) -> int:
                     or not isinstance(methods, list) or not all(isinstance(method, str) for method in methods)
                     or args.auth_method not in methods):
                 minimum = (('0.61.9' if args.auth_method == 'apple' else '0.8.1') if args.command == 'create-sso-entry'
-                           else '0.9.1')
+                           else '0.96.0' if args.auth_method == 'passkey' else '0.9.1')
                 print(json.dumps({'ok': False, 'error': f'broker lacks {identity_kind} identity protocol 1 for the requested method; require broker {minimum} or newer; {identity_kind} creation not sent'}))
                 return 1
         if cross_site:
