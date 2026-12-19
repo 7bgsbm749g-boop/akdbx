@@ -23,7 +23,7 @@ from .extension_route import EXTENSION_ORIGIN
 from . import page_results
 from .page_results import REQUEST_HEADER, RESULT_HEADER, PageResults, request_id
 from .portal import content_security_policy, field, render
-from .broker_name import computer_name, display_name  # noqa: F401 (computer_name: other modules import it here)
+from .broker_name import computer_name, display_name, isolated  # noqa: F401 (computer_name: other modules import it here)
 from .writes import ENTRY_METADATA_FIELDS, expiry_text, group_paths
 from .quick_unlock import (ALGORITHMS, MAX_CREDENTIAL_ID, MAX_RECORDS, PRF_BYTES, BadAssertion, QuickUnlock,
                            MAX_STORED, QuickUnlockError, Stale, b64u, unb64u, vault_id)
@@ -236,6 +236,7 @@ def hardware_problem(exc, computer: str) -> str:
     """The page text for a hardware key that gave no response; never a failed attempt."""
     from . import hardware_key
     tail = " This attempt did not count toward the link's limit."
+    computer = isolated(computer)
     if isinstance(exc, hardware_key.NoHardwareKey):
         return (f"No hardware key was found on {computer}. Plug the key in there, or open this page on the "
                 "computer with the key, in a browser with the akdbx extension, and try again." + tail)
@@ -380,7 +381,7 @@ def keys_section(state, *, open_section: bool = False, browsing_key: bool = Fals
                           f' data-hardware-proof="{html.escape(_compact(identity.sign_hardware(seed.hex())), quote=True)}"')
             except Exception:
                 signed = ''
-        touch = html.escape(f'Touch the hardware key on {display_name()} when it flashes.', quote=True)
+        touch = html.escape(f'Touch the hardware key on {isolated(display_name())} when it flashes.', quote=True)
         choice = ''
         if here:
             # Both routes stay selectable; after the broker found no usable key, this computer comes first.

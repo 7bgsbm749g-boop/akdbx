@@ -187,6 +187,10 @@ def test_an_approval_page_names_the_entries_and_needs_the_passkey(lab):
     assert code == 200 and b'Entry 3' in page and b'sign in to site3' in page and b'30 minutes' in page
     assert b'Login <strong>Entry 3</strong>, user3 https://site3.example' in page
     assert b'class="portal-broker">akdbx on <strong>' in page
+    # A made-up token with a malformed answer is rejected before the token check, with no name.
+    made_up = '/approve?token=made-up'
+    refused = lab.page(made_up, dict(token='made-up', credential='AAAA', client='!', auth='AAAA', signature='AAAA'))
+    assert refused[0] == 400 and b'class="portal-broker"' not in refused[1]
     challenge = re.search(rb'data-challenge="([^"]+)"', page).group(1).decode()
     token = path.split('token=')[1]
     origin = lab.server.local_origin

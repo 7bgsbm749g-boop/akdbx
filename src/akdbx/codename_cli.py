@@ -12,6 +12,9 @@ import json
 from . import broker_name
 
 COMMAND = 'codename'
+# The broker marks its codename answers, so an older broker's answer (for example "vault locked")
+# is never taken for one.
+PROTOCOL = 1
 
 
 def add_parser(commands):
@@ -52,12 +55,13 @@ def run(args, broker, *, store=None):
         answer = broker(payload)
     except Exception as exc:
         if not _not_running(exc):
-            # The broker may run, but its socket or answer failed a check: change nothing.
-            _print({'ok': False, 'error': f'the broker check failed ({type(exc).__name__}); nothing was changed'})
+            # The broker may run, and may have saved the name before its answer failed a check.
+            _print({'ok': False, 'error': f'the broker did not answer as expected ({type(exc).__name__}); '
+                                          "run 'akdbx codename show' to see the shown name"})
             return 1
         answer = None
-    if isinstance(answer, dict) and answer.get('error') != 'unknown action':
-        result = {key: value for key, value in answer.items() if key != 'version'}
+    if isinstance(answer, dict) and answer.get('codename_protocol') == PROTOCOL:
+        result = {key: value for key, value in answer.items() if key not in {'version', 'codename_protocol'}}
         code = _exit(result)
         _print(result)
         return code

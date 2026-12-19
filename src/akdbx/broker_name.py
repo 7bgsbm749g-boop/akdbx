@@ -30,7 +30,11 @@ MAX_FILE = 4096
 # separator characters, which could hide or reorder text. Combining marks only right after a
 # letter, at most MAX_MARKS in a row, so scripts that need them work but marks cannot stack.
 _ALLOWED = ('L', 'N', 'P', 'S')
-MAX_MARKS = 2
+MAX_MARKS = 3
+# Invisible characters that the categories above let through: the combining grapheme joiner,
+# variation selectors, Mongolian free variation selectors, Hangul fillers and the blank braille cell.
+_INVISIBLE = ({0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800} | set(range(0x180B, 0x1810))
+              | set(range(0xFE00, 0xFE10)) | set(range(0xE0100, 0xE01F0)))
 
 
 class CodenameError(Exception):
@@ -93,6 +97,8 @@ def check(value):
         raise refused
     marks, base = 0, None
     for c in name:
+        if ord(c) in _INVISIBLE:
+            raise refused
         category = unicodedata.category(c)
         if category in ('Mn', 'Mc'):
             marks += 1
@@ -105,11 +111,11 @@ def check(value):
     return name
 
 
-def computer_name(windows: bool | None = None) -> str:
-    """The short name of this computer, for the page text only (never for a check).
+def host_name(windows: bool | None = None) -> str:
+    """The short name of this computer, or '' when it has none.
 
     Windows: COMPUTERNAME, else ``platform.node()``. Linux: the host name before
-    the first dot. The caller escapes it.
+    the first dot.
     """
     windows = os.name == 'nt' if windows is None else windows
     try:
@@ -119,8 +125,17 @@ def computer_name(windows: bool | None = None) -> str:
             name = socket.gethostname()
     except Exception:
         name = ''
-    name = (name or '').strip().split('.', 1)[0][:63]
-    return name or 'the broker computer'
+    return (name or '').strip().split('.', 1)[0][:63]
+
+
+def computer_name(windows: bool | None = None) -> str:
+    """The computer name for page text only (never for a check). The caller escapes it."""
+    return host_name(windows) or 'the broker computer'
+
+
+def isolated(name):
+    """``name`` in Unicode isolates, for plain text that holds it inside a sentence (HTML uses <bdi>)."""
+    return '\N{FIRST STRONG ISOLATE}' + name + '\N{POP DIRECTIONAL ISOLATE}'
 
 
 def read(store=None):
@@ -161,6 +176,6 @@ def apply(op, name=None, store=None):
 def status(store=None):
     """Non-secret facts for ``akdbx status`` and ``akdbx codename show``."""
     codename, error = read(store)
-    computer = computer_name()
-    return {'shown': codename or computer, 'codename': codename, 'computer_name': computer,
+    # computer_name is the real host name, or None: the page fallback text is not a host name.
+    return {'shown': codename or computer_name(), 'codename': codename, 'computer_name': host_name() or None,
             **({'error': error} if error else {})}

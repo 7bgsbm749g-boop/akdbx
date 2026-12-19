@@ -11,7 +11,7 @@ from akdbx.portal import render
 
 @pytest.fixture
 def computer(monkeypatch):
-    monkeypatch.setattr(broker_name, 'computer_name', lambda windows=None: 'build-box')
+    monkeypatch.setattr(broker_name, 'host_name', lambda windows=None: 'build-box')
 
 
 @pytest.mark.parametrize('given, saved', [
@@ -19,6 +19,7 @@ def computer(monkeypatch):
     ('Bu\u0308ro', 'B\u00fcro'),  # NFC joins the combining mark to its letter
     ('\u0938\u0930\u094d\u0935\u0930', '\u0938\u0930\u094d\u0935\u0930'),  # Devanagari: a virama after a letter
     ('\u0e40\u0e0b\u0e34\u0e23\u0e4c\u0e1f', '\u0e40\u0e0b\u0e34\u0e23\u0e4c\u0e1f'),  # Thai vowel and tone marks
+    ('\u1000\u103c\u103d\u1031', '\u1000\u103c\u103d\u1031'),  # Burmese: three marks on one letter
     ('x' * broker_name.MAX_LENGTH, 'x' * broker_name.MAX_LENGTH),
 ])
 def test_a_codename_is_normalized(given, saved):
@@ -27,12 +28,26 @@ def test_a_codename_is_normalized(given, saved):
 
 @pytest.mark.parametrize('given', [
     '', '   ', 'x' * (broker_name.MAX_LENGTH + 1), 'two  spaces', 'tab\there', 'line\nbreak',
-    'evil\u202eexe', 'zero\u200bwidth', 'q\u0335\u0335\u0335', '1\u0301', '\u0301x', 'a \u0301', 'a\u2028b',
-    'zwj\u200dname', 7, None,
+    'evil\u202eexe', 'zero\u200bwidth', '1\u0301', '\u0301x', 'a \u0301', 'a\u2028b',
+    'zwj\u200dname', 'a\u034fb', 'a\ufe0f', 'Lap\u2800top', '\u3164x',
+    'q\u0335\u0335\u0335\u0335', 7, None,
 ])
 def test_a_codename_that_could_hide_or_reorder_text_is_refused(given):
     with pytest.raises(ValueError):
         broker_name.check(given)
+
+
+def test_without_a_host_name_pages_say_the_broker_computer_and_status_says_none(monkeypatch):
+    monkeypatch.setattr(broker_name, 'host_name', lambda windows=None: '')
+    assert broker_name.display_name() == 'the broker computer'
+    assert broker_name.status()['computer_name'] is None
+
+
+def test_an_older_brokers_locked_answer_lets_the_cli_save_this_accounts_file(capsys, computer, monkeypatch):
+    from akdbx import client_trust
+    monkeypatch.setattr(client_trust, 'load', lambda: None)
+    assert run('set', 'Laptop', lambda payload: {'ok': False, 'error': 'vault locked'}) == 0
+    assert json.loads(capsys.readouterr().out)['running'] is True and broker_name.display_name() == 'Laptop'
 
 
 def test_the_codename_replaces_the_computer_name_and_clears(tmp_path, computer):
@@ -123,7 +138,8 @@ def test_the_running_broker_saves_the_name_its_pages_show(capsys, computer, monk
     assert broker_name.display_name() == 'build-box'
     for bad in ({'op': 'set'}, {'op': 'show', 'name': 'x'}, {'op': 'rename', 'name': 'x'},
                 {'op': 'set', 'name': 'x', 'x': 1}):
-        assert broker.dispatch({'action': 'codename', **bad}) == {'ok': False, 'error': 'invalid codename request'}
+        assert broker.dispatch({'action': 'codename', **bad}) == {'ok': False, 'error': 'invalid codename request',
+                                                                   'codename_protocol': 1}
 
 
 def test_an_isolated_broker_that_does_not_answer_is_never_renamed_here(capsys, monkeypatch):
@@ -131,13 +147,15 @@ def test_an_isolated_broker_that_does_not_answer_is_never_renamed_here(capsys, m
     monkeypatch.setattr(client_trust, 'load', lambda: {'broker_uid': 1})
     assert run('set', 'Laptop') == 1
     assert 'did not answer' in json.loads(capsys.readouterr().out)['error']
-    assert run('set', 'Laptop', lambda payload: {'ok': False, 'error': 'unknown action'}) == 1
-    capsys.readouterr()
+    # A broker older than the codename request (unknown, or locked): not taken for a codename answer.
+    for older in ({'ok': False, 'error': 'unknown action'}, {'ok': False, 'error': 'vault locked', 'unlock_url': 'u'}):
+        assert run('set', 'Laptop', lambda payload: dict(older)) == 1
+        assert 'did not answer' in json.loads(capsys.readouterr().out)['error']
 
     def refused(payload):
         raise PermissionError('peer')
     assert run('show', None, refused) == 1
-    assert 'nothing was changed' in json.loads(capsys.readouterr().out)['error']
+    assert 'codename show' in json.loads(capsys.readouterr().out)['error']
     assert not broker_name.CodenameStore().path.exists()
 
 
@@ -145,5 +163,5 @@ def test_a_broker_with_an_unusable_codename_file_reports_it(capsys, computer, mo
     from akdbx import client_trust
     monkeypatch.setattr(client_trust, 'load', lambda: {'broker_uid': 1})
     named = {'ok': False, 'shown': 'build-box', 'codename': None, 'computer_name': 'build-box', 'error': 'malformed'}
-    assert run('show', None, lambda payload: dict(named)) == 1
+    assert run('show', None, lambda payload: dict(named, codename_protocol=1)) == 1
     assert json.loads(capsys.readouterr().out) == named

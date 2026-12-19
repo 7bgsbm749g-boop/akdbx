@@ -86,6 +86,10 @@ def handle_fill_approvals(handler, state):
         if parse_qs(urlsplit(handler.path).query, keep_blank_values=True) != {'token': [values['token']]}:
             raise ValueError
         credential = unb64u(values['credential'], limit=MAX_CREDENTIAL_ID)
+        if route == APPROVE_ROUTE:
+            # Decoded before the token check, so a malformed answer gets the unnamed rejection page.
+            answer = (unb64u(values['client'], limit=4096), unb64u(values['auth'], limit=4096),
+                      unb64u(values['signature'], limit=1024))
     except Exception:
         send(HTTPStatus.BAD_REQUEST, '<p>The request was rejected.</p>')
         return True
@@ -94,8 +98,7 @@ def handle_fill_approvals(handler, state):
         return True
     if route == APPROVE_ROUTE:
         try:
-            error = approvals.grant(token, rp_id, origin, credential, unb64u(values['client'], limit=4096),
-                                    unb64u(values['auth'], limit=4096), unb64u(values['signature'], limit=1024))
+            error = approvals.grant(token, rp_id, origin, credential, *answer)
         except ValueError:
             error = 'the passkey answer is not valid for this approval'
         if error:

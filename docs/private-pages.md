@@ -482,9 +482,11 @@ akdbx codename clear          # back to the computer name
 
 A codename has 1 to 40 letters, numbers, punctuation marks, symbols and single
 spaces, after NFC normalization. Combining marks (accents, vowel signs) are
-allowed only right after a letter, at most two in a row; control, bidi, other
-format (such as zero-width joiners) and separator characters are refused, so a
-name cannot hide or stack text. Pages also isolate the name from the text
+allowed only right after a letter, at most three in a row; control, bidi, other
+format (such as zero-width joiners) and separator characters are refused, and
+so are invisible ones (the combining grapheme joiner, variation selectors,
+Hangul fillers and the blank braille cell), so a name cannot hide or stack
+text. Pages also isolate the name from the text
 around it, so a right-to-left name cannot reorder that text.
 
 The running broker saves the codename in its own account, as `codename.json`
@@ -495,12 +497,15 @@ running, `akdbx codename` saves the file of your account, which a broker of
 your account shows at its next page (an isolated broker must be running). A
 file that fails a check is not shown: pages fall back to the computer name, and
 `akdbx codename show` and the `broker_name` field of `akdbx status` (`shown`,
-`codename`, `computer_name`, and `error` when the file cannot be used) say why.
+`codename`, `computer_name`, and `error` when the file cannot be used) say why;
+`computer_name` is `null` when the computer has no host name.
 The passkey label of a quick unlock is saved when the key is set up, so a new
 codename changes only labels of keys set up after it. With no computer name
 (an empty host name), pages say "the broker computer".
 
-The name is page text, never a check: any page can copy it. The origin, which
+Any client that the broker accepts can set the codename, also a process of
+your desktop account when the broker runs in its own account. That gives no
+access: the name is page text, never a check, and any page can copy it. The origin, which
 the extension checks, and the pairing code stay the checks.
 
 ## Browser extension trust

@@ -656,8 +656,8 @@ class Broker:
             op = request.get('op')
             if (set(request) - {'action', 'op', 'name'} or op not in {'show', 'set', 'clear'}
                     or ('name' in request) != (op == 'set')):
-                return {'ok': False, 'error': 'invalid codename request'}
-            return broker_name.apply(op, request.get('name'))
+                return {'ok': False, 'error': 'invalid codename request', 'codename_protocol': 1}
+            return {**broker_name.apply(op, request.get('name')), 'codename_protocol': 1}
         if action == "relay-status":
             # For `akdbx relay status`: the relay state and the origin of the
             # running private page, and never a private URL. The CLI's own
