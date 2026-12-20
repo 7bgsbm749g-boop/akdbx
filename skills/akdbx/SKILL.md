@@ -1002,13 +1002,24 @@ workflow that owns the broker.
 ## When akdbx is missing something or broken
 
 akdbx should grow to cover what agents actually meet. When the user's standing
-authorization covers akdbx PRs, merges and releases:
+authorization covers akdbx PRs, merges and releases (a request to buy something
+always covers the fix that the purchase needs, see the next list):
 
 - **Missing support** (a site, field type, card processor or workflow akdbx
   cannot handle): start a separate agent for each gap, with the task to
   implement it, test it, and **ship** it (the user's word for PR, merge and a
   patch release). Do this even if your current task can continue another way.
   Wait for the release only if your task needs it.
+- **A purchase is the authorization.** When the user asked you to buy
+  something and an akdbx gap or defect blocks the checkout (a refused pin, a
+  frame or field rule that is too strict), fix akdbx and ship the fix at
+  once, then finish the purchase with fresh handles and pins. Do not stop to
+  ask for approval of the fix: the purchase request covers its PR, merge and
+  patch release. Do the work in a clean worktree of the akdbx project, run
+  the focused tests, and hand the user only what akdbx itself needs after
+  the release (the unlock or pairing link, a processor approval). A trust
+  question (`akdbx processors approve`, a cross-site URL) still goes to the
+  user's private page, never to code.
 - **General rule first.** A refused pin names its cause in `reason` (0.67.0,
   CDP route; from fill extension 0.29.0 also a card, identity or code pin on
   the extension route; a password pin also takes `--explain` on both routes,

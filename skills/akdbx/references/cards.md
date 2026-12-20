@@ -293,7 +293,7 @@ There is no vendor input table: verify the field from its label, placeholder
 and form, as on any page. Hidden fields and decoys refuse.
 
 For a frame of another origin the merchant page's own isolated world checks the
-`<iframe>` owner ([frame checks](#frame-checks)). Two owner shapes pass, for
+`<iframe>` owner ([frame checks](#frame-checks)). Three owner shapes pass, for
 every frame:
 
 - the owner's `src` is the exact frame URL;
@@ -303,6 +303,20 @@ every frame:
   broker retains that form: a changed method, target or action, a second such
   form, a removed or moved form, or a changed iframe `name`, `src`, `srcdoc` or
   `sandbox` refuses the fill.
+- extension route only (akdbx 0.97.1, fill extension 0.30.1): the hosted card
+  page moved inside its iframe after it loaded (for example a Worldpay page
+  that loads at `…/integration/wpg/corporate?OrderKey=…` and redirects to its
+  `…/payment/start;jsessionid=…` session URL), so the owner's `src` no longer
+  names the frame's document. The owner's `src` must then name the same HTTPS
+  origin as the card frame's document, and the extension's owner probe (a
+  fresh nonce posted into each child window of the merchant page, which only
+  the card frame's window hears) must name exactly one `<iframe>` of the
+  merchant document. An `src` of another origin, no `src`, a page that
+  forwards a nonce, or no single owner refuses with `frame-owner`. The probe
+  listener starts at `document_start`, so a checkout that was open before the
+  extension loaded or updated refuses until it reloads: reload the payment
+  page, then list the frames and pin again. The CDP route keeps the exact-`src`
+  rule.
 
 A moved dialog (a two-dimensional translation of the frame or an ancestor) is
 accepted for every frame; rotation, scaling, perspective and covers refuse.
