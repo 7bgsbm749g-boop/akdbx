@@ -36,6 +36,12 @@ DEVICE = re.compile('[0-9a-f]{32}')
 MAX_BODY = 96 * 1024
 DENIED = {'ok': False}
 MAX_LIMITS = 32
+# The short device code: the first 40 bits of the device hash, in the extension's pairing alphabet.
+CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+SHORT = re.compile('[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}')
+# A phone that announced its key can be paired by its short code for this long; at most this many at once.
+ANNOUNCE_SECONDS = 30 * 60
+MAX_ANNOUNCED = 64
 # The fill log's route for a delivery to a paired phone: the phone asked for it, not a CLI request.
 PHONE_ROUTE = 'android-phone'
 
@@ -67,6 +73,26 @@ def _options(request):
     if parsed.get('attachment') == 'cross-platform':
         raise ValueError
     return parsed, site
+
+
+def short_code(device):
+    """The 8-character code that the phone shows for a 32-digit device hash, such as ABCD-EFGH.
+
+    40 bits cannot be ground for an attested key: each try is a new key in the phone's secure hardware."""
+    bits = int(device[:10], 16)
+    letters = ''.join(CODE_ALPHABET[bits >> shift & 31] for shift in range(35, -1, -5))
+    return letters[:4] + '-' + letters[4:]
+
+
+def parse_code(text):
+    """A typed device code as the broker takes it: 32 lower-case hex digits, or a short code as ABCD-EFGH."""
+    if not isinstance(text, str):
+        return None
+    plain = re.sub(r'[\s-]', '', text)
+    if re.fullmatch('[0-9a-fA-F]{32}', plain):
+        return plain.lower()
+    code = plain[:4].upper() + '-' + plain[4:].upper()
+    return code if len(plain) == 8 and SHORT.fullmatch(code) else None
 
 
 def _host(value):
@@ -125,18 +151,25 @@ class Mobile:
         self.lock = threading.Lock()
         self.pending = {}
         self.grants = {}
+        # Device hashes whose phones asked for a short code: they need no secret, only the TLS connection.
+        self.announced = {}
         self.attest = android_attestation.describe
 
     def control(self, request):
         device = request.get('device')
-        if not isinstance(device, str) or not DEVICE.fullmatch(device):
-            return dict(ok=False, error='use the 32 hexadecimal digits shown by AKDBX')
+        code = device if isinstance(device, str) and SHORT.fullmatch(device) else None
+        if code:
+            device = self._resolve(code)
+            if not DEVICE.fullmatch(device):
+                return dict(ok=False, error=device)
+        elif not isinstance(device, str) or not DEVICE.fullmatch(device):
+            return dict(ok=False, error='use the device code shown by AKDBX, such as ABCD-EFGH')
         base = self.broker.writes.public_base
         if request['action'] == 'android-unpair':
             with self.broker._vault_lock, self.lock:
                 self.grants.pop(device, None)
                 self.pending = {k: p for k, p in self.pending.items() if p.device != device}
-            return dict(ok=True, device=device)
+            return dict(ok=True, device=device, **({'code': code} if code else {}))
         limits = pairing_limits(request)
         if isinstance(limits, str):
             return dict(ok=False, error=limits)
@@ -162,29 +195,64 @@ class Mobile:
                                                    key=secrets.token_bytes(32), selections={}, attested=None,
                                                    passwords=request.get('passwords') is True,
                                                    register=request.get('register') is True,
-                                                   sites=sites, groups=groups, group_ids=())
+                                                   sites=sites, groups=groups, group_ids=(),
+                                                   shown=code or ' '.join(re.findall('....', device)))
         return dict(ok=True, device=device, pairing_url=base + PAIR + '?token=' + token, sites=list(sites),
-                    groups=list(groups))
+                    groups=list(groups), **({'code': code} if code else {}))
 
-    def pairing_code(self, token):
+    def _resolve(self, code):
+        """The device hash that a short code names, or an error text. Only one phone may show the code."""
+        with self.lock:
+            now = self.broker.clock()
+            self.announced = {d: t for d, t in self.announced.items() if t > now}
+            known = (set(self.announced) | set(self.grants)
+                     | {p.device for p in self.pending.values() if p.until > now})
+        found = [device for device in known if short_code(device) == code]
+        if not found:
+            return ('no phone shows this code: in AKDBX select Show device code (or connect to the broker again), '
+                    'then run the command again within 30 minutes')
+        if len(found) > 1:
+            return ('more than one phone shows this code: in AKDBX select Show full code, then run the command '
+                    'with those 32 digits')
+        return found[0]
+
+    def announce(self, device):
+        """Remember a phone's device hash for its short code; refused, not evicted, when full."""
+        with self.lock:
+            now = self.broker.clock()
+            self.announced = {d: t for d, t in self.announced.items() if t > now}
+            if device not in self.announced and len(self.announced) >= MAX_ANNOUNCED:
+                return DENIED
+            self.announced[device] = now + ANNOUNCE_SECONDS
+        return dict(ok=True, code=short_code(device))
+
+    def pairing_view(self, token):
+        """The code the phone shows, what it may do, and where: for the private page. None for a dead link."""
         with self.lock:
             item = self.pending.get(token)
             if not item or item.until <= self.broker.clock():
                 return None
-            rights = ['use passkeys']
+            rights = ['Sign in with passkeys']
             if item.register:
-                rights.append('create passkeys')
+                rights.append('Create passkeys')
             if item.passwords:
-                rights.append('receive passwords and authenticator codes')
-            if item.sites:
-                rights.append('only on ' + ', '.join(item.sites) + ' (and their subdomains)')
-            if item.groups:
-                # Quoted, so that a group name with a comma cannot look like two groups.
-                names = [json.dumps(group, ensure_ascii=False) for group in item.groups]
-                rights.append('only for entries in the groups ' + ', '.join(names) + ' and their subgroups')
-                if item.register:
-                    rights.append('new passkeys go to the group ' + names[0])
-            return ' '.join(re.findall('....', item.device)) + ' — ' + ', '.join(rights)
+                rights.append('Receive passwords and authenticator codes')
+            # Quoted, so that a group name with a comma or spaces cannot look like another group.
+            names = [json.dumps(group, ensure_ascii=False) for group in item.groups]
+            scope = [f'{site} and its subdomains' for site in item.sites]
+            scope += [f'Entries in the group {name} and its subgroups' for name in names]
+            if not scope:
+                scope = ['Every site and entry in your vault']
+            if item.register and names:
+                scope.append(f'New passkeys go to the group {names[0]}')
+            return item.shown, rights, scope
+
+    def pairing_code(self, token):
+        view = self.pairing_view(token)
+        if view is None:
+            return None
+        shown, rights, scope = view
+        return shown + ' — ' + ', '.join(rights) + '; ' + ', '.join(scope)
 
     def approve(self, token):
         with self.broker._vault_lock, self.lock:
@@ -212,6 +280,9 @@ class Mobile:
             if len(public) != 91 or not tls_key:
                 return DENIED
             device = hashlib.sha256(DOMAIN + tls_key + public).hexdigest()[:32]
+            if set(body) == {'public', 'announce'}:
+                # The phone asks for its short code before the pairing; this grants nothing.
+                return self.announce(device) if body['announce'] is True else DENIED
             with self.lock:
                 grant = self.grants.get(device)
                 if not grant:

@@ -35,7 +35,7 @@ def handle_pairing(handler, state):
                              call_opener, display_name, hardware_problem, is_multipart, keys_section,
                              parse_unlock_body, unlock_credentials)
     from .fill_approvals import APPROVER_ROUTE
-    from .mobile import PAIR
+    from .mobile import PAIR, SHORT as SHORT_CODE
     route = urlsplit(handler.path).path
     mobile, approver = route == PAIR, route == APPROVER_ROUTE
     if route not in {ROUTE, PAIR, APPROVER_ROUTE}:
@@ -99,21 +99,26 @@ def handle_pairing(handler, state):
                     'I asked for this change</label>' + _submit('Continue', 'Checking…') +
                     '</form><p id="unlock-status" class="portal-status unlock-status" role="status" aria-live="polite"></p>')
         if mobile:
-            return (f'{message}<p>Approve only your trusted AKDBX app. Check the device code and permissions. '
-                    'This app can request credentials for any matching site in your vault, unless its permissions '
-                    'below name some sites or groups.</p>'
-                    # The page keeps every space of a group name, so two groups cannot look the same.
-                    f'<p style="white-space: pre-wrap"><strong>{html.escape(code)}</strong></p>{unlock}'
+            shown, rights, scope = hub.pairing_view(token) or (code, [], [])
+
+            def items(values):
+                return ''.join(f'<li>{html.escape(value)}</li>' for value in values)
+            size = '' if SHORT_CODE.fullmatch(shown) else ' is-long'
+            return (f'{message}<p>Pair only your own phone with the official AKDBX app. Check that AKDBX on the '
+                    'phone shows this code:</p>'
+                    f'<p class="pairing-code{size}">{html.escape(shown)}</p>'
+                    f'<p class="permission-heading">This phone can</p><ul class="permission-list">{items(rights)}</ul>'
+                    f'<p class="permission-heading">On</p><ul class="permission-list">{items(scope)}</ul>{unlock}'
                     '<form data-unlock-form data-wait-text="Pairing Android…" '
                     'data-unconfirmed-text="Check the pairing in AKDBX on your phone." '
                     f'method="post" action="{action}"{encoding} autocomplete="off">'
                     + field('Master password', 'password', autocomplete='current-password', autofocus=True) + keys +
                     '<label><input type="checkbox" name="confirmed" value="yes" required>'
-                    'The Android device shows this code and I approve these permissions</label>'
+                    'My phone shows this code and I approve these permissions</label>'
                     + _submit('Pair Android', 'Pairing Android…') +
                     '</form><p id="unlock-status" class="portal-status unlock-status" role="status" aria-live="polite"></p>')
         return (f'{message}<p>A browser extension wants to fill from your vault. Continue only if the akdbx '
-                f'extension popup on this computer shows this code:</p><p><strong>{html.escape(code)}</strong></p>'
+                f'extension popup on this computer shows this code:</p><p class="pairing-code">{html.escape(code)}</p>'
                 f'{unlock}<form data-unlock-form data-wait-text="{WAIT}" data-unconfirmed-text="{UNCONFIRMED}" '
                 f'method="post" action="{action}"{encoding} autocomplete="off">'
                 + field('Master password', 'password', autocomplete='current-password', autofocus=True) + keys +

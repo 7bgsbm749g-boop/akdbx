@@ -39,7 +39,9 @@ class MainActivity : Screen() {
         label("Broker", 19, bold = true)
         if (remote != null) {
             button(if (localMode) "Use paired broker" else "Check pairing") { check(Remote.load(this)) }
-            button("Show device code") { pairing(Remote.load(this)) }
+            button("Show device code") {
+                work("Checking broker", "Check the connection to the broker.", { Remote.load(this).announce() }, ::pairing)
+            }
             button("Forget this broker") {
                 Remote.forget(this)
                 home("The device key was removed. Lock the broker to end all active grants.")
@@ -97,17 +99,25 @@ class MainActivity : Screen() {
         button("Get device code", true) {
             val text = address.text.toString().trim().trimEnd('/')
             work("Checking address", "Check the HTTPS address and the broker certificate.",
-                { Remote.discover(text) }, ::pairing)
+                { Remote.discover(text).announce() }, ::pairing)
         }
         button("Cancel") { home() }
     }
 
-    private fun pairing(remote: Remote) {
+    // The full code is for an older broker and for a short code that another phone also shows.
+    private fun pairing(remote: Remote, full: Boolean = false) {
         header("Pair this device", remote.origin)
-        label(remote.code.chunked(4).joinToString(" "), 18, bold = true).typeface = Typeface.MONOSPACE
+        val short = remote.short.takeUnless { full }
+        label(short ?: remote.code.chunked(4).joinToString(" "), if (short != null) 30 else 18, bold = true)
+            .typeface = Typeface.MONOSPACE
         label("On the broker computer, run this command and open the private link it returns.")
-        label("akdbx android pair ${remote.code} --register --passwords", 14).typeface = Typeface.MONOSPACE
+        label("akdbx android pair ${short ?: remote.code} --register --passwords", 14).typeface = Typeface.MONOSPACE
         label("Omit --register to prevent registration or --passwords to block passwords and codes. Confirm the device code and permissions on the private page.")
+        if (remote.short == null) {
+            label("The broker gave no short code: it is older than AKDBX 0.97.0, or it could not take this phone now. " +
+                "The full code works. Try again for a short code.")
+            button("Try again") { work("Checking broker", "Check the connection to the broker.", { remote.announce() }, ::pairing) }
+        } else if (!full) button("Show full code") { pairing(remote, full = true) }
         button("Check approval", true) { check(remote) }
         button("Cancel") { home() }
     }

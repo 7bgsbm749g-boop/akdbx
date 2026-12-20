@@ -215,6 +215,63 @@ def test_cli_pairing_is_opt_in_and_restricts_output(capsys):
         assert actions[-1] == dict(action='android-' + command, device=code, passwords=False, register=False)
 
 
+def test_a_phone_that_announced_its_key_pairs_by_its_short_code(device):
+    d = device
+    short = mobile.short_code(d.code)
+    assert d.broker.dispatch(dict(action='android-pair', device=short))['ok'] is False
+    # The announcement gives the phone its code and grants nothing.
+    assert d.send(dict(public=d.public, announce=True)) == dict(ok=True, code=short)
+    assert d.send(dict(public=d.public)) == mobile.DENIED
+    receipt = d.broker.dispatch(dict(action='android-pair', device=short, passwords=True))
+    assert receipt['ok'] and receipt['device'] == d.code and receipt['code'] == short
+    url = urlsplit(receipt['pairing_url'])
+    status, page = get(d.server.server_port, d.cert, url.path + '?' + url.query, urlsplit(d.server.local_origin).netloc)
+    assert status == 200 and f'<p class="pairing-code">{short}</p>'.encode() in page
+    assert b'<li>Sign in with passkeys</li><li>Receive passwords and authenticator codes</li>' in page
+    assert b'<li>Every site and entry in your vault</li>' in page and d.code.encode() not in page
+    assert d.approve(url.path + '?' + url.query) == 200
+    assert d.call(kind='status')['passwords'] is True
+    assert d.broker.dispatch(dict(action='android-unpair', device=short)) == dict(ok=True, device=d.code, code=short)
+    assert d.send(dict(public=d.public)) == mobile.DENIED
+    # The code ends after 30 minutes; two phones with one code, or a full table, pair nobody by that code.
+    hub = d.broker.mobile
+    assert d.broker.dispatch(dict(action='android-pair', device=short))['ok']
+    hub.announced[d.code] = 0
+    assert d.broker.dispatch(dict(action='android-pair', device=short))['ok']
+    # A pairing link that expired does not keep the code alive.
+    for item in hub.pending.values():
+        item.until = 0
+    assert 'no phone shows this code' in d.broker.dispatch(dict(action='android-pair', device=short))['error']
+    hub.announced = {d.code: 1e18, d.code[:10] + '0' * 22: 1e18}
+    assert 'more than one phone' in d.broker.dispatch(dict(action='android-pair', device=short))['error']
+    hub.announced = {f'{n:032x}': 1e18 for n in range(mobile.MAX_ANNOUNCED)}
+    assert d.send(dict(public=d.public, announce=True)) == mobile.DENIED
+    assert d.send(dict(public=d.public, announce='yes')) == mobile.DENIED
+    # The full code still pairs a phone of an older version.
+    assert d.broker.dispatch(dict(action='android-pair', device=d.code))['ok']
+
+
+def test_cli_pairs_by_short_code_and_checks_the_device_hash(capsys):
+    from akdbx import android_cli, cli
+    device = '0123456789abcdef' * 2
+    reply = dict(ok=True, device=device, code='AETW-L36K', pairing_url=WEB + mobile.PAIR + '?token=' + 'A' * 43)
+    sent = []
+    args = cli.parser().parse_args(['android', 'pair', 'aetw l36k'])
+    assert android_cli.run(args, lambda payload: sent.append(payload) or reply) == 0
+    assert sent[-1]['device'] == 'AETW-L36K'
+    assert json.loads(capsys.readouterr().out) == dict(ok=True, device=device, code='AETW-L36K',
+                                                       pairing_url=reply['pairing_url'])
+    for bad in (dict(reply, code='AAAA-AAAA'), dict(reply, device='AETW-L36K'), dict(reply, device='f' * 32),
+                dict(reply, device=None)):
+        assert android_cli.run(args, lambda payload: bad) != 0
+        assert 'pairing request failed' in capsys.readouterr().out
+    old = dict(ok=False, error='use the 32 hexadecimal digits shown by AKDBX')
+    assert android_cli.run(args, lambda payload: old) != 0 and 'update akdbx on the broker' in capsys.readouterr().out
+    for typo in ('AETW-L36', 'AETW-L361', '0123'):
+        assert android_cli.run(cli.parser().parse_args(['android', 'pair', typo]), sent.append) != 0
+        assert 'such as ABCD-EFGH' in capsys.readouterr().out
+
+
 def _add_groups(d, *names):
     """Groups made in the vault file before its first unlock: a path of names, '/' between them."""
     vault = PyKeePass(str(d.database), password=MASTER)
@@ -260,9 +317,10 @@ def test_a_phone_limited_to_sites_and_groups_gets_nothing_else(device):
     path = urlsplit(receipt['pairing_url'])
     code, page = get(d.server.server_port, d.cert, path.path + '?' + path.query,
                      urlsplit(d.server.local_origin).netloc)
-    assert code == 200 and b'only on example.com, b.example.net' in page and b'unless its permissions' in page
-    assert b'<p style="white-space: pre-wrap"><strong>' in page
-    assert 'groups "Internet" and their subgroups' in d.broker.mobile.pairing_code(path.query.split('=')[1])
+    assert code == 200 and b'<li>example.com and its subdomains</li><li>b.example.net and its subdomains</li>' in page
+    assert b'Every site and entry' not in page and b'<p class="pairing-code is-long">' in page
+    assert ('Entries in the group "Internet" and its subgroups'
+            in d.broker.mobile.pairing_view(path.query.split('=')[1])[2])
     for bad in (dict(sites=['http://example.com']), dict(sites=['a b']), dict(groups=['']), dict(groups=['/']),
                 dict(sites=['x.test'] * 33), dict(sites='example.com'), dict(sites=['https://example.com/login']),
                 dict(sites=['example.com?a=b']), dict(sites=['example.com#top'])):
@@ -274,7 +332,7 @@ def test_a_phone_limited_to_groups_saves_its_passkeys_in_the_first_and_uses_them
     vault, made = _add_groups(d, ('Zeta',), ('Alpha',), ('Other',))
     vault.save()
     assert d.approve(d.pair(register=True, sites=['example.com'], groups=['Zeta', 'Alpha'])) == 200
-    assert 'new passkeys go to the group "Zeta"' in d.broker.mobile.pairing_code(
+    assert 'New passkeys go to the group "Zeta"' in d.broker.mobile.pairing_code(
         urlsplit(d.broker.dispatch(dict(action='android-pair', device=d.code, register=True,
                                         groups=['Zeta', 'Alpha']))['pairing_url']).query.split('=')[1])
     # The grant holds the groups themselves: a rename and a move after the approval keep them.
