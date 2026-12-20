@@ -182,7 +182,7 @@ def run(args, request):
     command = args.android_command
     try:
         if command in ('pair', 'unpair'):
-            from .mobile import DEVICE, parse_code
+            from .mobile import DEVICE, parse_code, short_code
             code = parse_code(args.code)
             if code is None:
                 raise AndroidError('use the device code shown by AKDBX, such as ABCD-EFGH')
@@ -209,7 +209,8 @@ def run(args, request):
                 raise AndroidError('this broker cannot limit a phone to sites or groups; update akdbx on the broker')
             # A short code comes back with the device hash that the broker found for it.
             if (not isinstance(result, dict) or result.get('ok') is not True
-                    or (result.get('code') != code or not DEVICE.fullmatch(str(result.get('device'))) if short
+                    or (result.get('code') != code or not isinstance(result.get('device'), str)
+                        or not DEVICE.fullmatch(result['device']) or short_code(result['device']) != code if short
                         else result.get('device') != code) or
                     (command == 'pair' and not re.fullmatch(
                         r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}',

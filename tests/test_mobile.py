@@ -235,7 +235,12 @@ def test_a_phone_that_announced_its_key_pairs_by_its_short_code(device):
     assert d.send(dict(public=d.public)) == mobile.DENIED
     # The code ends after 30 minutes; two phones with one code, or a full table, pair nobody by that code.
     hub = d.broker.mobile
+    assert d.broker.dispatch(dict(action='android-pair', device=short))['ok']
     hub.announced[d.code] = 0
+    assert d.broker.dispatch(dict(action='android-pair', device=short))['ok']
+    # A pairing link that expired does not keep the code alive.
+    for item in hub.pending.values():
+        item.until = 0
     assert 'no phone shows this code' in d.broker.dispatch(dict(action='android-pair', device=short))['error']
     hub.announced = {d.code: 1e18, d.code[:10] + '0' * 22: 1e18}
     assert 'more than one phone' in d.broker.dispatch(dict(action='android-pair', device=short))['error']
@@ -256,7 +261,8 @@ def test_cli_pairs_by_short_code_and_checks_the_device_hash(capsys):
     assert sent[-1]['device'] == 'AETW-L36K'
     assert json.loads(capsys.readouterr().out) == dict(ok=True, device=device, code='AETW-L36K',
                                                        pairing_url=reply['pairing_url'])
-    for bad in (dict(reply, code='AAAA-AAAA'), dict(reply, device='AETW-L36K')):
+    for bad in (dict(reply, code='AAAA-AAAA'), dict(reply, device='AETW-L36K'), dict(reply, device='f' * 32),
+                dict(reply, device=None)):
         assert android_cli.run(args, lambda payload: bad) != 0
         assert 'pairing request failed' in capsys.readouterr().out
     old = dict(ok=False, error='use the 32 hexadecimal digits shown by AKDBX')

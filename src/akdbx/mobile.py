@@ -205,13 +205,15 @@ class Mobile:
         with self.lock:
             now = self.broker.clock()
             self.announced = {d: t for d, t in self.announced.items() if t > now}
-            known = set(self.announced) | set(self.grants) | {p.device for p in self.pending.values()}
+            known = (set(self.announced) | set(self.grants)
+                     | {p.device for p in self.pending.values() if p.until > now})
         found = [device for device in known if short_code(device) == code]
         if not found:
             return ('no phone shows this code: in AKDBX select Show device code (or connect to the broker again), '
                     'then run the command again within 30 minutes')
         if len(found) > 1:
-            return 'more than one phone shows this code: forget this broker in AKDBX and connect again'
+            return ('more than one phone shows this code: in AKDBX select Show full code, then run the command '
+                    'with those 32 digits')
         return found[0]
 
     def announce(self, device):

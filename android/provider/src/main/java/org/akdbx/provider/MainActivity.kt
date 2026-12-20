@@ -104,15 +104,20 @@ class MainActivity : Screen() {
         button("Cancel") { home() }
     }
 
-    private fun pairing(remote: Remote) {
+    // The full code is for an older broker and for a short code that another phone also shows.
+    private fun pairing(remote: Remote, full: Boolean = false) {
         header("Pair this device", remote.origin)
-        val short = remote.short
-        // An older broker takes only the full 32-digit code.
+        val short = remote.short.takeUnless { full }
         label(short ?: remote.code.chunked(4).joinToString(" "), if (short != null) 30 else 18, bold = true)
             .typeface = Typeface.MONOSPACE
         label("On the broker computer, run this command and open the private link it returns.")
         label("akdbx android pair ${short ?: remote.code} --register --passwords", 14).typeface = Typeface.MONOSPACE
         label("Omit --register to prevent registration or --passwords to block passwords and codes. Confirm the device code and permissions on the private page.")
+        if (remote.short == null) {
+            label("The broker gave no short code: it is older than AKDBX 0.97.0, or it could not take this phone now. " +
+                "The full code works. Try again for a short code.")
+            button("Try again") { work("Checking broker", "Check the connection to the broker.", { remote.announce() }, ::pairing) }
+        } else if (!full) button("Show full code") { pairing(remote, full = true) }
         button("Check approval", true) { check(remote) }
         button("Cancel") { home() }
     }
