@@ -99,6 +99,10 @@ STRIPE = 'https://js.stripe.com' + STRIPE_PATH
 CARD_ELEMENT_PATH = '/v3/elements-inner-card-' + 'd' * 32 + '.html'
 CARD_ELEMENT = 'https://js.stripe.com' + CARD_ELEMENT_PATH + '#__shared_params__[version]=v3&componentName=card'
 # Stripe's "habanero" card form (hosted Checkout, setup-mode invoice pages).
+# A hosted card page that the merchant's iframe loads at one URL and that then moves, inside the
+# iframe, to its session URL on the same origin: the iframe's src no longer names the document.
+MOVING_PATH = '/v3/start-session.html'
+MOVING = 'https://js.stripe.com' + MOVING_PATH
 HABANERO_PATH = '/v3/elements-inner-habanero-' + 'e' * 32 + '.html'
 HABANERO = 'https://js.stripe.com' + HABANERO_PATH
 DIGEST = '''<script>
@@ -256,6 +260,14 @@ PAGES = {
 <div id="chip" style="position:absolute;width:40px;height:20px;background:#ccc;pointer-events:none"></div>
 <script>const box = stripe.getBoundingClientRect(); chip.style.left = (box.right - 50) + 'px';
 chip.style.top = (box.bottom + scrollY - 30) + 'px';</script>''',
+    # The processor frame loads at one URL and moves inside its iframe to the card page; the same move
+    # from an iframe whose src names another origin.
+    MOVING_PATH: f'<!doctype html><meta charset="utf-8"><script>location.replace({STRIPE_PATH!r})</script>',
+    '/checkout-moved': f'''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
+<iframe id="stripe" src="{MOVING}" style="width:400px;height:200px;border:0"></iframe>''',
+    '/moving-elsewhere': f'<!doctype html><meta charset="utf-8"><script>location.replace({STRIPE!r})</script>',
+    '/checkout-moved-cross': '''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
+<iframe id="stripe" src="https://evil.example.net/moving-elsewhere" style="width:400px;height:200px;border:0"></iframe>''',
     # A card field in a same-origin child frame, and the same frame under an opaque cover in the top
     # page: the hit test through every parent document refuses it.
     '/card-field': ('<!doctype html><meta charset="utf-8"><form><input id="number" autocomplete="cc-number" '
@@ -1941,6 +1953,29 @@ def processor_pin(harness, page):
 def test_a_processor_field_refuses_an_opaque_cover_in_the_merchant_page(harness):
     """The merchant-side owner guard hit-tests the field's point in the merchant page."""
     assert processor_pin(harness, '/checkout-opaque')[1] == named('frame-owner')
+
+
+def test_a_processor_frame_that_moved_inside_its_iframe_fills(harness):
+    """The iframe's src names the first URL of the processor's origin; the owner probe binds the iframe."""
+    lab, broker = harness.lab, harness.broker
+    session, target = processor_pin(harness, '/checkout-moved')
+    assert target['ok'], target
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+    receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                   field='cc-number'))
+    assert receipt == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
+    assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
+    # A cover in the merchant page after the pin still refuses the fill.
+    session, target = processor_pin(harness, '/checkout-moved')
+    assert target['ok'], target
+    lab.evaluate(f"document.body.insertAdjacentHTML('beforeend', '<div style=\"{OPAQUE}\"></div>')")
+    assert broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                field='cc-number')) == card_failure()
+
+
+def test_a_processor_frame_that_moved_from_another_origin_refuses(harness):
+    """An iframe whose src names another origin than the card frame's document binds no owner."""
+    assert processor_pin(harness, '/checkout-moved-cross')[1] == named('frame-owner')
 
 
 def test_a_long_token_wrapped_over_many_lines_reads(harness):

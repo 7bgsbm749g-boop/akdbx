@@ -306,7 +306,7 @@ def frame_kind(top_url, frame_url, approved=()):
 # Executed on the actual iframe element in its merchant parent's isolated world.
 # Retain the owner element, parent, document and same-origin ancestor chain.
 # Only coordinates and booleans cross contexts; no card value enters this guard.
-GUARD = r'''function(frameURL, topURL, shadowRootOf=null) {
+GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false) {
   __STYLE_GUARD__
   const frame = this, doc = document, parent = frame.parentElement;
   if (!(frame instanceof HTMLIFrameElement) || frame.getRootNode() !== doc) return null;
@@ -318,6 +318,12 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null) {
   // the unique merchant POST form (method post, target = the iframe's name,
   // action = the exact frame URL) rather than trusting a blank src. An iframe
   // with a src keeps the exact-src rule.
+  // `owned`: the caller already proved that this iframe holds the card frame's
+  // window (the extension's owner probe: a fresh nonce posted into each child
+  // window, heard only by the card frame). A hosted card page that navigated
+  // inside its iframe after load (a redirect to a session URL) then binds by
+  // that proof, and its src need only name the same HTTPS origin as the frame's
+  // document: an src of another origin, or no src, still refuses.
   // The prototype getters: a form control named action, method or target (or an
   // element named forms) must not hide the real values.
   const formGet = name => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get;
@@ -329,9 +335,17 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null) {
     return Array.from(all).filter(f => formMethod.call(f) === 'post' &&
       formTarget.call(f) === frame.name && formAction.call(f) === frameURL);
   }
-  const posted = source === '' || source === 'about:blank';
+  function sameOrigin(a, b) {
+    try {
+      const x = new URL(a), y = new URL(b);
+      return x.protocol === 'https:' && y.protocol === 'https:' && x.origin === y.origin;
+    } catch {
+      return false;
+    }
+  }
+  const posted = !owned && (source === '' || source === 'about:blank');
   const forms = posted ? postForms() : [];
-  if (posted ? forms.length !== 1 : source !== frameURL) return null;
+  if (owned ? !sameOrigin(source, frameURL) : posted ? forms.length !== 1 : source !== frameURL) return null;
   const post = forms[0], postParent = post?.parentElement;
   const postAttributes = post ? ['method','target','action'].map(k=>post.getAttribute(k)) : null;
   const ancestors = [];

@@ -523,6 +523,30 @@
     return id;
   }
 
+  // A card frame whose iframe src no longer names its document (the hosted page
+  // navigated inside the iframe): the owner probe's nonce names the iframe that
+  // holds the card frame's window, and the card guard binds that iframe with the
+  // same checks, its src limited to the frame's own origin.
+  function guardOwned(probeId, nonce, frameURL, topURL) {
+    const sent = ownerProbes.get(probeId);
+    ownerProbes.delete(probeId);
+    const view = sent && sent.get(nonce);
+    if (!view) return null;
+    const frames = Array.from(document.querySelectorAll("iframe")).slice(0, MAX_FRAMES + 1)
+      .filter(frame => frame.contentWindow === view);
+    if (frames.length !== 1) return null;
+    let state;
+    try {
+      state = GUARD.call(frames[0], frameURL, topURL, shadowRootOf, true);
+    } catch {
+      state = null;
+    }
+    if (!state) return null;
+    const id = randomId();
+    remember(guards, MAX_PINS, id, {state, frame: frames[0]});
+    return id;
+  }
+
   function guardCheck(id, point) {
     const item = guards.get(id);
     try {
@@ -958,7 +982,7 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    pin, explain, diagnose, geometry, release, fill, read, guard, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,
