@@ -29,6 +29,15 @@ fun ByteArray.hash() = MessageDigest.getInstance("SHA-256").digest(this)
 fun ByteArray.url64(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(this)
 fun String.bytes64(): ByteArray = Base64.getUrlDecoder().decode(this)
 fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+
+private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+/** The 8-character code for a 32-digit device hash, such as ABCD-EFGH: its first 40 bits, 5 at a time. */
+fun shortCode(device: String): String {
+    val bits = device.take(10).toLong(16)
+    val letters = (35 downTo 0 step 5).map { CODE_ALPHABET[((bits shr it) and 31).toInt()] }.joinToString("")
+    return letters.take(4) + "-" + letters.drop(4)
+}
 private fun ByteArray.has(part: ByteArray) = (0..size - part.size).any { i -> part.indices.all { this[i + it] == part[it] } }
 
 val Context.config get() = getSharedPreferences("provider", Context.MODE_PRIVATE)
@@ -195,6 +204,16 @@ internal class Remote private constructor(val origin: String, val pin: String, v
             require(it.isSuccessful && reply.getBoolean("ok"))
             reply
         }
+    }
+
+    /** The short code once the broker knows this phone's key; null for a broker that takes only the full code. */
+    var short: String? = null
+        private set
+
+    // The broker learns the device hash for the short code; it grants nothing.
+    fun announce(): Remote = apply {
+        short = runCatching { post(JSONObject().put("announce", true)).getString("code") }.getOrNull()
+            ?.takeIf { it == shortCode(code) }
     }
 
     // The first call after an approval sends the key's attestation; the broker answers nothing before it.

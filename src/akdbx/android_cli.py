@@ -60,7 +60,7 @@ def add_parser(commands):
     sub = android.add_subparsers(dest='android_command', required=True)
     android_setup.add_parsers(sub)
     pair = sub.add_parser('pair', help='approve an Android credential provider on a private page')
-    pair.add_argument('code', help='public device code displayed by the Android app')
+    pair.add_argument('code', help='public device code displayed by the Android app, such as ABCD-EFGH')
     pair.add_argument('--register', action='store_true', help='allow new passkeys')
     pair.add_argument('--passwords', action='store_true', help='allow passwords and authenticator codes')
     pair.add_argument('--site', action='append', default=[], metavar='SITE',
@@ -182,9 +182,11 @@ def run(args, request):
     command = args.android_command
     try:
         if command in ('pair', 'unpair'):
-            code = args.code.lower().replace(' ', '').replace('-', '')
-            if not re.fullmatch('[0-9a-f]{32}', code):
-                raise AndroidError('use the 32 hexadecimal digits shown by AKDBX')
+            from .mobile import DEVICE, parse_code
+            code = parse_code(args.code)
+            if code is None:
+                raise AndroidError('use the device code shown by AKDBX, such as ABCD-EFGH')
+            short = not DEVICE.fullmatch(code)
             payload = dict(action='android-' + command, device=code,
                            register=getattr(args, 'register', False), passwords=getattr(args, 'passwords', False))
             limits = {name: values for name, values in (('sites', getattr(args, 'site', [])),
@@ -198,17 +200,22 @@ def run(args, request):
                 expected = dict(sites=list(checked[0]), groups=list(checked[1]))
             result = request({**payload, **limits})
             if isinstance(result, dict) and result.get('ok') is False and isinstance(result.get('error'), str):
+                if short and '32 hexadecimal' in result['error']:
+                    raise AndroidError('this broker takes only the 32-digit device code; update akdbx on the broker')
                 raise AndroidError(result['error'][:300])
             if isinstance(result, dict) and result.get('ok') is True and any(
                     result.get(name) != expected[name] for name in limits):
                 # A broker before 0.90.0 ignores the limits: the phone would get every site and group.
                 raise AndroidError('this broker cannot limit a phone to sites or groups; update akdbx on the broker')
-            if (not isinstance(result, dict) or result.get('ok') is not True or result.get('device') != code or
+            # A short code comes back with the device hash that the broker found for it.
+            if (not isinstance(result, dict) or result.get('ok') is not True
+                    or (result.get('code') != code or not DEVICE.fullmatch(str(result.get('device'))) if short
+                        else result.get('device') != code) or
                     (command == 'pair' and not re.fullmatch(
                         r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}',
                         str(result.get('pairing_url'))))):
                 raise AndroidError('Android pairing request failed. Check the broker HTTPS listener and unlock block.')
-            reply = dict(ok=True, device=code)
+            reply = dict(ok=True, device=result['device'], **({'code': code} if short else {}))
             if command == 'pair':
                 reply['pairing_url'] = result['pairing_url']
                 reply.update({name: result[name] for name in limits})

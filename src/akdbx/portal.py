@@ -182,6 +182,15 @@ button:disabled { cursor: default; opacity: .4; }
 @media (prefers-reduced-motion: reduce) {
   .wizard.is-passed .done-mark circle, .wizard.is-passed .done-mark path { animation: none; stroke-dashoffset: 0; }
 }
+/* A pairing code to compare with the phone or extension; the permission lists keep every space of a group name. */
+.pairing-code { margin: 0 0 20px !important; padding: 14px 12px; border: 1px solid #ffffff1f; border-radius: 14px; background: #00000038;
+  color: #fff; font: 500 26px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 3px; text-align: center; overflow-wrap: anywhere; }
+.pairing-code.is-long { font-size: 15px; letter-spacing: 1px; line-height: 1.6; }
+.permission-heading { margin: 0 0 6px !important; color: #ffffff8c; font-size: 11px; line-height: 1.5; letter-spacing: .12px; }
+.permission-list { list-style: none; margin: 0 0 18px; padding: 0; }
+.permission-list li { position: relative; padding-left: 20px; color: #ffffffd9; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.permission-list li + li { margin-top: 4px; }
+.permission-list li::before { content: "\2713"; position: absolute; left: 1px; top: 0; color: #ffffff8c; font-size: 12px; }
 .setup-note { margin: 10px 0 0 !important; color: #ffffff8c; font-size: 12px; line-height: 1.55; }
 .unlock-keys { min-width: 0; }
 .unlock-keys-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; margin-top: 12px; }

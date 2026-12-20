@@ -37,8 +37,13 @@ Choose where the vault lives in the AKDBX app.
    Android must trust the certificate. TLS must terminate at the broker using
    the same public key the phone sees. The AKDBX relay supports this. The
    Tailscale Serve socket and TLS proxies with a different public key do not.
-2. On the broker computer run `akdbx android pair DEVICE_CODE` with the 32
-   hexadecimal digits from the phone. This permits passkey sign-in. Add
+2. On the broker computer run `akdbx android pair DEVICE_CODE` with the
+   8-character code from the phone, such as `ABCD-EFGH`. The app sends its
+   public key to the broker when it shows the code, and the broker finds the
+   phone by that code for 30 minutes (and refuses a code that two phones
+   show). After a broker restart, select **Show device code** again. An app or
+   broker older than 0.97.0 uses the full 32 hexadecimal digits, which the
+   command still takes. This permits passkey sign-in. Add
    `--register` to create passkeys and `--passwords` to receive passwords and
    current authenticator codes. Registration requires a writable broker vault.
    To limit the phone, add `--site example.com` (the site and its subdomains;
@@ -88,7 +93,10 @@ adds a line to the broker's fill log, with the route `android-phone`. An agent
 that reviews its fills sees these lines among the fills that named no session.
 
 The private page and the phone bind the device code to both the broker's TLS
-public key and the phone's public signing key. The broker checks each signed
+public key and the phone's public signing key. The short code is the first 40
+bits of the full device hash. Another phone can make a key with the same short
+code only by trying about 2^40 keys in its secure hardware, and the broker
+answers nothing to a key without that attestation. The broker checks each signed
 operation with a one-use challenge. It checks the selected account again before
 use. The app receives an assertion, registration response, or selected field
 value. The vault file, private passkey and authenticator seed stay at the broker.
