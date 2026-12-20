@@ -312,8 +312,11 @@ every frame:
   fresh nonce posted into each child window of the merchant page, which only
   the card frame's window hears) must name exactly one `<iframe>` of the
   merchant document. An `src` of another origin, no `src`, a page that
-  forwards a nonce, or no single owner refuses with `frame-owner`. The CDP
-  route keeps the exact-`src` rule.
+  forwards a nonce, or no single owner refuses with `frame-owner`. The probe
+  listener starts at `document_start`, so a checkout that was open before the
+  extension loaded or updated refuses until it reloads: reload the payment
+  page, then list the frames and pin again. The CDP route keeps the exact-`src`
+  rule.
 
 A moved dialog (a two-dimensional translation of the frame or an ancestor) is
 accepted for every frame; rotation, scaling, perspective and covers refuse.

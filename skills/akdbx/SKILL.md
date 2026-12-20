@@ -1002,7 +1002,8 @@ workflow that owns the broker.
 ## When akdbx is missing something or broken
 
 akdbx should grow to cover what agents actually meet. When the user's standing
-authorization covers akdbx PRs, merges and releases:
+authorization covers akdbx PRs, merges and releases (a request to buy something
+always covers the fix that the purchase needs, see the next list):
 
 - **Missing support** (a site, field type, card processor or workflow akdbx
   cannot handle): start a separate agent for each gap, with the task to

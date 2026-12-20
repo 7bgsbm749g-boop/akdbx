@@ -1969,8 +1969,10 @@ def test_a_processor_frame_that_moved_inside_its_iframe_fills(harness):
     session, target = processor_pin(harness, '/checkout-moved')
     assert target['ok'], target
     lab.evaluate(f"document.body.insertAdjacentHTML('beforeend', '<div style=\"{OPAQUE}\"></div>')")
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
     assert broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
                                 field='cc-number')) == card_failure()
+    assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == EMPTY
 
 
 def test_a_processor_frame_that_moved_from_another_origin_refuses(harness):
@@ -2001,6 +2003,7 @@ def test_a_processor_field_fills_when_a_merchant_element_overlaps_another_part_o
     session, target = processor_pin(harness, '/checkout-corner')
     assert target['ok'], target
     lab.evaluate(f"document.body.insertAdjacentHTML('beforeend', '<div style=\"{OPAQUE}\"></div>')")
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
     assert broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
                                 field='cc-number')) == card_failure()
     assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == EMPTY
