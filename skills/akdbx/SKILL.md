@@ -315,6 +315,7 @@ a state.
 | Save page: `create-entry`, `update-password`, `setup-totp` (and its private import), `create-identity`, `update-identity`, `create-card`, `update-card`; approval page: `add-url --cross-site` (0.62.0+) | `subscribe-write WRITE_HANDLE` (0.53.0+, `write_notifications_protocol: 1`): [write-result notifications](references/write-notifications.md) |
 | SMS setup or test page: `sms-add-source`, `sms-test-page` | `subscribe-sms --source NAME --any-text` (0.53.0+, `sms_notifications_any_text: true`): [SMS notifications](references/sms-notifications.md#setup-and-test-pages-0530) |
 | Extension pairing page | `subscribe-pairing`: [pairing notifications](references/pairing-notifications.md) |
+| Android provider pairing page | Run `android pair CODE`, then use its 32-digit `device` field for [subscribe-pairing --code DEVICE](references/pairing-notifications.md#android-provider-approval) before sharing the link. Verify with `android pairing-status DEVICE` on receipt. |
 | Unlock link | `subscribe-unlock`: [unlock notifications](references/unlock-notifications.md) |
 
 On the event, remove the host trigger first, then check the result with the

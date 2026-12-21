@@ -43,9 +43,11 @@ Choose where the vault lives in the AKDBX app.
    phone by that code for 30 minutes (and refuses a code that two phones
    show). After a broker restart, select **Show device code** again. An app or
    broker older than 0.97.0 uses the full 32 hexadecimal digits, which the
-   command still takes. This permits passkey sign-in. Add
-   `--register` to create passkeys and `--passwords` to receive passwords and
-   current authenticator codes. Registration requires a writable broker vault.
+   command still takes. By default, approval lets the phone use
+   and create passkeys and receive passwords and current authenticator codes.
+   To restrict access, add `--no-register` to block new passkeys or
+   `--no-passwords` to block passwords and codes. Creating passkeys requires
+   a writable broker vault. To change an existing approval, pair again.
    To limit the phone, add `--site example.com` (the site and its subdomains;
    a host name or an HTTPS origin, with no path) or `--group Internet/Shopping`
    (entries in that group and its subgroups; the full path of exactly one
@@ -68,10 +70,23 @@ Choose where the vault lives in the AKDBX app.
    **Forget this broker** removes the device key on the phone. After a change of
    broker address or TLS public key, forget the old connection and pair again.
 
+Use `akdbx android pairing-status DEVICE_CODE` to check the current grant.
+`paired` reports an active approval. `register` and `passwords` report its
+rights. `pending` means a new approval is still open. Both `paired` and
+`pending` can be true when you change permissions. The phone updates its
+copy of the rights when you select **Check approval**.
+
+An agent can [resume on approval](notifications.md#pairing-notifications-0330)
+with `akdbx subscribe-pairing --code DEVICE --webhook-url-file FILE`.
+Use the 32 hexadecimal digits in the `device` field returned by `android pair`.
+A short code in this command selects a browser.
+If your CLI lacks `pairing-status`, update the CLI and broker together.
+On older CLIs, add `--register --passwords` for full access.
+
 **Approve only a device and app you trust with every matching account.** The
 app verifies callers and asks for a biometric or the device credential. The
 broker trusts that decision. A malicious paired client could request signatures
-for any site and, with the optional permissions, obtain passwords and codes
+for any site and, with the default permissions, obtain passwords and codes
 or register new passkeys, on the sites and in the groups that its pairing
 allows. Android may keep a password in a filled field after
 you revoke the device.

@@ -2,6 +2,7 @@
 
 Commands take no secret argument. Fill commands print only a receipt.
 """
+import argparse
 import contextlib
 import json
 import os
@@ -13,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import android_lifecycle, android_setup, page_lifetime
+from .mobile import DEVICE, parse_code, short_code
 from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
                            WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, load_devices)
 
@@ -59,16 +61,21 @@ def add_parser(commands):
                      'it is never an argument, typed key, clipboard content or output.'))
     sub = android.add_subparsers(dest='android_command', required=True)
     android_setup.add_parsers(sub)
-    pair = sub.add_parser('pair', help='approve an Android credential provider on a private page')
+    pair = sub.add_parser('pair', help='approve an Android credential provider on a private page',
+                          description='By default, request all permissions: use and create passkeys, receive '
+                                      'passwords and authenticator codes. Review them on the private approval page.')
     pair.add_argument('code', help='public device code displayed by the Android app, such as ABCD-EFGH')
-    pair.add_argument('--register', action='store_true', help='allow new passkeys')
-    pair.add_argument('--passwords', action='store_true', help='allow passwords and authenticator codes')
+    pair.add_argument('--register', action=argparse.BooleanOptionalAction, default=True,
+                      help='allow new passkeys (requires a writable vault)')
+    pair.add_argument('--passwords', action=argparse.BooleanOptionalAction, default=True,
+                      help='allow passwords and authenticator codes')
     pair.add_argument('--site', action='append', default=[], metavar='SITE',
                       help='allow only this site and its subdomains (an HTTPS origin or a host name; repeatable)')
     pair.add_argument('--group', action='append', default=[], metavar='PATH',
                       help='allow only entries in this vault group and its subgroups, e.g. Internet/Shopping '
                            '(repeatable)')
     sub.add_parser('unpair', help='revoke Android provider access').add_argument('code')
+    sub.add_parser('pairing-status', help='check active Android provider rights and pending approval').add_argument('code')
     sub.add_parser('devices', help='list configured devices and whether each is reachable')
     inspect = sub.add_parser('inspect', help='read-only: the focused app, its verified site and its text fields')
     inspect.add_argument('--device', required=True, help='device name from android devices')
@@ -178,14 +185,29 @@ def _approval_receipt(response):
             and _short(app['package']) and re.fullmatch('[0-9A-F]{64}', str(app['signer'])) is not None)
 
 
+def pairing_status(request, code):
+    result = request(dict(action='android-pairing-status', device=code))
+    if not DEVICE.fullmatch(code) and isinstance(result, dict) and result.get('ok') is False:
+        raise AndroidError('could not resolve the short code. Use Show full code on the phone or update the broker.')
+    fields = {'paired', 'pending', 'register', 'passwords'}
+    device = result.get('device') if isinstance(result, dict) else None
+    if (not isinstance(device, str) or not DEVICE.fullmatch(device) or result.get('ok') is not True
+            or code not in (device, short_code(device))
+            or set(result) != fields | {'ok', 'device'} or not all(type(result[k]) is bool for k in fields)):
+        raise AndroidError('broker did not confirm Android pairing status; update the broker and CLI')
+    return result
+
+
 def run(args, request):
     command = args.android_command
     try:
-        if command in ('pair', 'unpair'):
-            from .mobile import DEVICE, parse_code, short_code
+        if command in ('pair', 'unpair', 'pairing-status'):
             code = parse_code(args.code)
             if code is None:
                 raise AndroidError('use the device code shown by AKDBX, such as ABCD-EFGH')
+            if command == 'pairing-status':
+                print(json.dumps(pairing_status(request, code)))
+                return 0
             short = not DEVICE.fullmatch(code)
             payload = dict(action='android-' + command, device=code,
                            register=getattr(args, 'register', False), passwords=getattr(args, 'passwords', False))

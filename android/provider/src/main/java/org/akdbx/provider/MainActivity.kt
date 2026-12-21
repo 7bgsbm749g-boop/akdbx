@@ -111,8 +111,9 @@ class MainActivity : Screen() {
         label(short ?: remote.code.chunked(4).joinToString(" "), if (short != null) 30 else 18, bold = true)
             .typeface = Typeface.MONOSPACE
         label("On the broker computer, run this command and open the private link it returns.")
-        label("akdbx android pair ${short ?: remote.code} --register --passwords", 14).typeface = Typeface.MONOSPACE
-        label("Omit --register to prevent registration or --passwords to block passwords and codes. Confirm the device code and permissions on the private page.")
+        label("akdbx android pair ${short ?: remote.code}", 14).typeface = Typeface.MONOSPACE
+        label("Check the device code and permissions before you approve. By default, this device can use and create passkeys and receive passwords and codes.")
+        label("If the private page lists only passkey sign-in, add --register --passwords to the command and open the new link for full access.")
         if (remote.short == null) {
             label("The broker gave no short code: it is older than AKDBX 0.97.0, or it could not take this phone now. " +
                 "The full code works. Try again for a short code.")

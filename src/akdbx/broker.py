@@ -43,7 +43,7 @@ from . import __version__
 from .notifications import UnlockNotifications, capabilities as notification_capabilities
 from .card_notifications import CardSaveNotifications, capabilities as card_notification_capabilities
 from .write_notifications import WriteNotifications, capabilities as write_notification_capabilities
-from .pairing_notifications import PairingNotifications, capabilities as pairing_notification_capabilities
+from .pairing_notifications import PairingNotifications, capabilities as pairing_notification_capabilities, is_device
 from .sms_notifications import SmsNotifications, capabilities as sms_notification_capabilities
 from .protocol import ProtocolError, receive_message, receive_message_with_fds, send_message
 from .cards import CardManager, card_edit_capabilities, is_card
@@ -540,11 +540,13 @@ class Broker:
         if action in {'write-subscription-status', 'unsubscribe-write'}:
             return self.write_notifications.status(
                 request.get('subscription_id'), cancel=action == 'unsubscribe-write')
-        if action in {'android-pair', 'android-unpair'}:
+        if action in {'android-pair', 'android-unpair', 'android-pairing-status'}:
             return self.mobile.control(request)
         if action in fill_approvals.CONTROL:
             return self.fill_approvals.control(request)
         if action == 'subscribe-pairing':
+            if is_device(request.get('code')):
+                return self.mobile.subscribe_paired(request)
             return self.extension.subscribe_paired(request)
         if action in {'pairing-subscription-status', 'unsubscribe-pairing'}:
             return self.pairing_notifications.status(

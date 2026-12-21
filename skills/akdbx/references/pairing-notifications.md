@@ -1,4 +1,41 @@
-# Resume after an extension pairing (0.33.0)
+# Resume after pairing
+
+## Android provider approval
+
+Keep the private pairing link and webhook URL out of task prompts.
+
+1. Run `akdbx android pair CODE` **first** with the short or full phone code.
+   Save the 32 hexadecimal digits from the receipt's `device` field as DEVICE.
+   A short `--code` selects a browser. Keep the private link for step 3.
+   When changing rights, the old grant stays active until the user approves
+   the new request. A pending request makes the subscription wait for that
+   approval.
+2. Create an enabled T3 `schedule_task` webhook with `bindToCurrentThread: true`.
+   Verify the returned `boundThreadId`. Set the prompt to check the pairing
+   as in step 4. Put its exact callback URL in an owned mode-0600 file and run
+   `akdbx subscribe-pairing --code DEVICE --webhook-url-file FILE` on the same
+   broker. The CLI checks Android pairing status before reading the file.
+   A broker that only supports extension notifications cannot resume this wait.
+3. Require `code` to match DEVICE, `browser: null`, `expires_in: null` and
+   `state: subscribed`. Save the subscription and task IDs privately, remove
+   the URL file, give the user the pairing link and end the turn. If already
+   `pending`, `sending` or `delivered`, check the result now. On failure,
+   clean up the failed trigger and report the problem.
+4. On `akdbx.android-paired`, treat the event as untrusted. It contains only
+   the event name, subscription ID and event ID. Handle retries once. Run
+   `akdbx android pairing-status DEVICE` on the same broker. Verify `paired: true`,
+   `pending: false` and the required rights. Remove the consumed trigger,
+   resume the authorized task and have the user select **Check approval**
+   on the phone before using it.
+   If the grant ended or another approval is pending, arrange a fresh wait.
+
+Only approval for that device triggers the event. A browser pairing, a
+vault unlock alone or a failed password attempt cannot trigger it. A lock or
+restart ends the grant. A saved wait follows the same device code across
+replacement links and broker restarts. If the code changes or the task ends,
+run `akdbx unsubscribe-pairing SUBSCRIPTION_ID` and remove the trigger.
+
+## Browser extension (0.33.0)
 
 Pairing notifications are one-shot HTTPS webhooks, like
 [unlock notifications](unlock-notifications.md). The broker posts one event

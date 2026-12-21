@@ -7,6 +7,8 @@ import os
 import shutil
 import ssl
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit, urlencode
 
 import pytest
@@ -20,10 +22,12 @@ from akdbx import android_attestation, mobile, passkeys as pk
 from akdbx.broker import Broker
 from akdbx.broker_identity import Identity
 from akdbx.local_https import start_local_unlock_server
+from akdbx.pairing_notifications import PairingNotifications
 from akdbx.versions import live_entries
 from test_android_attestation import Phone
 from test_broker import RecordingTyper
 from test_local_https import free_port, get, post
+from test_web_unlock import wait_for
 from test_windows_unlock import certificates  # noqa: F401
 from test_writes import MASTER, template  # noqa: F401
 
@@ -50,9 +54,8 @@ class Device:
         broker.mobile.attest = functools.partial(android_attestation.describe, roots=self.phone.roots,
                                                  apps=self.phone.apps)
 
-    def pair(self, *, register=False, passwords=False, **limits):
-        receipt = self.broker.dispatch(dict(action='android-pair', device=self.code,
-                                            register=register, passwords=passwords, **limits))
+    def pair(self, **rights):
+        receipt = self.broker.dispatch(dict(action='android-pair', device=self.code, **rights))
         url = urlsplit(receipt['pairing_url'])
         return url.path + '?' + url.query
 
@@ -107,17 +110,193 @@ def device(tmp_path, certificates, template):  # noqa: F811
     finally:
         server.shutdown()
         server.server_close()
+        broker.pairing_notifications.close()
+
+
+def test_android_pairing_resumes_only_the_matching_device(device, tmp_path, capsys):
+    from akdbx import android_cli, cli, pairing_cli
+    d = device
+    sent = []
+    callback = tmp_path / 'callback'
+    url = 'https://callback.example/one-shot'
+    callback.write_text(url)
+    callback.chmod(0o600)
+    d.broker.pairing_notifications.close()
+    d.broker.pairing_notifications = PairingNotifications(sender=lambda *args: sent.append(args))
+    parser = cli.parser()
+    code = '-'.join(d.code[i:i+4] for i in range(0, 32, 4)).upper()
+
+    def run(*argv):
+        args = parser.parse_args(argv)
+        command = android_cli if args.command == 'android' else pairing_cli
+        assert command.run(args, d.broker.dispatch) == 0
+        output = capsys.readouterr().out
+        assert url not in output
+        return json.loads(output)
+
+    def status():
+        return run('android', 'pairing-status', code)
+
+    def subscribe(*flags):
+        return run('subscribe-pairing', '--webhook-url-file', str(callback), *flags)
+
+    def delivered(key):
+        wait_for(lambda: d.broker.pairing_notifications.status(key)['state'] == 'delivered')
+        assert run('pairing-subscription-status', key)['browser'] is None
+        dest, payload = sent[-1]
+        assert dest == url
+        assert payload == dict(event='akdbx.android-paired', event_id=payload['event_id'], subscription_id=key)
+
+    path = d.pair(register=False, passwords=False)
+    assert status() == dict(ok=True, device=d.code, pending=True, paired=False, register=False, passwords=False)
+    browser = subscribe()
+    other = subscribe('--code', 'ab' * 16)
+    first = subscribe('--code', code)
+    assert first['state'] == 'subscribed' and first['code'] == d.code and first['expires_in'] is None
+    assert d.approve(path, 'wrong') == 401
+    assert not sent
+    assert d.approve(path) == 200
+    delivered(first['subscription_id'])
+    for receipt in (browser, other):
+        assert run('unsubscribe-pairing', receipt['subscription_id'])['state'] == 'cancelled'
+
+    # Already unlocked, with an older approval still active.
+    short = d.broker.mobile.announce(d.code)['code']
+    receipt = run('android', 'pair', short)
+    assert receipt['device'] == d.code and receipt['code'] == short
+    page = urlsplit(receipt['pairing_url'])
+    path = page.path + '?' + page.query
+    url += '/replacement'
+    callback.write_text(url)
+    replacement = subscribe('--code', receipt['device'])
+    assert replacement['state'] == 'subscribed'
+    assert status() == dict(ok=True, device=d.code, pending=True, paired=True, register=False, passwords=False)
+    assert run('android', 'pairing-status', short) == status()
+    assert d.approve(path) == 200
+    delivered(replacement['subscription_id'])
+    assert status() == dict(ok=True, device=d.code, pending=False, paired=True, register=True, passwords=True)
+
+    # The user approved before a fresh subscription arrived.
+    url += '/late'
+    callback.write_text(url)
+    late = subscribe('--code', code)
+    delivered(late['subscription_id'])
+    assert len(sent) == 3
+    d.broker.lock()
+    assert status() == dict(ok=True, device=d.code, pending=False, paired=False, register=False, passwords=False)
+
+
+def test_android_pairing_wait_survives_restart_and_concurrent_approval(device, tmp_path):
+    d = device
+    state = tmp_path / 'private' / 'pairings'
+    state.parent.mkdir(mode=0o700)
+    sent = []
+    request = dict(action='subscribe-pairing', code=d.code, notification_protocol=1,
+                   webhook_url='https://callback.example/first')
+    d.broker.pairing_notifications.close()
+
+    def manager():
+        return PairingNotifications(state_path=state, sender=lambda url, body: sent.append(body))
+
+    d.broker.pairing_notifications = manager()
+    first = d.broker.dispatch(request)
+    d.broker.pairing_notifications.close()
+    restored = d.broker.pairing_notifications = manager()
+    assert restored.status(first['subscription_id'])['state'] == 'subscribed'
+    restored.publish_paired('ABCD-EFGH', 'chrome')
+    # Unlock and approve another device. Neither event satisfies this wait.
+    other = Device(d.broker, d.server, d.cert)
+    assert other.approve(other.pair()) == 200
+    assert restored.status(first['subscription_id'])['state'] == 'subscribed'
+    token = d.pair().split('?token=')[1]
+    barrier = threading.Barrier(2, timeout=5)
+
+    def subscribe():
+        barrier.wait()
+        return d.broker.dispatch(dict(request, webhook_url='https://callback.example/second'))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        second = pool.submit(subscribe)
+        barrier.wait()
+        assert d.broker.mobile.approve(token)
+        keys = {first['subscription_id'], second.result(timeout=5)['subscription_id']}
+    wait_for(lambda: all(restored.status(key)['state'] == 'delivered' for key in keys))
+    assert len(sent) == 2 and {body['subscription_id'] for body in sent} == keys
+    assert all(body['event'] == 'akdbx.android-paired' for body in sent)
+
+
+def test_lock_stops_reporting_approval_before_grants_are_removed(device, monkeypatch):
+    broker = device.broker
+    assert device.approve(device.pair()) == 200
+    sent = []
+    broker.pairing_notifications.close()
+    broker.pairing_notifications = PairingNotifications(sender=lambda *args: sent.append(args))
+    revoke = broker.mobile.revoke_pairings
+    observed = {}
+
+    def during_lock(*, all_devices):
+        assert broker.locked and device.code in broker.mobile.grants
+        observed['status'] = broker.dispatch(dict(action='android-pairing-status', device=device.code))
+        observed['wait'] = broker.dispatch(dict(action='subscribe-pairing', code=device.code,
+                                                notification_protocol=1, webhook_url='https://callback.example/lock'))
+        revoke(all_devices=all_devices)
+
+    monkeypatch.setattr(broker.mobile, 'revoke_pairings', during_lock)
+    broker.lock()
+    assert observed['status'] == dict(ok=True, device=device.code, paired=False, pending=False,
+                                      register=False, passwords=False)
+    assert observed['wait']['state'] == 'subscribed' and not sent
+
+
+def test_late_pairing_wait_during_work_that_renews_the_idle_deadline(device):
+    broker = device.broker
+    assert device.approve(device.pair()) == 200
+    sent = []
+    broker.pairing_notifications.close()
+    broker.pairing_notifications = PairingNotifications(sender=lambda url, body: sent.append(body))
+
+    def work():
+        with broker.session.condition:
+            broker.session.deadline = 0
+        return broker.dispatch(dict(action='subscribe-pairing', code=device.code, notification_protocol=1,
+                                    webhook_url='https://callback.example/late'))
+
+    receipt = broker.session.run(work, pytest.fail)
+    assert not broker.session.due()
+    wait_for(lambda: broker.pairing_notifications.status(receipt['subscription_id'])['state'] == 'delivered')
+    assert [event['event'] for event in sent] == ['akdbx.android-paired']
+
+
+def test_browser_only_broker_refused_before_reading_android_callback(capsys):
+    from akdbx import cli, pairing_cli
+    from akdbx.pairing_notifications import capabilities
+    calls = []
+
+    def old_broker(request):
+        calls.append(request['action'])
+        return dict(ok=True, **capabilities()) if request['action'] == 'ping' else dict(ok=False)
+
+    args = cli.parser().parse_args(['subscribe-pairing', '--code', 'ab' * 16, '--webhook-url-file', '/absent'])
+    assert pairing_cli.run(args, old_broker) == 1
+    assert 'subscription not sent' in capsys.readouterr().out
+    assert calls == ['ping', 'android-pairing-status']
 
 
 def test_enrollment_grants_replay_and_lock(device):
     d = device
     assert d.send(dict(public=d.public)) == mobile.DENIED
-    path = d.pair()
+    path = d.pair(register=False, passwords=False)
     assert d.approve(path, 'wrong') == 401
     assert d.approve(path) == 200 and d.approve(path) == 404
     assert d.call(kind='status') == dict(ok=True, register=False, passwords=False, key=KEY)
     assert d.call(kind='password', origin=WEB) == mobile.DENIED
-    assert d.approve(d.pair(passwords=True)) == 200
+    path = d.pair()
+    code, page = get(d.server.server_port, d.cert, path, urlsplit(d.server.local_origin).netloc)
+    assert code == 200 and (b'<li>Sign in with passkeys</li><li>Create passkeys</li>'
+                            b'<li>Receive passwords and authenticator codes</li>') in page
+    assert d.call(kind='status') == dict(ok=True, register=False, passwords=False, key=KEY)
+    assert d.approve(path) == 200
+    assert d.call(kind='status') == dict(ok=True, register=True, passwords=True, key=KEY)
     body = d.signed(dict(kind='password', origin=WEB))
     assert d.send(body, {'Origin': 'https://other.example'}) == mobile.DENIED
     assert d.send(dict(body, message=body['message'] + ' ')) == mobile.DENIED
@@ -138,7 +317,7 @@ def test_enrollment_grants_replay_and_lock(device):
 
 def test_native_registration_and_browser_assertion(device):
     d = device
-    assert d.approve(d.pair(register=True)) == 200
+    assert d.approve(d.pair()) == 200
     rp = Fido2Server(PublicKeyCredentialRpEntity(id=RP, name='Test'), verify_origin={APP, WEB}.__contains__)
     opts, state = rp.register_begin(PublicKeyCredentialUserEntity(id=b'1234', name='Alice'))
     create = dict(kind='create', origin=APP, options=json.dumps(dict(opts.public_key)))
@@ -197,7 +376,15 @@ def test_pairing_link_only_on_configured_origin():
         cli._validate_response(response, 'https://unrelated.example')
 
 
-def test_cli_pairing_is_opt_in_and_restricts_output(capsys):
+@pytest.mark.parametrize('command,flags,register,passwords', [
+    ('pair', [], True, True),
+    ('pair', ['--register', '--passwords'], True, True),
+    ('pair', ['--no-register'], False, True),
+    ('pair', ['--no-passwords'], True, False),
+    ('pair', ['--no-register', '--no-passwords'], False, False),
+    ('unpair', [], False, False),
+])
+def test_cli_pairing_permissions_and_receipt(capsys, command, flags, register, passwords):
     from akdbx import android_cli, cli
     code = '1234abcd' * 4
     actions = []
@@ -207,12 +394,11 @@ def test_cli_pairing_is_opt_in_and_restricts_output(capsys):
         return dict(ok=True, device=code, pairing_url=WEB + mobile.PAIR + '?token=' + 'A' * 43,
                     password='ignored')
 
-    for command in ('pair', 'unpair'):
-        args = cli.parser().parse_args(['android', command, code])
-        assert android_cli.run(args, request) == 0
-        result = json.loads(capsys.readouterr().out)
-        assert set(result) == ({'device', 'ok', 'pairing_url'} if command == 'pair' else {'device', 'ok'})
-        assert actions[-1] == dict(action='android-' + command, device=code, passwords=False, register=False)
+    args = cli.parser().parse_args(['android', command, code, *flags])
+    assert android_cli.run(args, request) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert set(result) == ({'device', 'ok', 'pairing_url'} if command == 'pair' else {'device', 'ok'})
+    assert actions == [dict(action='android-' + command, device=code, passwords=passwords, register=register)]
 
 
 def test_a_phone_that_announced_its_key_pairs_by_its_short_code(device):
@@ -222,7 +408,7 @@ def test_a_phone_that_announced_its_key_pairs_by_its_short_code(device):
     # The announcement gives the phone its code and grants nothing.
     assert d.send(dict(public=d.public, announce=True)) == dict(ok=True, code=short)
     assert d.send(dict(public=d.public)) == mobile.DENIED
-    receipt = d.broker.dispatch(dict(action='android-pair', device=short, passwords=True))
+    receipt = d.broker.dispatch(dict(action='android-pair', device=short, register=False, passwords=True))
     assert receipt['ok'] and receipt['device'] == d.code and receipt['code'] == short
     url = urlsplit(receipt['pairing_url'])
     status, page = get(d.server.server_port, d.cert, url.path + '?' + url.query, urlsplit(d.server.local_origin).netloc)
@@ -462,7 +648,7 @@ def test_android_keystore_to_loopback_broker(device):
 
 def test_a_grant_answers_only_after_the_attestation_of_its_key(device):
     d = device
-    assert d.approve(d.pair(passwords=True), attest=False) == 200
+    assert d.approve(d.pair(register=False, passwords=True), attest=False) == 200
     # The page names the step that is left on the phone.
     assert b'Android approval granted' in d.page and b'Check approval' in d.page
     # Nothing runs before the attestation: no lookup, and no status without it.
