@@ -595,7 +595,8 @@ async function probeOwner(tabId, parent, child, listen, childOrigin) {
 
 // The card guard of a card frame whose iframe src no longer names its document
 // (the hosted page navigated inside its iframe): the owner probe finds the iframe
-// that holds the card frame's window. Null when no single iframe does.
+// that holds the card frame's window. {id, origin}: the guard and the iframe src's
+// origin, which the broker checks against the frame's site. Null when no single iframe does.
 async function ownedGuard(tabId, chain, frameURL, topURL) {
   const parent = chain[chain.length - 2], child = chain[chain.length - 1];
   const parentOrigin = new URL(parent.url).origin, childOrigin = new URL(child.url).origin;
@@ -609,7 +610,7 @@ async function ownedGuard(tabId, chain, frameURL, topURL) {
     const id = await run(tabId, parent.document_id,
       (probeId, heard, url, top) => globalThis.__akdbxContent.guardOwned(probeId, heard, url, top),
       [probe, nonce, frameURL, topURL]);
-    return typeof id === "string" ? id : null;
+    return id && typeof id.id === "string" && typeof id.origin === "string" ? {id: id.id, origin: id.origin} : null;
   } catch {
     return null;
   } finally {
@@ -772,6 +773,7 @@ async function pin(message) {
     }
     return refuse(Array.isArray(found) ? found.find(code => typeof code === "string") : null);
   }
+  let ownerOrigin = null;
   if (crossOrigin) {
     let guardId = null, held = null;
     try {
@@ -780,7 +782,12 @@ async function pin(message) {
       guardId = await run(message.tab_id, parent, (url, top) => globalThis.__akdbxContent.guard(url, top),
         [frameURL, message.top_url]);
       // No iframe whose src is the frame's URL: the hosted page may have navigated inside its iframe.
-      if (typeof guardId !== "string") guardId = await ownedGuard(message.tab_id, chain, frameURL, message.top_url);
+      if (typeof guardId !== "string") {
+        const owned = await ownedGuard(message.tab_id, chain, frameURL, message.top_url);
+        guardId = owned ? owned.id : null;
+        // The frame's own origin keeps the reply of fill extension 0.30.1; only another one needs the broker's check.
+        ownerOrigin = owned && owned.origin !== new URL(frameURL).origin ? owned.origin : null;
+      }
       held = typeof guardId === "string" ? await frameGuardCheck(message.tab_id, chain, pinId, guardId) : false;
     } catch {
       held = null;
@@ -795,7 +802,9 @@ async function pin(message) {
   while (pinSpecs.size >= 32) pinSpecs.delete(pinSpecs.keys().next().value);
   pinSpecs.set(pinId, pinned);
   if (owners.length) ownerGuards.set(pinId, {tabId: message.tab_id, held: owners});
-  return {ok: true, pin_id: pinId, chain: wire};
+  // An owner bound through the probe: the broker checks its iframe src's origin.
+  return ownerOrigin === null ? {ok: true, pin_id: pinId, chain: wire}
+    : {ok: true, pin_id: pinId, chain: wire, owner_origin: ownerOrigin};
 }
 
 // The facts the broker sealed must equal what this browser reports now.

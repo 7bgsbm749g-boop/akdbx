@@ -307,12 +307,16 @@ every frame:
   page moved inside its iframe after it loaded (for example a Worldpay page
   that loads at `…/integration/wpg/corporate?OrderKey=…` and redirects to its
   `…/payment/start;jsessionid=…` session URL), so the owner's `src` no longer
-  names the frame's document. The owner's `src` must then name the same HTTPS
-  origin as the card frame's document, and the extension's owner probe (a
-  fresh nonce posted into each child window of the merchant page, which only
-  the card frame's window hears) must name exactly one `<iframe>` of the
-  merchant document. An `src` of another origin, no `src`, a page that
-  forwards a nonce, or no single owner refuses with `frame-owner`. The probe
+  names the frame's document. The owner's `src` must then be an HTTPS URL on
+  the same site (registrable domain) as the card frame's document (from akdbx
+  0.97.2, fill extension 0.30.2; before, the same exact origin): for example
+  a Worldpay page whose `src` is on `payments.worldpay.com` and whose session
+  page is on `hpp.worldpay.com`. The extension's owner probe (a fresh nonce
+  posted into each child window of the merchant page, which only the card
+  frame's window hears) must name exactly one `<iframe>` of the merchant
+  document. An `src` on another site, no `src`, a page that forwards a nonce,
+  or no single owner refuses with `frame-owner`. The broker still applies the
+  processor rules to the card frame's own document. The probe
   listener starts at `document_start`, so a checkout that was open before the
   extension loaded or updated refuses until it reloads: reload the payment
   page, then list the frames and pin again. The CDP route keeps the exact-`src`

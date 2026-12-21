@@ -268,6 +268,9 @@ chip.style.top = (box.bottom + scrollY - 30) + 'px';</script>''',
     '/moving-elsewhere': f'<!doctype html><meta charset="utf-8"><script>location.replace({STRIPE!r})</script>',
     '/checkout-moved-cross': '''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
 <iframe id="stripe" src="https://evil.example.net/moving-elsewhere" style="width:400px;height:200px;border:0"></iframe>''',
+    # The same move from an iframe whose src names another host of the card frame's own site.
+    '/checkout-moved-site': '''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
+<iframe id="stripe" src="https://m.stripe.com/moving-elsewhere" style="width:400px;height:200px;border:0"></iframe>''',
     # A card field in a same-origin child frame, and the same frame under an opaque cover in the top
     # page: the hit test through every parent document refuses it.
     '/card-field': ('<!doctype html><meta charset="utf-8"><form><input id="number" autocomplete="cc-number" '
@@ -539,7 +542,7 @@ def extension_session(private_dir, certificates, mode=None, *, host_name=None, p
     server.start()
     try:
         with chromium_lab(private_dir, *certificates, pages=PAGES, binary=binary, extension=extension,
-                          hosts=('js.stripe.com', *AMAZON_HOSTS), native_hosts=native_hosts) as lab:
+                          hosts=('js.stripe.com', 'm.stripe.com', *AMAZON_HOSTS), native_hosts=native_hosts) as lab:
             deadline = time.monotonic() + 60
             while not broker.extension.channels:
                 assert time.monotonic() < deadline, 'the extension host did not attach to the broker'
@@ -1975,9 +1978,21 @@ def test_a_processor_frame_that_moved_inside_its_iframe_fills(harness):
     assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == EMPTY
 
 
-def test_a_processor_frame_that_moved_from_another_origin_refuses(harness):
-    """An iframe whose src names another origin than the card frame's document binds no owner."""
+def test_a_processor_frame_that_moved_from_another_site_refuses(harness):
+    """An iframe whose src names another site than the card frame's document binds no owner."""
     assert processor_pin(harness, '/checkout-moved-cross')[1] == named('frame-owner')
+
+
+def test_a_processor_frame_that_moved_from_another_host_of_its_site_fills(harness):
+    """An iframe whose src names another host of the card frame's registrable domain binds by the owner probe."""
+    lab, broker = harness.lab, harness.broker
+    session, target = processor_pin(harness, '/checkout-moved-site')
+    assert target['ok'], target
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+    receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                   field='cc-number'))
+    assert receipt == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
+    assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
 
 
 def test_a_long_token_wrapped_over_many_lines_reads(harness):

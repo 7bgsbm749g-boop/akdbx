@@ -1778,7 +1778,7 @@ test("a card frame that moved inside its iframe binds its owner through the owne
   chrome.tabs.get = async () => ({id: 7, url: top, active: true, windowId: 1});
   chrome.webNavigation.getAllFrames = async () => [{frameId: 0, documentId: "DOC", url: top},
     {frameId: 4, parentFrameId: 0, documentId: "CARD", parentDocumentId: "DOC", url: processor}];
-  let heard = ["nonce"], owned = "o".repeat(32);
+  let heard = ["nonce"], owned = {id: "o".repeat(32), origin: "https://start.example.net"};
   const scripts = [];
   chrome.scripting.executeScript = async details => {
     scripts.push(details);
@@ -1796,14 +1796,21 @@ test("a card frame that moved inside its iframe binds its owner through the owne
   };
   const card = {tab_id: 7, document_id: "CARD", top_url: top, frame_url: null, kind: "card",
     spec: {selector: "#number", field: "cc-number"}};
-  assert.equal((await pin(card)).ok, true);
+  // The owner's src origin goes to the broker, which checks it against the card frame's site; the
+  // frame's own origin keeps the earlier reply.
+  const reply = await pin(card);
+  assert.equal(reply.ok, true);
+  assert.equal(reply.owner_origin, "https://start.example.net");
+  owned = {id: "o".repeat(32), origin: "https://pay.example.net"};
+  assert.equal("owner_origin" in await pin(card), false);
+  owned = {id: "o".repeat(32), origin: "https://start.example.net"};
   // The probe's nonce and the exact frame and top URLs go to the merchant page's guard.
   const call = scripts.find(s => String(s.func || "").includes(".guardOwned("));
   assert.deepEqual(JSON.parse(JSON.stringify(call.args)), ["probe", "nonce", processor, top]);
   assert.deepEqual(JSON.parse(JSON.stringify(call.target)), {tabId: 7, documentIds: ["DOC"]});
   assert.ok(scripts.some(s => String(s.func || "").includes(".ownerDone(")));
   // Two nonces heard (a page that forwards a probe), none heard, or no iframe bound: frame-owner.
-  for (const [nonces, guard] of [[["a", "b"], owned], [[], owned], [["nonce"], null]]) {
+  for (const [nonces, guard] of [[["a", "b"], owned], [[], owned], [["nonce"], null], [["nonce"], "o".repeat(32)]]) {
     heard = nonces;
     owned = guard;
     assert.deepEqual(await pin(card), {ok: false, reason: "frame-owner"});

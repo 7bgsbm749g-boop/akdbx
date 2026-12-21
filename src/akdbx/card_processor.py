@@ -322,8 +322,9 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false) {
   // window (the extension's owner probe: a fresh nonce posted into each child
   // window, heard only by the card frame). A hosted card page that navigated
   // inside its iframe after load (a redirect to a session URL) then binds by
-  // that proof, and its src need only name the same HTTPS origin as the frame's
-  // document: an src of another origin, or no src, still refuses.
+  // that proof, and its src need only be an HTTPS URL: the caller reports the
+  // src's origin, and the broker accepts it only on the frame document's own
+  // site (registrable domain). No src, or one that is not HTTPS, refuses here.
   // The prototype getters: a form control named action, method or target (or an
   // element named forms) must not hide the real values.
   const formGet = name => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get;
@@ -335,17 +336,16 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false) {
     return Array.from(all).filter(f => formMethod.call(f) === 'post' &&
       formTarget.call(f) === frame.name && formAction.call(f) === frameURL);
   }
-  function sameOrigin(a, b) {
+  function secure(a) {
     try {
-      const x = new URL(a), y = new URL(b);
-      return x.protocol === 'https:' && y.protocol === 'https:' && x.origin === y.origin;
+      return new URL(a).protocol === 'https:';
     } catch {
       return false;
     }
   }
   const posted = !owned && (source === '' || source === 'about:blank');
   const forms = posted ? postForms() : [];
-  if (owned ? !sameOrigin(source, frameURL) : posted ? forms.length !== 1 : source !== frameURL) return null;
+  if (owned ? !secure(source) || !secure(frameURL) : posted ? forms.length !== 1 : source !== frameURL) return null;
   const post = forms[0], postParent = post?.parentElement;
   const postAttributes = post ? ['method','target','action'].map(k=>post.getAttribute(k)) : null;
   const ancestors = [];
