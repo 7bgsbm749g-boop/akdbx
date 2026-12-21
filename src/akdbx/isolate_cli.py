@@ -1243,12 +1243,14 @@ class Isolation:
         self.relay_url = self.asked_relay
         return value['origin']
 
-    def follow_relay_origin(self, uid):
+    def follow_relay_origin(self, uid, *, expected=None):
         """Take the relay origin that the broker account saved: a broker moves to the relay's new port at its start."""
         script = ('from akdbx.relay import RelayStore; config = RelayStore().load(); '
                   'print(config.origin if config is not None and config.enabled else "")')
         result = self.run(self.as_account(self.python, '-I', '-c', script), timeout=60)
         origin = result.stdout.strip() if result.returncode == 0 else ''
+        if expected is not None and (not origin.startswith('https://') or origin != expected):
+            raise Refusal('the running relay origin does not match the saved registration; run isolate again')
         if not origin.startswith('https://') or origin == self.origin:
             return False
         self.origin = origin
@@ -1368,6 +1370,13 @@ class Isolation:
                 raise Refusal(f'{self.user.pw_name} could not reach the isolated broker ({detail}); '
                               f'see {self.log_hint()}')
             self.sleep(0.5)
+        # A restored broker can answer without a private URL, so status did not necessarily
+        # check the client's trusted origin. Only the broker account's saved registration can change it.
+        if self.access == 'relay' and uid is not None:
+            relay = value.get('relay')
+            active = relay.get('origin') if isinstance(relay, dict) else None
+            if active and active != self.origin:
+                self.follow_relay_origin(uid, expected=active)
         if self.ssh_agent:
             if value.get('ssh_agent') and value.get('ssh_auth_sock'):
                 self.ssh_socket = value['ssh_auth_sock']

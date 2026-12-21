@@ -1157,15 +1157,29 @@ def test_a_refused_relay_url_is_not_kept_for_the_next_run(system):
     assert json.loads(system.record.read_text())['relay_url'] == 'https://relay.example.test'
 
 
-def test_a_relay_broker_that_moves_to_a_new_port_at_its_start_is_followed(system):
+@pytest.mark.parametrize('restored', [False, True])
+def test_a_relay_broker_that_moves_to_a_new_port_at_its_start_is_followed(system, restored):
     moved = 'https://abcdefghijkl.relay.test:8443'
-    system.runner.saved_origin = system.runner.expect_origin = moved
+    system.runner.saved_origin = moved
+    if restored:
+        # No unlock or pairing link in this reply, so status succeeds even with the old trust file.
+        system.runner.status = [dict(STATUS, locked=False, relay={'origin': moved})]
+    else:
+        system.runner.expect_origin = moved
     result = system.make(vault=system.vault, access='relay').execute()
     assert result['ok'] and result['origin'] == moved
     # A move at a later start (a reboot) needs another run, which writes the new origin.
     assert any('run this command again' in line for line in result['next'])
     assert json.loads(system.trust.read_text())['unlock_origin'] == moved
     assert json.loads(system.record.read_text())['origin'] == moved
+
+
+def test_an_unconfirmed_relay_origin_does_not_replace_the_trusted_one(system):
+    system.runner.saved_origin = system.runner.relay['origin']
+    system.runner.status = [dict(STATUS, locked=False, relay={'origin': 'https://other.relay.test'})]
+    with pytest.raises(Refusal, match='saved registration'):
+        system.make(vault=system.vault, access='relay').execute()
+    assert json.loads(system.trust.read_text())['unlock_origin'] == system.runner.saved_origin
 
 
 def test_a_change_back_to_tailscale_keeps_its_name_and_port(system):
@@ -1483,7 +1497,8 @@ def _check_restart_keeps_the_session(src, user, capsys):
     assert attach()[0] is True
     _sudo('systemctl', 'stop', unit)
     _sudo('journalctl', '--sync')
-    timing = _sudo('journalctl', '-u', unit, '-o', 'cat', '--no-pager', '-n', '1',
+    # On systemd 249, forward mode applies -n before --grep. Search back to the latest match.
+    timing = _sudo('journalctl', '-b', '-u', unit, '-o', 'cat', '--no-pager', '--reverse', '-n', '1',
                    '--grep=^akdbx: restart capture to lock watch: [0-9]+ ms$')
     with capsys.disabled():
         print(timing.stdout.strip())
