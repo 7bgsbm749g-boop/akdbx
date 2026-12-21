@@ -61,11 +61,12 @@ The answer lists `setups`, each with:
   your default does not, in the layer order). `out_of_order: true` marks a
   setup that added the home IP with DevTools still on.
 
-`recommendation` (first in the answer) names the working setup that needs the
-earliest layers (a setup without DevTools comes before one with the home IP),
-then the fewest changes from your default setup (confirmed and recent first),
-the behaviours that went with it, and `default_refused`: setups equal to your
-default that were refused (a refused payment counts). A setup with a refused
+`recommendation` prefers `works` over `mixed`, then the latest pass
+(`last_pass_day`). A later refusal or untried check changes `last_day` only.
+For passes on the same day, the database prefers earlier layers, then fewer
+changes from your default, then a confirmed result. The answer includes
+passing behaviours and `default_refused`, the setups equal to your default
+that were refused (a refused payment counts). A setup with a refused
 payment, or one that is `out_of_order`, is never recommended, even when
 other attempts with it passed. A pass through an existing provider session
 (`full_sign_in: false`) is never recommended either:
@@ -88,8 +89,7 @@ and the vendor names can tell more.
 
 ## 2. Choose the minimum setup
 
-Use the **smallest change from your default setup** that the database shows
-working:
+Use the recommendation for the selected action.
 
 1. `recommendation.setup_id` is set: make exactly its
    `changes_from_default`, its `layers` in their order, and use its passing
