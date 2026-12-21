@@ -917,6 +917,18 @@ def test_a_vault_with_no_master_password_offers_the_setup_after_its_key_file_unl
         status, _, page = post(socket_path, link, quick_fields(page, key))
         assert status == 200 and not broker.locked and b'data-token' not in sheet(page)
         assert broker.vault.find_entries(title='Synthetic site', first=True) is not None
+
+        def pair(digest):
+            path = route(broker.extension._pairing_info(digest)['url'])
+            fields = quick_fields(call(socket_path, 'GET', path)[2], key)
+            return call(socket_path, 'POST', path, urlencode(dict(fields, confirmed='yes')),
+                        headers={'Origin': ORIGIN})[0]
+
+        assert pair(b'a' * 32) == 200
+        broker.vault.keyfile = io.BytesIO(b'different key material')
+        assert pair(b'b' * 32) == 409
+        assert broker.extension.approved == [b'a' * 32]
+        assert broker.unlock_link.quick.credentials(RP) and broker.unlock_link.remaining() == 3
     finally:
         server.shutdown()
         server.server_close()

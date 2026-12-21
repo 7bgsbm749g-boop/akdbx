@@ -881,7 +881,7 @@ SCRIPT = r""""use strict";
   async function quickAssertion(form, status) {
     const button = form.querySelector("[data-quick-credentials]");
     if (!PUBLIC_KEY) {
-      setStatus(status, "This browser cannot use a security key here. Unlock with the master password.", "is-error");
+      setStatus(status, "This browser cannot use a security key here. Use another option on this page.", "is-error");
       return false;
     }
     setStatus(status, "Touch your security key, or confirm the passkey.", "");
@@ -890,11 +890,11 @@ SCRIPT = r""""use strict";
       answer = await prfSecret(button.getAttribute("data-rp"), JSON.parse(button.getAttribute("data-quick-credentials")),
         button.getAttribute("data-challenge"));
     } catch {
-      setStatus(status, "The security key did not answer. Try again, or unlock with the master password.", "is-error");
+      setStatus(status, "The security key did not answer. Try again or use another option on this page.", "is-error");
       return false;
     }
     if (!answer) {
-      setStatus(status, "This key or browser cannot do a quick unlock. Unlock with the master password.", "is-error");
+      setStatus(status, "This key or browser cannot provide the required secret. Use another option on this page.", "is-error");
       return false;
     }
     // Send only the assertion and the explicit choices. Never include autofilled credentials or a key file.

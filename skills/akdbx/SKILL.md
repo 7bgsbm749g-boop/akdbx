@@ -271,7 +271,7 @@ log in again.
 
 ### Blocked unlock link
 
-Each unlock link allows three failed master-password attempts in total
+Each unlock link allows three failed authentication attempts in total
 (broker 0.25.0+, `unlock_link_protocol: 1`). The third failure blocks it. Time
 does not unblock it. While it is blocked, `status` and locked responses have
 `unlock_blocked: true` and no `unlock_url`, and a waiting unlock subscription
@@ -283,14 +283,14 @@ When you receive that event or see `unlock_blocked: true`, do this before
 anything else:
 
 1. Ask the user both questions, and wait for the answers:
-   - "Was it you who failed to unlock akdbx three times?"
+   - "Did you make all three failed authentication attempts on the akdbx private pages?"
    - "Do you want a new unlock link?"
 2. Only on a clear yes to both, run
    `akdbx new-unlock-link --user-confirmed` once and give the user the new
    `unlock_url` from its output. The broker cannot verify the user; the flag
    records the user's answers, so never pass it without them.
 3. If the user says it was not them, do not create a link. Tell the user that
-   someone else has the unlock link and tried to guess the master password.
+   someone else may have used a private unlock, pairing or approval link.
    Leave the next step to the user.
 4. If an answer is unclear or no, do not create a link. Ask again only when the
    user brings it up.

@@ -1353,7 +1353,7 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
     announce_identity(broker, args.socket)
     if broker.unlock_blocked:
         # A restored block: the link answers 403, so print no URL.
-        print("Vault locked. The unlock link is blocked after three failed master-password attempts. "
+        print("Vault locked. The unlock link is blocked after three failed authentication attempts. "
               "Ask the user whether they made the failed attempts and want a new link; only after the "
               "user confirms, run: akdbx new-unlock-link --user-confirmed", file=sys.stderr)
     elif args.no_print_unlock_link:

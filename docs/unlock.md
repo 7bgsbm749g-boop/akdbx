@@ -9,7 +9,7 @@ password, and then use the broker normally. The page and URL are
 non-cacheable, request logging is disabled, and the URL token is replaced
 after a successful unlock.
 
-Each link allows three failed master-password attempts in total (0.25.0+).
+Each link allows three failed authentication attempts in total (0.25.0+).
 The third failure blocks the link at once, and time never expires it. While
 it is blocked, `status` reports `unlock_blocked: true` without a link, and
 waiting unlock notifications that opted in get an `akdbx.unlock-blocked`

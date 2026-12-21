@@ -749,7 +749,7 @@ class ThreadingUnixHTTPServer(ThreadingHTTPServer):
 class UnlockState:
     """One private unlock link and its total budget of failed attempts.
 
-    A link allows ``MAX_FAILED_ATTEMPTS`` failed master-password attempts in
+    A link allows ``MAX_FAILED_ATTEMPTS`` failed authentication attempts in
     total, not per minute. The failure that reaches the limit blocks the link
     at once: its token stops working and the broker alerts unlock-notification
     subscribers that asked for blocked events. Time never expires a link, and
@@ -757,7 +757,7 @@ class UnlockState:
     keeps it. Only ``new_link`` (the broker's ``new-unlock-link`` action,
     after the user confirms) makes a new token. Reservations count toward the
     budget, so parallel requests cannot run more than the limit through the
-    vault opener. Only a wrong password or key file counts as a failure.
+    vault opener. Only incorrect credentials count as a failure.
     """
 
     def __init__(
@@ -1012,10 +1012,10 @@ class UnlockState:
 
 BLOCKED_TITLE = "Unlock link blocked"
 BLOCKED_BODY = (
-    "<p>This unlock link is blocked after three failed master-password attempts. "
+    "<p>This unlock link is blocked after three failed authentication attempts. "
     "It can no longer unlock the vault.</p>"
     "<p>Ask your agent for a new unlock link. If you did not make these attempts, "
-    "tell your agent: someone else has this link.</p>"
+    "tell your agent. Someone else may have used a private link.</p>"
 )
 
 
