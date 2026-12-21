@@ -91,7 +91,7 @@ Serve and the [browser native host for authenticator capture](#authenticator-cap
   security pixel check of fill extension 0.5.0 to 0.15.x is removed after
   0.52.0 ([visibility checks](security.md#visibility-checks-what-they-stop)).
   Pairing is held in memory only: a
-  browser or broker restart needs a new pairing with the master password.
+  browser or broker restart needs a new pairing.
 
 ## Broker in its own account (0.79.0)
 
@@ -783,8 +783,8 @@ profiles. For Firefox use the [Firefox build and loading steps](firefox.md).
    address that the native host names: check that it equals `confirm_origin`
    above (or `extension_trust.origin` in `akdbx status`) and click **Trust
    this address**. The popup then shows a code. Choose **Open the
-   pairing page**, check that the page shows the same code, and enter the
-   master password there. If the broker is locked, this also unlocks it.
+   pairing page**, check that the page shows the same code, then use your
+   vault passkey or master password. If the broker is locked, this also unlocks it.
    Pairing lasts until the browser or the broker restarts. The popup footer
    shows the extension version, for example **akdbx extension 0.3.0**.
 

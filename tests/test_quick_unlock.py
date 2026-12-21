@@ -920,3 +920,46 @@ def test_a_vault_with_no_master_password_offers_the_setup_after_its_key_file_unl
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_pairing_requires_confirmation_and_an_assertion_for_that_request(tmp_path):
+    broker, server, socket = serve(tmp_path, vault_file(tmp_path))
+    key = Key()
+    try:
+        page = post(socket, route(broker.unlock_url), {'password': MASTER})[2]
+        assert set_up(socket, page, key)[0] == 200
+        broker.lock()
+        link = route(broker.unlock_url)
+        pair = route(broker.extension._pairing_info(b'a' * 32)['url'])
+        other = route(broker.extension._pairing_info(b'b' * 32)['url'])
+
+        def answer(path, signer=key):
+            return quick_fields(call(socket, 'GET', path)[2], signer)
+
+        def submit(fields, target=pair, origin=ORIGIN):
+            return call(socket, 'POST', target, urlencode(fields), headers={'Origin': origin})[0]
+
+        good = answer(pair)
+        assert submit(good) == 400
+        good['confirmed'] = 'yes'
+        assert submit(good, origin='https://other.example') == 400
+        assert submit(dict(good, password=MASTER)) == 400
+        assert submit(dict(good, hardware='on')) == 400
+        assert submit(dict(answer(link), confirmed='yes')) == 409
+        assert submit(good, target=other) == 409
+        assert submit(good) == 409  # A challenge can be spent only once.
+        assert post(socket, link, answer(pair))[0] == 409
+        assert broker.unlock_link.remaining() == 3
+        assert submit(dict(answer(pair, Key()), confirmed='yes')) == 401
+        assert broker.unlock_link.remaining() == 2
+        assert broker.locked and not broker.extension.approved
+        assert submit(dict(answer(pair), confirmed='yes')) == 200
+        assert not broker.locked and broker.extension.approved == [b'a' * 32]
+        # A different open vault password must fail even when the saved keys still open the file.
+        broker.vault.password = 'different'
+        assert submit(dict(answer(other), confirmed='yes'), target=other) == 409
+        assert broker.extension.approved == [b'a' * 32]
+        assert broker.unlock_link.quick.credentials(RP)
+    finally:
+        server.shutdown()
+        server.server_close()

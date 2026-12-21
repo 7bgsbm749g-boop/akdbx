@@ -750,6 +750,19 @@ change, so other KeePass apps still open it with its own keys.
    it decrypt the keys and open the vault. A touch on another page, even one
    on the same host name such as another `localhost` port, opens nothing.
 
+**Pair and approve with the same key (0.101.0).** On the same broker address,
+check the pairing code and any permissions, tick the confirmation box, then
+select **Pair with a passkey**. This works for the browser extension and
+Android. It also unlocks a locked vault. If the vault is already open, the
+broker checks the saved credentials against the open vault in memory.
+
+You can also select **Approve with a passkey** to approve another website,
+an Android app or a payment processor. **Continue with a passkey** lets you
+set up or remove a [fill approval passkey](fill-approvals.md). Fills above the
+budget still require that separate approval passkey. Each touch works once,
+only for the request on that page. To change the keys that unlock the vault,
+use the original vault credentials as described below.
+
 The secret is like the password: it travels only inside the page's HTTPS
 request (on the relay route, TLS ends at the broker) and is never saved.
 Without the key, the saved file is useless; without the file, the key
@@ -851,7 +864,7 @@ file), each old file keeps its own setups. A broker with no private state folder
 
 ## Failed attempts block the link
 
-Each unlock link allows three failed master-password attempts in total. Time
+Each unlock link allows three failed authentication attempts in total. Time
 does not reset the count, and a link never expires because of time. The third
 failure blocks the link at once: its token stops working, even with the right
 password, and the page says that the link is blocked and that you must ask

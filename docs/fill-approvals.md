@@ -35,8 +35,8 @@ already needs your biometric or screen lock on the phone.
 akdbx approver enroll
 ```
 
-The command prints a private link that works for ten minutes. Open it, enter
-the master password, and select **Create the approval passkey**. Use the passkey
+The command prints a private link that works for ten minutes. Open it, confirm the change with your vault unlock passkey or master password,
+then select **Create the approval passkey**. Use the passkey
 of your phone or a security key, with its biometric or PIN. Do not save it in
 akdbx, in the akdbx browser extension or in the AKDBX Android app: the broker
 refuses a passkey that its own vault holds, because it could then approve its
@@ -70,7 +70,7 @@ longer covers it, and the agent asks again.
 
 `akdbx approver status` shows whether a passkey is set up, how many new entries
 were filled in the last 24 hours, and the open approvals. `akdbx approver
-remove` prints a private link that needs the master password; it removes every
+remove` prints a private link that needs your vault unlock passkey or master password. It removes every
 approval passkey of the vault, and fills then have no budget.
 
 The passkey and the budget belong to one vault file. A broker started with

@@ -225,7 +225,7 @@ with a touch. Never ask for a key file, its path, a key's response or a
 security key secret in chat.
 
 **One link when a browser also needs pairing.** The extension pairing page
-asks for the master password and unlocks a locked vault in the same step. So
+accepts the vault unlock passkey (0.101.0+) or master password and unlocks a locked vault in the same step. So
 when the vault is locked and the browser you will use is not paired
 (`extension_paired: false`, an entry in `extension_pairing`), give the user
 only the pairing link, never an unlock link as well. Register both
@@ -444,7 +444,7 @@ So:
   CAPTCHA-solving service ([You act for the user](#you-act-for-the-user)).
 - If the extension is not paired, `status` gives `extension_pairing` with a code
   and a private link. Give the user the link; they check that the code matches
-  the popup and enter the master password there. Pairing lasts until the browser
+  the popup and use their vault passkey or master password there. Pairing lasts until the browser
   or broker restarts; an idle extension that reconnects keeps its pairing and
   its pending link.
 - Then let an event resume the task instead of asking the user to say
@@ -940,7 +940,7 @@ capability checks and recovery. In short:
 - **Another exact origin for a login:** `add-url` / `remove-url` (metadata only,
   same registrable domain only, with the user's authorization). An origin on
   another site: `add-url --cross-site` (0.62.0+), which saves nothing until the
-  user approves on a private page with the master password.
+  user approves on a private page with the vault passkey or master password.
 - **Move or delete an entry the user named:** `move-entry --to-group GROUP` or
   `delete-entry` (to the recycle bin only), with a fresh handle from a checked
   search result (0.38.0, `entry_organize_protocol: 1`; see

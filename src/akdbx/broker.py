@@ -390,6 +390,7 @@ class Broker:
                     if link is not None:
                         # A security key setup belongs to the unlock that made its page (0.69.0).
                         link.quick.end_setups()
+                        link.quick.end_challenges()
                     self.writes.invalidate_revision()
                     self.writes.keep_receipts()
                     self.targets.pins.clear()

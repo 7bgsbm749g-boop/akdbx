@@ -157,7 +157,7 @@ class QuickUnlock:
     def __init__(self, store, vault: str = '', clock=time.time):
         self.store, self.vault, self.clock = store, vault, clock
         self.pending: dict[str, tuple[str, bytes, float]] = {}  # setup token -> (rp_id, salt, expiry)
-        self.challenges: dict[str, tuple[str, float]] = {}  # unlock challenge -> (rp_id, expiry)
+        self.challenges: dict[str, tuple[str, float, str]] = {}  # challenge -> (rp_id, expiry, action)
         # Page loads run on several threads: tokens and challenges change only under this lock.
         self.lock = threading.Lock()
 
@@ -271,13 +271,13 @@ class QuickUnlock:
             return None
         return item[1]
 
-    def new_challenge(self, rp_id: str, lifetime: float = 600.0) -> bytes:
-        """A one-time WebAuthn challenge for one unlock page."""
+    def new_challenge(self, rp_id: str, lifetime: float = 600.0, *, action: str = '') -> bytes:
+        """Bind a one-time challenge to the page's route and request token."""
         challenge = os.urandom(CHALLENGE_BYTES)
         with self.lock:
             now = self.clock()
             self.challenges = {k: v for k, v in self.challenges.items() if v[1] > now}
-            self.challenges[b64u(challenge)] = (rp_id, now + lifetime)
+            self.challenges[b64u(challenge)] = (rp_id, now + lifetime, action)
             while len(self.challenges) > MAX_PENDING:
                 del self.challenges[next(iter(self.challenges))]
         return challenge
@@ -320,7 +320,7 @@ class QuickUnlock:
                           sort_keys=True).encode('ascii')
 
     def verify(self, rp_id: str, origin: str, credential: bytes, client_data: bytes, authenticator_data: bytes,
-               signature: bytes) -> None:
+               signature: bytes, *, action: str = '') -> None:
         """Check the key's signed answer for this page.
 
         Raise QuickUnlockError (no attempt) when no setup exists for the key or the
@@ -339,8 +339,8 @@ class QuickUnlock:
             raise BadAssertion() from None
         with self.lock:
             item = self.challenges.pop(challenge, None) if isinstance(challenge, str) else None
-        if item is None or item[0] != rp_id or item[1] <= self.clock():
-            raise QuickUnlockError('this unlock page expired; reload it and try again')
+        if item is None or item[0] != rp_id or item[1] <= self.clock() or item[2] != action:
+            raise QuickUnlockError('this page expired; reload it and try again')
         if (data.get('type') != 'webauthn.get' or not isinstance(data.get('origin'), str)
                 or _origin(data['origin']) != _origin(origin) or data.get('crossOrigin') is True
                 or len(authenticator_data) < 37

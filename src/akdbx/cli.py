@@ -682,7 +682,7 @@ def parser() -> argparse.ArgumentParser:
         if name == 'add-url':
             command.add_argument('--cross-site', action='store_true',
                                  help='the origin is on another site: stage it and return a private approval page; '
-                                      'only the user\'s approval there, with the master password, saves it (broker 0.62.0+)')
+                                      'only the user\'s approval there, with the vault passkey or master password, saves it (broker 0.62.0+)')
             page_lifetime.add_argument(command)
         command.add_argument('handle', help='fresh selected-entry handle from search')
     for name in ENTRY_MOVES:

@@ -1723,7 +1723,7 @@ class Setup:
                   f'asks you to confirm it. Confirm only {origin}, the address of this broker; then akdbx reads the '
                   'broker key from that address over HTTPS. Never confirm another address.', 'fill')
         self.step('Pair the extension once per browser session: click the akdbx toolbar button, choose Open the '
-                  'pairing page, check that the page shows the same code, and enter the master password there.',
+                  'pairing page, check that the page shows the same code, and use the vault passkey or master password there.',
                   'fill')
         return result
 

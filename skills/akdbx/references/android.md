@@ -309,7 +309,7 @@ One rule for every app: prove first, otherwise approve once. Require
    The page shows the app's name, package, signing key fingerprint, and the
    login's title, username, saved website and group, and says that the app
    can read what goes into its own web view. Decline takes one click; Approve
-   needs the master password, so you can never approve your own request.
+   needs the vault passkey or master password, so you can never approve your own request.
 3. With an existing approval or after `state: "saved"`, search again for a
    fresh handle. Run `akdbx android pin --device NAME --mode login
    --username-field ID --field ID` with the node ids from `android inspect`
@@ -492,11 +492,10 @@ Pairing always requires the user's approval on a private page.
    Use the 32 hexadecimal digits from the receipt's `device` field. A short
    code selects a browser. An unlock event cannot confirm pairing. Give the user the private link and
    end the turn. They check the broker, device code and the
-   listed rights, then enter the master password (and any key) to approve —
-   never open the page or enter the password yourself. The approval also unlocks
-   a locked broker. Because approval needs the master password, you can never
-   approve your own request, and nothing is granted until the user does. The
-   agent resumes on `akdbx.android-paired`. Check `android pairing-status DEVICE`
+   listed rights, then use their vault unlock passkey (0.101.0+) or master
+   password and any required key. Never open or operate this page yourself.
+   Approval also unlocks a locked broker. When the agent resumes on
+   `akdbx.android-paired`, check `android pairing-status DEVICE`
    again. The user selects **Check approval** on the phone to prove its key.
 3. `akdbx android unpair CODE` revokes the phone; **Forget this broker** in the
    app removes the device key. Re-pair with **Show device code** after a lock

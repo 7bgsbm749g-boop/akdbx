@@ -1,7 +1,7 @@
 """Private approval pages: the one place where the user widens trust (0.62.0, 0.64.0).
 
 An agent stages a request; this page shows exactly what would widen, in plain
-words. Decline takes one click. Approve also takes the master password: the
+words. Decline takes one click. Approve also requires vault credentials: the
 agent holds this page's link, so a click alone could come from the agent, and
 the agent never knows the master password. As on the pairing page, a wrong
 password counts toward the unlock link's three failed attempts; a block or a
@@ -26,7 +26,6 @@ from urllib.parse import urlsplit
 
 from .portal import field
 
-MAX_BODY = 4096
 LINK_ENDED = 'unlock link blocked or replaced; start again'
 GONE = dict(
     saved='This request was already approved. You may close this page.',
@@ -34,7 +33,7 @@ GONE = dict(
     stale='The vault changed after this page opened, so nothing was changed. Ask the agent for a new approval page.',
     failed='The change could not be confirmed. Ask the agent to check the result before it tries again.',
     expired='This page has expired or is no longer valid. Ask the agent for a new approval page.')
-BLOCKED = ('<p>Master-password attempts are blocked after three failures. Ask your agent for a new unlock '
+BLOCKED = ('<p>Authentication attempts are blocked after three failures. Ask your agent for a new unlock '
            'link, then for a new approval page. If you did not make these attempts, tell your agent: '
            'someone else has the link.</p>')
 ENDED = ('This page ended when the unlock link was blocked or replaced. Nothing was changed. '
@@ -211,7 +210,7 @@ def _read_form(handler, writes):
     ``read`` says that the headers were acceptable and a read was tried.
     """
     from .totp import https_origin
-    from .web_unlock import body_limit, is_multipart, read_body
+    from .web_unlock import MAX_BODY, body_limit, is_multipart, read_body
     try:
         sender = handler.headers.get('Origin')
         base = getattr(writes, 'public_base', None)
@@ -234,8 +233,10 @@ def _read_form(handler, writes):
 def handle_approval(handler, state) -> bool:
     from .unlock_keys import ChallengeChanged, held_keys_match, vault_seed
     from .hardware_key import HardwareKeyError
-    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, NO_CHALLENGE, _page, _submit, display_name,
-                             hardware_problem, keys_section, parse_unlock_body, unlock_credentials)
+    from .web_unlock import (HARDWARE_CHANGED, NO_CHALLENGE, _page, _submit, display_name,
+                             hardware_problem, keys_section, parse_unlock_body, page_credentials, quick_button, quick_vault,
+                             QuickUnlockError)
+    from pykeepass.exceptions import CredentialsError
     from .writes import expiry_text
     page_kind = PAGES.get(urlsplit(handler.path).path)
     if page_kind is None:
@@ -325,8 +326,9 @@ def handle_approval(handler, state) -> bool:
             current()
             gone()
 
+    action = page_kind.route + '?token=' + html.escape(token, quote=True)
+
     def form(error=''):
-        action = page_kind.route + '?token=' + html.escape(token, quote=True)
         message = f'<p class="error" role="alert">{html.escape(error)}</p>' if error else ''
         stamp = expiry_text(expires_at) if expires_at is not None else ''
         expiry = (f'<p class="page-expiry" id="page-expiry">This page works until '
@@ -338,9 +340,10 @@ def handle_approval(handler, state) -> bool:
                   f'method="post" action="{action}" autocomplete="off"')
         explained = page.body(offers_send)
         box = page.send_box() if offers_send else ''
+        quick = quick_button(state, action, 'Approve with a passkey')
         return (f'{message}{expiry}{explained}'
-                f'<form {common}{encoding}><input type="hidden" name="decision" value="approve">' + box
-                + field('Master password', 'password', autocomplete='current-password', autofocus=True,
+                f'<form {common}{encoding}><input type="hidden" name="decision" value="approve">' + box + quick
+                + field('Master password', 'password', autocomplete='current-password', autofocus=not quick,
                         required=not keys) + keys
                 + _submit('Approve', 'Approving…') + '</form>'
                 f'<form {common}><input type="hidden" name="decision" value="decline">'
@@ -364,13 +367,13 @@ def handle_approval(handler, state) -> bool:
             if values:
                 raise ValueError
             password = keys = None
-        elif decision == ['approve'] and set(values) <= {'password', 'send'} | KEY_FIELDS:
+        elif decision == ['approve']:
             choice = values.pop('send', None)
             if choice not in (None, ['yes']) or choice is not None and not offers_send:
                 raise ValueError
             send_too = choice == ['yes']
-            password, keys = unlock_credentials(values, state.keyfile)
-            if password is None and not by_keys():
+            quick, password, keys = page_credentials(values, state)
+            if not quick and password is None and not by_keys():
                 raise ValueError  # The open vault has a master password: it decides.
         else:
             raise ValueError
@@ -396,7 +399,7 @@ def handle_approval(handler, state) -> bool:
         if state.blocked:
             send(HTTPStatus.FORBIDDEN, BLOCKED)
         else:
-            send(HTTPStatus.TOO_MANY_REQUESTS, form('Another master-password attempt is in progress. Wait for its result.'))
+            send(HTTPStatus.TOO_MANY_REQUESTS, form('Another authentication attempt is in progress. Wait for its result.'))
         return True
     try:
         with state.unlock_lock:
@@ -416,7 +419,10 @@ def handle_approval(handler, state) -> bool:
                 return True
             keys_used = keys is not None
             try:
-                if by_keys(vault):
+                if quick:
+                    quick_vault(state, quick, action, held=vault)
+                    ok = True
+                elif by_keys(vault):
                     if keys is not None and keys.broker_key and hasattr(handler, 'server'):  # the key's touch
                         from .hardware_key import TOUCH_TIMEOUT
                         handler.server.extend_request(handler.request, TOUCH_TIMEOUT + 20)
@@ -425,6 +431,12 @@ def handle_approval(handler, state) -> bool:
                     held = getattr(vault, 'password', None)
                     ok = isinstance(held, str) and bool(held) and isinstance(password, str) and hmac.compare_digest(
                         password.encode('utf-8'), held.encode('utf-8'))
+            except CredentialsError:
+                ok = False
+            except QuickUnlockError as exc:
+                state.cancel_attempt(attempt)
+                send(HTTPStatus.CONFLICT, form(str(exc)[:1].upper() + str(exc)[1:] + '.'))
+                return True
             except (ChallengeChanged, HardwareKeyError) as exc:
                 # No response, or one for another challenge: not a failed attempt.
                 state.cancel_attempt(attempt)
@@ -445,6 +457,7 @@ def handle_approval(handler, state) -> bool:
                     send(HTTPStatus.FORBIDDEN, BLOCKED)
                     return True
                 send(HTTPStatus.UNAUTHORIZED, form(
+                    'The security key could not be verified.' if quick else
                     'Check the master password, key file and hardware key.' if keys_used
                     else 'The master password is not correct.'))
                 return True

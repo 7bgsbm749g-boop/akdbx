@@ -247,22 +247,65 @@ def hardware_problem(exc, computer: str) -> str:
     return f"The hardware key did not answer: {exc}." + tail
 
 
-def quick_unlock_form(state, action: str) -> str:
-    """The unlock page's security-key form, when a key is set up for this address."""
+def quick_button(state, action: str, label: str, *, unlock=False) -> str:
+    """Only offer credentials enrolled for this vault and address."""
     rp = state.rp_id
     saved = state.quick.credentials(rp) if rp and state.quick.vault else []
     if not saved:
         return ''
-    challenge = b64u(state.quick.new_challenge(rp))
-    hidden = ''.join(f'<input type="hidden" name="{name}">' for name in sorted(QUICK_FIELDS))
-    return ('<form data-unlock-form data-quick-form method="post" action="' + action + '" autocomplete="off">'
-            + hidden + '<button type="submit" class="portal-submit unlock-submit"'
+    challenge = b64u(state.quick.new_challenge(rp, action=action))
+    kind = 'submit' if unlock else 'button'
+    return (f'<button type="{kind}" class="portal-submit unlock-submit"'
             f' data-quick-credentials="{html.escape(_compact(saved), quote=True)}" data-rp="{html.escape(rp, quote=True)}"'
             f' data-challenge="{challenge}"'
-            ' data-idle-label="Unlock with a security key" data-busy-label="Waiting for the security key\u2026">'
-            '<span class="button-label">Unlock with a security key</span>'
+            f' data-idle-label="{label}" data-busy-label="Waiting for the security key…">'
+            f'<span class="button-label">{label}</span>'
             '<span class="portal-progress unlock-progress" role="progressbar" aria-label="Waiting for the security key"'
-            ' hidden></span></button></form><p class="setup-note quick-or">Or unlock with the master password:</p>')
+            ' hidden></span></button>')
+
+
+def quick_unlock_form(state, action: str) -> str:
+    button = quick_button(state, action, 'Unlock with a security key', unlock=True)
+    if not button:
+        return ''
+    return (f'<form data-unlock-form data-quick-form method="post" action="{action}" autocomplete="off">'
+            f'{button}</form><p class="setup-note quick-or">Or unlock with the master password:</p>')
+
+
+def quick_vault(state, quick, action, *, held=None):
+    """Verify a fresh assertion, then open the file or check the vault already in memory."""
+    from pykeepass.exceptions import CredentialsError
+    from .unlock_keys import held_keys_match
+    credential, prf, client, authenticator, signature = quick
+    try:
+        state.quick.verify(state.rp_id, state.origin, credential, client, authenticator, signature, action=action)
+    except BadAssertion:
+        raise CredentialsError('the security key answer is not valid for this page') from None
+    password, material = state.quick.open(state.rp_id, credential, prf)
+    keys = UnlockKeys(material=material) if material is not None else None
+    if held is not None:
+        # Only the file can tell us a setup is obsolete. Never remove one on an in-memory mismatch.
+        if not held_keys_match(held, password, keys):
+            raise QuickUnlockError('this key does not match the open vault')
+        return held
+    try:
+        return call_opener(state, password, keys)
+    except CredentialsError:
+        try:
+            state.quick.forget(state.rp_id, credential)
+        except OSError:
+            pass
+        raise Stale() from None
+
+
+def page_credentials(values, state):
+    """A pairing or approval accepts exactly one way to authenticate."""
+    quick = quick_credentials(values)
+    if quick:
+        return quick, None, None
+    if set(values) - KEY_FIELDS - {'password'}:
+        raise ValueError
+    return None, *unlock_credentials(values, state.keyfile)
 
 
 def _registration_id(text: str) -> bytes:
@@ -927,6 +970,7 @@ class UnlockState:
             return True
 
     def record_success(self, attempt: int) -> None:
+        self.quick.end_challenges()
         with self.lock:
             self.pending.discard(attempt)
             self.token = secrets.token_urlsafe(32)
@@ -1549,27 +1593,6 @@ def handler_for(state: UnlockState):
         def _bad_request(self) -> None:
             self._send(HTTPStatus.BAD_REQUEST, _page("Invalid request", "<p>The request was rejected.</p>"))
 
-        def _quick_open(self, quick):
-            """Open the vault with the keys that a security key's secret decrypts."""
-            from pykeepass.exceptions import CredentialsError
-            credential, prf, client, authenticator, signature = quick
-            try:
-                # The key's signature for this page's challenge and origin comes first: a
-                # touch on another page, even on the same host name, opens nothing.
-                state.quick.verify(state.rp_id, state.origin, credential, client, authenticator, signature)
-            except BadAssertion:
-                raise CredentialsError('the security key answer is not valid for this page') from None
-            password, material = state.quick.open(state.rp_id, credential, prf)
-            try:
-                return call_opener(state, password, UnlockKeys(material=material) if material is not None else None)
-            except CredentialsError:
-                # The vault's password or keys changed: this setup can never open it again.
-                try:
-                    state.quick.forget(state.rp_id, credential)
-                except OSError:
-                    pass
-                raise Stale() from None
-
         def _quick_route(self) -> bool:
             """``/quick-unlock``: set up or remove security keys, only with the token of an unlock page."""
             if urlsplit(self.path).path != '/quick-unlock':
@@ -1740,7 +1763,8 @@ def handler_for(state: UnlockState):
                         from .hardware_key import TOUCH_TIMEOUT
                         self.server.extend_request(self.request, TOUCH_TIMEOUT + 20)
                     try:
-                        vault = self._quick_open(quick) if quick else call_opener(state, password, keys)
+                        vault = (quick_vault(state, quick, '?token=' + submitted_token) if quick
+                                 else call_opener(state, password, keys))
                     except Exception as exc:
                         from .hardware_key import HardwareKeyError
                         if isinstance(exc, QuickUnlockError):
@@ -1789,8 +1813,6 @@ def handler_for(state: UnlockState):
 
                     state.broker.unlock(vault)
                     state.record_success(attempt)  # invalidate the submitted URL
-                    # Pages from before this unlock are old: their security-key challenges end here.
-                    state.quick.end_challenges()
                     # Only a master-password unlock gets a setup token (0.68.0): a held key never adds
                     # more keys. A hidden setup shows only when this unlock's own form asked for it.
                     self._send(HTTPStatus.OK, unlocked_page(
