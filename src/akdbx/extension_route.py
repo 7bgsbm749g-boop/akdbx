@@ -317,7 +317,9 @@ def owner_on_site(owner_origin, frame_url):
 
     A hosted card page can move inside its iframe from its first URL to another
     host of the same registrable domain (a processor's payment and session hosts).
-    An src on another site, an IP or a public suffix refuses.
+    The frame's own exact origin always passes (also an IP); any other origin
+    passes only on the frame's registrable domain, so another site, another IP
+    or a public suffix refuses.
     """
     try:
         owner, frame = _origin(owner_origin), _origin(frame_url)

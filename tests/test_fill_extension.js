@@ -1796,10 +1796,14 @@ test("a card frame that moved inside its iframe binds its owner through the owne
   };
   const card = {tab_id: 7, document_id: "CARD", top_url: top, frame_url: null, kind: "card",
     spec: {selector: "#number", field: "cc-number"}};
-  // The owner's src origin goes to the broker, which checks it against the card frame's site.
+  // The owner's src origin goes to the broker, which checks it against the card frame's site; the
+  // frame's own origin keeps the earlier reply.
   const reply = await pin(card);
   assert.equal(reply.ok, true);
   assert.equal(reply.owner_origin, "https://start.example.net");
+  owned = {id: "o".repeat(32), origin: "https://pay.example.net"};
+  assert.equal("owner_origin" in await pin(card), false);
+  owned = {id: "o".repeat(32), origin: "https://start.example.net"};
   // The probe's nonce and the exact frame and top URLs go to the merchant page's guard.
   const call = scripts.find(s => String(s.func || "").includes(".guardOwned("));
   assert.deepEqual(JSON.parse(JSON.stringify(call.args)), ["probe", "nonce", processor, top]);

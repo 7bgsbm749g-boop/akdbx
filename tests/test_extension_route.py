@@ -2588,13 +2588,20 @@ def test_checkout_address_opt_in_binds_processor_and_rechecks_approval(monkeypat
         assert not pin(frame, address_processor=True, frame_url=extension.chain(5, frame)[-1]['url'])['ok']
     assert not pin('PAY', address_processor=True, frame_url=HABANERO, field='tel', phone_digit=1, of_last=4)['ok']
     assert fill(pin('PAY', address_processor=True, frame_url=HABANERO))['ok']
+    # An owner that the probe bound: an iframe src on the frame's site keeps the pin, another site refuses.
+    extension.owner_origin = 'https://m.stripe.com'
+    assert fill(pin('PAY', address_processor=True, frame_url=HABANERO))['ok']
+    extension.owner_origin = 'https://evil.example.net'
+    assert pin('PAY', address_processor=True, frame_url=HABANERO) == refusal('frame-owner', 'identity fill')
+    assert not broker.extension.pins and not extension.pins
+    extension.owner_origin = None
     approved = [custom]
     monkeypatch.setattr(broker.extension, '_approved_processors', lambda: approved)
     target = pin('CUSTOM', address_processor=True, frame_url=custom + '/address')
     assert target['ok']
     approved.clear()
     assert not fill(target)['ok']
-    assert extension.filled == [dict(value='Synthetic')]
+    assert extension.filled == [dict(value='Synthetic')] * 2
 
 
 def test_only_discovered_checkout_frames_accept_a_digest(monkeypatch):

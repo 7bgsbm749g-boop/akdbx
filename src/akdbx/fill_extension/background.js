@@ -785,7 +785,8 @@ async function pin(message) {
       if (typeof guardId !== "string") {
         const owned = await ownedGuard(message.tab_id, chain, frameURL, message.top_url);
         guardId = owned ? owned.id : null;
-        ownerOrigin = owned ? owned.origin : null;
+        // The frame's own origin keeps the reply of fill extension 0.30.1; only another one needs the broker's check.
+        ownerOrigin = owned && owned.origin !== new URL(frameURL).origin ? owned.origin : null;
       }
       held = typeof guardId === "string" ? await frameGuardCheck(message.tab_id, chain, pinId, guardId) : false;
     } catch {
