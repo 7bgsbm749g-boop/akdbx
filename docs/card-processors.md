@@ -15,9 +15,13 @@ the agent verified, below frames of that page's origin (`card_frame_rule:
 An approval on the user's list covers the processor's whole site (0.98.0): the
 approved origin and every other HTTPS origin of its registrable domain on the
 default port, so a processor that moves its card page between its own hosts
-(for example from a payment host to a session host) needs one approval. Another
-port, an IP, or a host that is not on the approved origin's registrable domain
-needs its own approval. Built-in origins stay exact.
+(for example from a payment host to a session host) needs one approval. An
+approved origin with a port covers only itself, and a host on another
+registrable domain needs its own approval (IP addresses and public suffixes are
+never approvable). Built-in origins stay exact. To withdraw a site, delete
+every line of that site: two approved hosts of one site (from an older release,
+or two list entries after a sync) each cover it. A trusted user may send any
+origin that the list covers to the built-in list; the submission stays exact.
 
 A processor origin is an exact serialized HTTPS origin on a registrable domain:
 no path, query, user name or trailing slash, lower case, port 443 left out, a

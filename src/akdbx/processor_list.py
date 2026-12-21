@@ -31,14 +31,15 @@ import struct
 from datetime import datetime, timezone
 from importlib import resources
 
-from .card_processor import PROCESSOR_ORIGINS, processor_origin
+from .card_processor import PROCESSOR_ORIGINS, approved_covers, processor_origin
 from .processor_records import ACTIONS, MESSAGE_HEADER, NAMESPACE, TIME, RecordError, message as _message
 from .versions import live_entries
 
 LIST_TITLE = 'akdbx: approved payment processors'
 LIST_MARKER = 'akdbx.approved-processors'
 LIST_HEADER = ('Payment processor addresses that akdbx may fill card fields into, on any shop.\n'
-               'One address per line; each covers its company\'s whole site. Delete a line to withdraw it.')
+               'One address per line; each covers its company\'s whole site (an address with a port covers only '
+               'itself). To withdraw a site, delete every line of that site.')
 KEY_TITLE = 'akdbx: card processor submission key'
 KEY_MARKER = 'akdbx.submission-key'
 KEY_PRIVATE = 'akdbx.submission-key.private'
@@ -296,6 +297,7 @@ def submission_state(vault, origin, remove):
         return 'remove'
     if origin in PROCESSOR_ORIGINS:
         raise ListError('this processor is already on the built-in list')
-    if origin not in vault_origins(vault):
+    # The built-in list stays exact; any origin that the user's list covers (its site) may be sent.
+    if not approved_covers(origin, vault_origins(vault)):
         raise ListError('send only a processor that is on your approved list in the vault')
     return 'add'

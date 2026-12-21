@@ -281,8 +281,9 @@ def approved_covers(origin, approved):
     One approval is for the processor's whole site: an approved origin covers
     every HTTPS origin of its registrable domain on the default port (a
     processor's payment, session and card hosts). The origin itself always
-    passes; a host with no registrable domain (an IP, a public suffix) needs an
-    exact match. The built-in list stays exact: see ``PROCESSOR_ORIGINS``.
+    passes; an approved origin with a port covers only itself, and a host with
+    no registrable domain is never covered by another. The built-in list stays
+    exact: see ``PROCESSOR_ORIGINS``.
     """
     if origin in approved:
         return True

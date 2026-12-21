@@ -101,9 +101,29 @@ def test_one_approval_covers_every_host_of_the_processors_site():
     assert frame_kind(top, 'https://b.github.io/x', ('https://a.github.io',)) is None
     assert frame_kind(top, 'https://pay.example.co.uk/x', ('https://cards.example.co.uk',)) == 'processor'
     assert frame_kind(top, 'https://pay.other.co.uk/x', ('https://cards.example.co.uk',)) is None
-    assert frame_kind(top, 'https://203.0.113.9/x', ('https://203.0.113.9',)) == 'processor'
+    # An approval with a port covers only itself.
+    assert frame_kind(top, 'https://pay.processor.test:8443/x', ('https://pay.processor.test:8443',)) == 'processor'
+    assert frame_kind(top, 'https://other.processor.test/x', ('https://pay.processor.test:8443',)) is None
     # The built-in list stays exact.
     assert frame_kind(top, 'https://m.stripe.com/x') is None
+
+
+def test_both_routes_take_another_host_of_an_approved_site():
+    from akdbx.browser_card import checkout_relation
+    from akdbx.extension_route import address_route
+    top, frame = 'https://shop.example.test/checkout', 'https://hpp.processor.test/card'
+    approved = (PROCESSOR,)
+    chain = [{'url': top}, {'url': frame}]
+    card_route(chain, approved)
+    address_route(chain, approved)
+    request = dict(top_url=top, frame_url=frame)
+    assert checkout_relation('card', request, approved) == 'processor'
+    assert checkout_relation('identity', dict(request, address_processor=True), approved) == 'address'
+    other = [{'url': top}, {'url': 'https://hpp.other-processor.test/card'}]
+    for check in (card_route, address_route):
+        with pytest.raises(ExtensionError):
+            check(other, approved)
+    assert checkout_relation('card', dict(request, frame_url=other[1]['url']), approved) is None
 
 
 def test_frame_kind_and_card_route_take_the_vault_list():
@@ -162,7 +182,8 @@ def test_stage_writes_nothing_and_the_page_shows_the_processor_and_the_shop(depl
     code, body = call(socket, 'GET', page(result))
     assert code == 200
     for shown in ('Approve a payment processor', '<strong>processor.test</strong>', PROCESSOR,
-                  'https://shop.example.test', 'Approve', 'Decline', 'name="password"', 'KeePassXC'):
+                  'https://shop.example.test', 'Approve', 'Decline', 'name="password"', 'KeePassXC',
+                  'every address of <strong>processor.test</strong>', 'delete every line of that site'):
         assert shown in body
     # No trusted submission key in this vault: no box to send it on.
     assert 'name="send"' not in body
@@ -320,6 +341,10 @@ def test_send_command_signs_only_an_origin_from_the_vault_list(deployed, monkeyp
     assert status(broker, result)['state'] == 'pending' and 'submission' not in status(broker, result)
     assert approve(socket, result)[0] == 200
     assert status(broker, result)['submission']['origin'] == PROCESSOR
+    # Another host of the approved site is covered, so it may be sent; the submission names it exactly.
+    sibling = send(broker, origin='https://cards.processor.test')
+    assert sibling['ok'] and sibling['submission_action'] == 'add'
+    assert 'approved list in the vault' in send(broker, origin='https://cards.other-processor.test')['error']
     removal = send(broker, origin=PROCESSOR_ORIGINS[0], remove=True)
     assert approve(socket, removal)[0] == 200
     assert set(status(broker, removal)['submission']) == {'action', 'origin', 'removed', 'signature'}
@@ -469,7 +494,7 @@ def test_an_extension_card_pin_stops_when_the_user_withdraws_its_processor(monke
     pin = SimpleNamespace(closed=False, expires=130.0, created=99.0, kind='card', tab_id=1, document_id='D',
                           chain=[{'url': 'https://shop.example.test/checkout'}, {'url': PROCESSOR + '/frame'}],
                           pin_id='P', spec={}, channel=Channel(), top_url='https://shop.example.test/checkout')
-    monkeypatch.setattr(processor_list, 'vault_origins', lambda vault: (PROCESSOR,))
+    monkeypatch.setattr(processor_list, 'vault_origins', lambda vault: ('https://cards.processor.test',))
     assert hub._deliver(pin, ['synthetic-value'], lambda: True, 120.0) == 'filled' and sealed == ['fill:P']
     monkeypatch.setattr(processor_list, 'vault_origins', lambda vault: ())
     assert hub._deliver(pin, ['synthetic-value'], lambda: True, 120.0) == 'refused' and sealed == ['fill:P']

@@ -114,6 +114,8 @@ class ProcessorPage:
         from .processor_list import site_of
         self.mode, self.origin = op.values['mode'], op.values['origin']
         self.shop, self.site = op.values.get('shop'), site_of(self.origin) or self.origin
+        # An origin with a port covers only itself (card_processor.approved_covers).
+        self.whole_site = urlsplit(self.origin).port is None
         self.title = {'approve': 'Approve a payment processor',
                       'send-add': "Submit a payment processor to the built-in list",
                       'send-remove': "Request removal from the built-in processor list"}[self.mode]
@@ -133,12 +135,16 @@ class ProcessorPage:
             rows = _rows((('Payment processor', (self.site,)), ('Exact address', self.origin),
                           ('Where the agent met it', self.shop + ' (as the agent reports)')))
             return (f'<p>An agent asks to let card details go to a payment processor\'s card form.</p>{rows}'
-                    f'<p>If you approve, the broker may fill card fields in card frames from every address of '
-                    f'<strong>{site}</strong> (this one: <strong>{origin}</strong>) on any shop, for every card. '
-                    'Each fill still goes '
+                    + (f'<p>If you approve, the broker may fill card fields in card frames from every address of '
+                       f'<strong>{site}</strong> (this one: <strong>{origin}</strong>) on any shop, for every card. '
+                       if self.whole_site else
+                       f'<p>If you approve, the broker may fill card fields in card frames from <strong>{origin}</strong> '
+                       '(the company <strong>' + site + '</strong>) on any shop, for every card. ')
+                    + 'Each fill still goes '
                     'only to the checkout page that the agent verified. Approve only if you know that this company '
                     'takes card payments for shops. You can remove it later in KeePassXC: the entry '
-                    '\u201cakdbx: approved payment processors\u201d, one line per address.</p>')
+                    '\u201cakdbx: approved payment processors\u201d, one line per address; to withdraw a site, '
+                    'delete every line of that site.</p>')
         rows = _rows((('Payment processor', (self.site,)), ('Exact address', self.origin)))
         if self.mode == 'send-add':
             what = ('add this address to akdbx\'s built-in list, for all users. '
@@ -156,7 +162,8 @@ class ProcessorPage:
 
     def approved(self):
         if self.mode == 'approve':
-            return (f'Approved. The broker can now fill card fields in frames from {self.site} addresses. '
+            where = f'{self.site} addresses' if self.whole_site else self.origin
+            return (f'Approved. The broker can now fill card fields in frames from {where}. '
                     'You may close this page.')
         return 'Approved and signed. The agent opens the pull request now. You may close this page.'
 
