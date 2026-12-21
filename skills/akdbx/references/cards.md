@@ -279,7 +279,13 @@ poll. The page shows the processor's registrable domain, its exact origin
 and the shop. Approve needs the master password, so you can never approve
 your own request. After `state: "saved"` pin and fill as for a listed
 processor. The approval is one line in the vault entry "akdbx: approved
-payment processors"; `akdbx processors list` shows both lists. A trusted user
+payment processors"; `akdbx processors list` shows both lists. From 0.98.0
+one approval covers the processor's whole site: every HTTPS host of the
+approved origin's registrable domain on the default port (an approval of
+`https://payments.example.com` also covers `https://hpp.example.com`). Do not
+ask the user to approve another host of a site that is already approved;
+`processors approve` refuses it. Another port, an IP or a host whose site is a
+public suffix needs its own exact approval; the built-in list stays exact. A trusted user
 can also send an approved origin to the built-in list (see
 [card processors](../../../docs/card-processors.md)); never send one unless
 the user asks.
@@ -309,7 +315,7 @@ every frame:
   `…/payment/start;jsessionid=…` session URL), so the owner's `src` no longer
   names the frame's document. The owner's `src` must then be an HTTPS URL on
   the same site (registrable domain) as the card frame's document (from akdbx
-  0.97.2, fill extension 0.30.2; before, the same exact origin): for example
+  0.98.0, fill extension 0.30.2; before, the same exact origin): for example
   a Worldpay page whose `src` is on `payments.worldpay.com` and whose session
   page is on `hpp.worldpay.com`. The extension's owner probe (a fresh nonce
   posted into each child window of the merchant page, which only the card

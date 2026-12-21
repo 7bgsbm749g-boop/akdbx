@@ -275,12 +275,35 @@ def resolve_frame(cdp, session, request, error):
     return dict(request, frame_url=url)
 
 
+def approved_covers(origin, approved):
+    """True when the user's approved list covers this exact HTTPS origin.
+
+    One approval is for the processor's whole site: an approved origin covers
+    every HTTPS origin of its registrable domain on the default port (a
+    processor's payment, session and card hosts). The origin itself always
+    passes; a host with no registrable domain (an IP, a public suffix) needs an
+    exact match. The built-in list stays exact: see ``PROCESSOR_ORIGINS``.
+    """
+    if origin in approved:
+        return True
+    parsed = urlsplit(origin)
+    site = registrable_domain(parsed.hostname)
+    if site is None or parsed.port is not None:
+        return False
+    for line in approved:
+        other = urlsplit(line)
+        if other.port is None and registrable_domain(other.hostname) == site:
+            return True
+    return False
+
+
 def address_allowed(top_url, frame_url, approved):
-    """A separate opt-in for an exact, trusted processor origin. No sibling-site grant."""
+    """A separate opt-in for a trusted processor origin (built-in, or covered by an approval). No grant
+    to the top page's sibling sites."""
     from .page_url import FRAME_LIMIT
     origin = https_origin(frame_url, limit=FRAME_LIMIT)
     return (origin is not None and origin != https_origin(top_url)
-            and (origin in PROCESSOR_ORIGINS or origin in approved))
+            and (origin in PROCESSOR_ORIGINS or approved_covers(origin, approved)))
 
 
 def frame_kind(top_url, frame_url, approved=()):
@@ -288,7 +311,7 @@ def frame_kind(top_url, frame_url, approved=()):
 
     'merchant': the top page's own origin; 'site': another origin of the top
     page's registrable domain; 'processor': a processor origin on the built-in
-    list or in ``approved`` (the user's vault list); None refuses (not HTTPS,
+    list or covered by ``approved`` (the user's vault list, ``approved_covers``); None refuses (not HTTPS,
     another site, or a host with no registrable domain such as an IP, which
     then needs the exact top origin).
     """
@@ -300,7 +323,7 @@ def frame_kind(top_url, frame_url, approved=()):
     site = registrable_domain(urlsplit(frame).hostname)
     if site is not None and site == registrable_domain(urlsplit(top).hostname):
         return 'site'
-    return 'processor' if frame in PROCESSOR_ORIGINS or frame in approved else None
+    return 'processor' if frame in PROCESSOR_ORIGINS or approved_covers(frame, approved) else None
 
 
 # Executed on the actual iframe element in its merchant parent's isolated world.

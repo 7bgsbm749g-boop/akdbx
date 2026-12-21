@@ -13,7 +13,7 @@ from importlib import resources
 import pytest
 
 from akdbx import card_processor, processor_list, processor_records
-from akdbx.card_processor import frame_kind
+from akdbx.card_processor import address_allowed, frame_kind
 from conftest import TEST_PROCESSORS as PROCESSOR_ORIGINS
 from akdbx.extension_route import ExtensionError, card_route
 from akdbx.processor_records import RecordError
@@ -84,8 +84,30 @@ def test_frame_kind_takes_the_vault_list_as_well_as_the_built_in_list():
     top = 'https://shop.example.test/checkout'
     assert frame_kind(top, PROCESSOR + '/card') is None
     assert frame_kind(top, PROCESSOR + '/card', (PROCESSOR,)) == 'processor'
-    assert frame_kind(top, 'https://other.processor.test/card', (PROCESSOR,)) is None
     assert frame_kind(top, PROCESSOR_ORIGINS[0] + '/x') == 'processor'
+
+
+def test_one_approval_covers_every_host_of_the_processors_site():
+    top = 'https://shop.example.test/checkout'
+    approved = (PROCESSOR,)
+    for frame in ('https://other.processor.test/card', 'https://processor.test/x', 'https://a.b.processor.test/'):
+        assert frame_kind(top, frame, approved) == 'processor', frame
+        assert address_allowed(top, frame, approved), frame
+    # Another site, a look-alike, another port, a public suffix's sibling or an IP: no cover.
+    for frame in ('https://processor.test.evil.example/x', 'https://evilprocessor.test/x',
+                  'https://other.processor.test:8443/x', 'https://203.0.113.9/x'):
+        assert frame_kind(top, frame, approved) is None, frame
+        assert not address_allowed(top, frame, approved), frame
+    assert frame_kind(top, 'https://b.github.io/x', ('https://a.github.io',)) is None
+    assert frame_kind(top, 'https://pay.example.co.uk/x', ('https://cards.example.co.uk',)) == 'processor'
+    assert frame_kind(top, 'https://pay.other.co.uk/x', ('https://cards.example.co.uk',)) is None
+    assert frame_kind(top, 'https://203.0.113.9/x', ('https://203.0.113.9',)) == 'processor'
+    # The built-in list stays exact.
+    assert frame_kind(top, 'https://m.stripe.com/x') is None
+
+
+def test_frame_kind_and_card_route_take_the_vault_list():
+    top = 'https://shop.example.test/checkout'
     chain = [{'url': top}, {'url': PROCESSOR + '/card'}]
     with pytest.raises(ExtensionError):
         card_route(chain)
@@ -163,6 +185,8 @@ def test_approval_with_the_master_password_adds_one_line_for_every_card_and_shop
     # Single use; and a second approval of the same origin is refused before any page.
     assert approve(socket, result)[0] == 404
     assert 'already on your approved list' in stage(broker)['error']
+    # Another host of an approved processor's site is already covered: no second approval.
+    assert 'site is already on your approved list' in stage(broker, origin='https://cards.processor.test')['error']
     first = reopened(path).find_entries(title=processor_list.LIST_TITLE, first=True)
     second = stage(broker, origin='https://cards.second-processor.test')
     assert approve(socket, second)[0] == 200

@@ -7,9 +7,10 @@ processors"): its Notes hold one origin per line, so the user can read and
 delete them in KeePassXC, and it syncs and stays encrypted with the vault. It
 is never a settings file on disk. Only the user's approval on a private page,
 with the master password, adds a line (``approval_web``), so an agent can
-never approve its own request. One approval is for one origin, for every card
-and every shop; each fill stays bound to the checkout page that the agent
-verified.
+never approve its own request. One approval is for the processor's whole site:
+the approved origin covers every HTTPS origin of its registrable domain on the
+default port (``card_processor.approved_covers``), for every card and every
+shop; each fill stays bound to the checkout page that the agent verified.
 
 A trusted user can also send an origin to the built-in list. The submission
 is signed with a dedicated key in the vault ("akdbx: card processor
@@ -37,7 +38,7 @@ from .versions import live_entries
 LIST_TITLE = 'akdbx: approved payment processors'
 LIST_MARKER = 'akdbx.approved-processors'
 LIST_HEADER = ('Payment processor addresses that akdbx may fill card fields into, on any shop.\n'
-               'One address per line. Delete a line to withdraw an approval.')
+               'One address per line; each covers its company\'s whole site. Delete a line to withdraw it.')
 KEY_TITLE = 'akdbx: card processor submission key'
 KEY_MARKER = 'akdbx.submission-key'
 KEY_PRIVATE = 'akdbx.submission-key.private'
