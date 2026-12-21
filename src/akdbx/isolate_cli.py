@@ -33,6 +33,7 @@ import urllib.request
 from pathlib import Path
 
 from . import __version__, posix_acl
+from .restart_handoff import MARKER as RESTART_HANDOFF_MARKER
 from .setup_cli import run_command, shell_command, systemd_environment, systemd_exec
 
 COMMAND = 'isolate'
@@ -525,6 +526,9 @@ def unit_text(account, home, runtime, argv):
         # A restart keeps the open vault and the paired browsers: the old broker gives them to the next one
         # through systemd's descriptor store, which only PID 1 and this account reach (restart_handoff).
         # A stop, a failed unit and a reboot drop the store.
+        # FDSTORE is set from systemd 254; the marker names the same unit for an older systemd. An older
+        # systemd ignores FileDescriptorStorePreserve= (its store already lasts through a restart only).
+        systemd_environment(RESTART_HANDOFF_MARKER, '1'),
         'NotifyAccess=main',
         'FileDescriptorStoreMax=1',
         'FileDescriptorStorePreserve=restart',
@@ -1322,7 +1326,8 @@ class Isolation:
                     value = json.loads(result.stdout)
                 except ValueError:
                     value = None
-                if isinstance(value, dict) and value.get('ok'):
+                # A restart hand-off may still be opening the vault (restoring): wait for the final state.
+                if isinstance(value, dict) and value.get('ok') and not value.get('restoring'):
                     break
                 detail = (result.stderr or '').strip()[-300:] or result.stdout.strip()[-300:] or 'no answer'
                 if self.access == 'relay' and uid is not None and self.follow_relay_origin(uid):
@@ -1463,8 +1468,8 @@ class Isolation:
                 self.next.append(f'If sudo tailscale serve status still shows port {port} with "unix:{unlock}", remove '
                                  f'that earlier route: sudo tailscale serve --https={port} off')
         # A restart of a broker that already ran in its own account can keep the open vault (restart_handoff).
-        self.next.append(f"As {self.user.pw_name}, run 'akdbx status'. If it shows the vault locked, open its "
-                         "unlock link and unlock the vault.")
+        self.next.append(f"As {self.user.pw_name}, run 'akdbx status'. If it shows the vault locked (and not "
+                         "restoring), open its unlock link and unlock the vault.")
         if first:
             self.next.append(EXTENSION_PAIRING.format(who='the isolated broker'))
             self.next.append(f'If you installed the extension\'s launcher with --socket, run as {self.user.pw_name}: '

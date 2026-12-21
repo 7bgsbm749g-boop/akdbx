@@ -1434,11 +1434,10 @@ def _check_restart_keeps_the_session(src, user, status):
             time.sleep(0.5)
 
     def stays_locked(message):
-        # Longer than the hand-off window: a late restore would show here.
-        from akdbx.restart_handoff import WINDOW
-        wait(lambda v: True)
-        deadline = time.monotonic() + WINDOW + 3
-        while time.monotonic() < deadline:
+        # The broker shows "restoring" until a hand-off has opened the vault or given up; then a locked status
+        # is final. Watch a little longer as well.
+        wait(lambda v: not v.get('restoring'), 120, 'the restore did not end')
+        for _ in range(3):
             assert own('status')['locked'], message
             time.sleep(1)
 

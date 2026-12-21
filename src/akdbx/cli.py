@@ -354,15 +354,20 @@ def _lock_through_restart(args, payload, *, clock=time.monotonic, sleep=time.sle
     broker closes its socket first and then lets the work it took finish, which can take as long as a
     lock waits for a merge: while the unit stops or starts, the retries go on for that long.
     """
-    start = clock()
+    start = moved = clock()
     while True:
         try:
             return request(args.socket, payload, broker_uid=args.broker_uid,
                            expected_unlock_origin=args.unlock_origin)
         except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError, ProtocolError):
             # A broker that stops closes its socket and drops the connections it did not take.
-            elapsed = clock() - start
-            if elapsed >= _request_timeout(payload) or (elapsed >= restart_handoff.WINDOW + 5 and not changing()):
+            now = clock()
+            if now - start >= _request_timeout(payload):
+                raise
+            if changing():
+                moved = now
+            elif now - moved >= restart_handoff.WINDOW + 5:
+                # The next broker (Type=simple: "active" at once) had its own start time since the unit moved.
                 raise
             sleep(0.2)
 
@@ -1018,7 +1023,9 @@ def _refresh_relay(args, config, store):
     A failed check keeps the saved values (one warning); it never stops the
     start. Return ``(config, changes)``.
     """
-    result = relay_module.refresh(store, config)
+    # A restart hand-off must reach the new lock watch within its window: the relay check then waits less.
+    pending = sys.platform.startswith('linux') and restart_handoff.pending()
+    result = relay_module.refresh(store, config, **({'timeout': restart_handoff.RELAY_TIMEOUT} if pending else {}))
     if result.warning:
         print('akdbx relay: warning: ' + result.warning, file=sys.stderr)
     for change in result.changes:
@@ -1411,13 +1418,16 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
             finally:
                 # The lock watch runs until the servers are down, so a lock in that time still counts.
                 stop_servers()
-                if given is not None and broker.lock_count != given:
-                    # A lock request came after the hand-off: take the session back before this broker exits.
-                    restart_handoff.withdraw(handoff_notifier)
     except KeyboardInterrupt:
         print("\nBroker locked.", file=sys.stderr)
     finally:
-        stop_servers()
+        try:
+            stop_servers()
+        finally:
+            # After the lock watch has ended and its pending lock calls are done.
+            if given is not None and broker.lock_count != given:
+                # A lock request came after the hand-off: take the session back before this broker exits.
+                restart_handoff.withdraw(handoff_notifier)
     return 0
 
 

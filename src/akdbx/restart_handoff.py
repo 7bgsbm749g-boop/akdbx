@@ -27,8 +27,8 @@ Every lock still ends the session:
 * the idle timer goes on from where it was: a restart never gives the vault more time.
 
 One gap remains: a screen lock and unlock that both happen between the old broker's exit and the new
-broker's lock watch (usually about a second, at most ``WINDOW``) are not seen. It needs systemd 254 or later
-(``$FDSTORE``, ``FileDescriptorStorePreserve=``); with an older one a restart locks, as before.
+broker's lock watch (usually about a second, at most ``WINDOW``) are not seen. It needs systemd 246 or later
+(``BARRIER=1``); with an older one the barrier fails and a restart locks, as before.
 """
 from __future__ import annotations
 
@@ -44,6 +44,10 @@ import threading
 import time
 
 NAME = 'akdbx-handoff'
+# Set by the isolate unit: a unit with a descriptor store, also under a systemd that sets no $FDSTORE.
+MARKER = 'AKDBX_RESTART_HANDOFF'
+# A relay check at a restart with a hand-off waits this long per request; it otherwise keeps the saved values.
+RELAY_TIMEOUT = 2.5
 VERSION = 1
 # From the old broker's capture to the new broker's ready lock watch.
 WINDOW = 10.0
@@ -122,9 +126,16 @@ def enabled(environ=None):
     if not sys.platform.startswith('linux') or not serves_another_user() or client_uid() == os.geteuid():
         return False
     try:
-        return int(environ.get('FDSTORE', '0')) > 0 and bool(environ.get('NOTIFY_SOCKET'))
+        store = int(environ.get('FDSTORE', '0')) > 0 or environ.get(MARKER) == '1'
     except ValueError:
         return False
+    return store and bool(environ.get('NOTIFY_SOCKET'))
+
+
+def pending(environ=None):
+    """Whether systemd passed this broker a hand-off (read nothing yet)."""
+    environ = os.environ if environ is None else environ
+    return enabled(environ) and _ours(environ) and NAME in environ.get('LISTEN_FDNAMES', '').split(':')
 
 
 def _ours(environ):
@@ -191,7 +202,7 @@ def take(environ=None, *, first_fd=3):
                     os.close(fd)
                 except OSError:
                     pass
-    for name in ('LISTEN_PID', 'LISTEN_PIDFDID', 'LISTEN_FDS', 'LISTEN_FDNAMES', 'NOTIFY_SOCKET', 'FDSTORE'):
+    for name in ('LISTEN_PID', 'LISTEN_PIDFDID', 'LISTEN_FDS', 'LISTEN_FDNAMES', 'NOTIFY_SOCKET', 'FDSTORE', MARKER):
         environ.pop(name, None)
     if received and notifier is not None:
         try:
@@ -341,6 +352,7 @@ def restore(broker, data, database, keyfile, opener, *, client_uid, runner=subpr
             log=None):
     """Open the vault again with the given session when every check passes. Return True when it did."""
     log = log or (lambda text: print(text, file=sys.stderr, flush=True))
+    broker.restoring = True
     try:
         try:
             session = _parse(data)
@@ -401,10 +413,16 @@ def restore(broker, data, database, keyfile, opener, *, client_uid, runner=subpr
     except Exception:
         log('akdbx: the restart hand-off failed; the vault stays locked')
         return False
+    finally:
+        broker.restoring = False
 
 
 def start_restore(broker, data, database, keyfile, opener, *, client_uid):
-    """Restore in the background, so the broker serves (locked) while its lock watch starts."""
+    """Restore in the background, so the broker serves (locked) while its lock watch starts.
+
+    Until it ends, status shows ``restoring``: a locked status then is not final.
+    """
+    broker.restoring = True
     thread = threading.Thread(target=restore, args=(broker, data, database, keyfile, opener),
                               kwargs={'client_uid': client_uid}, daemon=True, name='akdbx-restart-handoff')
     thread.start()

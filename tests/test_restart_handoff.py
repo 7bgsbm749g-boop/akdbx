@@ -151,6 +151,16 @@ def test_a_unit_without_a_descriptor_store_gives_nothing(systemd, serving_other)
     assert handoff.take(env) == (None, None)
     assert not handoff.enabled({'NOTIFY_SOCKET': systemd.path, 'FDSTORE': '0'})
     assert handoff.enabled({'NOTIFY_SOCKET': systemd.path, 'FDSTORE': '1'})
+    # A systemd before 254 sets no $FDSTORE: the isolate unit's marker names the store.
+    assert handoff.enabled({'NOTIFY_SOCKET': systemd.path, handoff.MARKER: '1'})
+    assert not handoff.enabled({handoff.MARKER: '1'})
+
+
+def test_a_pending_hand_off_is_seen_before_it_is_read(systemd, serving_other):
+    env = environment(systemd)
+    assert handoff.pending(env)
+    assert not handoff.pending(dict(env, LISTEN_FDNAMES='other'))
+    assert not handoff.pending(dict(env, LISTEN_PID=str(os.getpid() + 1)))
 
 
 def test_descriptors_named_for_another_process_stay_untouched(systemd, serving_other):
@@ -222,7 +232,7 @@ def test_an_unconfirmed_store_is_taken_back(systemd, monkeypatch):
 
 def test_the_session_comes_back_with_its_pairings_and_its_idle_time_left():
     ok, broker, logs = restored(session(remaining=120))
-    assert ok and not broker.locked and broker.extension.approved == [DIGEST]
+    assert ok and not broker.locked and broker.extension.approved == [DIGEST] and not broker.restoring
     assert 110 < broker.session.deadline - time.monotonic() <= 120
     assert logs == ['akdbx: the vault and the paired browsers were kept across the broker restart']
 
@@ -367,7 +377,8 @@ def test_the_idle_time_and_the_unlock_block_are_read_under_the_unlock_lock(monke
 
 def test_the_isolated_unit_has_a_descriptor_store():
     text = isolate_cli.unit_text('akdbx-alice', '/var/lib/akdbx/alice', 'akdbx-alice', ['/opt/akdbx/alice/venv/bin/python'])
-    assert {'NotifyAccess=main', 'FileDescriptorStoreMax=1', 'FileDescriptorStorePreserve=restart', 'KillMode=mixed'} <= set(text.splitlines())
+    assert {'NotifyAccess=main', 'FileDescriptorStoreMax=1', 'FileDescriptorStorePreserve=restart', 'KillMode=mixed',
+            f'Environment="{handoff.MARKER}=1"'} <= set(text.splitlines())
 
 
 def test_akdbx_lock_waits_for_the_next_broker_of_a_restarting_unit(monkeypatch):
@@ -394,3 +405,40 @@ def test_akdbx_lock_waits_for_the_next_broker_of_a_restarting_unit(monkeypatch):
         cli._lock_through_restart(args, {'action': 'lock'}, clock=lambda: next(clock), sleep=lambda _: None,
                                   changing=lambda: True)
     assert next(clock, None) is None
+    # The old unit stopped slowly, then the next broker is "active" (Type=simple) before its socket listens:
+    # it still gets its own start time.
+    clock = iter([0, 100, 105, 110])
+    states = iter([True, False, False])
+    answers[:] = [FileNotFoundError()] * 3 + [{'ok': True, 'locked': True}]
+
+    def request(*argv, **kwargs):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(cli, 'request', request)
+    assert cli._lock_through_restart(args, {'action': 'lock'}, clock=lambda: next(clock), sleep=lambda _: None,
+                                     changing=lambda: next(states)) == {'ok': True, 'locked': True}
+
+
+def test_status_shows_a_restore_that_still_runs():
+    broker = ready(Broker(None, RecordingTyper(), lock_timeout=600))
+    seen = []
+
+    def opener(*argv, **kwargs):
+        seen.append(broker.dispatch({'action': 'ping'}).get('restoring'))
+        return open_vault()
+    ok, _, _ = restored(session(), opener=opener, broker=broker)
+    assert ok and seen == [True] and not broker.restoring
+
+
+def test_a_restart_with_a_hand_off_waits_less_for_the_relay(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli.relay_module, 'refresh', lambda store, config, **kw: calls.append(kw) or
+                        SimpleNamespace(warning=None, changes=(), config=config))
+    monkeypatch.setattr(handoff, 'pending', lambda: True)
+    args = SimpleNamespace(unlock_origin_explicit=False, unlock_origin=None)
+    cli._refresh_relay(args, SimpleNamespace(origin='https://x.test'), None)
+    monkeypatch.setattr(handoff, 'pending', lambda: False)
+    cli._refresh_relay(args, SimpleNamespace(origin='https://x.test'), None)
+    assert calls == [{'timeout': handoff.RELAY_TIMEOUT}, {}]

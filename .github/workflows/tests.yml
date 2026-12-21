@@ -567,6 +567,27 @@ jobs:
             ${{ runner.temp }}/akdbx-windows.xml
             ${{ runner.temp }}/edge-cdp.xml
             ${{ runner.temp }}/qr-capture.xml
+  linux-isolated-older-systemd:
+    # systemd 249: no $FDSTORE and no FileDescriptorStorePreserve=; the restart hand-off uses the unit's marker.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[test]'
+      - run: systemctl --version | head -1
+      - name: sudo akdbx isolate, a restart that keeps the session, and --undo
+        env:
+          AKDBX_TEST_ISOLATED: '1'
+          AKDBX_REQUIRE_ISOLATED: '1'
+        run: |
+          python -m pip wheel . --no-deps -w "${{ runner.temp }}/akdbx-wheel"
+          export AKDBX_TEST_WHEEL="$(ls "${{ runner.temp }}"/akdbx-wheel/akdbx-*.whl)"
+          python -m pytest -q -rs tests/test_isolate.py::test_isolate_and_undo_on_a_real_system tests/test_restart_handoff.py --basetemp="${{ runner.temp }}/akdbx-isolated"
   macos-isolated:
     # A real broker in a hidden second account: the job adds an account and writes the trust file in
     # /private/etc/akdbx, which only a disposable runner may do.
