@@ -580,10 +580,13 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -e '.[test]'
       - run: systemctl --version | head -1
+      # /usr/bin/python3 is 3.10 here; isolate needs a root-owned Python 3.11 or newer.
+      - run: sudo apt-get update && sudo apt-get install -y python3.11 python3.11-venv
       - name: sudo akdbx isolate, a restart that keeps the session, and --undo
         env:
           AKDBX_TEST_ISOLATED: '1'
           AKDBX_REQUIRE_ISOLATED: '1'
+          AKDBX_TEST_ISOLATE_PYTHON: /usr/bin/python3.11
         run: |
           python -m pip wheel . --no-deps -w "${{ runner.temp }}/akdbx-wheel"
           export AKDBX_TEST_WHEEL="$(ls "${{ runner.temp }}"/akdbx-wheel/akdbx-*.whl)"

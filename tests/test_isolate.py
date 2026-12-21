@@ -1496,7 +1496,10 @@ def test_isolate_and_undo_on_a_real_system():
         assert result.returncode == 0 and summary['ok'], result.stdout + result.stderr
         return summary
     try:
-        summary = isolated('--vault', vault, '--no-keyfile', *tailscale, '--wheel', os.environ['AKDBX_TEST_WHEEL'])
+        # A runner whose /usr/bin/python3 is older than 3.11 names a root-owned newer one (later runs keep it).
+        python_choice = ['--python', os.environ['AKDBX_TEST_ISOLATE_PYTHON']] if os.environ.get('AKDBX_TEST_ISOLATE_PYTHON') else []
+        summary = isolated('--vault', vault, '--no-keyfile', *tailscale, '--wheel', os.environ['AKDBX_TEST_WHEEL'],
+                           *python_choice)
         status = summary['status']
         assert status['ok'] and status['locked'] and status['version'] == __version__
         broker = pwd.getpwnam(account)
