@@ -207,6 +207,15 @@ button:disabled { cursor: default; opacity: .4; }
 button.quick-forget { background: none; border: 0; padding: 4px 0; color: #ffffffa6; font-size: 12px; text-align: left;
   text-decoration: underline; min-height: 0; box-shadow: none; }
 button.quick-forget::before, button.quick-forget::after { display: none; }
+.quick-heading, .quick-key { display: flex; justify-content: space-between; align-items: center;
+  gap: 4px 12px; flex-wrap: wrap; font-size: 13px; }
+.quick-heading { margin-top: 6px; }
+.quick-key { padding-top: 10px; border-top: 1px solid #ffffff20; }
+.quick-key strong { font-weight: 500; font-variant-numeric: tabular-nums; }
+.quick-key small { display: block; color: #ffffffa6; margin-top: 3px; font-size: 12px; }
+.quick-heading button, .quick-key button { width: auto; min-height: 32px; }
+.quick-key.matched { border-color: #fff; }
+.quick-key span { display: block; margin-top: 4px; font-weight: 600; }
 .field.unlock-hardware label { display: flex; align-items: center; gap: 10px; margin: 0; color: #fff; font-size: 14px; }
 .unlock-keys .copy-field .copy-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 button.copy-field {
@@ -903,16 +912,58 @@ SCRIPT = r""""use strict";
   }
   const QUICK_UNCONFIRMED = "Could not confirm the setup. Unlock with the master password again to see the " +
     "security keys set up here.";
+  // All changes on this sheet share one setup token. Only the next sheet gets a fresh one.
+  function quickBusy(control, busy) {
+    for (const item of control.closest(".quick-setup").querySelectorAll("button, input")) item.disabled = busy;
+  }
+  // Identify a registration locally. No PRF secret, broker request or change to the setup.
+  document.addEventListener("click", async event => {
+    const button = event.target.closest("[data-quick-identify]");
+    if (!button || button.disabled) return;
+    const rows = Array.from(document.querySelectorAll(".quick-key"));
+    const status = document.getElementById("quick-status");
+    quickBusy(button, true);
+    for (const row of rows) {
+      row.classList.remove("matched");
+      row.querySelector("span").hidden = true;
+    }
+    try {
+      setStatus(status, "Touch your security key, or confirm the passkey.", "");
+      const assertion = await navigator.credentials.get({publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)), timeout: 120000,
+        allowCredentials: rows.map(row => ({type: "public-key", id: fromB64u(row.dataset.credential)})),
+        userVerification: "preferred"}});
+      const match = rows.find(row => row.dataset.credential === toB64u(assertion.rawId));
+      if (!match) throw new Error();
+      match.classList.add("matched");
+      match.querySelector("span").hidden = false;
+      setStatus(status, match.querySelector("strong").textContent + " answered.", "");
+    } catch {
+      setStatus(status, "Could not identify a key. No keys changed.", "is-error");
+    } finally {
+      quickBusy(button, false);
+    }
+  });
   document.addEventListener("click", async event => {
     const button = event.target.closest("[data-quick-setup], [data-quick-forget]");
     if (!button || button.disabled) return;
+    const row = button.closest(".quick-key");
+    if (button.matches("[data-quick-forget]")) {
+      const question = row ? "Remove " + row.querySelector("strong").textContent + " for this vault here" :
+        button.textContent;
+      const scope = row ? "\nOther registrations on the same device will still work." : "";
+      if (!window.confirm(question + "?" + scope)) return;
+    }
     const status = document.getElementById("quick-status");
     const token = button.getAttribute("data-token");
     const fields = new URLSearchParams({token});
     let sent = false;
-    button.disabled = true;
+    quickBusy(button, true);
     try {
-      if (button.matches("[data-quick-forget]")) {
+      if (button.dataset.quickForget === "one") {
+        fields.set("action", "forget-one");
+        fields.set("credential", row.dataset.credential);
+      } else if (button.matches("[data-quick-forget]")) {
         fields.set("action", button.getAttribute("data-quick-forget") === "all" ? "forget-all" : "forget");
       } else {
         if (!PUBLIC_KEY) throw new Error("This browser cannot set up a security key.");
@@ -952,7 +1003,7 @@ SCRIPT = r""""use strict";
       const unknown = sent && !(error instanceof NothingDone);
       setStatus(status, unknown ? QUICK_UNCONFIRMED : error instanceof NothingDone ? NOTHING_CHANGED :
         error && error.message ? error.message : "The security key setup failed. Try again.", "is-error");
-      button.disabled = unknown;  // The broker may have used the one-time token.
+      quickBusy(button, unknown);  // The broker may have used the one-time token.
     }
   });
   // Fill approvals (fill_approvals): the approval passkey is made after the master password page, and
@@ -1008,10 +1059,10 @@ SCRIPT = r""""use strict";
   // The box under the security key setup saves whether later unlocks show it.
   document.addEventListener("change", async event => {
     const box = event.target.closest("[data-quick-offer]");
-    if (!box) return;
+    if (!box || box.disabled) return;
     const token = box.getAttribute("data-token");
     const fields = new URLSearchParams({token, action: box.checked ? "hide" : "show"});
-    box.disabled = true;
+    quickBusy(box, true);
     try {
       await quickRequest(token, fields);
     } catch (error) {
@@ -1019,7 +1070,7 @@ SCRIPT = r""""use strict";
       if (error instanceof NothingDone) {
         // The broker did nothing with it: the box shows the saved choice again and works.
         box.checked = !box.checked;
-        box.disabled = false;
+        quickBusy(box, false);
         setStatus(status, NOTHING_CHANGED, "is-error");
         return;
       }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
@@ -10,6 +11,7 @@ import socketserver
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -263,20 +265,62 @@ def quick_unlock_form(state, action: str) -> str:
             ' hidden></span></button></form><p class="setup-note quick-or">Or unlock with the master password:</p>')
 
 
+def _registration_id(text: str) -> bytes:
+    credential = unb64u(text, limit=MAX_CREDENTIAL_ID)
+    if b64u(credential) != text:
+        raise ValueError('invalid credential ID')
+    return credential
+
+
+def _key_row(credential: str, created: int | None, common: str, single: bool) -> str:
+    """Show a stable label even for older registrations without a usable timestamp."""
+    try:
+        _registration_id(credential)
+    except ValueError:
+        # Only the scoped list action can remove a registration without a usable ID.
+        return ''
+    fingerprint = hashlib.sha256(credential.encode('ascii')).hexdigest()[:10].upper()
+    label = f'Key {fingerprint[:5]}-{fingerprint[5:]}'
+    try:
+        date = datetime.fromtimestamp(created, timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+    except (TypeError, ValueError, OSError, OverflowError):
+        date = 'Date unknown'
+    remove = 'Remove the security key set up here' if single else 'Remove'
+    return (f'<div class="quick-key" data-credential="{html.escape(credential, quote=True)}">'
+            f'<div><strong>{label}</strong><small>{date}</small>'
+            '<span role="status" hidden>Matched</span></div>'
+            f'<button type="button" class="quick-forget" data-quick-forget="one"{common}'
+            f' aria-label="Remove {label}">{remove}</button></div>')
+
+
 def quick_setup_section(state, message: str = '', error: bool = False) -> str:
     """After an unlock: set up a security key or passkey for the next unlocks, with a one-time token."""
     rp = state.rp_id
     if not rp or not state.quick.vault or not state.quick.available():
         return ''
     token, salt = state.quick.new_setup(rp)
-    count = state.quick.count(rp)
+    registrations = state.quick.registrations(rp)
+    count = len(registrations)
     name = html.escape(f'akdbx on {display_name()}', quote=True)
     common = f' data-token="{html.escape(token, quote=True)}" data-rp="{html.escape(rp, quote=True)}"'
     note = (f'<p class="error" role="alert">{html.escape(message)}</p>' if error else
             f'<p class="quick-done" role="status">{html.escape(message)}</p>') if message else ''
-    forget = (f'<button type="button" class="quick-forget" data-quick-forget{common}>Remove the '
-              f'{"security key" if count == 1 else f"{count} security keys"} set up here</button>' if count else '')
-    full, stored, damaged = state.quick.full(rp), state.quick.stored(), state.quick.damaged()
+    full, stored, damaged = count >= MAX_RECORDS, state.quick.stored(), state.quick.damaged()
+    forget = ''
+    if count and not damaged:
+        rows = list(filter(None, (_key_row(credential, created, common, count == 1)
+                                  for credential, created in registrations)))
+        forget = ''.join(rows)
+        if len(rows) > 1:
+            forget = ('<div class="quick-heading">Security keys'
+                      '<button type="button" class="quick-forget" data-quick-identify>Identify a key</button></div>'
+                      + forget)
+        if len(rows) < count:
+            forget += '<p class="setup-note">Damaged key ID. Clear this list to remove it.</p>'
+        if count > 1 or not rows:
+            scope = f'all {count} security keys' if count > 1 else 'the security key'
+            forget += (f'<button type="button" class="quick-forget" data-quick-forget{common}>'
+                       f'Remove {scope} set up here</button>')
     store_full = stored >= MAX_STORED
     if (store_full or damaged) and stored > count:
         # Setups for other vaults or old addresses (a renamed relay) fill the broker: clear them here.
@@ -284,7 +328,7 @@ def quick_setup_section(state, message: str = '', error: bool = False) -> str:
                    f'{stored} security keys of this broker</button>')
     intro = ('A saved security key setup is damaged. No setups were changed. Remove all of them to set '
              'up a key again.' if damaged else
-             f'{MAX_RECORDS} security keys are set up for this vault here, the limit. Remove them to set up '
+             f'{MAX_RECORDS} security keys are set up for this vault here, the limit. Remove one to set up '
              'another.' if full else
              f'This broker keeps {MAX_STORED} security key setups, its limit, for this and other vaults or '
              'addresses. Remove them to set up another.' if store_full else
@@ -1541,19 +1585,23 @@ def handler_for(state: UnlockState):
                 raw = read_body(self, length)
                 if len(raw) != length:
                     raise ValueError
-                values = parse_form(raw)
+                values = parse_form(raw, keep_blank_values=True)
                 if (not {'action', 'token'} <= set(values) <= {'action', 'token', 'credential', 'prf', 'public_key', 'alg'}
                         or any(len(item) != 1 for item in values.values())):
                     raise ValueError
                 action, token = values['action'][0], values['token'][0]
-                if action not in ('setup', 'forget', 'forget-all', 'hide', 'show'):
+                if action not in ('setup', 'forget', 'forget-one', 'forget-all', 'hide', 'show'):
                     raise ValueError
                 # The page script also names the token in the address, which binds its kept reply
                 # (page_results); it must be the form's token.
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 if query and query != {'token': [token]}:
                     raise ValueError
-                if action in ('hide', 'show') and set(values) != {'action', 'token'}:
+                if action == 'forget-one':
+                    if set(values) != {'action', 'token', 'credential'}:
+                        raise ValueError
+                    target = _registration_id(values['credential'][0])
+                elif action != 'setup' and set(values) != {'action', 'token'}:
                     raise ValueError
             except Exception:
                 self._send(HTTPStatus.BAD_REQUEST, rejected)
@@ -1584,6 +1632,10 @@ def handler_for(state: UnlockState):
                     if choice:
                         state.quick.hide_offer(action == 'hide')
                         message = SETUP_HIDDEN if action == 'hide' else SETUP_SHOWN
+                    elif action == 'forget-one':
+                        if not state.quick.forget(rp, target):
+                            raise QuickUnlockError('this security key is no longer set up for this vault here')
+                        message = 'Removed 1 security key.'
                     elif action in ('forget', 'forget-all'):
                         removed = state.quick.forget(rp) if action == 'forget' else state.quick.forget_all()
                         message = f'Removed {removed} security key{"" if removed == 1 else "s"}.'
