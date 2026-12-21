@@ -283,9 +283,10 @@ payment processors"; `akdbx processors list` shows both lists. From 0.98.0
 one approval covers the processor's whole site: every HTTPS host of the
 approved origin's registrable domain on the default port (an approval of
 `https://payments.example.com` also covers `https://hpp.example.com`). Do not
-ask the user to approve another host of a site that is already approved;
-`processors approve` refuses it. An approved origin with a port covers only
-itself; the built-in list stays exact. A trusted user
+ask the user to approve an origin that the list already covers;
+`processors approve` refuses it. An origin with a port is covered only by its
+own exact approval, and an approved origin with a port covers only itself; the
+built-in list stays exact. A trusted user
 can also send an approved origin to the built-in list (see
 [card processors](../../../docs/card-processors.md)); never send one unless
 the user asks.

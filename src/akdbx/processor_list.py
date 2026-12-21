@@ -37,6 +37,8 @@ from .versions import live_entries
 
 LIST_TITLE = 'akdbx: approved payment processors'
 LIST_MARKER = 'akdbx.approved-processors'
+# The header of lists that releases before 0.98.0 created; an approval replaces it with LIST_HEADER.
+OLD_HEADER_LINE = 'One address per line. Delete a line to withdraw an approval.'
 LIST_HEADER = ('Payment processor addresses that akdbx may fill card fields into, on any shop.\n'
                'One address per line; each covers its company\'s whole site (an address with a port covers only '
                'itself). To withdraw a site, delete every line of that site.')
@@ -150,7 +152,10 @@ def append_origin(vault, origin, shop, when):
         raise ListError('your approved processor list is full')
     else:
         entry.save_history()
-    notes = (entry.notes or '').rstrip('\n')
+    lines = (entry.notes or '').rstrip('\n').split('\n')
+    # Only akdbx's own old header line changes; every other line stays as the user left it.
+    lines = [LIST_HEADER.split('\n')[1] if line == OLD_HEADER_LINE else line for line in lines]
+    notes = '\n'.join(lines)
     entry.notes = (notes + '\n' if notes else '') + add_line(origin, shop, when)
     return entry
 

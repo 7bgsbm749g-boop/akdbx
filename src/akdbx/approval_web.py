@@ -135,11 +135,13 @@ class ProcessorPage:
             rows = _rows((('Payment processor', (self.site,)), ('Exact address', self.origin),
                           ('Where the agent met it', self.shop + ' (as the agent reports)')))
             return (f'<p>An agent asks to let card details go to a payment processor\'s card form.</p>{rows}'
-                    + (f'<p>If you approve, the broker may fill card fields in card frames from every address of '
-                       f'<strong>{site}</strong> (this one: <strong>{origin}</strong>) on any shop, for every card. '
+                    + (f'<p>If you approve, the broker may fill card fields (and checkout address fields when an '
+                       f'agent asks for them) in frames from every HTTPS address of <strong>{site}</strong> on the '
+                       f'standard port (this one: <strong>{origin}</strong>) on any shop, for every card. '
                        if self.whole_site else
-                       f'<p>If you approve, the broker may fill card fields in card frames from <strong>{origin}</strong> '
-                       '(the company <strong>' + site + '</strong>) on any shop, for every card. ')
+                       f'<p>If you approve, the broker may fill card fields (and checkout address fields when an '
+                       f'agent asks for them) in frames from <strong>{origin}</strong> only (the company <strong>'
+                       + site + '</strong>) on any shop, for every card. ')
                     + 'Each fill still goes '
                     'only to the checkout page that the agent verified. Approve only if you know that this company '
                     'takes card payments for shops. You can remove it later in KeePassXC: the entry '

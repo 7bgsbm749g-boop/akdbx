@@ -20,7 +20,8 @@ approved origin with a port covers only itself, and a host on another
 registrable domain needs its own approval (IP addresses and public suffixes are
 never approvable). Built-in origins stay exact. To withdraw a site, delete
 every line of that site: two approved hosts of one site (from an older release,
-or two list entries after a sync) each cover it. A trusted user may send any
+or two list entries after a sync) each cover it. A list created before 0.98.0
+keeps its old header line until the next approval replaces it. A trusted user may send any
 origin that the list covers to the built-in list; the submission stays exact.
 
 A processor origin is an exact serialized HTTPS origin on a registrable domain:
