@@ -1174,7 +1174,7 @@ class WriteManager:
     def stage_processor(self, request):
         """Stage one processor origin for the user's approval; nothing is written here."""
         from . import processor_list
-        from .card_processor import PROCESSOR_ORIGINS, https_origin as page_origin, processor_origin
+        from .card_processor import PROCESSOR_ORIGINS, approved_covers, https_origin as page_origin, processor_origin
         from .public_suffix import registrable_domain
         base = {'action', 'origin', 'shop', 'card_processor_approval_protocol'}
         if (not base <= set(request) <= base | {'valid_minutes'}
@@ -1200,6 +1200,8 @@ class WriteManager:
             raise WriteError(str(exc)) from None
         if origin in approved:
             raise WriteError('processor is already on your approved list')
+        if approved_covers(origin, approved):
+            raise WriteError("processor's site is already on your approved list; no approval needed")
         receipt = prepared_page(self.broker, 'processor', request,
                                 {'origin': origin, 'shop': shop, 'mode': 'approve'},
                                 link_generation=self._link_generation())
