@@ -5,17 +5,19 @@ import hashlib
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import struct
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
-from .broker import Broker, FILL_START_TIMEOUT, serve
+from .broker import Broker, FILL_START_TIMEOUT, open_vault_with_password, serve
 from .protocol import ProtocolError, receive_message, send_message
 from .target import X11Typer, DELIVERY
 from .browser_password import DELIVERY as PASSWORD_DELIVERY
@@ -29,7 +31,7 @@ from .writes import BLANK_ENTRY_MINUTES_DEFAULT, BLANK_ENTRY_PROTOCOL, ENTRY_MET
 from . import approvals_cli, capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, devtools_handoff, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import isolate_cli, site_access_cli
-from . import client_trust, memory_guard
+from . import client_trust, memory_guard, restart_handoff
 from . import ssh_agent, ssh_cli
 from . import codename_cli
 from . import processor_cli, reasons
@@ -330,6 +332,24 @@ def _request_timeout(payload: dict) -> int:
         return (timeout if type(timeout) is int and 0 <= timeout <= 300 else 0) + 10
     slow = slow or action in {'pin-code-target', 'sms-add-source'}
     return 240 if action in (*IDENTITY_CREATES, *URL_CHANGES, CROSS_SITE_ACTION, *ENTRY_MOVES, *ENTRY_EDITS, 'edit-card', 'commit-password', secret_cli.COMMAND, *capture_cli.COMMANDS) else 15 if slow else 5
+
+
+def _lock_through_restart(args, payload, *, clock=time.monotonic, sleep=time.sleep):
+    """Lock a broker in its own account, also while its unit restarts.
+
+    The old broker may give its session to the next one (restart_handoff), so a lock that finds no broker
+    tries again until the next one answers; a lock is the same request when it is sent twice.
+    """
+    deadline = clock() + restart_handoff.WINDOW + 5
+    while True:
+        try:
+            return request(args.socket, payload, broker_uid=args.broker_uid,
+                           expected_unlock_origin=args.unlock_origin)
+        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError, ProtocolError):
+            # A broker that stops closes its socket and drops the connections it did not take.
+            if clock() >= deadline:
+                raise
+            sleep(0.2)
 
 
 def request(
@@ -1161,6 +1181,9 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         print('could not block other programs of this user from reading the broker memory; '
               'the broker did not start', file=sys.stderr)
         return 2
+    # A broker in its own account takes the session that the last broker of its unit gave, and removes it
+    # from systemd's store at once (restart_handoff). Any other broker only drops such a descriptor.
+    handoff_notifier, handoff = restart_handoff.take() if sys.platform.startswith('linux') else (None, None)
     if sys.platform == 'darwin':
         from .macos import prepare_runtime, macos_page_socket
         try:
@@ -1324,19 +1347,35 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         except (OSError, ValueError, RuntimeError):
             print('could not start the SSH agent endpoint; check that no other broker uses it and that its '
                   'folder is private; the broker runs without it', file=sys.stderr)
-    from .runtime import service_stop
+    from .runtime import service_stop, client_uid
     stop = service_stop()
+    terminated = None
+    if handoff_notifier is not None:
+        # The handler only asks the accept loop to end; the hand-off runs in this thread after it.
+        terminated = threading.Event()
+        signal.signal(signal.SIGTERM, lambda *_: terminated.set())
     if stop is None:
         # A Windows service says so once its pipe listens (windows_service).
         print(f"Broker ready at {args.socket}; Ctrl-C locks it.", file=sys.stderr)
+    given = None
     try:
         from .desktop_lock import watch_locks
         with watch_locks(broker):
-            if stop is None:
+            if handoff is not None:
+                restart_handoff.start_restore(broker, handoff, database, keyfile, open_vault_with_password,
+                                              client_uid=client_uid())
+                handoff = None
+            if stop is None and terminated is None:
                 serve(args.socket, broker)
             else:
                 # A Windows service (windows_service) ends the broker with its stop event.
-                serve(args.socket, broker, stop)
+                serve(args.socket, broker, stop if terminated is None else terminated)
+            if terminated is not None and terminated.is_set():
+                # The socket is closed and its requests are done; the lock watch still runs.
+                session = restart_handoff.capture(broker, database, keyfile, client_uid())
+                if session is not None and restart_handoff.give(broker, handoff_notifier, session):
+                    given = broker.lock_count
+                    print('Broker locked. A restart of this unit keeps the session; a stop drops it.', file=sys.stderr)
     except KeyboardInterrupt:
         print("\nBroker locked.", file=sys.stderr)
     finally:
@@ -1347,6 +1386,9 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         broker.passwords.close()
         unlock_server.shutdown()
         unlock_server.server_close()
+        if given is not None and broker.lock_count != given:
+            # A lock request came after the hand-off: take the session back before this broker exits.
+            restart_handoff.withdraw(handoff_notifier)
     return 0
 
 
@@ -1832,11 +1874,14 @@ def _command(args, *, blank_entry: bool) -> int:
             except devtools_handoff.Unavailable as exc:
                 print(json.dumps({'ok': False, 'error': str(exc)}))
                 return 1
-        response = request(
-            args.socket, payload, broker_uid=args.broker_uid,
-            expected_unlock_origin=args.unlock_origin,
-            **({'before_send': mark_send} if track_send else {}), **reply, **handoff,
-        )
+        if args.command == 'lock' and devtools_handoff.other_account(args.broker_uid):
+            response = _lock_through_restart(args, payload)
+        else:
+            response = request(
+                args.socket, payload, broker_uid=args.broker_uid,
+                expected_unlock_origin=args.unlock_origin,
+                **({'before_send': mark_send} if track_send else {}), **reply, **handoff,
+            )
     except (FileNotFoundError, ConnectionRefusedError):
         print("broker is not running", file=sys.stderr)
         return 2

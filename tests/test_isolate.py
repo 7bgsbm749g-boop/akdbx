@@ -13,6 +13,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -1397,6 +1398,66 @@ print('OK')
 """
 
 
+# Root posts the master password to the broker's page socket, which only root (tailscaled) reaches.
+UNLOCK = """import socket, sys
+from http.client import HTTPConnection
+from urllib.parse import urlencode, urlsplit
+class Connection(HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(60); self.sock.connect(sys.argv[1])
+link = urlsplit(sys.stdin.read().strip())
+connection = Connection('localhost', timeout=60)
+connection.request('POST', link.path + ('?' + link.query if link.query else ''),
+                   body=urlencode({'password': 'synthetic-master-password'}),
+                   headers={'Content-Type': 'application/x-www-form-urlencoded', 'Tailscale-User-Login': 'ci@example.test'})
+print(connection.getresponse().status)
+"""
+
+
+def _check_restart_keeps_the_session(src, user, status):
+    """A restart of the unit keeps the open vault (restart_handoff); a stop, start and a lock do not."""
+    unit = f'akdbx-{user}.service'
+
+    def own(*argv):
+        result = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); '
+                                 'from akdbx.cli import main; sys.exit(main(sys.argv[2:]))', src, *argv],
+                                capture_output=True, text=True, timeout=120)
+        return json.loads(result.stdout or '{}') if argv[0] == 'status' else result
+
+    def wait(condition, seconds=60, message='broker'):
+        deadline = time.monotonic() + seconds
+        while True:
+            value = own('status')
+            if value.get('ok') and condition(value):
+                return value
+            assert time.monotonic() < deadline, (message, {k: value.get(k) for k in ('ok', 'locked', 'lock_event_sources')})
+            time.sleep(0.5)
+
+    def unlock(value):
+        result = subprocess.run(['sudo', '-n', sys.executable, '-I', '-c', UNLOCK, f'/run/akdbx-{user}/akdbx-unlock.sock'],
+                                input=value['unlock_url'], capture_output=True, text=True, timeout=120)
+        assert result.stdout.strip() == '200', result.stderr[-2000:]
+        return wait(lambda v: not v['locked'])
+    unit_text = Path(f'/etc/systemd/system/{unit}').read_text()
+    assert 'FileDescriptorStoreMax=1' in unit_text and 'KillMode=mixed' in unit_text
+    unlocked = unlock(status)
+    sources = unlocked['lock_event_sources']
+    _sudo('systemctl', 'restart', unit)
+    # The new broker starts locked and opens the vault once its own lock watch is ready.
+    wait(lambda v: not v['locked'], 30, f'the restart locked the vault; lock event sources before it: {sources}')
+    _sudo('systemctl', 'stop', unit)
+    _sudo('systemctl', 'start', unit)
+    after_stop = wait(lambda v: True)
+    time.sleep(3)
+    assert own('status')['locked'], 'a stop and start kept the session'
+    unlock(after_stop if after_stop.get('unlock_url') else own('status'))
+    assert own('lock').returncode == 0
+    _sudo('systemctl', 'restart', unit)
+    wait(lambda v: True)
+    time.sleep(3)
+    assert own('status')['locked'], 'a restart after akdbx lock kept the session'
+
+
 def test_isolate_and_undo_on_a_real_system():
     if os.environ.get('AKDBX_TEST_ISOLATED') != '1' or not os.environ.get('AKDBX_TEST_WHEEL'):
         pytest.skip('needs passwordless sudo and a built wheel (CI: AKDBX_TEST_ISOLATED=1, AKDBX_TEST_WHEEL)')
@@ -1443,6 +1504,7 @@ def test_isolate_and_undo_on_a_real_system():
                              capture_output=True, text=True, timeout=60)
         value = json.loads(own.stdout)
         assert value['ok'] and value['locked'] and value['version'] == __version__, own.stdout + own.stderr
+        _check_restart_keeps_the_session(src, user, value)
         # The broker account saves the vault in place, as a real save does; the file then belongs to the account.
         check = _sudo('runuser', '-u', account, '--', python, '-I', '-c', SAVE, vault, uid)
         assert check.stdout.strip() == 'OK', check.stdout + check.stderr

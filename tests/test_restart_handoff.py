@@ -1,0 +1,316 @@
+"""Linux: a broker in its own account keeps the open vault and the paired browsers across a unit restart."""
+import json
+import os
+import socket
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+if not sys.platform.startswith('linux'):
+    pytest.skip('the restart hand-off uses systemd on Linux', allow_module_level=True)
+
+from akdbx import cli, isolate_cli, restart_handoff as handoff, runtime  # noqa: E402
+from akdbx.broker import Broker  # noqa: E402
+from test_broker import Entry, RecordingTyper, Vault  # noqa: E402
+
+OTHER = os.getuid() + 1000
+DIGEST = bytes(range(32))
+SNAPSHOT = bytes(32)
+FD = 200
+
+
+class FakeSystemd:
+    """The unit's notification socket: records each message and answers barriers."""
+
+    def __init__(self, path):
+        self.path = str(path)
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.socket.bind(self.path)
+        self.messages, self.stored = [], []
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        while True:
+            try:
+                data, fds, _, _ = socket.recv_fds(self.socket, 4096, 4)
+            except OSError:
+                return
+            text = data.decode()
+            self.messages.append(text)
+            for fd in fds:
+                if text.startswith('FDSTORE=1'):
+                    self.stored.append(os.pread(fd, 1 << 22, 0))
+                os.close(fd)  # A barrier's pipe closes here.
+
+    def close(self):
+        self.socket.close()
+
+
+@pytest.fixture
+def systemd(tmp_path):
+    fake = FakeSystemd(tmp_path / 'notify')
+    yield fake
+    fake.close()
+
+
+@pytest.fixture
+def serving_other(monkeypatch):
+    monkeypatch.setattr(runtime, '_client_uid', None)
+    runtime.set_client_uid(OTHER)
+    yield
+    runtime.set_client_uid(None)
+
+
+def environment(systemd, *, listen=True):
+    env = {'NOTIFY_SOCKET': systemd.path, 'FDSTORE': '1'}
+    if listen:
+        env.update(LISTEN_PID=str(os.getpid()), LISTEN_FDS='1', LISTEN_FDNAMES=handoff.NAME)
+    return env
+
+
+def stored(data):
+    fd = os.memfd_create('test', os.MFD_CLOEXEC)
+    os.write(fd, data)
+    os.dup2(fd, FD)
+    os.close(fd)
+
+
+def open_vault():
+    vault = Vault([Entry()])
+    vault.password = 'synthetic-password'
+    vault.keyfile = None
+    vault._akdbx_store = SimpleNamespace(expected=(1, 2, SNAPSHOT), keyfile_digest=None, recovery_required=False)
+    return vault
+
+
+def ready(broker):
+    broker.lock_events = {'logind': 'listening'}
+    return broker
+
+
+def unlocked_broker():
+    broker = ready(Broker(open_vault(), RecordingTyper(), lock_timeout=600))
+    broker.extension.approved.append(DIGEST)
+    return broker
+
+
+def session(**changes):
+    broker = unlocked_broker()
+    data = handoff.capture(broker, '/vault.kdbx', None, OTHER)
+    value = json.loads(bytes(data))
+    value.update(changes)
+    return bytearray(json.dumps(value).encode())
+
+
+def restored(data, *, opener=None, locked=False, broker=None, **kwargs):
+    broker = broker or ready(Broker(None, RecordingTyper(), lock_timeout=600))
+    logs = []
+    unlocked = lambda *argv, **_: subprocess_result(b"([('c1', uint32 %d, 'u', 'seat0', objectpath "
+                                                      b"'/org/freedesktop/login1/session/c1')],)" % OTHER,
+                                                      b'(<true>,)' if locked else b'(<false>,)', argv)
+    ok = handoff.restore(broker, data, '/vault.kdbx', None, opener or (lambda *a, **k: open_vault()),
+                         client_uid=OTHER, runner=unlocked, sleep=lambda _: None, log=logs.append, **kwargs)
+    return ok, broker, logs
+
+
+def subprocess_result(listing, hint, argv):
+    method = argv[0][argv[0].index('--method') + 1]
+    return SimpleNamespace(returncode=0, stdout=listing if method.endswith('ListSessions') else hint)
+
+
+def test_the_new_broker_takes_the_session_and_removes_it_from_the_store(systemd, serving_other):
+    stored(b'{"session": 1}')
+    env = environment(systemd)
+    notifier, data = handoff.take(env, first_fd=FD)
+    assert notifier is not None and bytes(data) == b'{"session": 1}'
+    # One use: removed from systemd's store, confirmed by a barrier, before anything else.
+    assert systemd.messages[:2] == [f'FDSTOREREMOVE=1\nFDNAME={handoff.NAME}', 'BARRIER=1']
+    with pytest.raises(OSError):
+        os.fstat(FD)
+    # No child process inherits the store.
+    assert not {'LISTEN_FDS', 'LISTEN_PID', 'LISTEN_FDNAMES', 'NOTIFY_SOCKET', 'FDSTORE'} & set(env)
+
+
+def test_a_broker_of_the_desktop_users_own_account_takes_nothing_and_drops_the_descriptor(systemd):
+    stored(b'{"session": 1}')
+    notifier, data = handoff.take(environment(systemd), first_fd=FD)
+    assert notifier is None and data is None
+    assert systemd.messages[0] == f'FDSTOREREMOVE=1\nFDNAME={handoff.NAME}'
+
+
+def test_a_unit_without_a_descriptor_store_gives_nothing(systemd, serving_other):
+    env = environment(systemd, listen=False)
+    del env['FDSTORE']
+    assert handoff.take(env) == (None, None)
+    assert not handoff.enabled({'NOTIFY_SOCKET': systemd.path, 'FDSTORE': '0'})
+    assert handoff.enabled({'NOTIFY_SOCKET': systemd.path, 'FDSTORE': '1'})
+
+
+def test_descriptors_named_for_another_process_stay_untouched(systemd, serving_other):
+    stored(b'{"session": 1}')
+    env = environment(systemd)
+    env['LISTEN_PID'] = str(os.getpid() + 1)
+    notifier, data = handoff.take(env, first_fd=FD)
+    assert data is None and not systemd.messages
+    os.close(FD)
+
+
+def test_capture_locks_and_carries_the_keys_the_pairings_and_the_idle_time_left():
+    broker = unlocked_broker()
+    data = handoff.capture(broker, '/vault.kdbx', None, OTHER)
+    value = json.loads(bytes(data))
+    assert broker.vault is None and broker.lock_count == 0
+    assert value['password'] == 'synthetic-password' and value['material'] is None
+    assert value['approved'] == [DIGEST.hex()] and value['snapshot'] == SNAPSHOT.hex()
+    assert 590 < value['remaining'] <= 600 and value['client_uid'] == OTHER
+
+
+def test_a_locked_broker_gives_nothing():
+    broker = unlocked_broker()
+    broker.lock()
+    assert handoff.capture(broker, '/vault.kdbx', None, OTHER) is None
+    assert broker.lock_count == 1
+
+
+def test_a_lock_after_the_hand_off_takes_it_back(systemd, monkeypatch):
+    broker = unlocked_broker()
+    notifier = handoff.Notifier(systemd.path)
+    data = handoff.capture(broker, '/vault.kdbx', None, OTHER)
+    store = notifier.store
+
+    def store_then_lock(value):
+        store(value)
+        broker.lock()  # an `akdbx lock` or a lock event that comes while the session is in the store
+    monkeypatch.setattr(notifier, 'store', store_then_lock)
+    assert handoff.give(broker, notifier, data) is False
+    assert systemd.messages[0].startswith('FDSTORE=1') and f'FDSTOREREMOVE=1\nFDNAME={handoff.NAME}' in systemd.messages
+    assert not any(data)  # wiped
+
+
+def test_the_session_comes_back_with_its_pairings_and_its_idle_time_left():
+    ok, broker, logs = restored(session(remaining=120))
+    assert ok and not broker.locked and broker.extension.approved == [DIGEST]
+    assert 110 < broker.session.deadline - time.monotonic() <= 120
+    assert logs == ['akdbx: the vault and the paired browsers were kept across the broker restart']
+
+
+@pytest.mark.parametrize('changes, reason', [
+    ({'captured': -1000.0}, 'the restart took too long'),
+    ({'remaining': 0.0}, 'the idle time ran out'),
+    ({'boot_id': 'another-boot'}, 'the computer restarted'),
+    ({'client_uid': OTHER + 1}, 'the broker serves another user, vault or key file'),
+    ({'vault': '/other.kdbx'}, 'the broker serves another user, vault or key file'),
+    ({'keyfile': '/key'}, 'the broker serves another user, vault or key file'),
+])
+def test_a_stale_or_foreign_session_stays_locked(changes, reason):
+    if 'captured' in changes:
+        changes['captured'] = handoff._boottime() - handoff.WINDOW - 1
+    ok, broker, logs = restored(session(**changes))
+    assert not ok and broker.locked and not broker.extension.approved
+    assert logs == [f'akdbx: {reason}; the vault stays locked after the restart']
+
+
+def test_a_sleep_during_the_restart_keeps_the_vault_locked():
+    data = session()
+    value = json.loads(bytes(data))
+    value['sleep_offset'] -= 5  # the boot clock ran 5 s ahead of the monotonic clock: the computer slept
+    ok, broker, logs = restored(bytearray(json.dumps(value).encode()))
+    assert not ok and broker.locked and logs == ['akdbx: the computer slept; the vault stays locked after the restart']
+
+
+def test_a_locked_login_session_keeps_the_vault_locked():
+    ok, broker, logs = restored(session(), locked=True)
+    assert not ok and broker.locked
+    assert logs == ['akdbx: a login session of the user is locked; the vault stays locked after the restart']
+
+
+def test_logind_that_cannot_answer_keeps_the_vault_locked():
+    assert handoff._session_locked(OTHER, lambda *a, **k: SimpleNamespace(returncode=1, stdout=b''))
+
+
+def test_a_lock_request_before_the_restore_wins():
+    broker = ready(Broker(None, RecordingTyper(), lock_timeout=600))
+    broker.dispatch({'action': 'lock'})
+    ok, broker, logs = restored(session(), broker=broker)
+    assert not ok and broker.locked and logs == ['akdbx: a lock came first; the vault stays locked after the restart']
+
+
+def test_a_lock_during_the_key_derivation_wins():
+    broker = ready(Broker(None, RecordingTyper(), lock_timeout=600))
+
+    def slow_open(*argv, **kwargs):
+        broker.dispatch({'action': 'lock'})
+        return open_vault()
+    ok, broker, logs = restored(session(), opener=slow_open, broker=broker)
+    assert not ok and broker.locked and broker.vault is None
+
+
+def test_no_restore_before_the_lock_watch_is_ready():
+    broker = Broker(None, RecordingTyper(), lock_timeout=600)
+    broker.lock_events = {'logind': 'unavailable'}
+    data = session(captured=handoff._boottime() - handoff.WINDOW + 0.01)
+    ok, broker, logs = restored(data, broker=broker)
+    assert not ok and broker.locked and logs == ['akdbx: no lock watch was ready after the restart; the vault stays locked']
+
+
+def test_a_changed_vault_file_stays_locked():
+    def other_file(*argv, **kwargs):
+        vault = open_vault()
+        vault._akdbx_store.expected = (1, 2, b'\x01' * 32)
+        return vault
+    ok, broker, logs = restored(session(), opener=other_file)
+    assert not ok and broker.locked
+    assert logs == ['akdbx: the vault or key file changed during the restart; the vault stays locked']
+
+
+def test_keys_that_no_longer_open_the_vault_stay_locked():
+    def refused(*argv, **kwargs):
+        raise ValueError('wrong credentials')
+    ok, broker, logs = restored(session(), opener=refused)
+    assert not ok and broker.locked
+    assert logs == ['akdbx: the vault did not open with the keys of the last broker; the vault stays locked']
+
+
+def test_key_material_goes_to_the_opener_with_the_configured_key_file():
+    broker = unlocked_broker()
+    broker.vault.keyfile = SimpleNamespace(getvalue=lambda: b'key material')
+    value = json.loads(bytes(handoff.capture(broker, '/vault.kdbx', None, OTHER)))
+    calls = []
+
+    def opener(database, password, keyfile, keys=None):
+        calls.append((database, password, keyfile, keys.material))
+        return open_vault()
+    ok, _, _ = restored(bytearray(json.dumps(value).encode()), opener=opener)
+    assert ok and calls == [('/vault.kdbx', 'synthetic-password', None, b'key material')]
+
+
+def test_the_restored_idle_time_never_exceeds_the_timeout():
+    broker = Broker(None, RecordingTyper(), lock_timeout=60)
+    assert broker.restore(open_vault(), 10 ** 6, [], expected_locks=0)
+    assert broker.session.deadline - time.monotonic() <= 60
+
+
+def test_the_isolated_unit_has_a_descriptor_store():
+    text = isolate_cli.unit_text('akdbx-alice', '/var/lib/akdbx/alice', 'akdbx-alice', ['/opt/akdbx/alice/venv/bin/python'])
+    assert {'NotifyAccess=main', 'FileDescriptorStoreMax=1', 'FileDescriptorStorePreserve=restart', 'KillMode=mixed'} <= set(text.splitlines())
+
+
+def test_akdbx_lock_waits_for_the_next_broker_of_a_restarting_unit(monkeypatch):
+    answers = [FileNotFoundError(), ConnectionResetError(), {'ok': True, 'locked': True}]
+
+    def request(*argv, **kwargs):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(cli, 'request', request)
+    args = SimpleNamespace(socket='/run/akdbx-alice/akdbx.sock', broker_uid=OTHER, unlock_origin='https://x.test')
+    assert cli._lock_through_restart(args, {'action': 'lock'}, sleep=lambda _: None) == {'ok': True, 'locked': True}
+    clock = iter([0, 100])
+    monkeypatch.setattr(cli, 'request', lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
+    with pytest.raises(FileNotFoundError):
+        cli._lock_through_restart(args, {'action': 'lock'}, clock=lambda: next(clock), sleep=lambda _: None)

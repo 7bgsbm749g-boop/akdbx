@@ -144,6 +144,8 @@ class Broker:
     ) -> None:
         self.session = VaultSession(lock_timeout, unlocked=vault is not None)
         self.lock_events = {}
+        # Lock requests that this broker took (restart_handoff): one after a session was given or taken cancels it.
+        self.lock_count = 0
         # macOS, a broker in its own account: the desktop user's lock watches that are attached (lock_watch).
         self.lock_watches = 0
         self.vault = vault
@@ -329,23 +331,49 @@ class Broker:
             vault = self.vault
         return processor_list.vault_origins(vault)
 
-    def lock(self, *, only_if_due=False):
-        """Drain admitted work before dropping the vault and its transient credentials."""
+    def restore(self, vault, remaining, approved, *, expected_locks):
+        """Open the session that the last broker of this unit gave (restart_handoff), with its idle time left.
+
+        Refused when the vault is open or when a lock request came after ``expected_locks``.
+        """
+        link = self.unlock_link
+        with (link.unlock_lock if link is not None else nullcontext()):
+            with self._state_lock:
+                if self.vault is not None or self.lock_count != expected_locks or remaining <= 0:
+                    return False
+                self.vault = vault
+                self.session.opened(remaining)
+                self.extension.restore_approved(approved)
+                self.unlock_notifications.publish()
+        self.extension.refresh()
+        return True
+
+    def lock(self, *, only_if_due=False, capture=None):
+        """Drain admitted work before dropping the vault and its transient credentials.
+
+        ``capture(vault, seconds_left)`` (restart_handoff) runs in the same critical section, just before the
+        vault is dropped; the lock returns its result. Such a lock is not a lock request of its own.
+        """
         link = self.unlock_link
         with (link.unlock_lock if link is not None else nullcontext()):
             with self.session.condition:
                 if only_if_due and (not self.session.due() or self.session.active_work):
-                    return
+                    return None
+                if capture is None:
+                    self.lock_count += 1
                 if self.session.deadline is None:
-                    return
+                    return None
                 self.session.closing = True
                 self.session.condition.notify_all()
                 self.session.condition.wait_for(lambda: self.session.active == 0)
+            captured = None
             try:
                 with self._vault_lock:
                     # Read the rotated token from the most recent successful unlock.
                     with (link.lock if link is not None else nullcontext()):
                         with self._state_lock:
+                            if capture is not None and self.vault is not None:
+                                captured = capture(self.vault, self.session.deadline - time.monotonic())
                             self.vault = None
                             self._handles.clear()
                             if link is not None:
@@ -375,6 +403,7 @@ class Broker:
                     self.session.closing = False
                     self.session.condition.notify_all()
             self.extension.refresh()
+            return captured
 
     def _locked_response(self):
         if not self.locked:

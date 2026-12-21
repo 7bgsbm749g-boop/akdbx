@@ -522,6 +522,15 @@ def unit_text(account, home, runtime, argv):
         'RuntimeDirectoryMode=0711',
         'UMask=0077',
         'NoNewPrivileges=yes',
+        # A restart keeps the open vault and the paired browsers: the old broker gives them to the next one
+        # through systemd's descriptor store, which only PID 1 and this account reach (restart_handoff).
+        # A stop, a failed unit and a reboot drop the store.
+        'NotifyAccess=main',
+        'FileDescriptorStoreMax=1',
+        'FileDescriptorStorePreserve=restart',
+        # SIGTERM goes to the broker only: its lock watch (gdbus) must outlive the hand-off, and the broker
+        # counts a watch that ends as a lock. systemd stops the helpers once the broker has exited.
+        'KillMode=mixed',
         'ExecStart=' + systemd_exec(argv),
         # Exit status 2 is a refusal (for example untrusted files): restarting would only repeat it.
         'Restart=on-failure',

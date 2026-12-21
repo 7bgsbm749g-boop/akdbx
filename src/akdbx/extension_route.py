@@ -844,6 +844,15 @@ class ExtensionHub:
         self.refresh()
         return True
 
+    def restore_approved(self, digests):
+        """The paired extension keys of the last broker of this unit (restart_handoff)."""
+        with self._lock:
+            for digest in digests[-MAX_PAIRINGS:]:
+                if digest not in self.approved:
+                    while len(self.approved) >= MAX_PAIRINGS:
+                        self.approved.pop(0)
+                    self.approved.append(digest)
+
     def _browser_for(self, digest):
         """Called under _lock: the browser of an attached channel with this key, or None."""
         return next((c.browser for c in self.channels.values() if c.digest == digest and not c.closed.is_set()), None)
