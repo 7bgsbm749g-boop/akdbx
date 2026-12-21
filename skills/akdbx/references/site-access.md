@@ -150,7 +150,7 @@ your default setup already has.
 
 **`no_devtools` always comes before `residential_ip`.** Without DevTools,
 akdbx fills passwords and cards only through the paired akdbx extension, so
-the user must pair it (one private link and their master password). The home
+the user must pair it (one private link and their vault credentials). The home
 IP needs nothing from the user. That is no reason to turn on the home IP
 first, or to keep DevTools on so that the CDP fill still works: give the
 pairing link ([Automate first](../SKILL.md#automate-first-do-not-give-the-work-back-to-the-user):

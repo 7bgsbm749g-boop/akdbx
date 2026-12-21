@@ -6,7 +6,7 @@ vault list. The vault list is one dedicated entry ("akdbx: approved payment
 processors"): its Notes hold one origin per line, so the user can read and
 delete them in KeePassXC, and it syncs and stays encrypted with the vault. It
 is never a settings file on disk. Only the user's approval on a private page,
-with the master password, adds a line (``approval_web``), so an agent can
+with the vault passkey or master password, adds a line (``approval_web``), so an agent can
 never approve its own request. One approval is for the processor's whole site:
 the approved origin covers every HTTPS origin of its registrable domain on the
 default port (``card_processor.approved_covers``), for every card and every
@@ -47,7 +47,7 @@ KEY_MARKER = 'akdbx.submission-key'
 KEY_PRIVATE = 'akdbx.submission-key.private'
 KEY_PUBLIC = 'akdbx.submission-key.public'
 KEY_NOTES = ('Signs submissions to akdbx\'s built-in card processor list. akdbx uses it only after you '
-             'approve on a private page with the master password. It is not an SSH key for logins.')
+             'approve on a private page with the vault passkey or master password. It is not an SSH key for logins.')
 MAX_VAULT_ORIGINS = 256
 SUBMITTERS_FILE = 'card_processor_submitters'
 APPROVAL_PROTOCOL = 1

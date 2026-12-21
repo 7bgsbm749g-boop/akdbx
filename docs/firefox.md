@@ -1,6 +1,6 @@
 # Firefox extension (0.47.0+)
 
-Firefox 153 or newer uses the same local broker, master-password pairing,
+Firefox 153 or newer uses the same local broker, pairing page,
 sealed values and retained DOM targets as the Chromium extension. It needs no
 debugging port and works with X11 or Wayland. Windows, Linux and macOS use the
 broker on the same computer; this adds no remote broker connection.

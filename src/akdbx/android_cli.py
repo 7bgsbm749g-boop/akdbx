@@ -96,7 +96,7 @@ def add_parser(commands):
                                          'native fields of apps other than Chrome and Google account sign-in'))
     approve = sub.add_parser('approve-app', help=(
         'ask the user to approve that the focused app (package and signing key) may receive one login in its '
-        'web view; prints a private page link for the user, who approves there with the master password'))
+        'web view; prints a private page link for the user, who approves there with the vault passkey or master password'))
     approve.add_argument('handle', help='fresh handle from akdbx search: the one login this app may receive')
     approve.add_argument('--device', required=True)
     page_lifetime.add_argument(approve)

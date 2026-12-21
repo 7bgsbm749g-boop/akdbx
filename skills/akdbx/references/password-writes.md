@@ -517,7 +517,7 @@ any retry; a duplicate addition refuses harmlessly.
 
 ## Cross-site URLs (0.62.0)
 
-From 0.64.0 the same private approval page, with the same master-password
+From 0.64.0 the same private approval page, with the same authentication
 rule, also serves the other trust widenings: a card payment processor origin
 for every card and shop ([cards](cards.md#the-users-approved-processors-0640))
 and one Android app for one login in its web view
@@ -556,14 +556,13 @@ except that this first site may also be a full IP address. An entry with an
 Give the user `private_url` and its expiry, register `subscribe-write
 WRITE_HANDLE` (kind `url`), and end the turn; never poll. The page shows the
 entry title, username, saved URL, group and the exact new origin in plain
-words, with two buttons:
+words. The user chooses whether to approve.
 
 - **Decline** takes one click. Nothing is written; `write-status` reports
   `state: "cancelled"` with `error: "declined on the approval page"`.
-- **Approve** also needs the master password (or, for a vault without one,
-  its key file or hardware key). You hold the page link, so a click alone
-  could come from you; you never know the master password, so you can never
-  approve your own request. There is no CLI or broker action that approves.
+- **Approve** also needs the vault unlock passkey (0.101.0+) or master password (or, for a vault without one,
+  its key file or hardware key). The link alone cannot approve the request.
+  Never open or operate the page yourself. There is no CLI or broker action that approves.
   A wrong password counts toward the unlock link's three failed attempts, as
   on the pairing page. On success `write-status` reports `state: "saved"`;
   search to see the new `additional_urls`.

@@ -2,7 +2,7 @@
 
 A card frame on another site may take card fields when its exact HTTPS origin
 is on akdbx's built-in list or on the user's own list in the vault. Only the
-user adds to the vault list, on a private page with the master password; the
+user adds to the vault list, on a private page with the vault passkey or master password; the
 agent asks with ``approve`` and gives the user the link. A trusted user can
 also send an origin to the built-in list (``send``, or the box on the approval
 page); ``open-pr`` then opens the signed pull request with ``gh``. Every
@@ -36,12 +36,12 @@ def add_parser(commands):
         COMMAND, help='card payment processors: the built-in list and your own approved list in the vault',
         description=('A card frame on another site takes card fields only when its exact HTTPS origin is on '
                      "akdbx's built-in list or on your approved list in the vault. Only you approve an origin, "
-                     'on a private page with the master password.'))
+                     'on a private page with the vault passkey or master password.'))
     sub = processors.add_subparsers(dest='processors_command', required=True)
     sub.add_parser('list', help='show the built-in list, your approved list and your submission key (public data)')
     approve = sub.add_parser('approve', help=(
         'ask the user to approve one processor origin for every card and shop; prints a private page link '
-        'for the user, who approves there with the master password'))
+        'for the user, who approves there with the vault passkey or master password'))
     approve.add_argument('--origin', required=True, help='exact HTTPS origin of the card frame, such as '
                                                          'https://pay.example.com')
     approve.add_argument('--shop', required=True, help='HTTPS checkout page where the card frame was met')

@@ -750,24 +750,40 @@ change, so other KeePass apps still open it with its own keys.
    it decrypt the keys and open the vault. A touch on another page, even one
    on the same host name such as another `localhost` port, opens nothing.
 
+**Pair and approve with the same key (0.101.0).** On the same broker address,
+check the pairing code and any permissions, tick the confirmation box, then
+select **Pair with a passkey**. This works for the browser extension and
+Android. It also unlocks a locked vault. If the vault is already open, the
+broker checks the saved credentials against the open vault in memory.
+
+You can also select **Approve with a passkey** to approve another website,
+an Android app or a payment processor. **Continue with a passkey** lets you
+set up or remove a [fill approval passkey](fill-approvals.md). Fills above the
+budget still require that separate approval passkey. Each touch works once,
+only for the request on that page. To change the keys that unlock the vault,
+use the original vault credentials as described below.
+
 The secret is like the password: it travels only inside the page's HTTPS
 request (on the relay route, TLS ends at the broker) and is never saved.
 Without the key, the saved file is useless; without the file, the key
-unlocks nothing. A signature that is not valid for this page counts as a
-failed attempt of the link, like a wrong password. These get a `409` page and
-the attempt does not count:
+unlocks nothing. An invalid signature or a wrong origin for a current
+challenge counts as a failed attempt, like a wrong password. In the following
+cases the broker returns `409` and does not count an attempt.
 
-- a key that is not set up for this vault here, or an unlock page older than
-  10 minutes or from before the last unlock (reload the page);
-- a valid signature with a secret that does not open the setup: the browser
+- A key is not set up for this vault at this address.
+- The challenge belongs to another request, was already used, is older than
+  10 minutes or predates a lock or unlock. Reload the page.
+- The saved keys differ from those of the open vault. The broker keeps the
+  setup because it has not checked the vault file.
+- The signature is valid but the secret cannot open the setup. The browser
   computed the PRF secret differently from the browser that set the key up
   (Safari 26.4 did so for external security keys, WebKit bug 311099), or the
   key asked for its PIN at one time and not the other (a key gives another
   secret with its PIN, for example after a PIN was set). Unlock with the
-  password and set the key up again;
-- a setup whose keys no longer open the vault: its password or keys changed,
+  password and set the key up again.
+- The saved keys no longer open the vault file. Its password or keys changed,
   or, for a vault with a hardware key, another app saved it with a new
-  challenge. The broker removes that setup; unlock with the password and set
+  challenge. Only then does the broker remove that setup. Unlock with the password and set
   the key up again.
 
 Only the page after a master-password unlock shows the setup (0.68.0). The
@@ -851,7 +867,7 @@ file), each old file keeps its own setups. A broker with no private state folder
 
 ## Failed attempts block the link
 
-Each unlock link allows three failed master-password attempts in total. Time
+Each unlock link allows three failed authentication attempts in total. Time
 does not reset the count, and a link never expires because of time. The third
 failure blocks the link at once: its token stops working, even with the right
 password, and the page says that the link is blocked and that you must ask

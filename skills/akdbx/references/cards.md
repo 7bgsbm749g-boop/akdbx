@@ -276,7 +276,7 @@ is the checkout page where you met it. The receipt has `private_url` (path
 `/processor`) and nothing is written yet. Give the user the link, register
 `subscribe-write WRITE_HANDLE` (kind `processor`), and end the turn; never
 poll. The page shows the processor's registrable domain, its exact origin
-and the shop. Approve needs the master password, so you can never approve
+and the shop. Approve needs the vault passkey or master password, so you can never approve
 your own request. After `state: "saved"` pin and fill as for a listed
 processor. The approval is one line in the vault entry "akdbx: approved
 payment processors"; `akdbx processors list` shows both lists. From 0.98.0

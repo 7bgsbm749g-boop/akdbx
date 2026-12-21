@@ -60,8 +60,8 @@ Choose where the vault lives in the AKDBX app.
    vault app and pair again. The private page shows the limits. The limits need
    a broker from 0.90.0; the command refuses an older broker.
 3. Open the returned private link yourself within ten minutes. Check the broker,
-   code and permissions. Enter the master password and any required key on the
-   private page. This also unlocks a locked broker. Select **Check approval**
+   code and permissions. Tick the box and select **Pair with a passkey** or
+   enter the master password and any required key. This also unlocks a locked broker. Select **Check approval**
    in the app and unlock with your biometric or screen lock: the app sends the
    attestation of its key, and the broker answers nothing before it. Use
    **Show device code** to pair again after a lock or restart. After an update

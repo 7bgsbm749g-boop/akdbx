@@ -1,12 +1,12 @@
 """Private HTTPS page that pairs a browser extension key with the broker.
 
 The extension shows a code; this page shows the same code and asks for the
-master password. A locked broker unlocks with the same entry. The password is
+vault credentials. A locked broker unlocks with the same entry. The password is
 checked against the one the broker holds and is never stored or returned.
 Failed attempts count toward the current unlock link's total of three: when
 that link is blocked, this page refuses master-password attempts too, and a
 block or a new link invalidates every pairing link issued before it. Only a
-wrong password counts; a malformed form or a vault store error does not.
+wrong credential counts; a malformed form or a vault store error does not.
 """
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from urllib.parse import urlsplit
 from .portal import field
 
 ROUTE = '/extension/pair'
-MAX_BODY = 4096
 FORM_TITLE = 'Pair the browser extension'
 SUCCESS_TITLE = 'Successfully paired'
 # Status lines while the shared script posts the form (the unlock page has its own).
@@ -31,9 +30,9 @@ def handle_pairing(handler, state):
     from .totp import https_origin
     from .unlock_keys import ChallengeChanged
     from .hardware_key import TOUCH_TIMEOUT, HardwareKeyError
-    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, OPEN_FAILED, _page, _submit, body_limit, browsing_first, read_body,
+    from .web_unlock import (HARDWARE_CHANGED, MAX_BODY, OPEN_FAILED, _page, _submit, body_limit, browsing_first, read_body,
                              call_opener, display_name, hardware_problem, is_multipart, keys_section,
-                             parse_unlock_body, unlock_credentials)
+                             parse_unlock_body, page_credentials, quick_button, quick_vault, QuickUnlockError)
     from .fill_approvals import APPROVER_ROUTE
     from .mobile import PAIR, SHORT as SHORT_CODE
     route = urlsplit(handler.path).path
@@ -41,7 +40,7 @@ def handle_pairing(handler, state):
     if route not in {ROUTE, PAIR, APPROVER_ROUTE}:
         return False
     broker = state.broker
-    # The page of the fill approval passkey asks for the master password the same way.
+    # Extension, Android and fill approver requests share the same vault check.
     hub = broker.mobile if mobile else broker.fill_approvals if approver else broker.extension
 
     def send(status, body, title=FORM_TITLE):
@@ -80,53 +79,48 @@ def handle_pairing(handler, state):
         from .web_unlock import NO_CHALLENGE
         return vault_seed(broker.vault) or NO_CHALLENGE
 
+    action = route + '?token=' + html.escape(token, quote=True)
+
     def form(error='', keys_open=False, browsing_key=False):
-        action = route + '?token=' + html.escape(token, quote=True)
         message = f'<p class="error" role="alert">{html.escape(error)}</p>' if error else ''
         unlock = '<p>The vault is locked: this also unlocks it.</p>' if broker.locked else ''
         keys = keys_section(state, open_section=keys_open, browsing_key=browsing_key,
                             seed=None if broker.locked else held_seed()) if by_keys() else ''
         encoding = ' enctype="multipart/form-data"' if keys else ''
-        # The unlock page's form and button: the shared script posts it, shows the busy
-        # state and then replaces the sheet with the result page (success or error).
         if approver:
-            return (f'{message}<p>Continue only if you asked to {html.escape(code)}.</p>{unlock}'
-                    '<form data-unlock-form data-wait-text="Checking the master password…" '
-                    'data-unconfirmed-text="Not confirmed. Run the akdbx approver command again." '
-                    f'method="post" action="{action}"{encoding} autocomplete="off">'
-                    + field('Master password', 'password', autocomplete='current-password', autofocus=True) + keys +
-                    '<label><input type="checkbox" name="confirmed" value="yes" required>'
-                    'I asked for this change</label>' + _submit('Continue', 'Checking…') +
-                    '</form><p id="unlock-status" class="portal-status unlock-status" role="status" aria-live="polite"></p>')
-        if mobile:
+            prompt = f'<p>Continue only if you asked to {html.escape(code)}.</p>'
+            confirm = 'I asked for this change'
+            label, busy, wait = 'Continue', 'Checking…', 'Checking vault credentials…'
+            unconfirmed = 'Not confirmed. Run the akdbx approver command again.'
+        elif mobile:
             shown, rights, scope = hub.pairing_view(token) or (code, [], [])
 
             def items(values):
                 return ''.join(f'<li>{html.escape(value)}</li>' for value in values)
             size = '' if SHORT_CODE.fullmatch(shown) else ' is-long'
-            return (f'{message}<p>Pair only your own phone with the official AKDBX app. Check that AKDBX on the '
-                    'phone shows this code:</p>'
-                    f'<p class="pairing-code{size}">{html.escape(shown)}</p>'
-                    f'<p class="permission-heading">This phone can</p><ul class="permission-list">{items(rights)}</ul>'
-                    f'<p class="permission-heading">On</p><ul class="permission-list">{items(scope)}</ul>{unlock}'
-                    '<form data-unlock-form data-wait-text="Pairing Android…" '
-                    'data-unconfirmed-text="Check the pairing in AKDBX on your phone." '
-                    f'method="post" action="{action}"{encoding} autocomplete="off">'
-                    + field('Master password', 'password', autocomplete='current-password', autofocus=True) + keys +
-                    '<label><input type="checkbox" name="confirmed" value="yes" required>'
-                    'My phone shows this code and I approve these permissions</label>'
-                    + _submit('Pair Android', 'Pairing Android…') +
-                    '</form><p id="unlock-status" class="portal-status unlock-status" role="status" aria-live="polite"></p>')
-        return (f'{message}<p>A browser extension wants to fill from your vault. Continue only if the akdbx '
-                f'extension popup on this computer shows this code:</p><p class="pairing-code">{html.escape(code)}</p>'
-                f'{unlock}<form data-unlock-form data-wait-text="{WAIT}" data-unconfirmed-text="{UNCONFIRMED}" '
+            prompt = ('<p>Pair only your own phone with the official AKDBX app. Check that AKDBX on the '
+                      'phone shows this code:</p>'
+                      f'<p class="pairing-code{size}">{html.escape(shown)}</p>'
+                      f'<p class="permission-heading">This phone can</p><ul class="permission-list">{items(rights)}</ul>'
+                      f'<p class="permission-heading">On</p><ul class="permission-list">{items(scope)}</ul>')
+            confirm = 'My phone shows this code and I approve these permissions'
+            label, busy, wait = 'Pair Android', 'Pairing Android…', 'Pairing Android…'
+            unconfirmed = 'Check the pairing in AKDBX on your phone.'
+        else:
+            prompt = ('<p>A browser extension wants to fill from your vault. Continue only if the akdbx '
+                      f'extension popup on this computer shows this code:</p><p class="pairing-code">{html.escape(code)}</p>')
+            confirm = 'The extension shows this code'
+            label, busy, wait, unconfirmed = 'Pair the extension', 'Pairing the extension…', WAIT, UNCONFIRMED
+        quick = quick_button(state, action, 'Continue with a passkey' if approver else 'Pair with a passkey')
+        return (f'{message}{prompt}{unlock}'
+                f'<form data-unlock-form data-wait-text="{wait}" data-unconfirmed-text="{unconfirmed}" '
                 f'method="post" action="{action}"{encoding} autocomplete="off">'
-                + field('Master password', 'password', autocomplete='current-password', autofocus=True) + keys +
-                '<label><input type="checkbox" name="confirmed" value="yes" required>'
-                'The extension shows this code</label>' + _submit('Pair the extension', 'Pairing the extension\u2026') +
+                f'<label><input type="checkbox" name="confirmed" value="yes" required>{confirm}</label>{quick}'
+                + field('Master password', 'password', autocomplete='current-password', autofocus=not quick) + keys
+                + _submit(label, busy) +
                 '</form><p id="unlock-status" class="portal-status unlock-status" role="status" aria-live="polite"></p>')
 
-    blocked = ('<p>Master-password attempts are blocked after three failures. Ask your agent for a new '
+    blocked = ('<p>Authentication attempts are blocked after three failures. Ask your agent for a new '
                'unlock link, then open the pairing page again. If you did not make these attempts, tell your '
                'agent: someone else has the link.</p>')
     if state.blocked:
@@ -150,12 +144,11 @@ def handle_pairing(handler, state):
             raise ValueError
         values = parse_unlock_body(handler.headers, raw)
         raw = b''
-        if not {'password', 'confirmed'} <= set(values) <= {'password', 'confirmed'} | KEY_FIELDS \
-                or values.pop('confirmed') != ['yes']:
+        if values.pop('confirmed', None) != ['yes']:
             raise ValueError
-        password, keys = unlock_credentials(values, state.keyfile)
+        quick, password, keys = page_credentials(values, state)
         values = None
-        if password is None and not by_keys():
+        if not quick and password is None and not by_keys():
             raise ValueError  # The open vault has a master password: it decides.
     except Exception:
         send(HTTPStatus.BAD_REQUEST, '<p>Request rejected.</p>')
@@ -167,7 +160,7 @@ def handle_pairing(handler, state):
         if state.blocked:
             send(HTTPStatus.FORBIDDEN, blocked)
         else:
-            send(HTTPStatus.TOO_MANY_REQUESTS, form('Another master-password attempt is in progress. Wait for its result.'))
+            send(HTTPStatus.TOO_MANY_REQUESTS, form('Another authentication attempt is in progress. Wait for its result.'))
         return True
     try:
         with state.unlock_lock:
@@ -189,17 +182,24 @@ def handle_pairing(handler, state):
             # After a try with this computer's key, that route stays selected.
             from_browser = keys is not None and bool(keys.responses)
             checked, was_locked = by_keys(), broker.locked
-            if checked:
+            if quick or checked:
                 if keys is not None and keys.broker_key and hasattr(handler, 'server'):  # the key's touch
                     handler.server.extend_request(handler.request, TOUCH_TIMEOUT + 20)
                 try:
-                    if was_locked:
+                    if quick:
+                        vault = quick_vault(state, quick, action, held=None if was_locked else broker.vault)
+                        ok = not was_locked
+                    elif was_locked:
                         vault = call_opener(state, password, keys)
                     else:
                         # The open vault stays as it is: its own password and key material decide,
                         # with no read of the vault file, so a file another app changed cannot.
                         from .unlock_keys import held_keys_match
                         ok = held_keys_match(broker.vault, password, keys, state.keyfile)
+                except QuickUnlockError as exc:
+                    state.cancel_attempt(attempt)
+                    send(HTTPStatus.CONFLICT, form(str(exc)[:1].upper() + str(exc)[1:] + '.'))
+                    return True
                 except Exception as exc:
                     browsing = browsing_first(keys, exc) or from_browser
                     password = keys = None
@@ -233,6 +233,7 @@ def handle_pairing(handler, state):
                     send(HTTPStatus.FORBIDDEN, blocked)
                     return True
                 send(HTTPStatus.UNAUTHORIZED, form(
+                    'The security key could not be verified.' if quick else
                     'Could not unlock the vault. Check the master password, key file and hardware '
                     'key.' if keys_used and checked else 'The master password is not correct.',
                     keys_open=keys_used and checked, browsing_key=browsing))

@@ -15,7 +15,7 @@ def add_parsers(commands):
         'approver', help='set up, remove or show the passkey that approves fills above the fill budget',
         description=('With an approval passkey set up, a fill of an entry that was not filled in the last 30 days '
                      'needs the user\'s approval after 3 new entries in a day. enroll and remove print a private '
-                     'link: the user enters the master password there. Give the link only to the user.'))
+                     'link: the user confirms with a vault passkey or master password. Give the link only to the user.'))
     actions = p.add_subparsers(dest='approver_command', required=True)
     actions.add_parser('enroll', help='print a private link to set up the passkey of a phone or a security key')
     actions.add_parser('remove', help='print a private link to remove every approval passkey (fills then have no '

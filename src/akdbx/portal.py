@@ -587,14 +587,16 @@ SCRIPT = r""""use strict";
       label.textContent = box.getAttribute("data-copy-failed-text") || "Copy failed. Press and hold the link, then tap Copy.";
     }
   });
-  function setBusy(form, busy) {
-    const button = form.querySelector(".portal-submit");
+  function setBusy(form, busy, active = form.querySelector(".portal-submit[type=submit]")) {
     if (busy) form.setAttribute("aria-busy", "true");
     else form.removeAttribute("aria-busy");
-    button.disabled = busy;
-    button.classList.toggle("is-pending", busy);
-    button.querySelector(".button-label").textContent = button.getAttribute(busy ? "data-busy-label" : "data-idle-label");
-    button.querySelector(".portal-progress").hidden = !busy;
+    for (const button of form.querySelectorAll(".portal-submit")) {
+      const pending = busy && button === active;
+      button.disabled = busy;
+      button.classList.toggle("is-pending", pending);
+      button.querySelector(".button-label").textContent = button.dataset[pending ? "busyLabel" : "idleLabel"];
+      button.querySelector(".portal-progress").hidden = !pending;
+    }
   }
   function setStatus(status, text, kind) {
     status.classList.remove("is-error", "is-shown");
@@ -879,7 +881,7 @@ SCRIPT = r""""use strict";
   async function quickAssertion(form, status) {
     const button = form.querySelector("[data-quick-credentials]");
     if (!PUBLIC_KEY) {
-      setStatus(status, "This browser cannot use a security key here. Unlock with the master password.", "is-error");
+      setStatus(status, "This browser cannot use a security key here. Use another option on this page.", "is-error");
       return false;
     }
     setStatus(status, "Touch your security key, or confirm the passkey.", "");
@@ -888,20 +890,21 @@ SCRIPT = r""""use strict";
       answer = await prfSecret(button.getAttribute("data-rp"), JSON.parse(button.getAttribute("data-quick-credentials")),
         button.getAttribute("data-challenge"));
     } catch {
-      setStatus(status, "The security key did not answer. Try again, or unlock with the master password.", "is-error");
+      setStatus(status, "The security key did not answer. Try again or use another option on this page.", "is-error");
       return false;
     }
     if (!answer) {
-      setStatus(status, "This key or browser cannot do a quick unlock. Unlock with the master password.", "is-error");
+      setStatus(status, "This key or browser cannot provide the required secret. Use another option on this page.", "is-error");
       return false;
     }
-    form.querySelector("[name=quick_credential]").defaultValue = answer.credential;
-    form.querySelector("[name=quick_prf]").defaultValue = answer.secret;
-    form.querySelector("[name=quick_client]").defaultValue = answer.client;
-    form.querySelector("[name=quick_auth]").defaultValue = answer.auth;
-    form.querySelector("[name=quick_signature]").defaultValue = answer.signature;
-    setStatus(status, "Unlocking the vault. Please wait.", "");
-    return true;
+    // Send only the assertion and the explicit choices. Never include autofilled credentials or a key file.
+    const fields = new URLSearchParams({quick_credential: answer.credential, quick_prf: answer.secret,
+      quick_client: answer.client, quick_auth: answer.auth, quick_signature: answer.signature});
+    if (form.querySelector("[name=confirmed]:checked")) fields.set("confirmed", "yes");
+    if (form.querySelector("[name=decision]")) fields.set("decision", "approve");
+    if (form.querySelector("[name=send]:checked")) fields.set("send", "yes");
+    setStatus(status, form.dataset.waitText || "Unlocking the vault. Please wait.", "");
+    return fields;
   }
   // The security key setup posts with its one-time token in the address too, which binds the
   // reply that the broker keeps for a page that loses it (0.69.0).
@@ -1079,20 +1082,32 @@ SCRIPT = r""""use strict";
         "whether it was saved.", "is-error");
     }
   });
-  async function unlock(form) {
+  document.addEventListener("click", event => {
+    const button = event.target.closest("button[type=button][data-quick-credentials]");
+    if (!button || button.form.getAttribute("aria-busy") === "true") return;
+    const confirmed = button.form.querySelector("[name=confirmed]");
+    if (confirmed && !confirmed.reportValidity()) return;
+    concealPasswords();
+    unlock(button.form, button);
+  });
+  async function unlock(form, button) {
     form.closest(".sheet").querySelector("[role=alert]")?.remove();
-    setBusy(form, true);
+    setBusy(form, true, button);
+    const quick = button || form.matches("[data-quick-form]");
+    const choices = form.querySelectorAll("[name=confirmed], [name=send]");
+    if (quick) choices.forEach(input => { input.disabled = true; });
     const status = document.getElementById("unlock-status");
     // The pairing page reuses this form and names its own status lines.
     setStatus(status, form.getAttribute("data-wait-text") || "Unlocking the vault. Please wait.", "");
     let keep = false;
     try {
       // A hardware key or security key that gave no answer keeps the form as it is.
-      if (!await (form.matches("[data-quick-form]") ? quickAssertion(form, status) : hardwareResponses(form, status))) {
+      const answer = await (quick ? quickAssertion(form, status) : hardwareResponses(form, status));
+      if (!answer) {
         keep = true;
         return;
       }
-      const page = await post(form);
+      const page = quick ? await request(form.action, answer) : await post(form);
       const sheet = page.querySelector("main > .sheet");
       if (!sheet || !sheet.querySelector("#portal-title")) throw new Error();
       // The same-origin server provides the real success or error page. Scripts
@@ -1108,8 +1123,7 @@ SCRIPT = r""""use strict";
         "Unlock result not confirmed. Check its status before trying again.", "is-error");
     } finally {
       form.querySelectorAll("[data-hardware-response]").forEach(input => input.remove());
-      // The security key's secret never stays in the page.
-      form.querySelectorAll("[name^=quick_]").forEach(input => { input.defaultValue = ""; });
+      if (quick) choices.forEach(input => { input.disabled = false; });
       if (!keep) form.reset();
       setBusy(form, false);
     }

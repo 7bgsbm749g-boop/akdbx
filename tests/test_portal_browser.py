@@ -1,6 +1,7 @@
 """Isolated synthetic Chromium. Never uses a user desktop/profile or real vault."""
 import base64
 import json
+import shutil
 import socket as sockets
 import threading
 import time
@@ -17,6 +18,7 @@ from test_cards import CARD, begin as begin_card, post as post_card
 from test_target import isolated_x11
 from test_target_chromium import synthetic_chromium, wait_for
 from test_web_unlock import call
+from test_windows_unlock import certificates  # noqa: F401
 from test_identities import begin as begin_identity
 from test_totp import KEY, prepare as prepare_totp
 from test_writes import begin as begin_password, deployed, template
@@ -1131,6 +1133,84 @@ def test_sms_setup_wizard_tests_each_shortcuts_automation_in_turn(synthetic_chro
         bridge.shutdown()
         bridge.server_close()
         worker.join(3)
+        server.shutdown()
+        server.server_close()
+        broker.unlock_notifications.close()
+
+
+def test_pair_and_approve_with_the_vault_passkey(synthetic_chromium, tmp_path, certificates, template):
+    from akdbx.local_https import start_local_unlock_server
+    from test_cross_site_urls import stage, status
+    from test_extension_route import attach
+    from test_local_https import free_port
+    from test_mobile import Device
+    from test_writes import MASTER
+
+    _, _, cdp, session, _, _ = synthetic_chromium
+    cert, key = certificates
+    key.chmod(0o600)
+    database = tmp_path / 'synthetic.kdbx'
+    shutil.copyfile(template, database)
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    broker = Broker(None, RecordingTyper(), notification_state_path=state / 'notifications.json')
+    origin = f'https://localhost:{free_port()}'
+    server, link = start_local_unlock_server(broker, database, None, origin, cert, key)
+
+    def visit(url, selector):
+        cdp.call('Page.navigate', {'url': url}, session)
+        wait_for(cdp, session, f'!!document.querySelector({json.dumps(selector)})')
+
+    def click(selector):
+        cdp.evaluate(f'document.querySelector({json.dumps(selector)}).click()', session)
+
+    try:
+        cdp.call('WebAuthn.enable', {'enableUI': False}, session)
+        cdp.call('WebAuthn.addVirtualAuthenticator', {'options': {
+            'protocol': 'ctap2', 'ctap2Version': 'ctap2_1', 'transport': 'usb', 'hasResidentKey': True,
+            'hasUserVerification': True, 'isUserVerified': True, 'hasPrf': True,
+            'automaticPresenceSimulation': True}}, session)
+        cdp.call('Emulation.setDeviceMetricsOverride', {
+            'width': 390, 'height': 844, 'deviceScaleFactor': 1, 'mobile': True}, session)
+        navigate(cdp, session, link)
+        type_into(cdp, session, '#password', MASTER)
+        click('.unlock-submit')
+        wait_for(cdp, session, "!!document.querySelector('[data-quick-setup]')")
+        click('[data-quick-setup]')
+        wait_for(cdp, session, "!!document.querySelector('.quick-done')")
+        broker.lock()
+        channel, _ = attach(broker, {}, paired=False)
+        visit(broker.extension._pairing_info(channel.digest)['url'], '[name=confirmed]')
+        wait_for(cdp, session, "document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity || a.playState === 'finished')")
+        shot = cdp.call('Page.captureScreenshot', {'format': 'png'}, session)
+        (tmp_path / 'pairing.png').write_bytes(base64.b64decode(shot['data']))
+        assert cdp.evaluate("!!document.querySelector('[data-quick-credentials]')", session)
+        click('[data-quick-credentials]')
+        assert cdp.evaluate("document.querySelector('[name=confirmed]').matches(':invalid') && !document.querySelector('[aria-busy=true]')", session)
+        click('[name=confirmed]')
+        type_into(cdp, session, '#password', 'synthetic-autofill')
+        click('[data-quick-credentials]')
+        wait_for(cdp, session, "document.title === 'AKDBX: Successfully paired'")
+        assert not broker.locked and channel.digest in broker.extension.approved
+        assert not cdp.evaluate("!!document.querySelector('.quick-setup')", session)
+
+        device = Device(broker, server, cert)
+        visit(origin + device.pair(passwords=True), '[name=confirmed]')
+        click('[name=confirmed]')
+        click('[data-quick-credentials]')
+        wait_for(cdp, session, "document.title === 'AKDBX: Android approval granted'")
+
+        change = stage(broker)
+        visit(change['private_url'], '[name=decision]')
+        click('[data-quick-credentials]')
+        wait_for(cdp, session, "document.title === 'AKDBX: Success'")
+        assert status(broker, change)['state'] == 'saved'
+
+        visit(broker.dispatch(dict(action='approver-enroll'))['private_url'], '[name=confirmed]')
+        click('[name=confirmed]')
+        click('[data-quick-credentials]')
+        wait_for(cdp, session, "!!document.querySelector('[data-approver-setup]')")
+    finally:
         server.shutdown()
         server.server_close()
         broker.unlock_notifications.close()
