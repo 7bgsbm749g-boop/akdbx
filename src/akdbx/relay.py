@@ -297,14 +297,14 @@ def same_relay(first, second):
         return False
 
 
-def broker_info(endpoint, config):
+def broker_info(endpoint, config, timeout=API_TIMEOUT):
     """GET /broker. Check every field: the relay is not trusted to move this broker to another name or host.
 
     The answer must name this broker exactly, give a port in 1..65535 and, if
     it gives a control URL, an HTTPS origin on the same host as the saved one
     (only the port may differ). Older relays answer 404 (a RelayError).
     """
-    payload = _call(endpoint, 'broker', None, secret=config.secret, method='GET')
+    payload = _call(endpoint, 'broker', None, secret=config.secret, method='GET', timeout=timeout)
     port, url = payload.get('public_port'), payload.get('relay_url')
     if (payload.get('protocol', PROTOCOL) != PROTOCOL or payload.get('name') != config.name
             or type(port) is not int or not 1 <= port <= 65535):
@@ -340,7 +340,7 @@ def _alternate(config, alternate):
     return None
 
 
-def refresh(store, config, endpoint_factory=None, alternate=DEFAULT_RELAY):
+def refresh(store, config, endpoint_factory=None, alternate=DEFAULT_RELAY, timeout=API_TIMEOUT, save=True):
     """Ask the relay for this broker's public port and control URL; save them when they changed.
 
     The relay moves brokers to a new public port (8443 to 443) with this call.
@@ -349,16 +349,17 @@ def refresh(store, config, endpoint_factory=None, alternate=DEFAULT_RELAY):
     checked the same way, so the secret only goes to the same verified host.
     Any failure (an older relay's 404, no network, a refused or invalid answer)
     keeps the saved values and returns a warning: the broker still starts.
+    ``save=False`` only fetches: ``commit`` saves the result when the caller uses it.
     """
     endpoint_factory = endpoint_factory or _endpoint_for
     try:
         try:
-            info = broker_info(endpoint_factory(config.relay), config)
+            info = broker_info(endpoint_factory(config.relay), config, timeout)
         except RelayUnreachable:
             other = _alternate(config, alternate)
             if other is None:
                 raise
-            info = broker_info(endpoint_factory(other), config)
+            info = broker_info(endpoint_factory(other), config, timeout)
             if info.relay_url is None:
                 info = BrokerInfo(info.public_port, other)
     except RelayError as exc:
@@ -380,13 +381,22 @@ def refresh(store, config, endpoint_factory=None, alternate=DEFAULT_RELAY):
         return Refresh(config)
     updated = RelayConfig(relay_url, config.name, config.broker_id, info.public_port, config.enabled,
                           config.secret)
+    if not save:
+        return Refresh(updated, tuple(changes))
+    return commit(store, config, Refresh(updated, tuple(changes)))
+
+
+def commit(store, config, result):
+    """Save a fetched ``refresh(save=False)`` result; on failure keep ``config``, the saved values."""
+    if not result.changes:
+        return result
     try:
-        store.save(updated)  # atomic: a temporary private file, then a rename
+        store.save(result.config)  # atomic: a temporary private file, then a rename
     except (RelayStoreError, OSError) as exc:
         reason = exc if isinstance(exc, RelayStoreError) else type(exc).__name__
         return Refresh(config, (), f'the relay moved this broker, but the change could not be saved ({reason}); '
                                    'keeping the saved values')
-    return Refresh(updated, tuple(changes))
+    return result
 
 
 # Keys and certificates

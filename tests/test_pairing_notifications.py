@@ -307,3 +307,17 @@ def test_pairing_page_uses_the_unlock_button_and_a_success_title():
     assert '<h1 id="portal-title">Successfully paired</h1>' in body and 'Pair the browser extension' not in body
     assert ('The extension stays paired until the browser or the broker restarts. '
             'You may close this page.') in body
+
+
+def test_a_browser_attached_before_a_restart_restore_gets_its_pairing_event(host, events):
+    """The restored keys of a restart hand-off (restart_handoff) wake the waits of a browser already attached."""
+    from types import SimpleNamespace
+    broker, sent = events
+    broker.vault = None
+    attached, _ = host(broker)
+    assert attached['paired'] is False
+    receipt = broker.dispatch(request(code=CODE))
+    assert receipt['state'] == 'subscribed' and not sent
+    assert broker.restore(SimpleNamespace(entries=[]), [DIGEST], expected_locks=0, remaining=lambda: 60)
+    assert terminal(broker, receipt['subscription_id'])['browser'] == 'chrome'
+    assert broker.dispatch(dict(action='ping'))['extension_paired'] is True

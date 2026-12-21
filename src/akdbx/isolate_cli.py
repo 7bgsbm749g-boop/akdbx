@@ -33,6 +33,7 @@ import urllib.request
 from pathlib import Path
 
 from . import __version__, posix_acl
+from .restart_handoff import MARKER as RESTART_HANDOFF_MARKER
 from .setup_cli import run_command, shell_command, systemd_environment, systemd_exec
 
 COMMAND = 'isolate'
@@ -503,8 +504,26 @@ def _properties(text):
     return dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
 
 
-def unit_text(account, home, runtime, argv):
-    """The system unit of the broker account."""
+# The restart hand-off needs BARRIER=1 (systemd 246), with named stores and FDSTOREREMOVE (older).
+HANDOFF_SYSTEMD = 246
+
+
+def systemd_version(runner=subprocess.run):
+    """The version of the running system manager (its Version property), or 0."""
+    systemctl = shutil.which('systemctl', path='/usr/sbin:/usr/bin:/sbin:/bin')
+    if not systemctl:
+        return 0
+    try:
+        result = runner([systemctl, 'show', '--property=Version', '--value'], capture_output=True, text=True,
+                        timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    found = re.match(r'(\d+)', (result.stdout or '').strip()) if result.returncode == 0 else None
+    return int(found[1]) if found else 0
+
+
+def unit_text(account, home, runtime, argv, *, handoff=True):
+    """The system unit of the broker account; ``handoff``: name the descriptor store for the restart hand-off."""
     lines = [
         f'# {MARKER}: written by sudo akdbx isolate. Run it again to change it, or with --undo to remove it.',
         '[Unit]',
@@ -522,6 +541,18 @@ def unit_text(account, home, runtime, argv):
         'RuntimeDirectoryMode=0711',
         'UMask=0077',
         'NoNewPrivileges=yes',
+        # A restart keeps the open vault and the paired browsers: the old broker gives them to the next one
+        # through systemd's descriptor store, which only PID 1 and this account reach (restart_handoff).
+        # A stop, a failed unit and a reboot drop the store.
+        # FDSTORE is set from systemd 254; the marker names the same unit for an older systemd. An older
+        # systemd ignores FileDescriptorStorePreserve= (its store already lasts through a restart only).
+        *([systemd_environment(RESTART_HANDOFF_MARKER, '1')] if handoff else []),
+        'NotifyAccess=main',
+        'FileDescriptorStoreMax=1',
+        'FileDescriptorStorePreserve=restart',
+        # SIGTERM goes to the broker only: its lock watch (gdbus) must outlive the hand-off, and the broker
+        # counts a watch that ends as a lock. systemd stops the helpers once the broker has exited.
+        'KillMode=mixed',
         'ExecStart=' + systemd_exec(argv),
         # Exit status 2 is a refusal (for example untrusted files): restarting would only repeat it.
         'Restart=on-failure',
@@ -1212,12 +1243,14 @@ class Isolation:
         self.relay_url = self.asked_relay
         return value['origin']
 
-    def follow_relay_origin(self, uid):
+    def follow_relay_origin(self, uid, *, expected=None):
         """Take the relay origin that the broker account saved: a broker moves to the relay's new port at its start."""
         script = ('from akdbx.relay import RelayStore; config = RelayStore().load(); '
                   'print(config.origin if config is not None and config.enabled else "")')
         result = self.run(self.as_account(self.python, '-I', '-c', script), timeout=60)
         origin = result.stdout.strip() if result.returncode == 0 else ''
+        if expected is not None and (not origin.startswith('https://') or origin != expected):
+            raise Refusal('the running relay origin does not match the saved registration; run isolate again')
         if not origin.startswith('https://') or origin == self.origin:
             return False
         self.origin = origin
@@ -1245,7 +1278,8 @@ class Isolation:
         return argv
 
     def service_text(self):
-        return unit_text(self.account, self.home, self.runtime, self.serve_argv())
+        return unit_text(self.account, self.home, self.runtime, self.serve_argv(),
+                         handoff=systemd_version() >= HANDOFF_SYSTEMD)
 
     def log_hint(self):
         return f'journalctl -u {self.unit_name}'
@@ -1306,6 +1340,7 @@ class Isolation:
         """Ask the broker for its status as the desktop user until it answers (or the start time ends)."""
         deadline = time.monotonic() + START_TIMEOUT
         detail = f'{self.socket} does not exist'
+        answered = None
         while True:
             if self.socket.exists():
                 result = self.run(self.as_user(self.python, '-I', '-m', 'akdbx.cli', 'status'), timeout=60)
@@ -1314,14 +1349,34 @@ class Isolation:
                 except ValueError:
                     value = None
                 if isinstance(value, dict) and value.get('ok'):
-                    break
-                detail = (result.stderr or '').strip()[-300:] or result.stdout.strip()[-300:] or 'no answer'
-                if self.access == 'relay' and uid is not None and self.follow_relay_origin(uid):
-                    continue
+                    # A restart hand-off may still be opening the vault (restoring): wait for the final state.
+                    if not value.get('restoring'):
+                        break
+                    answered = value
+                else:
+                    # Only the latest answer counts: a broker that stopped answering is not running.
+                    answered = None
+                    detail = (result.stderr or '').strip()[-300:] or result.stdout.strip()[-300:] or 'no answer'
+                    if self.access == 'relay' and uid is not None and self.follow_relay_origin(uid):
+                        continue
+            else:
+                answered = None
             if time.monotonic() > deadline:
+                if answered is not None:
+                    # The broker runs; only its restore takes longer.
+                    value = answered
+                    self.note("the broker still opens the vault of the last broker; run 'akdbx status' later")
+                    break
                 raise Refusal(f'{self.user.pw_name} could not reach the isolated broker ({detail}); '
                               f'see {self.log_hint()}')
             self.sleep(0.5)
+        # A restored broker can answer without a private URL, so status did not necessarily
+        # check the client's trusted origin. Only the broker account's saved registration can change it.
+        if self.access == 'relay' and uid is not None:
+            relay = value.get('relay')
+            active = relay.get('origin') if isinstance(relay, dict) else None
+            if active and active != self.origin:
+                self.follow_relay_origin(uid, expected=active)
         if self.ssh_agent:
             if value.get('ssh_agent') and value.get('ssh_auth_sock'):
                 self.ssh_socket = value['ssh_auth_sock']
@@ -1453,7 +1508,9 @@ class Isolation:
             if not (self.access == 'tailscale' and port == self.tailnet_port):
                 self.next.append(f'If sudo tailscale serve status still shows port {port} with "unix:{unlock}", remove '
                                  f'that earlier route: sudo tailscale serve --https={port} off')
-        self.next.append(f"As {self.user.pw_name}, run 'akdbx status' to get the unlock link, then unlock the vault.")
+        # A restart of a broker that already ran in its own account can keep the open vault (restart_handoff).
+        self.next.append(f"As {self.user.pw_name}, run 'akdbx status'. If it shows the vault locked (and not "
+                         "restoring), open its unlock link and unlock the vault.")
         if first:
             self.next.append(EXTENSION_PAIRING.format(who='the isolated broker'))
             self.next.append(f'If you installed the extension\'s launcher with --socket, run as {self.user.pw_name}: '

@@ -144,6 +144,12 @@ class Broker:
     ) -> None:
         self.session = VaultSession(lock_timeout, unlocked=vault is not None)
         self.lock_events = {}
+        # Lock requests that this broker took (restart_handoff): one after a session was given or taken cancels it.
+        self.lock_count = 0
+        # A restart hand-off that is opening the vault in the background (restart_handoff). Status reads it
+        # before "locked": the restore opens the vault before it clears this, so no reply is locked and final
+        # while a restore can still open the vault.
+        self.restoring = False
         # macOS, a broker in its own account: the desktop user's lock watches that are attached (lock_watch).
         self.lock_watches = 0
         self.vault = vault
@@ -329,23 +335,54 @@ class Broker:
             vault = self.vault
         return processor_list.vault_origins(vault)
 
-    def lock(self, *, only_if_due=False):
-        """Drain admitted work before dropping the vault and its transient credentials."""
+    def restore(self, vault, approved, *, expected_locks, remaining):
+        """Open the session that the last broker of this unit gave (restart_handoff), with its idle time left.
+
+        ``remaining()`` gives the idle seconds left; it is read here, under the unlock lock, because an unlock
+        attempt of the private page can hold that lock for a key derivation. Refused when the vault is open,
+        the unlock link is blocked, the idle time is over, or a lock request came after ``expected_locks``.
+        """
+        link = self.unlock_link
+        with (link.unlock_lock if link is not None else nullcontext()):
+            with self._state_lock:
+                left = remaining()
+                if self.vault is not None or self.lock_count != expected_locks or left <= 0 or self.unlock_blocked:
+                    return False
+                self.vault = vault
+                self.session.opened(left)
+                self.extension.restore_approved(approved)
+                self.unlock_notifications.publish()
+        # A browser that attached before the restore was not paired then: wake the waits for it now.
+        self.extension.announce(approved)
+        self.extension.refresh()
+        return True
+
+    def lock(self, *, only_if_due=False, capture=None):
+        """Drain admitted work before dropping the vault and its transient credentials.
+
+        ``capture(vault, seconds_left)`` (restart_handoff) runs in the same critical section, just before the
+        vault is dropped; the lock returns its result. Such a lock is not a lock request of its own.
+        """
         link = self.unlock_link
         with (link.unlock_lock if link is not None else nullcontext()):
             with self.session.condition:
                 if only_if_due and (not self.session.due() or self.session.active_work):
-                    return
+                    return None
+                if capture is None:
+                    self.lock_count += 1
                 if self.session.deadline is None:
-                    return
+                    return None
                 self.session.closing = True
                 self.session.condition.notify_all()
                 self.session.condition.wait_for(lambda: self.session.active == 0)
+            captured = None
             try:
                 with self._vault_lock:
                     # Read the rotated token from the most recent successful unlock.
                     with (link.lock if link is not None else nullcontext()):
                         with self._state_lock:
+                            if capture is not None and self.vault is not None:
+                                captured = capture(self.vault, self.session.deadline - time.monotonic())
                             self.vault = None
                             self._handles.clear()
                             if link is not None:
@@ -375,6 +412,7 @@ class Broker:
                     self.session.closing = False
                     self.session.condition.notify_all()
             self.extension.refresh()
+            return captured
 
     def _locked_response(self):
         if not self.locked:
@@ -669,7 +707,7 @@ class Broker:
                     **({"relay": self.relay.status()} if self.relay is not None else {}),
                     **({"active_origin": origin} if isinstance(origin, str) else {})}
         if action == "ping":
-            return devtools_handoff.restrict({"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **devtools_handoff.capabilities(self), **fill_log.capabilities(), **fill_approvals.capabilities(), **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **self._name_status(), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})})
+            return devtools_handoff.restrict({"ok": True, **({"restoring": True} if self.restoring else {}), "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **devtools_handoff.capabilities(self), **fill_log.capabilities(), **fill_approvals.capabilities(), **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **self._name_status(), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})})
         if action == 'capture-page-shape':
             # Read-only: the structure of one field for a test fixture; no vault access, value or pin.
             from . import page_shape
