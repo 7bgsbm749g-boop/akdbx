@@ -155,16 +155,18 @@ your user then cannot read its memory or its files, change its code or settings,
     `KillMode=mixed`; isolate writes them in the unit). Only PID 1 and the broker account can reach that store, and
     only root can change the unit or the install, so no program of your user can read the session or become the next
     broker. The next broker removes the session from the store before it does anything else, and opens the vault
-    with it only when the hand-off is at most 10 seconds old, the computer did not sleep, no login session of yours
-    is locked, its own lock watch is running, no lock request came first, the idle time is not over, and the vault
+    with it only when its own lock watch is running at most 10 seconds after the hand-off, the computer did not
+    sleep, no login session of yours is locked, no lock request came first, the idle time is not over, and the vault
     and key file are the ones the old broker had open. The idle timer goes on from where it was. Otherwise it starts
     locked. Every lock still ends the session: a lock request after the hand-off (`akdbx lock`, the idle timer, a
-    lock event) takes it back out of the store, and `akdbx lock` tries again for 15 seconds while the unit restarts.
-    `systemctl stop`, a failed unit that systemd does not restart and a reboot drop it, and a broker that crashes
-    gives nothing. One gap remains: a screen lock and unlock that
-    both happen in the second between the old broker's exit and the new broker's lock watch are not seen. A broker
-    of your own account never gives or takes a session. Run `sudo akdbx isolate` again after an update to 0.99.0 to
-    write the new unit; the restart that this run makes still locks.
+    lock event) takes it back out of the store; the old broker's lock watch runs until its servers are down, and
+    `akdbx lock` tries again while the unit stops or starts. `systemctl stop`, a failed unit that systemd does not
+    restart and a reboot drop it, and a broker that crashes gives nothing. It needs systemd 254 or later (the
+    `$FDSTORE` variable, `FileDescriptorStorePreserve=`); with an older systemd a restart locks, as before. One gap
+    remains: a screen lock and unlock that both happen between the old broker's exit and the new broker's lock watch
+    (usually about a second, at most 10) are not seen. A broker of your own account never gives or takes a session.
+    Run `sudo akdbx isolate` again after an update to 0.99.0 to write the new unit; the restart that this run makes
+    still locks.
   - The broker account has its own state: its own broker identity key and its own SMS sources (none at its first
     start: add them again). The browser extension trusts one broker key, so pair it again after the first run
     and after `--undo`: in its popup, **Reset broker trust…** when the address stays the same, or **Forget this

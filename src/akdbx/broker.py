@@ -331,20 +331,25 @@ class Broker:
             vault = self.vault
         return processor_list.vault_origins(vault)
 
-    def restore(self, vault, remaining, approved, *, expected_locks):
+    def restore(self, vault, approved, *, expected_locks, remaining):
         """Open the session that the last broker of this unit gave (restart_handoff), with its idle time left.
 
-        Refused when the vault is open or when a lock request came after ``expected_locks``.
+        ``remaining()`` gives the idle seconds left; it is read here, under the unlock lock, because an unlock
+        attempt of the private page can hold that lock for a key derivation. Refused when the vault is open,
+        the unlock link is blocked, the idle time is over, or a lock request came after ``expected_locks``.
         """
         link = self.unlock_link
         with (link.unlock_lock if link is not None else nullcontext()):
             with self._state_lock:
-                if self.vault is not None or self.lock_count != expected_locks or remaining <= 0:
+                left = remaining()
+                if self.vault is not None or self.lock_count != expected_locks or left <= 0 or self.unlock_blocked:
                     return False
                 self.vault = vault
-                self.session.opened(remaining)
+                self.session.opened(left)
                 self.extension.restore_approved(approved)
                 self.unlock_notifications.publish()
+        # A browser that attached before the restore was not paired then: wake the waits for it now.
+        self.extension.announce(approved)
         self.extension.refresh()
         return True
 

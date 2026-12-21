@@ -853,6 +853,12 @@ class ExtensionHub:
                         self.approved.pop(0)
                     self.approved.append(digest)
 
+    def announce(self, digests):
+        """Wake the pairing waits for these approved keys that are attached now."""
+        with self._paired_lock:
+            for digest in digests:
+                self._announce(digest)
+
     def _browser_for(self, digest):
         """Called under _lock: the browser of an attached channel with this key, or None."""
         return next((c.browser for c in self.channels.values() if c.digest == digest and not c.closed.is_set()), None)

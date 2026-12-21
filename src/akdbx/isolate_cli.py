@@ -1462,7 +1462,9 @@ class Isolation:
             if not (self.access == 'tailscale' and port == self.tailnet_port):
                 self.next.append(f'If sudo tailscale serve status still shows port {port} with "unix:{unlock}", remove '
                                  f'that earlier route: sudo tailscale serve --https={port} off')
-        self.next.append(f"As {self.user.pw_name}, run 'akdbx status' to get the unlock link, then unlock the vault.")
+        # A restart of a broker that already ran in its own account can keep the open vault (restart_handoff).
+        self.next.append(f"As {self.user.pw_name}, run 'akdbx status'. If it shows the vault locked, open its "
+                         "unlock link and unlock the vault.")
         if first:
             self.next.append(EXTENSION_PAIRING.format(who='the isolated broker'))
             self.next.append(f'If you installed the extension\'s launcher with --socket, run as {self.user.pw_name}: '

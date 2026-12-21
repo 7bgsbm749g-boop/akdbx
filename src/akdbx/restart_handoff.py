@@ -20,14 +20,15 @@ Every lock still ends the session:
 
 * a lock before the hand-off leaves nothing to give; any lock request after it (an ``akdbx lock``, the
   idle timer, a lock event) takes the session back out of the store before the old broker exits;
-* the new broker restores nothing when the hand-off is older than ``WINDOW`` seconds, when the computer
-  slept since (the boot clock moved away from the monotonic clock), when any login session of the desktop
-  user is locked, when its logind lock watch is not running, when a lock request came first, when the idle
-  time ran out, or when the vault file or the key file differs from the one the old broker had open;
+* the new broker restores nothing when its lock watch is not ready within ``WINDOW`` seconds of the
+  hand-off, when the computer slept since (the boot clock moved away from the monotonic clock), when any
+  login session of the desktop user is locked, when a lock request came first, when the idle time ran out,
+  or when the vault file or the key file differs from the one the old broker had open;
 * the idle timer goes on from where it was: a restart never gives the vault more time.
 
 One gap remains: a screen lock and unlock that both happen between the old broker's exit and the new
-broker's lock watch (about a second) are not seen.
+broker's lock watch (usually about a second, at most ``WINDOW``) are not seen. It needs systemd 254 or later
+(``$FDSTORE``, ``FileDescriptorStorePreserve=``); with an older one a restart locks, as before.
 """
 from __future__ import annotations
 
@@ -52,6 +53,7 @@ MAX_PAYLOAD = 3 * 1024 * 1024
 BARRIER_TIMEOUT = 5.0
 WATCH_STATES = {'listening', 'signals-only'}
 _DIGEST = re.compile(r'[0-9a-f]{64}')
+_SESSION = re.compile(r"\('[^']*', (?:uint32 )?(\d+), '[^']*', '[^']*', (?:objectpath )?'([^']+)'\)")
 
 
 def _boottime():
@@ -204,7 +206,13 @@ def take(environ=None, *, first_fd=3):
 
 
 def capture(broker, database, keyfile, client_uid):
-    """Lock and return the session to give, or None (locked, idle time over, or nothing to keep)."""
+    """Lock and return (the session to give, the lock count it belongs to), or None.
+
+    None: locked, idle time over, or nothing to keep. The count is read in the critical section that takes
+    the vault: every later lock request changes it.
+    """
+    generation = []
+
     def take_session(vault, remaining):
         store = getattr(vault, '_akdbx_store', None)
         expected = getattr(store, 'expected', None)
@@ -216,6 +224,7 @@ def capture(broker, database, keyfile, client_uid):
         if password is None and material is None:
             return None
         digest = getattr(store, 'keyfile_digest', None)
+        generation.append(broker.lock_count)
         return {'v': VERSION, 'boot_id': _boot_id(), 'captured': _boottime(), 'sleep_offset': _sleep_offset(),
                 'remaining': remaining, 'client_uid': client_uid, 'vault': str(database),
                 'keyfile': None if keyfile is None else str(keyfile),
@@ -225,20 +234,28 @@ def capture(broker, database, keyfile, client_uid):
     session = broker.lock(capture=take_session)
     if session is None:
         return None
-    return bytearray(json.dumps(session, separators=(',', ':')).encode('utf-8'))
+    return bytearray(json.dumps(session, separators=(',', ':')).encode('utf-8')), generation[0]
 
 
-def give(broker, notifier, data):
-    """Give the session to systemd; take it back if any lock request comes before this broker exits."""
-    before = broker.lock_count
+def give(broker, notifier, data, generation):
+    """Give the session to systemd; take it back when a lock request came after ``generation``.
+
+    The caller checks the lock count again just before it exits (``withdraw``).
+    """
     try:
-        notifier.store(data)
-        notifier.barrier()
+        try:
+            notifier.store(data)
+        finally:
+            data[:] = bytes(len(data))
     except OSError:
         return False
-    finally:
-        data[:] = bytes(len(data))
-    if broker.lock_count != before:
+    try:
+        notifier.barrier()
+    except OSError:
+        # systemd may hold the descriptor already: ask it to drop it.
+        withdraw(notifier)
+        return False
+    if broker.lock_count != generation:
         withdraw(notifier)
         return False
     return True
@@ -263,7 +280,11 @@ def _session_locked(client_uid, runner=subprocess.run):
         return result.stdout.decode('utf-8', 'replace') if isinstance(result.stdout, bytes) else result.stdout
     try:
         listing = call('/org/freedesktop/login1', 'org.freedesktop.login1.Manager', 'ListSessions')
-        for uid, path in re.findall(r"\('[^']*', uint32 (\d+), '[^']*', '[^']*', objectpath '([^']+)'\)", listing):
+        # GVariant text names the types of the first tuple only: "uint32 1000" there, "994" in the next ones.
+        sessions = _SESSION.findall(listing)
+        if len(sessions) != listing.count("('"):
+            raise ValueError('logind listing not understood')
+        for uid, path in sessions:
             if int(uid) != client_uid:
                 continue
             value = call(path, 'org.freedesktop.DBus.Properties', 'Get', 'org.freedesktop.login1.Session',
@@ -292,15 +313,18 @@ def _parse(data):
     return session
 
 
-def _refusal(broker, session, database, keyfile, client_uid):
-    """Why the session must not come back now, or None."""
+def _refusal(broker, session, database, keyfile, client_uid, *, window=True):
+    """Why the session must not come back now, or None.
+
+    ``window``: also refuse a hand-off older than WINDOW (until this broker's lock watch is ready).
+    """
     if session['boot_id'] is None or session['boot_id'] != _boot_id():
         return 'the computer restarted'
     if session['client_uid'] != client_uid or session['vault'] != str(database) or \
             session['keyfile'] != (None if keyfile is None else str(keyfile)):
         return 'the broker serves another user, vault or key file'
     elapsed = _boottime() - session['captured']
-    if not 0 <= elapsed <= WINDOW:
+    if elapsed < 0 or (window and elapsed > WINDOW):
         return 'the restart took too long'
     if abs(_sleep_offset() - session['sleep_offset']) > SLEEP_TOLERANCE:
         return 'the computer slept'
@@ -362,14 +386,15 @@ def restore(broker, data, database, keyfile, opener, *, client_uid, runner=subpr
                 getattr(store, 'recovery_required', False):
             log('akdbx: the vault or key file changed during the restart; the vault stays locked')
             return False
-        # The key derivation takes time: check the clocks again.
-        reason = _refusal(broker, session, database, keyfile, client_uid)
+        # The key derivation takes time: check the clocks again. The lock watch runs now and counts every
+        # lock, so the window no longer applies.
+        reason = _refusal(broker, session, database, keyfile, client_uid, window=False)
         if reason is not None:
             log(f'akdbx: {reason}; the vault stays locked after the restart')
             return False
-        remaining = session['remaining'] - (_boottime() - session['captured'])
-        if not broker.restore(vault, remaining, [bytes.fromhex(d) for d in session['approved']], expected_locks=0):
-            log('akdbx: a lock came first; the vault stays locked after the restart')
+        if not broker.restore(vault, [bytes.fromhex(d) for d in session['approved']], expected_locks=0,
+                              remaining=lambda: session['remaining'] - (_boottime() - session['captured'])):
+            log('akdbx: a lock or a blocked unlock link came first; the vault stays locked after the restart')
             return False
         log('akdbx: the vault and the paired browsers were kept across the broker restart')
         return True

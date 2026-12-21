@@ -1433,6 +1433,15 @@ def _check_restart_keeps_the_session(src, user, status):
             assert time.monotonic() < deadline, (message, {k: value.get(k) for k in ('ok', 'locked', 'lock_event_sources')})
             time.sleep(0.5)
 
+    def stays_locked(message):
+        # Longer than the hand-off window: a late restore would show here.
+        from akdbx.restart_handoff import WINDOW
+        wait(lambda v: True)
+        deadline = time.monotonic() + WINDOW + 3
+        while time.monotonic() < deadline:
+            assert own('status')['locked'], message
+            time.sleep(1)
+
     def unlock(value):
         result = subprocess.run(['sudo', '-n', sys.executable, '-I', '-c', UNLOCK, f'/run/akdbx-{user}/akdbx-unlock.sock'],
                                 input=value['unlock_url'], capture_output=True, text=True, timeout=120)
@@ -1447,15 +1456,11 @@ def _check_restart_keeps_the_session(src, user, status):
     wait(lambda v: not v['locked'], 30, f'the restart locked the vault; lock event sources before it: {sources}')
     _sudo('systemctl', 'stop', unit)
     _sudo('systemctl', 'start', unit)
-    after_stop = wait(lambda v: True)
-    time.sleep(3)
-    assert own('status')['locked'], 'a stop and start kept the session'
-    unlock(after_stop if after_stop.get('unlock_url') else own('status'))
+    stays_locked('a stop and start kept the session')
+    unlock(own('status'))
     assert own('lock').returncode == 0
     _sudo('systemctl', 'restart', unit)
-    wait(lambda v: True)
-    time.sleep(3)
-    assert own('status')['locked'], 'a restart after akdbx lock kept the session'
+    stays_locked('a restart after akdbx lock kept the session')
 
 
 def test_isolate_and_undo_on_a_real_system():

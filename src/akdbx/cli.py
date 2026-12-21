@@ -9,6 +9,7 @@ import signal
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -334,20 +335,34 @@ def _request_timeout(payload: dict) -> int:
     return 240 if action in (*IDENTITY_CREATES, *URL_CHANGES, CROSS_SITE_ACTION, *ENTRY_MOVES, *ENTRY_EDITS, 'edit-card', 'commit-password', secret_cli.COMMAND, *capture_cli.COMMANDS) else 15 if slow else 5
 
 
-def _lock_through_restart(args, payload, *, clock=time.monotonic, sleep=time.sleep):
-    """Lock a broker in its own account, also while its unit restarts.
+def _unit_changing(runner=subprocess.run):
+    """Whether the isolated broker unit of this user (akdbx isolate) stops or starts now."""
+    import pwd
+    try:
+        unit = f'akdbx-{pwd.getpwuid(os.getuid()).pw_name}.service'
+        result = runner(['systemctl', 'is-active', unit], capture_output=True, text=True, timeout=5)
+    except (KeyError, OSError, subprocess.SubprocessError):
+        return False
+    return result.stdout.strip() in {'activating', 'deactivating', 'reloading'}
+
+
+def _lock_through_restart(args, payload, *, clock=time.monotonic, sleep=time.sleep, changing=_unit_changing):
+    """Lock a broker in its own account (Linux), also while its unit restarts.
 
     The old broker may give its session to the next one (restart_handoff), so a lock that finds no broker
-    tries again until the next one answers; a lock is the same request when it is sent twice.
+    tries again until the next one answers; a lock is the same request when it is sent twice. The old
+    broker closes its socket first and then lets the work it took finish, which can take as long as a
+    lock waits for a merge: while the unit stops or starts, the retries go on for that long.
     """
-    deadline = clock() + restart_handoff.WINDOW + 5
+    start = clock()
     while True:
         try:
             return request(args.socket, payload, broker_uid=args.broker_uid,
                            expected_unlock_origin=args.unlock_origin)
         except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError, ProtocolError):
             # A broker that stops closes its socket and drops the connections it did not take.
-            if clock() >= deadline:
+            elapsed = clock() - start
+            if elapsed >= _request_timeout(payload) or (elapsed >= restart_handoff.WINDOW + 5 and not changing()):
                 raise
             sleep(0.2)
 
@@ -1358,27 +1373,13 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         # A Windows service says so once its pipe listens (windows_service).
         print(f"Broker ready at {args.socket}; Ctrl-C locks it.", file=sys.stderr)
     given = None
-    try:
-        from .desktop_lock import watch_locks
-        with watch_locks(broker):
-            if handoff is not None:
-                restart_handoff.start_restore(broker, handoff, database, keyfile, open_vault_with_password,
-                                              client_uid=client_uid())
-                handoff = None
-            if stop is None and terminated is None:
-                serve(args.socket, broker)
-            else:
-                # A Windows service (windows_service) ends the broker with its stop event.
-                serve(args.socket, broker, stop if terminated is None else terminated)
-            if terminated is not None and terminated.is_set():
-                # The socket is closed and its requests are done; the lock watch still runs.
-                session = restart_handoff.capture(broker, database, keyfile, client_uid())
-                if session is not None and restart_handoff.give(broker, handoff_notifier, session):
-                    given = broker.lock_count
-                    print('Broker locked. A restart of this unit keeps the session; a stop drops it.', file=sys.stderr)
-    except KeyboardInterrupt:
-        print("\nBroker locked.", file=sys.stderr)
-    finally:
+    stopped = False
+
+    def stop_servers():
+        nonlocal stopped
+        if stopped:
+            return
+        stopped = True
         if agent_server is not None:
             agent_server.stop()
         if relay_client is not None:
@@ -1386,9 +1387,37 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         broker.passwords.close()
         unlock_server.shutdown()
         unlock_server.server_close()
-        if given is not None and broker.lock_count != given:
-            # A lock request came after the hand-off: take the session back before this broker exits.
-            restart_handoff.withdraw(handoff_notifier)
+    try:
+        from .desktop_lock import watch_locks
+        with watch_locks(broker):
+            try:
+                if handoff is not None:
+                    restart_handoff.start_restore(broker, handoff, database, keyfile, open_vault_with_password,
+                                                  client_uid=client_uid())
+                    handoff = None
+                if stop is None and terminated is None:
+                    serve(args.socket, broker)
+                else:
+                    # A Windows service (windows_service) ends the broker with its stop event.
+                    serve(args.socket, broker, stop if terminated is None else terminated)
+                if terminated is not None and terminated.is_set():
+                    # The socket is closed and its requests are done; the lock watch still runs.
+                    captured = restart_handoff.capture(broker, database, keyfile, client_uid())
+                    if captured is not None:
+                        session, given = captured
+                        if restart_handoff.give(broker, handoff_notifier, session, given):
+                            print('Broker locked. A restart of this unit keeps the session; a stop drops it.',
+                                  file=sys.stderr)
+            finally:
+                # The lock watch runs until the servers are down, so a lock in that time still counts.
+                stop_servers()
+                if given is not None and broker.lock_count != given:
+                    # A lock request came after the hand-off: take the session back before this broker exits.
+                    restart_handoff.withdraw(handoff_notifier)
+    except KeyboardInterrupt:
+        print("\nBroker locked.", file=sys.stderr)
+    finally:
+        stop_servers()
     return 0
 
 
@@ -1874,7 +1903,8 @@ def _command(args, *, blank_entry: bool) -> int:
             except devtools_handoff.Unavailable as exc:
                 print(json.dumps({'ok': False, 'error': str(exc)}))
                 return 1
-        if args.command == 'lock' and devtools_handoff.other_account(args.broker_uid):
+        if args.command == 'lock' and sys.platform.startswith('linux') and \
+                devtools_handoff.other_account(args.broker_uid):
             response = _lock_through_restart(args, payload)
         else:
             response = request(
