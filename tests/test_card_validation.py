@@ -166,6 +166,8 @@ def test_page_script_reads_card_values_only_for_local_checks():
             in ' '.join(quick.split()))
     assert re.findall(r'fields\.set\((.*?)\)', quick) == [
         '"confirmed", "yes"', '"decision", "approve"', '"send", "yes"']
+    assert 'if (form.querySelector("[name=confirmed]:checked")) fields.set("confirmed", "yes");' in quick
+    assert 'if (form.querySelector("[name=send]:checked")) fields.set("send", "yes");' in quick
     ask = ('fetch(action, {headers: {"X-Akdbx-Result": id},\n'
            '          signal: AbortSignal.timeout?.(Math.min(20000, Math.ceil(left))),\n'
            '          credentials: "same-origin", cache: "no-store", redirect: "error"});')
