@@ -140,6 +140,22 @@ def leaf_of(store):
     return x509.load_pem_x509_certificate(tls[tls.index(b'-----BEGIN CERTIFICATE-----'):])
 
 
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux restart hand-off')
+def test_restart_uses_and_saves_the_local_relay_answer(real_relay, monkeypatch):
+    from types import SimpleNamespace
+    from akdbx import cli, restart_handoff
+
+    relay, endpoint, _, _ = real_relay
+    store = RelayStore()
+    config, _, _ = relay_module.enable(store, endpoint)
+    # The local relay listens on a random port and advertises its public control URL.
+    monkeypatch.setattr(relay_module, '_endpoint_for', lambda url: endpoint)
+    monkeypatch.setattr(restart_handoff, 'pending', lambda: True)
+    current, changes = cli._refresh_relay(SimpleNamespace(unlock_origin_explicit=False), config, store)
+    assert changes and current.relay == relay.relay_url
+    assert current.relay == store.load().relay
+
+
 def test_phone_reaches_the_unlock_page_through_the_real_relay(real_relay, tmp_path, monkeypatch):
     relay, endpoint, phone, real_acme = real_relay
     store = RelayStore()

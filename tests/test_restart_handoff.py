@@ -234,7 +234,9 @@ def test_the_session_comes_back_with_its_pairings_and_its_idle_time_left():
     ok, broker, logs = restored(session(remaining=120))
     assert ok and not broker.locked and broker.extension.approved == [DIGEST] and not broker.restoring
     assert 110 < broker.session.deadline - time.monotonic() <= 120
-    assert logs == ['akdbx: the vault and the paired browsers were kept across the broker restart']
+    timing, result = logs
+    assert timing.startswith('akdbx: restart capture to lock watch: ') and timing.endswith(' ms')
+    assert result == 'akdbx: the vault and the paired browsers were kept across the broker restart'
 
 
 @pytest.mark.parametrize('changes, reason', [

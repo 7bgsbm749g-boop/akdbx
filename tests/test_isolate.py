@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
@@ -1407,16 +1408,39 @@ class Connection(HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(60); self.sock.connect(sys.argv[1])
 link = urlsplit(sys.stdin.read().strip())
 connection = Connection('localhost', timeout=60)
+fields = {'password': 'synthetic-master-password'}
+headers = {'Content-Type': 'application/x-www-form-urlencoded', 'Tailscale-User-Login': 'ci@example.test'}
+if link.path == '/extension/pair':
+    fields['confirmed'] = 'yes'
+    headers['Origin'] = 'https://' + link.netloc
 connection.request('POST', link.path + ('?' + link.query if link.query else ''),
-                   body=urlencode({'password': 'synthetic-master-password'}),
-                   headers={'Content-Type': 'application/x-www-form-urlencoded', 'Tailscale-User-Login': 'ci@example.test'})
+                   body=urlencode(fields), headers=headers)
 print(connection.getresponse().status)
 """
 
 
-def _check_restart_keeps_the_session(src, user, status):
-    """A restart of the unit keeps the open vault (restart_handoff); a stop, start and a lock do not."""
+def _check_restart_keeps_the_session(src, user, capsys):
+    """Only a restart of the open unit keeps the vault and the extension pairing."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from akdbx import extension_route
+    from akdbx.protocol import receive_message, send_message
+
     unit = f'akdbx-{user}.service'
+    key = ec.generate_private_key(ec.SECP256R1())
+    public = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+
+    def attach():
+        # Each connection represents a new native host for the same browser session.
+        with socket.socket(socket.AF_UNIX) as host:
+            host.settimeout(10)
+            host.connect(f'/run/akdbx-{user}/akdbx.sock')
+            send_message(host, dict(action='extension-attach', extension_protocol=extension_route.PROTOCOL,
+                                    extension_id=extension_route.EXTENSION_ID, browser='chrome',
+                                    public_key=extension_route.b64url(public)))
+            reply = receive_message(host)
+            assert reply['type'] == 'attached'
+            return reply['paired'], reply.get('pairing', {}).get('url')
 
     def own(*argv):
         result = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); '
@@ -1441,28 +1465,38 @@ def _check_restart_keeps_the_session(src, user, status):
             assert own('status')['locked'], message
             time.sleep(1)
 
-    def unlock(value):
+    def unlock(url):
         result = subprocess.run(['sudo', '-n', sys.executable, '-I', '-c', UNLOCK, f'/run/akdbx-{user}/akdbx-unlock.sock'],
-                                input=value['unlock_url'], capture_output=True, text=True, timeout=120)
+                                input=url, capture_output=True, text=True, timeout=120)
         assert result.stdout.strip() == '200', result.stderr[-2000:]
         return wait(lambda v: not v['locked'])
     unit_text = Path(f'/etc/systemd/system/{unit}').read_text()
     assert 'FileDescriptorStoreMax=1' in unit_text and 'KillMode=mixed' in unit_text
-    unlocked = unlock(status)
+    paired, url = attach()
+    assert paired is False and url
+    unlocked = unlock(url)
+    assert attach()[0] is True
     sources = unlocked['lock_event_sources']
     _sudo('systemctl', 'restart', unit)
     # The new broker starts locked and opens the vault once its own lock watch is ready.
     wait(lambda v: not v['locked'], 30, f'the restart locked the vault; lock event sources before it: {sources}')
+    assert attach()[0] is True
     _sudo('systemctl', 'stop', unit)
+    _sudo('journalctl', '--sync')
+    timing = _sudo('journalctl', '-u', unit, '-o', 'cat', '--no-pager', '-n', '1',
+                   '--grep=^akdbx: restart capture to lock watch: [0-9]+ ms$')
+    with capsys.disabled():
+        print(timing.stdout.strip())
     _sudo('systemctl', 'start', unit)
     stays_locked('a stop and start kept the session')
-    unlock(own('status'))
+    assert attach()[0] is False
+    unlock(own('status')['unlock_url'])
     assert own('lock').returncode == 0
     _sudo('systemctl', 'restart', unit)
     stays_locked('a restart after akdbx lock kept the session')
 
 
-def test_isolate_and_undo_on_a_real_system():
+def test_isolate_and_undo_on_a_real_system(capsys):
     if os.environ.get('AKDBX_TEST_ISOLATED') != '1' or not os.environ.get('AKDBX_TEST_WHEEL'):
         pytest.skip('needs passwordless sudo and a built wheel (CI: AKDBX_TEST_ISOLATED=1, AKDBX_TEST_WHEEL)')
     import pwd
@@ -1511,7 +1545,7 @@ def test_isolate_and_undo_on_a_real_system():
                              capture_output=True, text=True, timeout=60)
         value = json.loads(own.stdout)
         assert value['ok'] and value['locked'] and value['version'] == __version__, own.stdout + own.stderr
-        _check_restart_keeps_the_session(src, user, value)
+        _check_restart_keeps_the_session(src, user, capsys)
         # The broker account saves the vault in place, as a real save does; the file then belongs to the account.
         check = _sudo('runuser', '-u', account, '--', python, '-I', '-c', SAVE, vault, uid)
         assert check.stdout.strip() == 'OK', check.stdout + check.stderr

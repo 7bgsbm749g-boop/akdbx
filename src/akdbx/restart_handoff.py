@@ -370,6 +370,7 @@ def restore(broker, data, database, keyfile, opener, *, client_uid, runner=subpr
                 log('akdbx: no lock watch was ready after the restart; the vault stays locked')
                 return False
             sleep(0.05)
+        watch_delay = _boottime() - session['captured']
         reason = _refusal(broker, session, database, keyfile, client_uid)
         if reason is None and _session_locked(client_uid, runner):
             reason = 'a login session of the user is locked'
@@ -410,6 +411,7 @@ def restore(broker, data, database, keyfile, opener, *, client_uid, runner=subpr
                               remaining=lambda: session['remaining'] - (_boottime() - session['captured'])):
             log('akdbx: a lock or a blocked unlock link came first; the vault stays locked after the restart')
             return False
+        log(f'akdbx: restart capture to lock watch: {watch_delay * 1000:.0f} ms')
         log('akdbx: the vault and the paired browsers were kept across the broker restart')
         return True
     except Exception:
