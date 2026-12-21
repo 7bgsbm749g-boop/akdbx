@@ -340,7 +340,7 @@ def _alternate(config, alternate):
     return None
 
 
-def refresh(store, config, endpoint_factory=None, alternate=DEFAULT_RELAY, timeout=API_TIMEOUT):
+def refresh(store, config, endpoint_factory=None, alternate=DEFAULT_RELAY, timeout=API_TIMEOUT, save=True):
     """Ask the relay for this broker's public port and control URL; save them when they changed.
 
     The relay moves brokers to a new public port (8443 to 443) with this call.
@@ -349,6 +349,7 @@ def refresh(store, config, endpoint_factory=None, alternate=DEFAULT_RELAY, timeo
     checked the same way, so the secret only goes to the same verified host.
     Any failure (an older relay's 404, no network, a refused or invalid answer)
     keeps the saved values and returns a warning: the broker still starts.
+    ``save=False`` only fetches: ``commit`` saves the result when the caller uses it.
     """
     endpoint_factory = endpoint_factory or _endpoint_for
     try:
@@ -380,13 +381,22 @@ def refresh(store, config, endpoint_factory=None, alternate=DEFAULT_RELAY, timeo
         return Refresh(config)
     updated = RelayConfig(relay_url, config.name, config.broker_id, info.public_port, config.enabled,
                           config.secret)
+    if not save:
+        return Refresh(updated, tuple(changes))
+    return commit(store, config, Refresh(updated, tuple(changes)))
+
+
+def commit(store, config, result):
+    """Save a fetched ``refresh(save=False)`` result; on failure keep ``config``, the saved values."""
+    if not result.changes:
+        return result
     try:
-        store.save(updated)  # atomic: a temporary private file, then a rename
+        store.save(result.config)  # atomic: a temporary private file, then a rename
     except (RelayStoreError, OSError) as exc:
         reason = exc if isinstance(exc, RelayStoreError) else type(exc).__name__
         return Refresh(config, (), f'the relay moved this broker, but the change could not be saved ({reason}); '
                                    'keeping the saved values')
-    return Refresh(updated, tuple(changes))
+    return result
 
 
 # Keys and certificates

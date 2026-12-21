@@ -28,7 +28,7 @@ Every lock still ends the session:
 
 One gap remains: a screen lock and unlock that both happen between the old broker's exit and the new
 broker's lock watch (usually about a second, at most ``WINDOW``) are not seen. isolate names the store
-(``MARKER``) only under systemd 249 or later, the oldest one checked; with an older one a restart locks.
+(``MARKER``) only under systemd 246 or later (``BARRIER=1``); with an older one a restart locks.
 """
 from __future__ import annotations
 

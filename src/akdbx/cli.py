@@ -1026,14 +1026,15 @@ def _refresh_relay(args, config, store):
     # A restart hand-off must reach the new lock watch within its window: the relay check then waits less.
     pending = sys.platform.startswith('linux') and restart_handoff.pending()
     if pending:
-        # One deadline for the whole check (name lookup, every address, the second endpoint). A check that
-        # ends later may still save what it got; the next start uses it.
+        # One deadline for the whole check (name lookup, every address, the second endpoint). The check only
+        # fetches; this start saves what it uses, so a late answer changes nothing.
         done = []
         worker = threading.Thread(target=lambda: done.append(relay_module.refresh(
-            store, config, timeout=restart_handoff.RELAY_TIMEOUT)), daemon=True, name='akdbx-relay-check')
+            store, config, timeout=restart_handoff.RELAY_TIMEOUT, save=False)), daemon=True,
+            name='akdbx-relay-check')
         worker.start()
         worker.join(restart_handoff.RELAY_DEADLINE)
-        result = done[0] if done else relay_module.Refresh(
+        result = relay_module.commit(store, config, done[0]) if done else relay_module.Refresh(
             config, (), 'the relay did not answer in time at a restart; keeping the saved values')
     else:
         result = relay_module.refresh(store, config)
@@ -1420,6 +1421,11 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
                     serve(args.socket, broker, stop if terminated is None else terminated)
                 if terminated is not None and terminated.is_set():
                     # The socket is closed and its requests are done; the lock watch still runs.
+                    # The relay client can take seconds to stop: before the capture, so the hand-off window
+                    # does not include it. The lock watch still runs.
+                    if relay_client is not None:
+                        relay_client.stop()
+                        relay_client = None
                     captured = restart_handoff.capture(broker, database, keyfile, client_uid())
                     if captured is not None:
                         session, given = captured

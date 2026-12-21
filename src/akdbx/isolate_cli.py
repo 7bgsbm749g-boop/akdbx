@@ -504,17 +504,21 @@ def _properties(text):
     return dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
 
 
-# The oldest systemd whose descriptor store the restart hand-off is checked on (FDSTOREREMOVE, BARRIER=1).
-HANDOFF_SYSTEMD = 249
+# The restart hand-off needs BARRIER=1 (systemd 246), with named stores and FDSTOREREMOVE (older).
+HANDOFF_SYSTEMD = 246
 
 
 def systemd_version(runner=subprocess.run):
-    """The version of the running systemd, or 0."""
+    """The version of the running system manager (its Version property), or 0."""
+    systemctl = shutil.which('systemctl', path='/usr/sbin:/usr/bin:/sbin:/bin')
+    if not systemctl:
+        return 0
     try:
-        result = runner(['systemctl', '--version'], capture_output=True, text=True, timeout=10)
-        found = re.match(r'systemd (\d+)', result.stdout or '')
+        result = runner([systemctl, 'show', '--property=Version', '--value'], capture_output=True, text=True,
+                        timeout=10)
     except (OSError, subprocess.SubprocessError):
         return 0
+    found = re.match(r'(\d+)', (result.stdout or '').strip()) if result.returncode == 0 else None
     return int(found[1]) if found else 0
 
 
@@ -1348,9 +1352,13 @@ class Isolation:
                         break
                     answered = value
                 else:
+                    # Only the latest answer counts: a broker that stopped answering is not running.
+                    answered = None
                     detail = (result.stderr or '').strip()[-300:] or result.stdout.strip()[-300:] or 'no answer'
                     if self.access == 'relay' and uid is not None and self.follow_relay_origin(uid):
                         continue
+            else:
+                answered = None
             if time.monotonic() > deadline:
                 if answered is not None:
                     # The broker runs; only its restore takes longer.

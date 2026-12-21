@@ -384,9 +384,11 @@ def test_the_isolated_unit_has_a_descriptor_store():
 def test_the_store_is_named_only_under_a_checked_systemd():
     argv = ('akdbx-alice', '/var/lib/akdbx/alice', 'akdbx-alice', ['/opt/akdbx/alice/venv/bin/python'])
     assert f'Environment="{handoff.MARKER}=1"' not in isolate_cli.unit_text(*argv, handoff=False).splitlines()
-    run = lambda text: (lambda *a, **k: SimpleNamespace(stdout=text))
-    assert isolate_cli.systemd_version(run('systemd 249 (249.11-0ubuntu3.23)\n+PAM')) == 249
+    run = lambda text, code=0: (lambda argv, **k: SimpleNamespace(stdout=text, returncode=code)
+                                if argv[1:] == ['show', '--property=Version', '--value'] else None)
+    assert isolate_cli.systemd_version(run('249.11-0ubuntu3.23\n')) == 249
     assert isolate_cli.systemd_version(run('')) == 0
+    assert isolate_cli.systemd_version(run('259', code=1)) == 0
     assert isolate_cli.systemd_version(lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError())) == 0
 
 
@@ -450,7 +452,7 @@ def test_a_restart_with_a_hand_off_waits_less_for_the_relay(monkeypatch):
     cli._refresh_relay(args, SimpleNamespace(origin='https://x.test'), None)
     monkeypatch.setattr(handoff, 'pending', lambda: False)
     cli._refresh_relay(args, SimpleNamespace(origin='https://x.test'), None)
-    assert calls == [{'timeout': handoff.RELAY_TIMEOUT}, {}]
+    assert calls == [{'timeout': handoff.RELAY_TIMEOUT, 'save': False}, {}]
 
 
 def test_the_relay_check_at_a_restart_ends_at_its_deadline(monkeypatch):
@@ -505,3 +507,46 @@ def test_a_lock_watch_that_did_not_stop_withdraws_the_hand_off(monkeypatch):
         assert broker.lock_watch_stopped is False
     finally:
         release.set()
+
+
+def test_a_late_relay_answer_saves_nothing(monkeypatch):
+    from akdbx import relay
+    release = threading.Event()
+    config = relay.RelayConfig('https://relay.test', 'n.relay.test', 'id', 8443, True, 'secret')
+
+    def slow(*argv, **kwargs):
+        release.wait(5)
+        return relay.BrokerInfo(443, None)
+    saved = []
+    store = SimpleNamespace(save=saved.append)
+    monkeypatch.setattr(relay, 'broker_info', slow)
+    monkeypatch.setattr(relay, '_endpoint_for', lambda url: url)
+    monkeypatch.setattr(handoff, 'pending', lambda: True)
+    monkeypatch.setattr(handoff, 'RELAY_DEADLINE', 0.1)
+    args = SimpleNamespace(unlock_origin_explicit=False, unlock_origin=None)
+    assert cli._refresh_relay(args, config, store) == (config, ())
+    release.set()
+    time.sleep(0.3)
+    assert saved == []
+    # In time: this start uses the new port and saves it.
+    assert cli._refresh_relay(args, config, store)[0].public_port == 443 and saved[0].public_port == 443
+
+
+def test_isolate_reports_a_restoring_broker_only_while_it_still_answers(monkeypatch, tmp_path):
+    monkeypatch.setattr(isolate_cli, 'START_TIMEOUT', 0.05)
+    sock = tmp_path / 'akdbx.sock'
+    sock.touch()
+
+    def isolation(answers):
+        replies = iter(answers)
+        return SimpleNamespace(
+            socket=sock, python='/opt/python', access='tailscale', ssh_agent=False, notes=[],
+            user=SimpleNamespace(pw_name='alice'), log_hint=lambda: 'journalctl',
+            as_user=lambda *argv: list(argv), sleep=lambda _: time.sleep(0.03),
+            run=lambda *a, **k: SimpleNamespace(stdout=next(replies, '{}'), stderr='', returncode=0),
+            note=lambda text: None)
+    restoring = json.dumps({'ok': True, 'locked': True, 'restoring': True})
+    value = isolate_cli.Isolation.wait_and_check(isolation([restoring] * 20))
+    assert value['restoring'] is True
+    with pytest.raises(isolate_cli.Refusal):
+        isolate_cli.Isolation.wait_and_check(isolation([restoring] + ['{}'] * 20))
