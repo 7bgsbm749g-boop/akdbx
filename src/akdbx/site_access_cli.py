@@ -1,8 +1,8 @@
 """`akdbx site-access ...`: look up and contribute to the shared site-access database.
 
 Before an automated sign-in or sign-up, an agent looks the site up
-(`lookup`) and starts from the working setup with the fewest changes from its
-default setup. After each attempt it records the attempt (`submit`), as the
+(`lookup`) for a recommendation based on verdict, latest pass and changes
+from its default setup. It records each attempt (`submit`) as the
 user's contribution preference allows (`contribute`: always, never or ask).
 `reset` removes all traces of a site and its check vendor from a stopped
 browser profile before a retry. `withdraw` removes records that this install

@@ -230,6 +230,43 @@ def test_recommendation_prefers_the_smallest_change(tmp_path, service, capsys):
         {'field': 'automation.devtools_port', 'default': 'open', 'setup': 'closed'}]
 
 
+@pytest.mark.parametrize('old_record_format', [True, False])
+def test_recent_pass_precedes_a_smaller_change(tmp_path, old_record_format):
+    app = server.App(server.Store(str(tmp_path / 'db.sqlite3')))
+    key = cli.load_key(tmp_path)
+    earlier = old_record if old_record_format else record
+    other = {'browser.profile': 'aged_cleaned'}
+    recent = record(action='sign_in', date='2026-11-25', setup=other, **PASSED)
+    shown = earlier(action='sign_in', date='2026-11-28', check=PASSED['check'],
+                    outcome={'result': 'challenge_shown', 'task_completed': 'no', 'task_blocker': 'none'})
+    for item in (recent, earlier(action='sign_in', date='2026-11-20', **PASSED), shown,
+                 record(action='sign_in', date='2026-11-10', setup=other, **PASSED)):
+        app.submit(cli.sign(schema.validate_record(item), key), 'x')
+    answer = app.site('npmjs.com', 'sign_in', default=DEFAULT)
+    best, stale = answer['setups']
+    assert answer['recommendation']['setup_id'] == best['setup_id'] == schema.setup_key(recent['setup'])
+    assert answer['recommendation']['last_pass_day'] == best['last_pass_day'] == '2026-11-25'
+    assert stale['last_day'] == '2026-11-28' and stale['last_pass_day'] == '2026-11-20'
+    # A new pass puts the smaller change back on top.
+    latest = earlier(action='sign_in', date='2026-11-29', **PASSED)
+    app.submit(cli.sign(schema.validate_record(latest), key), 'x')
+    assert app.site('npmjs.com', 'sign_in', default=DEFAULT)['recommendation']['setup_id'] == stale['setup_id']
+
+
+def test_later_refusal_does_not_refresh_a_mixed_setup():
+    other = {'browser.major_version': 157}
+    items = [record(date='2026-11-20', **PASSED), record(date='2026-11-30'),
+             record(date='2026-11-25', setup=other, **PASSED), record(date='2026-11-26', setup=other)]
+    rows = [(item['action'], json.dumps(item), 'a') for item in items]
+    answer = server.summarize(rows, DEFAULT)
+    assert answer['recommendation']['verdict'] == 'mixed'
+    assert answer['recommendation']['setup_id'] == schema.setup_key(items[2]['setup'])
+    assert answer['recommendation']['last_pass_day'] == '2026-11-25'
+    consistent = record(date='2026-11-10', setup={'browser.major_version': 156}, **PASSED)
+    rows.append((consistent['action'], json.dumps(consistent), 'a'))
+    assert server.summarize(rows, DEFAULT)['recommendation']['verdict'] == 'works'
+
+
 def test_writes_must_be_signed_fresh_and_unique(tmp_path, service):
     url, _ = service
     key = cli.load_key(tmp_path)
@@ -614,6 +651,7 @@ def test_a_refused_payment_is_never_a_working_setup(tmp_path):
 
     assert setup_of(attempts[0])['verdict'] == 'refused' and setup_of(attempts[0])['payment_refusals'] == 1
     assert setup_of(attempts[1])['verdict'] == 'mixed' and setup_of(attempts[1])['payment_refusals'] == 1
+    assert setup_of(attempts[3])['last_pass_day'] is None
     assert setup_of(attempts[3])['verdict'] == 'refused'
     assert setup_of(attempts[3])['results'] == {'challenge_passed': 1}  # The bot check's own result stays.
     good = setup_of(attempts[4])
