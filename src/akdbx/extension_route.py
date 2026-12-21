@@ -312,6 +312,25 @@ def _secure(url):
         raise ExtensionError() from None
 
 
+def owner_on_site(owner_origin, frame_url):
+    """True when the src origin of a card frame's iframe, bound by the owner probe, is on that frame's site.
+
+    A hosted card page can move inside its iframe from its first URL to another
+    host of the same registrable domain (a processor's payment and session hosts).
+    An src on another site, an IP or a public suffix refuses.
+    """
+    try:
+        owner, frame = _origin(owner_origin), _origin(frame_url)
+    except ExtensionError:
+        return False
+    if owner != owner_origin:
+        return False
+    if owner == frame:
+        return True
+    site = registrable_domain(https_origin(owner)[1])
+    return site is not None and site == registrable_domain(https_origin(frame)[1])
+
+
 def login_origin(chain):
     """Same-site-chain-v1 for browser-reported chains; return the field origin.
 
@@ -1395,7 +1414,9 @@ class ExtensionHub:
         try:
             if result.get('ok') is False and set(result) == {'ok'}:
                 raise ExtensionRefusal('refused')  # An extension before 0.22.1, or a kind that gives no reason.
-            if (result.get('ok') is not True or set(result) != {'ok', 'pin_id', 'chain'}
+            # owner_origin: a card frame's owner that the probe bound (background.js ownedGuard).
+            owned = kind in ('card', 'identity') and set(result) == {'ok', 'pin_id', 'chain', 'owner_origin'}
+            if (result.get('ok') is not True or (set(result) != {'ok', 'pin_id', 'chain'} and not owned)
                     or not isinstance(pin_id, str) or not PIN_ID.fullmatch(pin_id)):
                 raise ExtensionRefusal('reply')
             try:
@@ -1406,6 +1427,8 @@ class ExtensionHub:
                 raise ExtensionRefusal('reply-chain') from None
             if frame_url is not None and chain[-1]['url'] != frame_url:
                 raise PageRefusal('frame-changed') if kind in NAMED_KINDS else ExtensionError()
+            if owned and (len(chain) < 2 or not owner_on_site(result['owner_origin'], chain[-1]['url'])):
+                raise PageRefusal('frame-owner')
         except ExtensionError:
             if isinstance(pin_id, str) and PIN_ID.fullmatch(pin_id):
                 channel.notify('release', tab_id=tab_id, document_id=request['frame_id'], pin_id=pin_id,

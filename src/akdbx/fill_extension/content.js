@@ -526,7 +526,8 @@
   // A card frame whose iframe src no longer names its document (the hosted page
   // navigated inside the iframe): the owner probe's nonce names the iframe that
   // holds the card frame's window, and the card guard binds that iframe with the
-  // same checks, its src limited to the frame's own origin.
+  // same checks. Its src must be HTTPS; the broker accepts the src's origin only
+  // on the card frame's own site (registrable domain).
   function guardOwned(probeId, nonce, frameURL, topURL) {
     const sent = ownerProbes.get(probeId);
     ownerProbes.delete(probeId);
@@ -544,7 +545,9 @@
     if (!state) return null;
     const id = randomId();
     remember(guards, MAX_PINS, id, {state, frame: frames[0]});
-    return id;
+    // The src's origin, read in the same task as the guard: the broker accepts it only on the
+    // card frame's own site.
+    return {id, origin: new URL(frames[0].src).origin};
   }
 
   function guardCheck(id, point) {
