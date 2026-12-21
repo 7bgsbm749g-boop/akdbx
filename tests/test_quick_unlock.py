@@ -507,6 +507,25 @@ def test_a_full_broker_offers_to_remove_setups_of_other_addresses(tmp_path):
         server.server_close()
 
 
+def test_damaged_credential_id_can_still_be_removed_for_this_address(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    try:
+        store = broker.unlock_notifications
+        quick = QuickUnlock(store, vault_id(database))
+        quick.enroll(RP, CREDENTIAL, SECRET, b's' * 32, Key().public, -7, MASTER, None)
+        record, = store.load_quick_unlock()
+        store.save_quick_unlock([{**record, 'credential': '!'}, {**record, 'rp_id': 'old.example'}])
+        _, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert b'Damaged key ID' in page and b'data-quick-forget="one"' not in sheet(page)
+        token = re.search(rb'data-quick-forget data-token="([^"]+)"', page).group(1).decode()
+        status, _, _ = post(socket_path, '/quick-unlock', {'action': 'forget', 'token': token})
+        assert status == 200 and quick.count(RP) == 0 and quick.count('old.example') == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_a_damaged_setup_offers_only_removing_all(tmp_path):
     database = vault_file(tmp_path)
     broker, server, socket_path = serve(tmp_path, database)

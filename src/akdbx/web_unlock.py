@@ -265,9 +265,21 @@ def quick_unlock_form(state, action: str) -> str:
             ' hidden></span></button></form><p class="setup-note quick-or">Or unlock with the master password:</p>')
 
 
+def _registration_id(text: str) -> bytes:
+    credential = unb64u(text, limit=MAX_CREDENTIAL_ID)
+    if b64u(credential) != text:
+        raise ValueError('invalid credential ID')
+    return credential
+
+
 def _key_row(credential: str, created: int | None, common: str, single: bool) -> str:
     """Show a stable label even for older registrations without a usable timestamp."""
-    fingerprint = hashlib.sha256(credential.encode('utf-8', 'surrogatepass')).hexdigest()[:10].upper()
+    try:
+        _registration_id(credential)
+    except ValueError:
+        # Only the scoped list action can remove a registration without a usable ID.
+        return ''
+    fingerprint = hashlib.sha256(credential.encode('ascii')).hexdigest()[:10].upper()
     label = f'Key {fingerprint[:5]}-{fingerprint[5:]}'
     try:
         date = datetime.fromtimestamp(created, timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
@@ -296,12 +308,19 @@ def quick_setup_section(state, message: str = '', error: bool = False) -> str:
     full, stored, damaged = count >= MAX_RECORDS, state.quick.stored(), state.quick.damaged()
     forget = ''
     if count and not damaged:
-        forget = ''.join(_key_row(credential, created, common, count == 1) for credential, created in registrations)
-        if count > 1:
+        rows = list(filter(None, (_key_row(credential, created, common, count == 1)
+                                  for credential, created in registrations)))
+        forget = ''.join(rows)
+        if len(rows) > 1:
             forget = ('<div class="quick-heading">Security keys'
                       '<button type="button" class="quick-forget" data-quick-identify>Identify a key</button></div>'
-                      + forget + f'<button type="button" class="quick-forget" data-quick-forget{common}>'
-                      f'Remove all {count} security keys set up here</button>')
+                      + forget)
+        if len(rows) < count:
+            forget += '<p class="setup-note">Damaged key ID. Clear this list to remove it.</p>'
+        if count > 1 or not rows:
+            scope = f'all {count} security keys' if count > 1 else 'the security key'
+            forget += (f'<button type="button" class="quick-forget" data-quick-forget{common}>'
+                       f'Remove {scope} set up here</button>')
     store_full = stored >= MAX_STORED
     if (store_full or damaged) and stored > count:
         # Setups for other vaults or old addresses (a renamed relay) fill the broker: clear them here.
@@ -1581,9 +1600,7 @@ def handler_for(state: UnlockState):
                 if action == 'forget-one':
                     if set(values) != {'action', 'token', 'credential'}:
                         raise ValueError
-                    target = unb64u(values['credential'][0], limit=MAX_CREDENTIAL_ID)
-                    if b64u(target) != values['credential'][0]:
-                        raise ValueError
+                    target = _registration_id(values['credential'][0])
                 elif action != 'setup' and set(values) != {'action', 'token'}:
                     raise ValueError
             except Exception:

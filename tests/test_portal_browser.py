@@ -969,19 +969,34 @@ def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromi
         assert broker.unlock_notifications.load_quick_unlock()[0]['rp_id'] == 'localhost'
 
         # Two registrations can belong to the same authenticator. Identify one response,
-        # cancel removal, then remove the first registration and unlock with the other.
+        # cancel removal, then remove the second registration and unlock with the first.
         cdp.evaluate("document.querySelector('[data-quick-setup]').click()", session)
         wait_for(cdp, session, "document.querySelectorAll('.quick-key').length === 2")
         saved = broker.unlock_notifications.load_quick_unlock()
         assert len(saved) == 2
-        cdp.evaluate("document.querySelector('[data-quick-identify]').click()", session)
+        cdp.evaluate("""(() => {
+          const get = navigator.credentials.get.bind(navigator.credentials);
+          navigator.credentials.get = async options => {
+            delete navigator.credentials.get;
+            const answer = await get(options);
+            window.identified = answer.id;
+            return answer;
+          };
+          document.querySelector('[data-quick-identify]').click();
+        })()""", session)
         wait_for(cdp, session, "document.querySelectorAll('.quick-key.matched').length === 1")
+        assert cdp.evaluate("document.querySelector('.quick-key.matched').dataset.credential === window.identified",
+                            session)
         assert cdp.evaluate("document.documentElement.scrollWidth <= innerWidth", session)
         cdp.evaluate("window.confirm = () => false; document.querySelector('[data-quick-forget=one]').click()", session)
         assert not cdp.evaluate("document.querySelector('[data-quick-forget=one]').disabled", session)
-        cdp.evaluate("window.confirm = () => true; document.querySelector('[data-quick-forget=one]').click()", session)
+        assert cdp.evaluate("""(() => {
+          window.confirm = () => true;
+          document.querySelectorAll('[data-quick-forget=one]')[1].click();
+          return !document.querySelector('.quick-setup :enabled');
+        })()""", session)
         wait_for(cdp, session, "document.querySelector('.quick-done').textContent === 'Removed 1 security key.'")
-        assert broker.unlock_notifications.load_quick_unlock() == saved[1:]
+        assert broker.unlock_notifications.load_quick_unlock() == saved[:1]
 
         broker.lock()
         page_for(broker.unlock_url)

@@ -912,13 +912,17 @@ SCRIPT = r""""use strict";
   }
   const QUICK_UNCONFIRMED = "Could not confirm the setup. Unlock with the master password again to see the " +
     "security keys set up here.";
+  // All changes on this sheet share one setup token. Only the next sheet gets a fresh one.
+  function quickBusy(control, busy) {
+    for (const item of control.closest(".quick-setup").querySelectorAll("button, input")) item.disabled = busy;
+  }
   // Identify a registration locally. No PRF secret, broker request or change to the setup.
   document.addEventListener("click", async event => {
     const button = event.target.closest("[data-quick-identify]");
     if (!button || button.disabled) return;
     const rows = Array.from(document.querySelectorAll(".quick-key"));
     const status = document.getElementById("quick-status");
-    button.disabled = true;
+    quickBusy(button, true);
     for (const row of rows) {
       row.classList.remove("matched");
       row.querySelector("span").hidden = true;
@@ -937,7 +941,7 @@ SCRIPT = r""""use strict";
     } catch {
       setStatus(status, "Could not identify a key. No keys changed.", "is-error");
     } finally {
-      button.disabled = false;
+      quickBusy(button, false);
     }
   });
   document.addEventListener("click", async event => {
@@ -954,7 +958,7 @@ SCRIPT = r""""use strict";
     const token = button.getAttribute("data-token");
     const fields = new URLSearchParams({token});
     let sent = false;
-    button.disabled = true;
+    quickBusy(button, true);
     try {
       if (button.dataset.quickForget === "one") {
         fields.set("action", "forget-one");
@@ -999,7 +1003,7 @@ SCRIPT = r""""use strict";
       const unknown = sent && !(error instanceof NothingDone);
       setStatus(status, unknown ? QUICK_UNCONFIRMED : error instanceof NothingDone ? NOTHING_CHANGED :
         error && error.message ? error.message : "The security key setup failed. Try again.", "is-error");
-      button.disabled = unknown;  // The broker may have used the one-time token.
+      quickBusy(button, unknown);  // The broker may have used the one-time token.
     }
   });
   // Fill approvals (fill_approvals): the approval passkey is made after the master password page, and
@@ -1055,10 +1059,10 @@ SCRIPT = r""""use strict";
   // The box under the security key setup saves whether later unlocks show it.
   document.addEventListener("change", async event => {
     const box = event.target.closest("[data-quick-offer]");
-    if (!box) return;
+    if (!box || box.disabled) return;
     const token = box.getAttribute("data-token");
     const fields = new URLSearchParams({token, action: box.checked ? "hide" : "show"});
-    box.disabled = true;
+    quickBusy(box, true);
     try {
       await quickRequest(token, fields);
     } catch (error) {
@@ -1066,7 +1070,7 @@ SCRIPT = r""""use strict";
       if (error instanceof NothingDone) {
         // The broker did nothing with it: the box shows the saved choice again and works.
         box.checked = !box.checked;
-        box.disabled = false;
+        quickBusy(box, false);
         setStatus(status, NOTHING_CHANGED, "is-error");
         return;
       }
