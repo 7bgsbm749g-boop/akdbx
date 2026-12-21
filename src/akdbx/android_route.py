@@ -90,7 +90,8 @@ SEVERAL_PAGES = ('this app shows more than one focused web page in its debugging
                  'inspect --device NAME" to list them, then pin with --page from the page whose site is the sign-in')
 SEVERAL_PAGES_NOTE = ('this app shows more than one focused web page; each is listed under "pages" with its site; run '
                       '"akdbx android inspect --device NAME --page PAGE" for the sign-in page\'s fields, then pin with --page')
-APPROVE_APP = 'ask the user to approve this app for this login: "akdbx android approve-app" gives a private page'
+APPROVE_APP = ('check android_app_approvals in "akdbx search" for this login, package and signer first. '
+               'If missing, use "akdbx android approve-app"')
 # The app controls its own web view (it can load any page under any address and
 # read its fields), so a page's address proves the app only when the site's
 # Digital Asset Links name this app and signing certificate.

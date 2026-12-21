@@ -2,8 +2,9 @@
 
 - The unlocked database and plaintext secrets stay in the foreground broker process.
 - The API has no reveal, clipboard, export, or arbitrary-field operation.
-- Search returns only title, username, URL, group, a random authenticated handle,
-  auth-method/passwordless flags, and TOTP-presence flags.
+- Search returns a random authenticated handle and login metadata, including
+  title, username, URL, group, additional HTTPS origins, Android app approvals
+  and sign-in method flags.
 - Handles expire after five minutes and are consumed on the first fill attempt.
 - The Unix socket and its directory are mode `0600` and `0700`. The CLI rejects
   symlinked or incorrectly owned runtime paths and verifies the server's Unix

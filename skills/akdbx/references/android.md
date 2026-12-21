@@ -160,8 +160,10 @@ Android SDK level and `speak_password`.
    the verified `site` (origin and `source`) and the text fields. Each field
    has a `field` value: a node id for app fields (`kind: "app"`), a CSS
    selector for page fields (`kind: "page"`). It never holds field text.
-3. Search the entry as usual (`akdbx search`). Its URL or an additional URL
-   must be the exact verified site origin. For Google account sign-in, use
+3. Search the entry as usual (`akdbx search`). For a verified site, the main
+   URL or an additional URL must match its exact origin. For an app's web
+   view, also [check the app proof or saved approval](#sign-in-in-an-apps-web-view-0640).
+   For Google account sign-in, use
    `akdbx android google-sign-in` instead of steps 4 and 5 (see below).
 4. Pin within 30 seconds:
 
@@ -288,9 +290,19 @@ One rule for every app: prove first, otherwise approve once. Require
      address alone still proves nothing; a `--page` that is gone or whose live
      origin is not the entry's ends in a refusal, never a wrong fill.
    - `site.source: "app-approval"` (origin `androidapp://PACKAGE`): the page's
-     site cannot be read. Continue with step 2 once per app and login.
-2. `akdbx search QUERY`, then `akdbx android approve-app --device NAME
-   [--valid-minutes N] -- HANDLE` while that app is focused. The receipt has
+     site cannot be read. Continue with step 2.
+2. Find the intended login with `akdbx search QUERY`. You can also search by
+   package or by `androidapp://PACKAGE`. In that login's `android_app_approvals`,
+   look for one record whose `origin` is exactly `androidapp://` followed by
+   `app.package` from inspect and whose `signer_sha256` equals `app.signer_sha256`.
+   If both match, go to step 3. If the package matches but the signer differs,
+   stop and report the signing key change.
+
+   If the login has no approval for this app, run
+   `akdbx android approve-app --device NAME [--valid-minutes N] -- HANDLE`
+   while that app is focused. Older brokers omit approvals from search. If
+   the broker reports that this app is already approved for this login, go
+   to step 3. For a new request, the receipt has
    `private_url` (path `/app`), the app's package and signer, and the login's
    metadata; nothing is written yet. Give the user the link, register
    `subscribe-write WRITE_HANDLE` (kind `app`), and end the turn; never poll.
@@ -298,7 +310,8 @@ One rule for every app: prove first, otherwise approve once. Require
    login's title, username, saved website and group, and says that the app
    can read what goes into its own web view. Decline takes one click; Approve
    needs the master password, so you can never approve your own request.
-3. After `state: "saved"`: `akdbx android pin --device NAME --mode login
+3. With an existing approval or after `state: "saved"`, search again for a
+   fresh handle. Run `akdbx android pin --device NAME --mode login
    --username-field ID --field ID` with the node ids from `android inspect`
    (tap the field first), then `akdbx android fill --mode login --target
    TOKEN HANDLE`. Later sign-ins in that app need no new approval. If the
