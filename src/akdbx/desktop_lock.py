@@ -240,12 +240,17 @@ def watch_locks(broker):
             stop.wait(5)
 
     from .runtime import service_stop
+    from .lock_watch import SOURCE, applies as desktop_user_watch
     sources = ([_windows_service] if os.name == 'nt' and service_stop() is not None else [_windows] if os.name == 'nt'
-               else [_macos] if sys.platform == 'darwin' else [_logind])
+               # A macOS broker in its own account is outside the user's login session: the desktop
+               # user's `akdbx lock-watch` reports its locks (lock_watch).
+               else [] if desktop_user_watch() else [_macos] if sys.platform == 'darwin' else [_logind])
     if _logind in sources and os.environ.get('WAYLAND_DISPLAY') and (
             os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') or 'hyprland' in os.environ.get('XDG_CURRENT_DESKTOP', '').lower()):
         sources.append(_hyprland)
     broker.lock_events = {source.__name__[1:]: 'starting' for source in sources}
+    if desktop_user_watch():
+        broker.lock_events[SOURCE] = 'listening' if broker.lock_watches else 'unavailable'
     threads = [threading.Thread(target=idle, daemon=True, name='akdbx-idle-lock')]
     threads.extend(threading.Thread(target=listen, args=(source,), daemon=True,
                                     name='akdbx-lock-' + source.__name__[1:]) for source in sources)
@@ -258,3 +263,5 @@ def watch_locks(broker):
         broker.session.stop()
         for thread in threads:
             thread.join(4)
+        # A source still running may yet call lock (restart_handoff withdraws then).
+        broker.lock_watch_stopped = not any(thread.is_alive() for thread in threads)

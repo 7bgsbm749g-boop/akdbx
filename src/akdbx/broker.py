@@ -62,13 +62,13 @@ from .passkeys import PasskeyManager, configured as passkey_configured, pending 
 from .passkey_window import PasskeyWindow
 from .ssh_keys import SshKeys, capabilities as ssh_key_capabilities
 from .ssh_agent import capabilities as ssh_agent_capabilities
-from . import devtools_handoff, fill_log
+from . import devtools_handoff, fill_approvals, fill_log, lock_watch
 from .runtime import (
     acquire_lifecycle_lock,
     anchored_socket_path,
-    linux_peer_uid,
     listener_mode,
     peer_allowed,
+    peer_uid,
     prepare_private_runtime_directory,
     remove_stale_socket,
     serves_another_user,
@@ -144,6 +144,14 @@ class Broker:
     ) -> None:
         self.session = VaultSession(lock_timeout, unlocked=vault is not None)
         self.lock_events = {}
+        # Lock requests that this broker took (restart_handoff): one after a session was given or taken cancels it.
+        self.lock_count = 0
+        # A restart hand-off that is opening the vault in the background (restart_handoff). Status reads it
+        # before "locked": the restore opens the vault before it clears this, so no reply is locked and final
+        # while a restore can still open the vault.
+        self.restoring = False
+        # macOS, a broker in its own account: the desktop user's lock watches that are attached (lock_watch).
+        self.lock_watches = 0
         self.vault = vault
         self.typer = typer
         self.targets = TargetPins(typer, clock)
@@ -206,6 +214,8 @@ class Broker:
                                                         blocked_path=unlock_block_path,
                                                         offer_path=key_offer_path,
                                                         quick_path=quick_unlock_path)
+        # The fill budget, and the passkey approvals above it (fill_approvals.py).
+        self.fill_approvals = fill_approvals.FillApprovals(self, self.unlock_notifications, clock=wall_clock)
         self.card_save_notifications = CardSaveNotifications(
             expire_handler=self._expire_card_save, clock=clock,
             state_path=(Path(str(notification_state_path) + '.card-saves')
@@ -325,23 +335,54 @@ class Broker:
             vault = self.vault
         return processor_list.vault_origins(vault)
 
-    def lock(self, *, only_if_due=False):
-        """Drain admitted work before dropping the vault and its transient credentials."""
+    def restore(self, vault, approved, *, expected_locks, remaining):
+        """Open the session that the last broker of this unit gave (restart_handoff), with its idle time left.
+
+        ``remaining()`` gives the idle seconds left; it is read here, under the unlock lock, because an unlock
+        attempt of the private page can hold that lock for a key derivation. Refused when the vault is open,
+        the unlock link is blocked, the idle time is over, or a lock request came after ``expected_locks``.
+        """
+        link = self.unlock_link
+        with (link.unlock_lock if link is not None else nullcontext()):
+            with self._state_lock:
+                left = remaining()
+                if self.vault is not None or self.lock_count != expected_locks or left <= 0 or self.unlock_blocked:
+                    return False
+                self.vault = vault
+                self.session.opened(left)
+                self.extension.restore_approved(approved)
+                self.unlock_notifications.publish()
+        # A browser that attached before the restore was not paired then: wake the waits for it now.
+        self.extension.announce(approved)
+        self.extension.refresh()
+        return True
+
+    def lock(self, *, only_if_due=False, capture=None):
+        """Drain admitted work before dropping the vault and its transient credentials.
+
+        ``capture(vault, seconds_left)`` (restart_handoff) runs in the same critical section, just before the
+        vault is dropped; the lock returns its result. Such a lock is not a lock request of its own.
+        """
         link = self.unlock_link
         with (link.unlock_lock if link is not None else nullcontext()):
             with self.session.condition:
                 if only_if_due and (not self.session.due() or self.session.active_work):
-                    return
+                    return None
+                if capture is None:
+                    self.lock_count += 1
                 if self.session.deadline is None:
-                    return
+                    return None
                 self.session.closing = True
                 self.session.condition.notify_all()
                 self.session.condition.wait_for(lambda: self.session.active == 0)
+            captured = None
             try:
                 with self._vault_lock:
                     # Read the rotated token from the most recent successful unlock.
                     with (link.lock if link is not None else nullcontext()):
                         with self._state_lock:
+                            if capture is not None and self.vault is not None:
+                                captured = capture(self.vault, self.session.deadline - time.monotonic())
                             self.vault = None
                             self._handles.clear()
                             if link is not None:
@@ -371,6 +412,7 @@ class Broker:
                     self.session.closing = False
                     self.session.condition.notify_all()
             self.extension.refresh()
+            return captured
 
     def _locked_response(self):
         if not self.locked:
@@ -408,6 +450,14 @@ class Broker:
             raise ValueError("unknown or expired handle; search again")
         self.note_fill(entry=item.entry)
         return item.entry
+
+    def _peek(self, handle):
+        """The entry of a live handle without using it up (the fill budget checks it first), or None."""
+        if not isinstance(handle, str):
+            return None
+        with self._state_lock:
+            item = self._handles.get(handle)
+            return item.entry if item is not None and item.expires_at > self.clock() else None
 
     def note_fill(self, *, entry=None, **values):
         """Tell the fill log about the fill that this thread runs (fill_log.FillLog.record)."""
@@ -447,10 +497,14 @@ class Broker:
         session = self.fill_log.begin(request)
         request = {key: value for key, value in request.items() if key != 'fill_session'}
         self._fill_note.value = note = {}
-        response = None
+        response = hold = None
         try:
-            response = self._dispatch_request(request, delivery_ready=delivery_ready)
+            # Above the fill budget the fill is refused before its handle or pin is used up.
+            hold, response = self.fill_approvals.hold(action, self._peek(request.get('handle')))
+            if response is None:
+                response = self._dispatch_request(request, delivery_ready=delivery_ready)
         finally:
+            self.fill_approvals.settle(hold, fill_log.delivered(response))
             self._fill_note.value = None
             self.fill_log.record(action, request, response, note, session)
         return response
@@ -488,6 +542,8 @@ class Broker:
                 request.get('subscription_id'), cancel=action == 'unsubscribe-write')
         if action in {'android-pair', 'android-unpair', 'android-pairing-status'}:
             return self.mobile.control(request)
+        if action in fill_approvals.CONTROL:
+            return self.fill_approvals.control(request)
         if action == 'subscribe-pairing':
             if is_device(request.get('code')):
                 return self.mobile.subscribe_paired(request)
@@ -516,7 +572,7 @@ class Broker:
             self.lock()
             return {'ok': True, 'locked': True}
         if action in {'ping', 'relay-status', 'list-password-frames', 'capture-page-shape', 'android-devices',
-                      'android-inspect', 'merge-status'}:
+                      'android-inspect', 'merge-status', 'codename'}:
             return self._dispatch_operation(request, delivery_ready)
         if action in {'sms-wait', 'passkey-result'}:
             connected = delivery_ready or (lambda: True)
@@ -524,6 +580,13 @@ class Broker:
         return self.session.run(lambda: self._dispatch_operation(request, delivery_ready),
                                 self._locked_response, activity=action not in {
                                     'write-status', 'sms-wait', 'sms-subscription-status', 'passkey-result', 'ssh-list'})
+
+    def _name_status(self):
+        # A broker that serves its private pages names itself on them (broker_name).
+        if not isinstance(getattr(self.writes, 'public_base', None), str):
+            return {}
+        from . import broker_name
+        return {'broker_name': broker_name.status()}
 
     def _dispatch_operation(self, request, delivery_ready):
         action = request.get('action')
@@ -626,6 +689,15 @@ class Broker:
         if delivery_ready is None:
             delivery_ready = lambda: True
         action = request.get("action")
+        if action == 'codename':
+            # `akdbx codename`: the broker's own account holds the file that its pages read, also when
+            # the broker runs in an account of its own. Page text only; never a check.
+            from . import broker_name
+            op = request.get('op')
+            if (set(request) - {'action', 'op', 'name'} or op not in {'show', 'set', 'clear'}
+                    or ('name' in request) != (op == 'set')):
+                return {'ok': False, 'error': 'invalid codename request', 'codename_protocol': 1}
+            return {**broker_name.apply(op, request.get('name')), 'codename_protocol': 1}
         if action == "relay-status":
             # For `akdbx relay status`: the relay state and the origin of the
             # running private page, and never a private URL. The CLI's own
@@ -637,7 +709,7 @@ class Broker:
                     **({"relay": self.relay.status()} if self.relay is not None else {}),
                     **({"active_origin": origin} if isinstance(origin, str) else {})}
         if action == "ping":
-            return devtools_handoff.restrict({"ok": True, "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **devtools_handoff.capabilities(self), **fill_log.capabilities(), **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})})
+            return devtools_handoff.restrict({"ok": True, **({"restoring": True} if self.restoring else {}), "version": __version__, "lock_timeout_seconds": self.session.timeout, "lock_event_sources": self.lock_events.copy(), **self.extension.capabilities(), **self.card_targets.capabilities(), **self.identity_targets.capabilities(), **identity_capabilities(), **page_lifetime_capabilities(), **self.merges.capabilities(), **sso_capabilities(), **passwordless_capabilities(), **additional_urls_capabilities(), **cross_site_url_capabilities(), **processor_list.capabilities(), **reasons.capabilities(), **page_shape_capabilities(), **app_approval_capabilities(), **entry_organize_capabilities(), **entry_edit_capabilities(), **card_edit_capabilities(), **secret_save_capabilities(), **target_capabilities(), **self.native.capabilities(), **totp_capabilities(), **notification_capabilities(), **card_notification_capabilities(), **write_notification_capabilities(), **pairing_notification_capabilities(), **sms_notification_capabilities(), **self.secrets.capabilities(), **self.android.capabilities(), **self.totp_captures.capabilities(), **self.passkeys.capabilities(), **self.passkey_window.capabilities(), **self.sms.capabilities(), **self.code_targets.capabilities(), **ssh_key_capabilities(), **ssh_agent_capabilities(self.ssh_agent_endpoint), "browser_totp_protocol": 1, "password_fill_protocol": 1, "pin_focus_refusal_protocol": FOCUS_REFUSAL_PROTOCOL, "password_purpose_protocol": 1, "password_autocomplete_off_protocol": 1, "password_frame_protocol": PASSWORD_FRAME_PROTOCOL, "password_frame_policy": PASSWORD_FRAME_POLICY, "password_fill_delivery": PASSWORD_DELIVERY, "password_browser_configured": self.passwords.configured, "browser_slot_protocol": browser_slots.PROTOCOL, **devtools_handoff.capabilities(self), **fill_log.capabilities(), **fill_approvals.capabilities(), **browser_slots.status(self.browser_slots, browser_endpoint), **generated_capabilities(), "blank_entry_protocol": BLANK_ENTRY_PROTOCOL, "writes_available": self.writes.available(refresh_inputs=True), "recovery_required": self.recovery_required, "unlock_link_protocol": UNLOCK_LINK_PROTOCOL, "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES, "locked": self.locked, **({"relay": self.relay.status()} if self.relay is not None else {}), **self._name_status(), **(self._blocked_status() if self.unlock_blocked else self.unlock_fields() if self.locked else {})})
         if action == 'capture-page-shape':
             # Read-only: the structure of one field for a test fixture; no vault access, value or pin.
             from . import page_shape
@@ -1140,18 +1212,15 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
         connection.settimeout(CONNECTION_TIMEOUT)
         try:
             handoff = False
-            if sys.platform == 'darwin':
-                from .macos import peer_credentials
-                if peer_credentials(connection)[1] != os.getuid():
-                    return
-            elif os.name != 'nt' and serves_another_user():
+            if os.name != 'nt' and (sys.platform == 'darwin' or serves_another_user()):
                 # Any local user can reach the socket of a broker in its own account; only the
                 # desktop user it serves (and the broker account) gets a byte read. On Windows the
-                # pipe's access list admits only those accounts and SYSTEM (windows_rpc).
-                peer = _linux_peer_uid(connection)
+                # pipe's access list admits only those accounts and SYSTEM (windows_rpc). A macOS
+                # broker of the desktop user checks each peer too (only that user then).
+                peer = _peer_uid(connection)
                 if not peer_allowed(peer):
                     return
-                # Only that user may pass a browser connection with a CDP pin request.
+                # Only that user may pass a browser connection with a CDP pin request (Linux and macOS).
                 handoff = devtools_handoff.accepts_from(peer)
             deadline = time.monotonic() + CONNECTION_TIMEOUT
             if handoff:
@@ -1169,6 +1238,10 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
                 # A paired browser extension's native host: one long-lived,
                 # bidirectional channel instead of one request.
                 broker.extension.attach(connection, request)
+                return
+            if request.get('action') == lock_watch.ACTION:
+                # macOS: the desktop user's session reports its screen locks over one long-lived connection.
+                lock_watch.serve(connection, request, broker)
                 return
             with devtools_handoff.offered(devtools):
                 response = broker.dispatch(
@@ -1193,8 +1266,8 @@ def _serve_connection(connection: socket.socket, broker: Broker) -> None:
             pass
 
 
-def _linux_peer_uid(connection: socket.socket) -> int:
-    return linux_peer_uid(connection)
+def _peer_uid(connection: socket.socket) -> int:
+    return peer_uid(connection)
 
 
 def _connection_is_alive(connection: socket.socket) -> bool:

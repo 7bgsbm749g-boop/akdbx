@@ -32,15 +32,17 @@ def handle_pairing(handler, state):
     from .unlock_keys import ChallengeChanged
     from .hardware_key import TOUCH_TIMEOUT, HardwareKeyError
     from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, OPEN_FAILED, _page, _submit, body_limit, browsing_first, read_body,
-                             call_opener, computer_name, hardware_problem, is_multipart, keys_section,
+                             call_opener, display_name, hardware_problem, is_multipart, keys_section,
                              parse_unlock_body, unlock_credentials)
-    from .mobile import PAIR
+    from .fill_approvals import APPROVER_ROUTE
+    from .mobile import PAIR, SHORT as SHORT_CODE
     route = urlsplit(handler.path).path
-    mobile = route == PAIR
-    if route not in {ROUTE, PAIR}:
+    mobile, approver = route == PAIR, route == APPROVER_ROUTE
+    if route not in {ROUTE, PAIR, APPROVER_ROUTE}:
         return False
     broker = state.broker
-    hub = broker.mobile if mobile else broker.extension
+    # The page of the fill approval passkey asks for the master password the same way.
+    hub = broker.mobile if mobile else broker.fill_approvals if approver else broker.extension
 
     def send(status, body, title=FORM_TITLE):
         if mobile and status == HTTPStatus.NOT_FOUND:
@@ -48,7 +50,13 @@ def handle_pairing(handler, state):
                     'with the code on the device for a new ten-minute link.</p>')
         if mobile and title == FORM_TITLE:
             title = 'Pair an Android device'
-        handler._send(status, _page(title, body))
+        if approver and status == HTTPStatus.NOT_FOUND:
+            body = ('<p>This link has expired or is invalid. Run <code>akdbx approver enroll</code> (or '
+                    '<code>remove</code>) again for a new ten-minute link.</p>')
+        if approver and title == FORM_TITLE:
+            title = 'Fill approval passkey'
+        # Only a page of a valid pairing link names the broker.
+        handler._send(status, _page(title, body, named=code is not None and status != HTTPStatus.NOT_FOUND))
 
     identity = handler._identity()
     token = handler._token()
@@ -81,20 +89,36 @@ def handle_pairing(handler, state):
         encoding = ' enctype="multipart/form-data"' if keys else ''
         # The unlock page's form and button: the shared script posts it, shows the busy
         # state and then replaces the sheet with the result page (success or error).
+        if approver:
+            return (f'{message}<p>Continue only if you asked to {html.escape(code)}.</p>{unlock}'
+                    '<form data-unlock-form data-wait-text="Checking the master password…" '
+                    'data-unconfirmed-text="Not confirmed. Run the akdbx approver command again." '
+                    f'method="post" action="{action}"{encoding} autocomplete="off">'
+                    + field('Master password', 'password', autocomplete='current-password', autofocus=True) + keys +
+                    '<label><input type="checkbox" name="confirmed" value="yes" required>'
+                    'I asked for this change</label>' + _submit('Continue', 'Checking…') +
+                    '</form><p id="unlock-status" class="portal-status unlock-status" role="status" aria-live="polite"></p>')
         if mobile:
-            return (f'{message}<p>Approve only your trusted AKDBX app. Check the device code and permissions. '
-                    'This app can request credentials for any matching site in your vault.</p>'
-                    f'<p><strong>{html.escape(code)}</strong></p>{unlock}'
+            shown, rights, scope = hub.pairing_view(token) or (code, [], [])
+
+            def items(values):
+                return ''.join(f'<li>{html.escape(value)}</li>' for value in values)
+            size = '' if SHORT_CODE.fullmatch(shown) else ' is-long'
+            return (f'{message}<p>Pair only your own phone with the official AKDBX app. Check that AKDBX on the '
+                    'phone shows this code:</p>'
+                    f'<p class="pairing-code{size}">{html.escape(shown)}</p>'
+                    f'<p class="permission-heading">This phone can</p><ul class="permission-list">{items(rights)}</ul>'
+                    f'<p class="permission-heading">On</p><ul class="permission-list">{items(scope)}</ul>{unlock}'
                     '<form data-unlock-form data-wait-text="Pairing Android…" '
                     'data-unconfirmed-text="Check the pairing in AKDBX on your phone." '
                     f'method="post" action="{action}"{encoding} autocomplete="off">'
                     + field('Master password', 'password', autocomplete='current-password', autofocus=True) + keys +
                     '<label><input type="checkbox" name="confirmed" value="yes" required>'
-                    'The Android device shows this code and I approve these permissions</label>'
+                    'My phone shows this code and I approve these permissions</label>'
                     + _submit('Pair Android', 'Pairing Android…') +
                     '</form><p id="unlock-status" class="portal-status unlock-status" role="status" aria-live="polite"></p>')
         return (f'{message}<p>A browser extension wants to fill from your vault. Continue only if the akdbx '
-                f'extension popup on this computer shows this code:</p><p><strong>{html.escape(code)}</strong></p>'
+                f'extension popup on this computer shows this code:</p><p class="pairing-code">{html.escape(code)}</p>'
                 f'{unlock}<form data-unlock-form data-wait-text="{WAIT}" data-unconfirmed-text="{UNCONFIRMED}" '
                 f'method="post" action="{action}"{encoding} autocomplete="off">'
                 + field('Master password', 'password', autocomplete='current-password', autofocus=True) + keys +
@@ -183,7 +207,7 @@ def handle_pairing(handler, state):
                         # No response, or one for another challenge: not a failed attempt.
                         state.cancel_attempt(attempt)
                         send(HTTPStatus.CONFLICT, form(HARDWARE_CHANGED if isinstance(exc, ChallengeChanged)
-                                                       else hardware_problem(exc, computer_name()), keys_open=True,
+                                                       else hardware_problem(exc, display_name()), keys_open=True,
                                                        browsing_key=browsing))
                         return True
                     if not is_wrong_credentials(exc):
@@ -213,11 +237,20 @@ def handle_pairing(handler, state):
                     'key.' if keys_used and checked else 'The master password is not correct.',
                     keys_open=keys_used and checked, browsing_key=browsing))
                 return True
-        if not hub.approve(token):
+        approved = hub.approve(token)
+        if isinstance(approved, str):
+            again = 'Run the akdbx approver command again.' if approver else 'Pair the phone again.'
+            send(HTTPStatus.CONFLICT, f'<p>Not approved: {html.escape(approved)}. {again}</p>')
+            return True
+        if not approved:
             send(HTTPStatus.NOT_FOUND, '<p>This pairing request expired. Open akdbx in the browser again.</p>')
             return True
+        if approver:
+            send(HTTPStatus.OK, approved.body, approved.title)
+            return True
         if mobile:
-            send(HTTPStatus.OK, '<p>Android is paired until the vault locks or the broker restarts.</p>', SUCCESS_TITLE)
+            send(HTTPStatus.OK, '<p>Approved. Select Check approval on the phone to finish the pairing. It lasts '
+                                'until the vault locks or the broker restarts.</p>', 'Android approval granted')
             return True
         send(HTTPStatus.OK, '<p>The extension stays paired until the browser or the broker restarts. '
                             'You may close this page.</p>', SUCCESS_TITLE)

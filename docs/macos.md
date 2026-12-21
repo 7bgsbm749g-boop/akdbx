@@ -35,7 +35,7 @@ python3 -m venv .venv
 Use an existing local KDBX file in a directory owned by your user, without
 symlink components or writable ancestors owned by other users. Vaults and
 private keys must be regular private files (mode 0600); the vault must have
-one hard link. Extended allow ACLs on private files or their trusted path components are refused, including inherited grants; deny-only ACLs are accepted. Keep other editors and sync writers away during saves, as on
+one hard link. Extended allow ACLs on private files or their trusted path components are refused, including inherited grants; deny-only ACLs are accepted, and a folder above a private path may have allow entries that only let one account (not a group) list and search it. A broker in its own account also accepts allow entries for its account and the desktop user on the vault, its folders and its key file (see [Broker in its own account](#broker-in-its-own-account-0870)). Keep other editors and sync writers away during saves, as on
 Linux. The broker never changes permissions on an existing vault for you.
 Do not use a path through `/tmp` or `/var`, which are symlinks on macOS; use
 the actual home directory or the physical path returned by `pwd -P`.
@@ -72,7 +72,7 @@ Load the built extension (the same generic build as the release's Chrome
 ZIP), confirm the broker address that its popup shows on first use
 (`https://localhost:9443` here; `akdbx status` shows it as
 `extension_trust.origin`) and pair it as
-[Extension route](../skills/akdbx/references/extension.md) describes. Chrome's host manifest is under
+[Extension route](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md) describes. Chrome's host manifest is under
 `~/Library/Application Support/Google/Chrome/NativeMessagingHosts`; Edge's is
 under `~/Library/Application Support/Microsoft Edge/NativeMessagingHosts`.
 Pairing and sealed values use the same protocol as Linux and Windows.
@@ -86,7 +86,7 @@ The default capture socket is `~/Library/Application Support/akdbx/run/u`.
 From 0.49.0 the importer also accepts `--browser chromium|brave` and uses the
 fill extension host's folders. Brave reads Chrome's folder, so Chrome's importer
 registration already serves Brave.
-See [private import](../skills/akdbx/references/private-import.md) for browser builds and registration.
+See [private import](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/private-import.md) for browser builds and registration.
 
 ## Guided setup and login
 
@@ -122,7 +122,7 @@ sleep and wake in the GUI login session. Losing a listening helper locks the vau
   [private pages](private-pages.md#tailscale-serve-unix-socket-linux-and-macos).
 - One-shot unlock webhooks use `unlock_notifications_protocol: 1`. SMS ingest
   uses `sms_protocol: 1`; the phone or SMS provider needs access to the
-  configured HTTPS origin. See [SMS sources](../skills/akdbx/references/sms.md).
+  configured HTTPS origin. See [SMS sources](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/sms.md).
 - SMS codes fill web pages through the paired extension (fill extension
   0.13.0+, `extension_code_protocol: 1`): `pin-code-target --route extension`,
   then `fill-sms-code`. Without a CDP profile, status reports
@@ -161,9 +161,12 @@ Select `--route cdp` or configure `serve --default-fill-route cdp`. Check
 
 Before sending a WebSocket handshake, the broker checks the exact reciprocal
 established IPv4 loopback connection in Darwin's kernel TCP table. The socket
-owner must match the broker UID. The broker checks the profile ancestry,
-directory and port file for extended allow ACLs. An unverifiable peer or path
-refuses delivery. See [browser pins](../skills/akdbx/references/target-fill.md).
+owner must match the broker UID; with a broker in its own account (below), it
+must be your UID, and your CLI checks it too. The broker (with a broker in its
+own account, your CLI) checks the profile ancestry, directory and port file for
+extended allow ACLs: keep the profile yours, and give the broker account no
+access to it. An unverifiable peer or path
+refuses delivery. See [browser pins](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/target-fill.md).
 
 ## Android devices (after 0.50.1)
 
@@ -190,7 +193,7 @@ Before it sends a byte to the adb server, or a WebSocket handshake to Chrome's
 forwarded DevTools port, the broker finds that exact loopback connection in
 Darwin's kernel TCP table and requires your UID as the owner of the server
 side. The same Chrome typed check, site rules and single-use pins apply as on
-Linux. See [Android devices](../skills/akdbx/references/android.md).
+Linux. See [Android devices](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/android.md).
 
 adb's loopback server accepts a client from any local account, and adb gives
 that client full control of the device. akdbx checks the server's owner, not
@@ -202,6 +205,174 @@ wake`) needs Linux with systemd and KVM. On macOS these commands refuse, and
 `akdbx status` reports `android_managed_emulators: false`. To use an
 emulator, start it yourself (for example from Android Studio) and attach it.
 
+## Broker in its own account (0.87.0)
+
+A program that runs as your user can stop a broker of your user, change the
+files that start it, and start a fake broker that shows a fake unlock page. To
+stop this, run the broker in its own hidden account, as on Linux (see
+[Broker in its own account](security.md#broker-in-its-own-account-linux-0730)).
+Programs of your user then cannot read its memory or its files, change its
+code or settings, or take its socket. From 0.88.0, `sudo akdbx isolate` sets it
+up. It needs macOS 13 or newer: the CLI opens the broker's socket folder for
+search only, which macOS 13 added (on an older Mac the CLI refuses the trust
+file with that reason). The examples are for the desktop user `alice` (UID
+501).
+
+First install a Python 3.11 or newer whose files only root can change. The
+broker account runs it, so a file of it that another user can change would run
+that user's code in the broker. The python.org installer lets the `admin` group
+change its framework, and Homebrew's Python belongs to your user. Install
+Python from python.org. Then install its root certificates (this Python does
+not use the macOS keychain, and relay access needs them), and only after that
+make its framework root's only: the certificate step makes the certificate
+file group-writable. Use the folder of the version that you installed:
+
+```sh
+sudo "/Applications/Python 3.12/Install Certificates.command" &&
+  sudo chown -R root:wheel /Library/Frameworks/Python.framework &&
+  sudo chmod -R go-w /Library/Frameworks/Python.framework
+```
+
+`akdbx isolate` checks each file and folder of that Python before it runs it,
+and names the first one that does not belong to root or that a group or other
+users can write. Then, as `alice`:
+
+```sh
+sudo "$(command -v akdbx)" isolate --access tailscale --tailscale-name NAME.TAILNET.ts.net
+```
+
+or `--access relay` for the akdbx relay. If you set up a broker in its own
+account by hand (0.87.0), undo those steps first. The command refuses a
+LaunchDaemon and a lock watch that it did not write, and it copies the vault
+from your folder, so put the broker's current vault back over your older file:
+
+```sh
+launchctl bootout gui/$(id -u)/org.akdbx.lock-watch
+rm ~/Library/LaunchAgents/org.akdbx.lock-watch.plist
+sudo launchctl bootout system/org.akdbx.alice
+sudo rm /Library/LaunchDaemons/org.akdbx.alice.plist /private/etc/akdbx/client-501.json
+sudo cp /private/var/akdbx/alice/home/vault.kdbx ~/vault.kdbx
+sudo cmp /private/var/akdbx/alice/home/vault.kdbx ~/vault.kdbx && echo same
+```
+
+Run the command only when `cmp` prints `same`. `cp` keeps your file's owner. Without the old trust file, `--undo` does not
+write it back. If the broker made merge records (folders
+`.vault.kdbx.akdbx-merge-*` beside its vault), copy them beside your file too
+and make them yours (`sudo chown -R alice`). Keep the old copy in
+`/private/var/akdbx/alice/home` until the command works and the broker shows
+your newest entries, then remove it.
+Values come from the flags, then from
+the last run, then from the answers that `akdbx setup` saved for you (in the
+config folder that its LaunchAgent names). `--dry-run` shows the planned
+changes and makes none; `--json` prints a summary. The command:
+
+1. Makes the hidden account `_akdbx-alice` and its group, with the highest ID
+   below 500 that no account or group has, no shell and no password.
+2. Installs akdbx for it in `/opt/akdbx/alice/venv` with
+   `/Library/Frameworks/Python.framework/Versions/Current/bin/python3` (or
+   `--python`), from the release wheel checked against the release's
+   `SHA256SUMS` (or `--wheel`).
+3. Stops your own broker (the LaunchAgent `org.akdbx.broker` of `akdbx setup`)
+   and keeps it from starting at your next login. When that LaunchAgent
+   exists, run the first command while you are logged in: if launchd cannot
+   show its login setting (for example while you are logged out), the command
+   stops before any change. Later runs, after one that completed, also work
+   while you are logged out.
+4. Copies the vault, its key file and its merge records into
+   `/private/var/akdbx/alice/home` (`--vault-place move`, the default). The
+   broker uses only that copy: do not edit your old file, which is not used
+   until `--undo` copies the vault back. With `--vault-place keep` (0.92.0),
+   the vault stays in your folder: the command gives `_akdbx-alice` macOS ACL
+   entries (list and search on your folders above the vault that other
+   accounts cannot list and search; list, add, rename and remove files in the
+   vault folder, and read and write on the files that you make there; read and
+   write on the vault; read on its key file) and the vault's akdbx files
+   (`.vault.kdbx.akdbx…`). Each vault that the broker saves belongs to
+   `_akdbx-alice` and gets an entry that gives you read and write access, so
+   KeePassXC and sync tools can still open and save it. A program that moves
+   in a file made in another folder (for example KeePassXC's alternative
+   saving method, which makes the file in the temporary folder) leaves the
+   broker without access to the vault: run the command again, which gives the
+   account its entry on the new file. The broker account can read and write
+   each file that you make in the vault folder, so keep the vault in a folder
+   of its own: the command refuses a vault directly in your home folder.
+   macOS privacy protection keeps the broker account out of Desktop,
+   Documents, Downloads, iCloud Drive and `~/Library/CloudStorage`, so the
+   command refuses to keep a vault or key file there. A vault with a bound
+   snapshot folder (`admit --snapshot-dir`) is refused in both places.
+5. With `--access relay`, enables the relay registration of the broker account.
+6. Writes and starts the LaunchDaemon
+   `/Library/LaunchDaemons/org.akdbx.alice.plist`, which runs the broker as
+   `_akdbx-alice` for your UID. Its log is `/private/var/akdbx/alice/broker.log`
+   (`sudo cat` it).
+7. Writes the trust file `/private/etc/akdbx/client-501.json` (`/etc` is a
+   symbolic link on macOS). Your CLI, the browser extension host and the QR
+   capture host then use the broker's socket, require its UID on each
+   connection, and trust its unlock origin, as on Linux.
+8. Writes the lock watch LaunchAgent
+   `~/Library/LaunchAgents/org.akdbx.lock-watch.plist` and loads it in your
+   login session (without a login session, it starts at your next login).
+
+Run it again to update the install or the settings: a run with no new setting
+restarts nothing (`--wheel` installs that wheel again, and the broker restarts). `sudo akdbx isolate --undo` removes the lock watch and the
+LaunchDaemon, puts the trust file back as it was, copies the broker's vault,
+merge records and backups back to your folder (your old file is kept beside it
+when it differs) or, with `--vault-place keep`, gives the vault and its akdbx
+files back to you, puts the vault's ACL back as it was and removes the ACL
+entries that it added, and starts your own broker again if it ran before. When
+it cannot remove its entry from a file in the vault folder (for example a file
+that Finder locked), it stops and keeps its record: remove the cause and run it
+again. The account, its folder and the install stay; `--undo` prints the
+commands that remove them.
+
+The socket folder `/private/var/akdbx/alice/run` has mode `0711` and the
+sockets mode `0666`. Each socket reads no byte from a peer other than you and
+the broker account; the private page socket (`u`) also accepts root, which
+tailscaled uses. With Tailscale access, point Tailscale Serve at that socket
+(`sudo tailscale serve --bg --https=9443 unix:/private/var/akdbx/alice/run/u`
+with the open-source `tailscaled`, which runs as root); the command prints the
+exact line. Do not use the local HTTPS page: when the broker is stopped, a
+program of your user can serve a fake page on its loopback port.
+
+The broker runs outside your session, so it cannot hear its screen lock, sleep
+and wake notifications. The lock watch (`akdbx lock-watch`, from the root-owned
+install) listens for them as you and holds one connection to the broker. The
+broker locks at each event, and also when the watch stops or your session ends.
+It attaches only after the session notifications are ready. `akdbx status`
+shows `lock_event_sources.macos`: `listening` while a watch is attached, else
+`unavailable`. A program of your user can stop the watch (the broker then
+locks), or hold a fake one that never reports a lock (the broker then locks
+only after its idle time).
+
+A macOS broker in its own account fills web pages over the paired extension
+route. From 0.93.0 it also takes CDP pins, as on Linux. Guided setup saves no
+CDP profile on macOS, so name your private Chrome profile (see
+[Chromium CDP](#chromium-cdp)) with `sudo akdbx isolate --cdp-profile DIR`;
+later runs keep it, and `--no-cdp-profile` removes it. The broker only names
+that folder: its account cannot open it. For each CDP pin request your `akdbx`
+CLI 0.93.0 or newer reads `DevToolsActivePort` of that profile (or of your
+slot), applies the profile checks of the CDP route, connects to Chrome's
+loopback port, and checks in Darwin's kernel TCP table that the server side of
+that connection belongs to you. Then it passes the connected socket with the
+request (`SCM_RIGHTS` on the broker socket) and closes its own copy. The
+broker takes a socket only from you, and only with a CDP pin request. Before
+its first byte it checks that the socket is a connected IPv4 TCP socket between
+two loopback ends and, in the same kernel table, that you own the other end.
+Then it does the WebSocket handshake and writes each value to Chrome itself.
+`akdbx status` shows `cdp_handoff_protocol: 1` and the profile of each pin
+request. Pins use the CDP route by default, except when setup paired the
+extension: then use `--route cdp`. A LaunchDaemon that you wrote yourself
+takes CDP pins when it names `--password-browser-profile` and
+`--card-browser-profile` (or `--browser-profile-root`); without them its pins
+use the extension route. A CLI older than 0.93.0 sends no connection: the
+broker refuses the pin ("browser connection missing ... CLI 0.93.0 or
+newer"), and the card and identity commands of such a CLI show that refusal
+only as an unconfirmed outcome. Update the CLI. A CLI of 0.93.0 refuses a CDP pin to an older broker in its own
+account (0.87.0 to 0.92.0, which refuses CDP pins) before it sends it. The
+broker refuses native field pins and Android devices over adb, with a clear
+message before any vault access. The SSH agent works with `--ssh-agent`; its
+socket accepts you and the broker account only.
+
 ## Limits
 
 - Native field protocol 1 (0.50.1+) supports retained Accessibility text
@@ -209,7 +380,7 @@ emulator, start it yourself (for example from Android Studio) and attach it.
   Accessibility, grant access to the process macOS identifies for the broker.
   Check `native_field_accessibility_granted: true` in `akdbx status`. The broker
   checks permission without prompting. It can operate only on fields that
-  pass the [native field checks](../skills/akdbx/references/native-fields.md).
+  pass the [native field checks](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/native-fields.md).
 - From 0.52.0, password, combined login and generated-password pins fill a
   stock AppKit secure field (`NSSecureTextField`). This field reports no
   character count. Its Accessibility value has one mask character for each

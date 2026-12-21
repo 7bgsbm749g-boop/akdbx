@@ -96,6 +96,24 @@ def test_runtime_allow_acl_is_refused_even_with_private_mode(tmp_path):
         runtime.open_private_runtime_directory(folder)
 
 
+@native
+def test_a_folder_above_a_private_folder_may_let_others_list_and_search_it_only(tmp_path):
+    above = tmp_path.resolve() / 'above'
+    folder = above / 'runtime'
+    folder.mkdir(parents=True, mode=0o700)
+    above.chmod(0o700)
+    subprocess.run(['/bin/chmod', '+a', 'daemon allow list,search,readattr,readextattr,readsecurity', str(above)],
+                   check=True)
+    os.close(runtime.open_private_runtime_directory(folder)[1])
+    for entry in ('daemon allow add_file', 'daemon allow delete_child', 'daemon allow writesecurity',
+                  'daemon allow list,search,file_inherit', 'daemon allow list,directory_inherit',
+                  'everyone allow list,search', 'staff allow list'):
+        subprocess.run(['/bin/chmod', '-N', str(above)], check=True)
+        subprocess.run(['/bin/chmod', '+a', entry, str(above)], check=True)
+        with pytest.raises(PermissionError, match='ACL'):
+            runtime.open_private_runtime_directory(folder)
+
+
 def test_foreign_rpc_peer_is_refused_before_dispatch(monkeypatch):
     from akdbx.broker import _serve_connection
     from akdbx.protocol import send_message
@@ -283,7 +301,7 @@ def test_darwin_refuses_ambiguous_or_incomplete_snapshot(monkeypatch, case):
     from akdbx import cdp_peer
     parse = cdp_peer._darwin_rows
 
-    def changed(data, local, remote, deadline):
+    def changed(data, local, remote, deadline, uid=None):
         if case == 'duplicate':
             data = bytes(data[:-24]) + bytes(data[24:])
         elif case == 'missing':
@@ -293,11 +311,11 @@ def test_darwin_refuses_ambiguous_or_incomplete_snapshot(monkeypatch, case):
         elif case == 'unknown-layout':
             data = bytes(data[:24]) + bytes(4) + bytes(data[28:])
         elif case == 'foreign':
-            uid = os.getuid()
-            monkeypatch.setattr(os, 'getuid', lambda: uid + 1)
+            real = os.getuid()
+            monkeypatch.setattr(os, 'getuid', lambda: real + 1)
         else:
             deadline = 0
-        parse(data, local, remote, deadline)
+        parse(data, local, remote, deadline, uid)
 
     with socket.socket() as listener, socket.socket() as client:
         listener.bind(('127.0.0.1', 0))
@@ -326,3 +344,153 @@ def test_darwin_refuses_oversized_table_before_allocation(monkeypatch):
     with pytest.raises(cdp_peer.PeerError):
         cdp_peer._darwin_peer(('127.0.0.1', 12345), ('127.0.0.1', 23456), time.monotonic() + 1)
     assert calls == [b'net.inet.tcp.pcblist64']
+
+
+# ----- macOS ACL entries of a broker in its own account (akdbx isolate --vault-place keep) --------------------
+
+
+def _shown(path):
+    """What `ls -led` shows of each ACL entry: (who, allow or deny, the names of its permissions and flags)."""
+    lines = subprocess.run(['/bin/ls', '-led', str(path)], capture_output=True, text=True,
+                           check=True).stdout.splitlines()[1:]
+    shown = []
+    for line in lines:
+        who, *rest = line.split(': ', 1)[1].split()
+        kind = next(word for word in rest if word in ('allow', 'deny'))
+        shown.append((who, kind, set(','.join(word for word in rest if word != kind).split(','))))
+    return shown
+
+
+def _opened(path):
+    return os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+
+
+@native
+def test_macos_acl_entries_are_the_ones_that_macos_shows_and_inherits(tmp_path):
+    import pwd
+    from akdbx import macos_acl
+    from akdbx.macos_acl import ALLOW, FILE, FOLDER, Entry
+    daemon = pwd.getpwnam('daemon').pw_uid
+    folder = tmp_path.resolve() / 'vault'
+    folder.mkdir(mode=0o700)
+    fd = _opened(folder)
+    try:
+        assert macos_acl.entries(fd) == [] and macos_acl.state(fd) is None
+        assert macos_acl.add(fd, daemon, FOLDER) and not macos_acl.add(fd, daemon, FOLDER)
+        inherit = macos_acl.FILE_INHERIT | macos_acl.ONLY_INHERIT
+        assert macos_acl.add(fd, daemon, FILE, inherit)
+        assert macos_acl.entries(fd) == [Entry(ALLOW, daemon, FOLDER, 0), Entry(ALLOW, daemon, FILE, inherit)]
+    finally:
+        os.close(fd)
+    # A folder shows the folder names of the same bits.
+    assert _shown(folder) == [
+        ('user:daemon', 'allow', {'list', 'add_file', 'search', 'add_subdirectory', 'delete_child', 'readattr',
+                                  'readextattr', 'readsecurity'}),
+        ('user:daemon', 'allow', {'list', 'add_file', 'add_subdirectory', 'readattr', 'readextattr', 'readsecurity',
+                                  'file_inherit', 'only_inherit'})]
+    # A new file in the folder gets the inheritable entry, marked inherited.
+    made = folder / 'vault.kdbx'
+    made.write_bytes(b'synthetic')
+    assert _shown(made) == [('user:daemon', 'allow', {'inherited', 'read', 'write', 'append', 'readattr',
+                                                      'readextattr', 'readsecurity'})]
+    fd = _opened(made)
+    try:
+        assert macos_acl.entries(fd) == [Entry(ALLOW, daemon, FILE, macos_acl.INHERITED)]
+        # An explicit entry goes before the inherited one, where `chmod +a` puts it.
+        assert macos_acl.add(fd, daemon, macos_acl.READ)
+        assert macos_acl.entries(fd)[0] == Entry(ALLOW, daemon, macos_acl.READ, 0)
+        saved = macos_acl.state(fd)
+        macos_acl.put_state(fd, None)
+        assert macos_acl.entries(fd) == [] and _shown(made) == []
+        macos_acl.put_state(fd, saved)
+        assert macos_acl.entries(fd) == [Entry(ALLOW, daemon, macos_acl.READ, 0),
+                                         Entry(ALLOW, daemon, FILE, macos_acl.INHERITED)]
+        assert macos_acl.remove(fd, daemon, FILE, macos_acl.INHERITED)
+        assert not macos_acl.remove(fd, daemon, FILE, macos_acl.INHERITED)
+        assert macos_acl.entries(fd) == [Entry(ALLOW, daemon, macos_acl.READ, 0)]
+    finally:
+        os.close(fd)
+
+
+@native
+def test_macos_acl_reads_entries_that_chmod_wrote(tmp_path):
+    import pwd
+    from akdbx import macos_acl
+    from akdbx.macos_acl import ALLOW, DENY, Entry
+    daemon = pwd.getpwnam('daemon').pw_uid
+    path = tmp_path.resolve() / 'file'
+    path.write_bytes(b'synthetic')
+    subprocess.run(['/bin/chmod', '+a', 'daemon allow read,writeattr', str(path)], check=True)
+    subprocess.run(['/bin/chmod', '+a', 'everyone deny delete', str(path)], check=True)
+    fd = _opened(path)
+    try:
+        listed = macos_acl.entries(fd)
+        assert Entry(ALLOW, daemon, macos_acl.READ | macos_acl.WRITE_ATTRIBUTES, 0) in listed
+        # A group is not an account: its UID is None.
+        assert Entry(DENY, None, macos_acl.DELETE, 0) in listed and len(listed) == 2
+        macos_acl.require_owners(fd, {os.getuid(), daemon})  # a deny entry for a group is accepted
+        with pytest.raises(PermissionError):
+            macos_acl.require_owners(fd, {os.getuid()})
+    finally:
+        os.close(fd)
+    subprocess.run(['/bin/chmod', '+a', 'everyone allow read', str(path)], check=True)
+    fd = _opened(path)
+    try:
+        with pytest.raises(PermissionError):
+            macos_acl.require_owners(fd, {os.getuid(), daemon})
+    finally:
+        os.close(fd)
+
+
+@native
+def test_a_broker_for_another_user_accepts_acl_entries_for_that_user_only(tmp_path, monkeypatch):
+    import pwd
+    from pykeepass import PyKeePass, create_database
+    from akdbx import macos_acl, persistence
+    from akdbx.macos_acl import ALLOW, Entry
+    daemon, www = pwd.getpwnam('daemon').pw_uid, pwd.getpwnam('_www').pw_uid
+    folder = tmp_path.resolve() / 'vault'
+    folder.mkdir(mode=0o700)
+    database = folder / 'vault.kdbx'
+    create_database(str(database), password='synthetic-only master')
+    database.chmod(0o600)
+    # As isolate gives them to a broker account, here for the account "daemon".
+    fd = _opened(folder)
+    try:
+        macos_acl.add(fd, daemon, macos_acl.FOLDER)
+        macos_acl.add(fd, daemon, macos_acl.FILE, macos_acl.FILE_INHERIT | macos_acl.ONLY_INHERIT)
+    finally:
+        os.close(fd)
+    monkeypatch.setattr(runtime, '_client_uid', None)
+    fd = _opened(database)
+    try:
+        macos_acl.add(fd, daemon, macos_acl.FILE)
+        # The broker of this user alone accepts no allow entry.
+        with pytest.raises(PermissionError):
+            persistence._check_acl(fd)
+        runtime.set_client_uid(daemon)
+        persistence._check_acl(fd)
+        # The saved vault of a broker for another user gives that user read and write access.
+        persistence._share_with_client(fd)
+        assert Entry(ALLOW, daemon, macos_acl.USER_FILE, 0) in macos_acl.entries(fd)
+    finally:
+        os.close(fd)
+    store = VaultStore(database)
+    store.commit(store.open('synthetic-only master'),
+                 lambda candidate: candidate.add_entry(candidate.root_group, 'Added', 'bob', 'synthetic-new'))
+    assert PyKeePass(str(database), password='synthetic-only master').find_entries(title='Added',
+                                                                                  first=True) is not None
+    # The new vault file got the folder's inherited entry.
+    fd = _opened(database)
+    try:
+        assert Entry(ALLOW, daemon, macos_acl.FILE, macos_acl.INHERITED) in macos_acl.entries(fd)
+    finally:
+        os.close(fd)
+    # An entry for a third account on the vault folder stops the broker.
+    fd = _opened(folder)
+    try:
+        macos_acl.add(fd, www, macos_acl.PASS)
+    finally:
+        os.close(fd)
+    with pytest.raises(PermissionError):
+        VaultStore(database).open('synthetic-only master')

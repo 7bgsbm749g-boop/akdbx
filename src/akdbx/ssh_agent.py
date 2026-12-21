@@ -128,11 +128,8 @@ def serve_connection(connection, broker, stop: threading.Event) -> None:
 
 
 def _peer_uid(connection: socket.socket) -> int:
-    if sys.platform == 'darwin':
-        from .macos import peer_credentials
-        return peer_credentials(connection)[1]
-    from .runtime import linux_peer_uid
-    return linux_peer_uid(connection)
+    from .runtime import peer_uid
+    return peer_uid(connection)
 
 
 class AgentServer:

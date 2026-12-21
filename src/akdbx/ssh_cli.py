@@ -76,7 +76,7 @@ def _agent(request):
         # akdbx isolate writes the broker's start command: a restart by hand does not add the agent.
         return None, {'ok': False, 'error': 'the broker in its own account runs without its SSH agent; an '
                                             'administrator runs akdbx isolate again with --ssh-agent (0.83.0 or newer '
-                                            'on Windows)'}
+                                            'on Windows), or starts the broker with serve --ssh-agent'}
     if caps.get('ssh_agent') is not True or not isinstance(caps.get('ssh_auth_sock'), str):
         return None, {'ok': False, 'error': 'the broker runs without its SSH agent; restart it with '
                                             "'akdbx serve --ssh-agent' (or AKDBX_SSH_AGENT=1)"}

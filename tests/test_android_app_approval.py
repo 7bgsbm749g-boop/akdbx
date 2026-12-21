@@ -89,6 +89,10 @@ def test_request_writes_nothing_and_the_page_names_the_app_and_the_login(app_vau
                   'https://example.test/login', 'can read what goes into its own web view', 'name="password"'):
         assert shown in body
     assert OLD not in body and MASTER not in body
+    # The page of a pending request names the broker; a wrong token's page does not.
+    assert 'class="portal-broker">akdbx on <strong>' in body
+    code, body = call(socket, 'GET', page(result).split('?')[0] + '?token=not-a-token')
+    assert code == 404 and 'class="portal-broker"' not in body
 
 
 def test_approval_lets_only_that_app_and_that_login_fill(app_vault):

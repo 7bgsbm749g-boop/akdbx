@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
-import platform
 import re
 import secrets
 import socket
@@ -11,6 +11,7 @@ import socketserver
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,6 +25,7 @@ from .extension_route import EXTENSION_ORIGIN
 from . import page_results
 from .page_results import REQUEST_HEADER, RESULT_HEADER, PageResults, request_id
 from .portal import content_security_policy, field, render
+from .broker_name import computer_name, display_name, isolated  # noqa: F401 (computer_name: other modules import it here)
 from .writes import ENTRY_METADATA_FIELDS, expiry_text, group_paths
 from .quick_unlock import (ALGORITHMS, MAX_CREDENTIAL_ID, MAX_RECORDS, PRF_BYTES, BadAssertion, QuickUnlock,
                            MAX_STORED, QuickUnlockError, Stale, b64u, unb64u, vault_id)
@@ -34,7 +36,7 @@ from .unlock_keys import (
 from .runtime import (
     acquire_lifecycle_lock,
     listener_mode,
-    linux_peer_uid,
+    peer_uid,
     peer_allowed,
     prepare_private_runtime_directory,
     remove_stale_socket,
@@ -50,7 +52,8 @@ MAX_HTTP_CONNECTIONS = 8
 # (0.69.0) and the authenticator import page (0.69.0). The script asks one of them again for a
 # reply that it lost (page_results).
 RESULT_ROUTES = frozenset({'/', '/write', '/totp', '/card', '/identity', '/url', '/processor', '/app',
-                           '/extension/pair', '/android/pair', '/quick-unlock', '/totp/import'})
+                           '/extension/pair', '/android/pair', '/quick-unlock', '/totp/import', '/approver',
+                           '/approver/setup', '/approve'})
 # The kind of write whose token each save or approval page carries (writes.issued).
 WRITE_ROUTES = {'/write': 'password', '/totp': 'totp', '/totp/import': 'totp', '/card': 'card',
                 '/identity': 'identity', '/url': 'url', '/processor': 'processor', '/app': 'app'}
@@ -235,6 +238,7 @@ def hardware_problem(exc, computer: str) -> str:
     """The page text for a hardware key that gave no response; never a failed attempt."""
     from . import hardware_key
     tail = " This attempt did not count toward the link's limit."
+    computer = isolated(computer)
     if isinstance(exc, hardware_key.NoHardwareKey):
         return (f"No hardware key was found on {computer}. Plug the key in there, or open this page on the "
                 "computer with the key, in a browser with the akdbx extension, and try again." + tail)
@@ -261,20 +265,62 @@ def quick_unlock_form(state, action: str) -> str:
             ' hidden></span></button></form><p class="setup-note quick-or">Or unlock with the master password:</p>')
 
 
+def _registration_id(text: str) -> bytes:
+    credential = unb64u(text, limit=MAX_CREDENTIAL_ID)
+    if b64u(credential) != text:
+        raise ValueError('invalid credential ID')
+    return credential
+
+
+def _key_row(credential: str, created: int | None, common: str, single: bool) -> str:
+    """Show a stable label even for older registrations without a usable timestamp."""
+    try:
+        _registration_id(credential)
+    except ValueError:
+        # Only the scoped list action can remove a registration without a usable ID.
+        return ''
+    fingerprint = hashlib.sha256(credential.encode('ascii')).hexdigest()[:10].upper()
+    label = f'Key {fingerprint[:5]}-{fingerprint[5:]}'
+    try:
+        date = datetime.fromtimestamp(created, timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+    except (TypeError, ValueError, OSError, OverflowError):
+        date = 'Date unknown'
+    remove = 'Remove the security key set up here' if single else 'Remove'
+    return (f'<div class="quick-key" data-credential="{html.escape(credential, quote=True)}">'
+            f'<div><strong>{label}</strong><small>{date}</small>'
+            '<span role="status" hidden>Matched</span></div>'
+            f'<button type="button" class="quick-forget" data-quick-forget="one"{common}'
+            f' aria-label="Remove {label}">{remove}</button></div>')
+
+
 def quick_setup_section(state, message: str = '', error: bool = False) -> str:
     """After an unlock: set up a security key or passkey for the next unlocks, with a one-time token."""
     rp = state.rp_id
     if not rp or not state.quick.vault or not state.quick.available():
         return ''
     token, salt = state.quick.new_setup(rp)
-    count = state.quick.count(rp)
-    name = html.escape(f'akdbx on {computer_name()}', quote=True)
+    registrations = state.quick.registrations(rp)
+    count = len(registrations)
+    name = html.escape(f'akdbx on {display_name()}', quote=True)
     common = f' data-token="{html.escape(token, quote=True)}" data-rp="{html.escape(rp, quote=True)}"'
     note = (f'<p class="error" role="alert">{html.escape(message)}</p>' if error else
             f'<p class="quick-done" role="status">{html.escape(message)}</p>') if message else ''
-    forget = (f'<button type="button" class="quick-forget" data-quick-forget{common}>Remove the '
-              f'{"security key" if count == 1 else f"{count} security keys"} set up here</button>' if count else '')
-    full, stored, damaged = state.quick.full(rp), state.quick.stored(), state.quick.damaged()
+    full, stored, damaged = count >= MAX_RECORDS, state.quick.stored(), state.quick.damaged()
+    forget = ''
+    if count and not damaged:
+        rows = list(filter(None, (_key_row(credential, created, common, count == 1)
+                                  for credential, created in registrations)))
+        forget = ''.join(rows)
+        if len(rows) > 1:
+            forget = ('<div class="quick-heading">Security keys'
+                      '<button type="button" class="quick-forget" data-quick-identify>Identify a key</button></div>'
+                      + forget)
+        if len(rows) < count:
+            forget += '<p class="setup-note">Damaged key ID. Clear this list to remove it.</p>'
+        if count > 1 or not rows:
+            scope = f'all {count} security keys' if count > 1 else 'the security key'
+            forget += (f'<button type="button" class="quick-forget" data-quick-forget{common}>'
+                       f'Remove {scope} set up here</button>')
     store_full = stored >= MAX_STORED
     if (store_full or damaged) and stored > count:
         # Setups for other vaults or old addresses (a renamed relay) fill the broker: clear them here.
@@ -282,7 +328,7 @@ def quick_setup_section(state, message: str = '', error: bool = False) -> str:
                    f'{stored} security keys of this broker</button>')
     intro = ('A saved security key setup is damaged. No setups were changed. Remove all of them to set '
              'up a key again.' if damaged else
-             f'{MAX_RECORDS} security keys are set up for this vault here, the limit. Remove them to set up '
+             f'{MAX_RECORDS} security keys are set up for this vault here, the limit. Remove one to set up '
              'another.' if full else
              f'This broker keeps {MAX_STORED} security key setups, its limit, for this and other vaults or '
              'addresses. Remove them to set up another.' if store_full else
@@ -364,7 +410,7 @@ def keys_section(state, *, open_section: bool = False, browsing_key: bool = Fals
     seed = read_challenge(state.database) if seed is None else seed or None
     if seed is not None:
         names.append('hardware key')
-        computer = html.escape(computer_name())
+        computer = html.escape(display_name())
         try:
             here = hardware_key.available()
         except Exception:
@@ -379,13 +425,13 @@ def keys_section(state, *, open_section: bool = False, browsing_key: bool = Fals
                           f' data-hardware-proof="{html.escape(_compact(identity.sign_hardware(seed.hex())), quote=True)}"')
             except Exception:
                 signed = ''
-        touch = html.escape(f'Touch the hardware key on {computer_name()} when it flashes.', quote=True)
+        touch = html.escape(f'Touch the hardware key on {isolated(display_name())} when it flashes.', quote=True)
         choice = ''
         if here:
             # Both routes stay selectable; after the broker found no usable key, this computer comes first.
             choice = ('<div class="hardware-route" role="radiogroup" aria-label="Where the key is">'
                       f'<label><input type="radio" name="hardware_route" value="broker" data-route="broker"'
-                      f'{"" if browsing_key else " checked"}><span>Plugged into <strong>{computer}</strong></span></label>'
+                      f'{"" if browsing_key else " checked"}><span>Plugged into <strong><bdi>{computer}</bdi></strong></span></label>'
                       '<label><input type="radio" name="hardware_route" value="browser" data-route="extension"'
                       f'{" checked" if browsing_key else ""}><span>Plugged into this computer (akdbx extension)</span></label></div>')
             where = 'Touch the key when it flashes.'
@@ -531,7 +577,7 @@ class ThreadingUnixHTTPServer(ThreadingHTTPServer):
                 # Any local user can reach the socket of a broker in its own account. Only
                 # the desktop user, the broker account and, for Tailscale Serve, tailscaled (root)
                 # get a byte read.
-                uid = linux_peer_uid(request)
+                uid = peer_uid(request)
                 if not (uid == 0 and self._admit_root) and not peer_allowed(uid):
                     request.close()
                     raise OSError('socket peer of another user')
@@ -698,6 +744,10 @@ class UnlockState:
         self.unlock_lock = threading.Lock()
         # Security-key quick unlock setups, kept next to the unlock-link block.
         self.quick = QuickUnlock(broker.unlock_notifications, vault_id(database))
+        approvals = getattr(broker, 'fill_approvals', None)
+        if approvals is not None:
+            # The fill budget and its passkeys belong to one vault file too.
+            approvals.vault = vault_id(database)
         # The replies to the private pages' forms, for a page that loses one.
         self.results = PageResults()
         # Restore a block from before a restart before the page serves.
@@ -767,6 +817,8 @@ class UnlockState:
             return self.quick.issued(token)
         if path == '/android/pair':
             return self.broker.mobile.pairing_code(token) is not None
+        if path in ('/approver', '/approver/setup', '/approve'):
+            return self.broker.fill_approvals.issued(path, token)
         if path == '/extension/pair':
             extension = getattr(self.broker, 'extension', None)
             return extension is not None and extension.pairing_issued(token)
@@ -844,6 +896,8 @@ class UnlockState:
             extension.revoke_pairings()
         if getattr(self.broker, 'mobile', None):
             self.broker.mobile.revoke_pairings()
+        if getattr(self.broker, 'fill_approvals', None):
+            self.broker.fill_approvals.revoke_pairings()
 
     def record_failure(self, attempt: int) -> bool:
         """Count one wrong password or key. Return True when it blocked the link."""
@@ -925,8 +979,9 @@ OPEN_FAILED = ("Could not open the vault. This attempt did not count toward the 
                "Check that the database file is available, then try again.")
 
 
-def _page(title: str, body: str) -> bytes:
-    return render(title, body)
+def _page(title: str, body: str, *, named: bool = False) -> bytes:
+    """``named``: the page was opened by a valid link, so it shows the broker's name."""
+    return render(title, body, display_name() if named else None)
 
 
 CARD_FORM = {'name', 'number', 'month', 'year', 'csc', 'confirmed'}
@@ -1103,24 +1158,6 @@ def _identity_title(op) -> str:
                       'this identity. Leave it empty to keep the current title.</p>')
 
 
-def computer_name(windows: bool | None = None) -> str:
-    """The short name of this computer, for the page text only (never for a check).
-
-    Windows: COMPUTERNAME, else ``platform.node()``. Linux: the host name before
-    the first dot. The caller escapes it.
-    """
-    windows = os.name == 'nt' if windows is None else windows
-    try:
-        if windows:
-            name = os.environ.get('COMPUTERNAME', '') or platform.node()
-        else:
-            name = socket.gethostname()
-    except Exception:
-        name = ''
-    name = (name or '').strip().split('.', 1)[0][:63]
-    return name or 'this computer'
-
-
 IDENTITY_ROUTE = '/.well-known/akdbx-identity'
 # The akdbx extension's service worker sends this Origin; its manifest key fixes the ID.
 EXTENSION_PAGE_ORIGIN = EXTENSION_ORIGIN.rstrip('/')
@@ -1156,11 +1193,11 @@ def handler_for(state: UnlockState):
             # Text only: _identity() still decides who may unlock. The loopback
             # HTTPS listener has no login to show; the legacy Tailscale socket
             # route shows the Tailscale login too.
-            computer = html.escape(computer_name())
+            computer = html.escape(display_name())
             if getattr(self.server, 'local_origin', None) is not None:
-                return f'Unlock the vault on <strong>{computer}</strong>.'
+                return f'Unlock the vault on <strong><bdi>{computer}</bdi></strong>.'
             login = html.escape(self._identity())
-            return f'Unlock the vault on <strong>{computer}</strong> as <strong>{login}</strong>.'
+            return f'Unlock the vault on <strong><bdi>{computer}</bdi></strong> as <strong>{login}</strong>.'
 
         def _token(self) -> str:
             return parse_qs(urlsplit(self.path).query).get("token", [""])[0]
@@ -1242,9 +1279,10 @@ def handler_for(state: UnlockState):
             from .mobile import handle_mobile
             from .sms_web import handle_sms
             from .approval_web import handle_approval
+            from .fill_approvals_web import handle_fill_approvals
             if (handle_mobile(self, state) or handle_import(self, state) or handle_pairing(self, state)
                     or handle_sms(self, state)
-                    or handle_approval(self, state)):
+                    or handle_approval(self, state) or handle_fill_approvals(self, state)):
                 return True
             route = urlsplit(self.path).path
             kind = {'/write': 'password', '/totp': 'totp', '/card': 'card', '/identity': 'identity'}.get(route)
@@ -1547,19 +1585,23 @@ def handler_for(state: UnlockState):
                 raw = read_body(self, length)
                 if len(raw) != length:
                     raise ValueError
-                values = parse_form(raw)
+                values = parse_form(raw, keep_blank_values=True)
                 if (not {'action', 'token'} <= set(values) <= {'action', 'token', 'credential', 'prf', 'public_key', 'alg'}
                         or any(len(item) != 1 for item in values.values())):
                     raise ValueError
                 action, token = values['action'][0], values['token'][0]
-                if action not in ('setup', 'forget', 'forget-all', 'hide', 'show'):
+                if action not in ('setup', 'forget', 'forget-one', 'forget-all', 'hide', 'show'):
                     raise ValueError
                 # The page script also names the token in the address, which binds its kept reply
                 # (page_results); it must be the form's token.
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 if query and query != {'token': [token]}:
                     raise ValueError
-                if action in ('hide', 'show') and set(values) != {'action', 'token'}:
+                if action == 'forget-one':
+                    if set(values) != {'action', 'token', 'credential'}:
+                        raise ValueError
+                    target = _registration_id(values['credential'][0])
+                elif action != 'setup' and set(values) != {'action', 'token'}:
                     raise ValueError
             except Exception:
                 self._send(HTTPStatus.BAD_REQUEST, rejected)
@@ -1590,6 +1632,10 @@ def handler_for(state: UnlockState):
                     if choice:
                         state.quick.hide_offer(action == 'hide')
                         message = SETUP_HIDDEN if action == 'hide' else SETUP_SHOWN
+                    elif action == 'forget-one':
+                        if not state.quick.forget(rp, target):
+                            raise QuickUnlockError('this security key is no longer set up for this vault here')
+                        message = 'Removed 1 security key.'
                     elif action in ('forget', 'forget-all'):
                         removed = state.quick.forget(rp) if action == 'forget' else state.quick.forget_all()
                         message = f'Removed {removed} security key{"" if removed == 1 else "s"}.'
@@ -1714,7 +1760,7 @@ def handler_for(state: UnlockState):
                             state.cancel_attempt(attempt)
                             self._send(HTTPStatus.CONFLICT, self._unlock_page(
                                 submitted_token, HARDWARE_CHANGED if isinstance(exc, ChallengeChanged)
-                                else hardware_problem(exc, computer_name()), keys_open=True,
+                                else hardware_problem(exc, display_name()), keys_open=True,
                                 browsing_key=browsing, show_setup=show_setup is not None))
                             return
                         if not is_wrong_credentials(exc):

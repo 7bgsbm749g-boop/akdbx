@@ -352,6 +352,47 @@ def test_another_vault_on_the_same_broker_keeps_the_first_vaults_setup(tmp_path)
         server.server_close()
 
 
+def test_remove_one_registration_keeps_the_backup_and_other_vaults_and_addresses(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    key, backup = Key(), Key()
+    try:
+        here = QuickUnlock(broker.unlock_notifications, vault_id(database))
+        other = QuickUnlock(broker.unlock_notifications, 'another-vault')
+        for vault, address in [(here, 'old.example'), (other, RP)]:
+            vault.enroll(address, CREDENTIAL, SECRET, b's' * 32, key.public, -7, MASTER, None)
+        _, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        _, _, page = set_up(socket_path, page, key)
+        _, _, page = set_up(socket_path, page, backup, b'backup')
+        assert re.findall(rb'data-credential="([^"]+)"', sheet(page)) == [
+            b64u(CREDENTIAL).encode(), b64u(b'backup').encode()]
+        assert sheet(page).count(b'data-quick-forget="one"') == 2
+        assert b'Remove all 2 security keys set up here' in page
+        token = setup_button(page)[0]
+        fields = {'action': 'forget-one', 'token': token}
+        target = {**fields, 'credential': b64u(CREDENTIAL)}
+        for invalid in (fields, {**fields, 'credential': '!'}, {**target, 'action': 'forget'},
+                        {**target, 'action': 'forget-all'}, [*target.items(), ('credential', '')]):
+            assert post(socket_path, '/quick-unlock', invalid)[0] == 400
+        assert post(socket_path, '/quick-unlock', {**target, 'token': 'invalid'})[0] == 403
+        assert here.count(RP) == 2
+        status, _, page = post(socket_path, '/quick-unlock', target)
+        assert status == 200 and b'Removed 1 security key.' in page
+        assert post(socket_path, '/quick-unlock', target)[0] == 403
+        assert post(socket_path, '/quick-unlock', {**target, 'token': setup_button(page)[0]})[0] == 409
+        assert here.count(RP) == here.count('old.example') == other.count(RP) == 1
+        broker.lock()
+        link = route(broker.unlock_url)
+        page = call(socket_path, 'GET', link)[2]
+        status, _, page = post(socket_path, link, quick_fields(page, key))
+        assert status == 409 and broker.locked
+        status, _, page = post(socket_path, link, quick_fields(page, backup, credential=b'backup'))
+        assert status == 200 and not broker.locked and b'data-quick-forget' not in sheet(page)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_quick_unlock_forms_are_strict_and_forgetting_needs_the_unlock_token(tmp_path):
     database = vault_file(tmp_path)
     broker, server, socket_path = serve(tmp_path, database)
@@ -461,6 +502,25 @@ def test_a_full_broker_offers_to_remove_setups_of_other_addresses(tmp_path):
         status, _, page = post(socket_path, '/quick-unlock', {'action': 'forget-all', 'token': token})
         assert status == 200 and f'Removed {MAX_STORED} security keys.'.encode() in page
         assert set_up(socket_path, page, key)[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_damaged_credential_id_can_still_be_removed_for_this_address(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    try:
+        store = broker.unlock_notifications
+        quick = QuickUnlock(store, vault_id(database))
+        quick.enroll(RP, CREDENTIAL, SECRET, b's' * 32, Key().public, -7, MASTER, None)
+        record, = store.load_quick_unlock()
+        store.save_quick_unlock([{**record, 'credential': '!'}, {**record, 'rp_id': 'old.example'}])
+        _, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert b'Damaged key ID' in page and b'data-quick-forget="one"' not in sheet(page)
+        token = re.search(rb'data-quick-forget data-token="([^"]+)"', page).group(1).decode()
+        status, _, _ = post(socket_path, '/quick-unlock', {'action': 'forget', 'token': token})
+        assert status == 200 and quick.count(RP) == 0 and quick.count('old.example') == 1
     finally:
         server.shutdown()
         server.server_close()

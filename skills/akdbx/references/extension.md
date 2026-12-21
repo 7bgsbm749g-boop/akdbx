@@ -263,7 +263,10 @@ reload and no approval. This covers a relay port move, `akdbx relay rotate`,
   "origin": ..., "seq": ..., "key_id": ...}`; `seq` goes up by one each time
   the origin changes. It sends the statement in the `identity` field of its
   `attached` and `state` messages. `status` shows `extension_trust`
-  (`key_id`, `origin`, `seq`).
+  (`key_id`, `origin`, `seq`) and `broker_name` (`shown`: the computer name
+  or the user's `akdbx codename`, which the pairing and approval pages show
+  as "akdbx on NAME"; page text only, never a check; `computer_name` is
+  `null` with no host name).
 - **First use (fill extension 0.19.0, a generic build with no address).**
   With no saved trust, the popup shows the origin that the native host's
   signed statement names ("This extension does not trust a broker address
@@ -600,7 +603,7 @@ purpose: fields without a card token (Computop, Amazon's name on card) need
   which from 0.61.4 skips them too. Read
   pins use the same `elementFromPoint` check on both routes, and password pins
   have no hit test on either. What each check stops, and what it cannot stop:
-  [Visibility checks](../../../README.md#visibility-checks-what-they-stop).
+  [Visibility checks](https://docs.akdbx.org/security/#visibility-checks-what-they-stop).
 
 ### Removed: Enhanced security
 
@@ -624,7 +627,7 @@ page, the cog, the `<all_urls>` request and both checks:
   button, a cookie banner elsewhere on the page and a transparent layer (5 of
   9 test pages). Firefox has no such test.
 - The page that receives a value can read it anyway, so no cover check can
-  keep a value from it ([Visibility checks](../../../README.md#visibility-checks-what-they-stop)).
+  keep a value from it ([Visibility checks](https://docs.akdbx.org/security/#visibility-checks-what-they-stop)).
 
 The DOM checks and the frame-owner checks stay; they are the checks that run
 with the setting off, which was the default. An extension that had the setting
@@ -644,7 +647,7 @@ tainted canvas with it.
 ## Setup
 
 See [docs/windows.md](../../../docs/windows.md#browser-extension-route) and the
-README for install commands. In short:
+[extension guide](https://docs.akdbx.org/extension/) for install commands. In short:
 
 ```bash
 akdbx extension install --browser helium   # all three desktops: chrome, edge, helium, chromium, brave or firefox

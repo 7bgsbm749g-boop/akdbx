@@ -207,7 +207,7 @@ def test_an_isolated_broker_takes_clients_that_the_access_list_admits(monkeypatc
 def test_the_isolated_broker_answers_ping_without_a_linux_peer_check(monkeypatch, as_isolated):
     def linux_only(_connection):
         raise AssertionError('Windows has no SO_PEERCRED')
-    monkeypatch.setattr(broker_module, '_linux_peer_uid', linux_only)
+    monkeypatch.setattr(broker_module, '_peer_uid', linux_only)
     client, server = socket.socketpair()
     with client:
         worker = threading.Thread(target=broker_module._serve_connection, args=(server, Broker(None, object())))

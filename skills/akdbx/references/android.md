@@ -464,23 +464,27 @@ restart ends the grant even when the phone still shows an earlier approval.
 
 Pairing always requires the user's approval on a private page.
 
-1. The app shows a public device code. On the broker computer run `akdbx
-   android pair CODE`. Approval allows passkey sign-in (`get`), new passkeys
+1. The app shows a public device code, such as `ABCD-EFGH` (an app or broker
+   older than 0.97.0: 32 hexadecimal digits, which the command still takes). On
+   the broker computer run `akdbx android pair CODE`. The short code works for
+   30 minutes after the app showed it; after that, or after a broker restart,
+   the user selects **Show device code** again. Approval allows passkey sign-in (`get`), new passkeys
    (`create`), passwords and current authenticator codes by default. Creating
    passkeys requires a writable vault. Use `--no-register` or `--no-passwords`
    only to restrict access. Older CLIs without those options need
    `--register --passwords` for full access. The private `pairing_url` lasts
    ten minutes.
 2. **Before sharing the link**, register the [Android pairing webhook](pairing-notifications.md#android-provider-approval)
-   with `akdbx subscribe-pairing --code CODE --webhook-url-file FILE`. An
-   unlock event cannot confirm pairing. Give the user the private link and
+   with `akdbx subscribe-pairing --code DEVICE --webhook-url-file FILE`.
+   Use the 32 hexadecimal digits from the receipt's `device` field. A short
+   code selects a browser. An unlock event cannot confirm pairing. Give the user the private link and
    end the turn. They check the broker, device code and the
    listed rights, then enter the master password (and any key) to approve —
    never open the page or enter the password yourself. The approval also unlocks
    a locked broker. Because approval needs the master password, you can never
    approve your own request, and nothing is granted until the user does. The
-   agent resumes on `akdbx.android-paired`. Check `android pairing-status CODE`
-   again, then complete **Check approval** on the phone.
+   agent resumes on `akdbx.android-paired`. Check `android pairing-status DEVICE`
+   again. The user selects **Check approval** on the phone to prove its key.
 3. `akdbx android unpair CODE` revokes the phone; **Forget this broker** in the
    app removes the device key. Re-pair with **Show device code** after a lock
    or restart. After the broker address or TLS public key changes, the user

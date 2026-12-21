@@ -275,12 +275,36 @@ def resolve_frame(cdp, session, request, error):
     return dict(request, frame_url=url)
 
 
+def approved_covers(origin, approved):
+    """True when the user's approved list covers this exact HTTPS origin.
+
+    One approval is for the processor's whole site: an approved origin covers
+    every HTTPS origin of its registrable domain on the default port (a
+    processor's payment, session and card hosts). The origin itself always
+    passes; an approved origin with a port covers only itself, and a host with
+    no registrable domain is never covered by another. The built-in list stays
+    exact: see ``PROCESSOR_ORIGINS``.
+    """
+    if origin in approved:
+        return True
+    parsed = urlsplit(origin)
+    site = registrable_domain(parsed.hostname)
+    if site is None or parsed.port is not None:
+        return False
+    for line in approved:
+        other = urlsplit(line)
+        if other.port is None and registrable_domain(other.hostname) == site:
+            return True
+    return False
+
+
 def address_allowed(top_url, frame_url, approved):
-    """A separate opt-in for an exact, trusted processor origin. No sibling-site grant."""
+    """A separate opt-in for a trusted processor origin (built-in, or covered by an approval). No grant
+    to the top page's sibling sites."""
     from .page_url import FRAME_LIMIT
     origin = https_origin(frame_url, limit=FRAME_LIMIT)
     return (origin is not None and origin != https_origin(top_url)
-            and (origin in PROCESSOR_ORIGINS or origin in approved))
+            and (origin in PROCESSOR_ORIGINS or approved_covers(origin, approved)))
 
 
 def frame_kind(top_url, frame_url, approved=()):
@@ -288,7 +312,7 @@ def frame_kind(top_url, frame_url, approved=()):
 
     'merchant': the top page's own origin; 'site': another origin of the top
     page's registrable domain; 'processor': a processor origin on the built-in
-    list or in ``approved`` (the user's vault list); None refuses (not HTTPS,
+    list or covered by ``approved`` (the user's vault list, ``approved_covers``); None refuses (not HTTPS,
     another site, or a host with no registrable domain such as an IP, which
     then needs the exact top origin).
     """
@@ -300,13 +324,13 @@ def frame_kind(top_url, frame_url, approved=()):
     site = registrable_domain(urlsplit(frame).hostname)
     if site is not None and site == registrable_domain(urlsplit(top).hostname):
         return 'site'
-    return 'processor' if frame in PROCESSOR_ORIGINS or frame in approved else None
+    return 'processor' if frame in PROCESSOR_ORIGINS or approved_covers(frame, approved) else None
 
 
 # Executed on the actual iframe element in its merchant parent's isolated world.
 # Retain the owner element, parent, document and same-origin ancestor chain.
 # Only coordinates and booleans cross contexts; no card value enters this guard.
-GUARD = r'''function(frameURL, topURL, shadowRootOf=null) {
+GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false) {
   __STYLE_GUARD__
   const frame = this, doc = document, parent = frame.parentElement;
   if (!(frame instanceof HTMLIFrameElement) || frame.getRootNode() !== doc) return null;
@@ -318,6 +342,13 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null) {
   // the unique merchant POST form (method post, target = the iframe's name,
   // action = the exact frame URL) rather than trusting a blank src. An iframe
   // with a src keeps the exact-src rule.
+  // `owned`: the caller already proved that this iframe holds the card frame's
+  // window (the extension's owner probe: a fresh nonce posted into each child
+  // window, heard only by the card frame). A hosted card page that navigated
+  // inside its iframe after load (a redirect to a session URL) then binds by
+  // that proof, and its src need only be an HTTPS URL: the caller reports the
+  // src's origin, and the broker accepts it only on the frame document's own
+  // site (registrable domain). No src, or one that is not HTTPS, refuses here.
   // The prototype getters: a form control named action, method or target (or an
   // element named forms) must not hide the real values.
   const formGet = name => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get;
@@ -329,9 +360,16 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null) {
     return Array.from(all).filter(f => formMethod.call(f) === 'post' &&
       formTarget.call(f) === frame.name && formAction.call(f) === frameURL);
   }
-  const posted = source === '' || source === 'about:blank';
+  function secure(a) {
+    try {
+      return new URL(a).protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+  const posted = !owned && (source === '' || source === 'about:blank');
   const forms = posted ? postForms() : [];
-  if (posted ? forms.length !== 1 : source !== frameURL) return null;
+  if (owned ? !secure(source) || !secure(frameURL) : posted ? forms.length !== 1 : source !== frameURL) return null;
   const post = forms[0], postParent = post?.parentElement;
   const postAttributes = post ? ['method','target','action'].map(k=>post.getAttribute(k)) : null;
   const ancestors = [];

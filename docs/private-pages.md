@@ -155,7 +155,7 @@ socket, `agentic-kdbx-unlock.sock` beside a legacy `agentic-kdbx.sock`, or
 host's capture request from the same user. It serves no page and cannot
 unlock the vault. Register the native host with that socket on both Linux
 routes. On macOS register the capture socket `~/Library/Application Support/akdbx/run/u`
-for the default broker. See [private import](../skills/akdbx/references/private-import.md).
+for the default broker. See [private import](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/private-import.md).
 
 ## Unlock from another device
 
@@ -461,6 +461,57 @@ Costs of one rotation:
   follows the new origin by itself; an older extension needs a rebuild and a
   reload.
 
+## Which broker a page belongs to
+
+Each broker serves its pages from its own origin, so two brokers (for example
+a laptop and a server) can show the same kind of page. From 0.94.0, the
+extension pairing page, the Android pairing page, the approval pages and the
+fill approval pages show the broker's name above their title, for example
+"akdbx on **DESKTOP-AB12**". The unlock page names it in its first line, and
+the hardware key and passkey texts use it too. A page shows the name only when
+a valid link opened it: a not-found or invalid-request page, which anyone who
+knows the origin can open, names no computer.
+
+The name is the computer name, or a codename that you set:
+
+```sh
+akdbx codename set "Laptop"   # pages show "akdbx on Laptop" at once
+akdbx codename show           # shown name, codename and computer name
+akdbx codename clear          # back to the computer name
+```
+
+A codename has 1 to 40 letters, numbers, punctuation marks, symbols and single
+spaces, after NFC normalization. Combining marks (accents, vowel signs, the
+emoji keycap) must follow a visible character, and one emoji presentation
+selector may follow a visible character, as emoji pickers type it. Control,
+bidi, other format (such as zero-width joiners) and separator characters are
+refused, and so are invisible ones (the combining grapheme joiner, other
+variation selectors, fillers and blank glyphs), so a name cannot hide text.
+Pages clip the name line, so stacked marks cannot cover the page title, and
+pages isolate the name from the text around it, so a right-to-left name cannot
+reorder that text.
+
+The running broker saves the codename in its own account, as `codename.json`
+in its broker identity folder (see below), with the same folder and file
+checks; every broker of that account shows it. So the command also works for a
+broker in its own account (`akdbx isolate`, on every platform). With no broker
+running, `akdbx codename` saves the file of your account, which a broker of
+your account shows at its next page (an isolated broker must be running). A
+broker older than 0.94.0 shows no name: the command then saves the file and
+says to restart the broker. A
+file that fails a check is not shown: pages fall back to the computer name, and
+`akdbx codename show` and the `broker_name` field of `akdbx status` (`shown`,
+`codename`, `computer_name`, and `error` when the file cannot be used) say why;
+`computer_name` is `null` when the computer has no host name.
+The passkey label of a quick unlock is saved when the key is set up, so a new
+codename changes only labels of keys set up after it. With no computer name
+(an empty host name), pages say "the broker computer".
+
+Any client that the broker accepts can set the codename, also a process of
+your desktop account when the broker runs in its own account. That gives no
+access: the name is page text, never a check, and any page can copy it. The origin, which
+the extension checks, and the pairing code stay the checks.
+
 ## Browser extension trust
 
 The browser extension opens pairing and unlock links only on one trusted
@@ -589,7 +640,7 @@ it controls and serve a matching statement there; your check of the shown
 origin against `akdbx status` is the only guard at that point. This is the
 trust on first use that earlier builds did not have, limited to the moment you
 confirm. akdbx does not protect against a malicious process of your own OS
-user in general (see [Security model](../README.md#security-model)); such a
+user in general (see [Security model](security.md#security-model)); such a
 process could also have rewritten an unpacked extension folder before. Every
 check after the confirmation is unchanged.
 
@@ -725,9 +776,25 @@ add more keys that replace the master password. To add a backup key, unlock
 with the master password. A vault with no master password has none to type:
 there, the setup shows after you unlock with all the keys that the vault needs,
 one of them brought by the page. **Set up another security key** adds a backup key
-or a passkey on another device, up to 8 for one vault at one address; then the page says so and
-offers no setup until you remove them. **Remove the security key set up
-here** removes all of them for this address and vault. A broker keeps up to
+or a passkey on another device, up to 8 for one vault at one address.
+
+**Remove one security key** (0.100.0). After a master-password unlock, the
+page lists each registration with a short ID and the time you set it up in
+UTC. With two or more registrations, select **Identify a key**, then touch
+the key or confirm the passkey. The browser marks the registration that
+answered as **Matched**. This check stays in the browser. A device can hold
+several registrations, and copies of a synced passkey share a registration.
+The broker has no device names.
+
+Select **Remove** next to the registration and confirm its ID. You can
+remove a lost key without touching it. Only that registration stops working
+for this vault at this address. If you set up the key more than once, remove
+each registration you want to revoke, including any on other brokers or
+addresses. **Remove all … security keys set up here** clears the list for
+this vault at this address. If you cannot tell which registration belongs to
+a lost key, clear the list and set up the keys you still have.
+
+A broker keeps up to
 64 setups in all; when setups for other vaults or old addresses (for example
 before a relay name change) fill them, the page offers **Remove all security
 keys of this broker**. A setup belongs to one
@@ -818,7 +885,7 @@ While the link is blocked, `status` and locked responses report
 `unlock_blocked: true` and contain no unlock link; `status` names only the
 link's origin (`unlock_origin`), which the CLI checks before it asks for a new
 link. The broker sends an `akdbx.unlock-blocked` event to each waiting
-[unlock notification](../skills/akdbx/references/unlock-notifications.md)
+[unlock notification](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/unlock-notifications.md)
 subscription that opted in; the subscription keeps waiting and later sends
 the normal unlock event.
 
@@ -869,5 +936,5 @@ stopped backend, so this route needs no certificate.
 The page on this route opens only through Tailscale, not on a plain loopback
 origin: a loopback origin on Linux requires `--tls-cert` and `--tls-key`.
 Windows has no such route, because Tailscale Serve on Windows cannot proxy to a
-Unix socket. See the [setup reference](../skills/akdbx/references/vps-setup.md#tailscale-web-page)
+Unix socket. See the [setup reference](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/vps-setup.md#tailscale-web-page)
 for checks and migration.

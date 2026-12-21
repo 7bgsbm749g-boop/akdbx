@@ -121,6 +121,7 @@ class FakeExtension:
         self.read_reply = None     # Optional override of the read reply, for forgery tests.
         self.pin_reason = None     # A refusal reason the pin answers with, as background.js sends it.
         self.explain_reply = None  # What explainPin() answers for --explain.
+        self.owner_origin = None   # The iframe src origin of an owner that the probe bound (ownedGuard).
 
     def chain(self, tab, document):
         documents = {d.id: d for d in self.tabs.get(tab, [])}
@@ -151,6 +152,8 @@ class FakeExtension:
                 return dict(ok=False)
             pin_id = format(len(self.pins) + 1, '032x')
             self.pins[pin_id] = dict(kind=payload['kind'], spec=payload['spec'])
+            if self.owner_origin is not None:
+                return dict(ok=True, pin_id=pin_id, chain=chain, owner_origin=self.owner_origin)
             return dict(ok=True, pin_id=pin_id, chain=chain)
         if op == 'fill':
             if payload['pin_id'] not in self.pins or self.chain(payload['tab_id'], payload['document_id']) != payload['chain']:
@@ -486,6 +489,23 @@ def test_card_fills_the_merchant_site_and_listed_processor_frames():
     fills_card_number(broker, channel, 'HABANERO', frame_url=HABANERO)
     assert [v['value'] for v in extension.filled] == [CARD['number']] * (len(documents) + 1)
     assert all(set(p['spec']) == {'selector', 'field'} for p in extension.pins.values())
+
+
+def test_a_card_frame_whose_probe_bound_owner_src_is_on_its_site_fills():
+    """A hosted card page that moved inside its iframe to another host of its registrable domain."""
+    broker = make_broker([CardEntry()])
+    channel, extension = attach(broker, {5: [Document('TOP', TOP), Document('HABANERO', HABANERO, 'TOP')]})
+    for origin in ('https://js.stripe.com', 'https://m.stripe.com'):
+        extension.owner_origin = origin
+        fills_card_number(broker, channel, 'HABANERO')
+    # Another site, a public suffix's sibling, an insecure or a non-origin value: frame-owner, and the pin is released.
+    for origin in ('https://js.stripe.com.evil.test', 'https://stripe.network', 'http://m.stripe.com',
+                   'https://m.stripe.com/path', 'null', 7):
+        extension.owner_origin = origin
+        assert card_pin(broker, channel, 'HABANERO') == refusal('frame-owner', 'card fill'), origin
+        assert not broker.extension.pins and not extension.pins and extension.calls[-1] == 'release'
+    assert route.owner_on_site('https://payments.example.co.uk', 'https://hpp.example.co.uk/s')
+    assert not route.owner_on_site('https://a.co.uk', 'https://b.co.uk/s')
 
 
 @pytest.mark.parametrize('case', ['foreign-frame', 'lookalike', 'processor-other-host', 'processor-under-foreign-parent',
@@ -2568,13 +2588,20 @@ def test_checkout_address_opt_in_binds_processor_and_rechecks_approval(monkeypat
         assert not pin(frame, address_processor=True, frame_url=extension.chain(5, frame)[-1]['url'])['ok']
     assert not pin('PAY', address_processor=True, frame_url=HABANERO, field='tel', phone_digit=1, of_last=4)['ok']
     assert fill(pin('PAY', address_processor=True, frame_url=HABANERO))['ok']
+    # An owner that the probe bound: an iframe src on the frame's site keeps the pin, another site refuses.
+    extension.owner_origin = 'https://m.stripe.com'
+    assert fill(pin('PAY', address_processor=True, frame_url=HABANERO))['ok']
+    extension.owner_origin = 'https://evil.example.net'
+    assert pin('PAY', address_processor=True, frame_url=HABANERO) == refusal('frame-owner', 'identity fill')
+    assert not broker.extension.pins and not extension.pins
+    extension.owner_origin = None
     approved = [custom]
     monkeypatch.setattr(broker.extension, '_approved_processors', lambda: approved)
     target = pin('CUSTOM', address_processor=True, frame_url=custom + '/address')
     assert target['ok']
     approved.clear()
     assert not fill(target)['ok']
-    assert extension.filled == [dict(value='Synthetic')]
+    assert extension.filled == [dict(value='Synthetic')] * 2
 
 
 def test_only_discovered_checkout_frames_accept_a_digest(monkeypatch):

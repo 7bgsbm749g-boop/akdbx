@@ -14,7 +14,7 @@ if os.name != 'nt':
 
 
 SOCKET_PROBE_TIMEOUT = 0.2
-# The desktop user that a broker in its own account serves (Linux, ``serve --client-uid``).
+# The desktop user that a broker in its own account serves (Linux and macOS, ``serve --client-uid``).
 _client_uid: int | None = None
 # Windows (``serve --client-sid``): the SID of that desktop user. Its pipes grant it read and write only.
 _client_sid: str | None = None
@@ -25,13 +25,16 @@ _service_started = None
 # A runtime folder of such a broker: other users may pass through it to the sockets, but
 # not list or change it. Each socket then checks its peer's UID.
 SHARED_LEAF_MODE = 0o711
+# Darwin <sys/fcntl.h> (macOS 13 and newer): O_SEARCH is O_EXEC | O_DIRECTORY. Python names neither.
+MACOS_O_SEARCH = 0x40000000 | 0x00100000
 
 
 def set_client_uid(uid: int | None) -> None:
     """Serve another user's desktop: this process runs in the broker's own account."""
     global _client_uid
-    if uid is not None and (sys.platform != 'linux' or type(uid) is not int or uid <= 0 or uid == os.getuid()):
-        raise ValueError('the client UID must be another, non-root Linux user')
+    if uid is not None and (sys.platform not in {'linux', 'darwin'} or type(uid) is not int or uid <= 0
+                            or uid == os.getuid()):
+        raise ValueError('the client UID must be another, non-root user (Linux or macOS)')
     _client_uid = uid
 
 
@@ -102,6 +105,14 @@ def linux_peer_uid(connection) -> int:
     return struct.unpack('iII', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))[1]
 
 
+def peer_uid(connection) -> int:
+    """The UID of a Unix socket peer, from the kernel (macOS getpeereid, Linux SO_PEERCRED)."""
+    if sys.platform == 'darwin':
+        from .macos import peer_credentials
+        return peer_credentials(connection)[1]
+    return linux_peer_uid(connection)
+
+
 class UntrustedAncestor(RuntimeError):
     """A runtime ancestor fails the trust check; ``path`` names that folder."""
 
@@ -153,7 +164,13 @@ def _validate_trusted_ancestor(info: os.stat_result, path: Path, owner_uid: int,
         from .macos import require_private_acl
         if fd is None:
             raise RuntimeError('macOS ancestry checks require an open descriptor')
-        require_private_acl(fd)
+        try:
+            require_private_acl(fd)
+        except PermissionError:
+            # A folder above may let one account list and search it (`isolate --vault-place keep` gives the
+            # broker account that); an entry for a group, or one that allows a change, still refuses.
+            from .macos_acl import require_read_only
+            require_read_only(fd)
     if info.st_mode & 0o022:
         # Root-owned sticky directories such as /tmp prevent another UID from
         # renaming a child it does not own. Other writable ancestors can be
@@ -243,6 +260,9 @@ def _open_private_runtime_directory(
         # The 0711 folder of a broker in another account allows search but not read:
         # open each folder only as a path. fstat, *at() calls and /proc/self/fd names still work.
         flags = os.O_PATH | os.O_CLOEXEC
+    elif sys.platform == 'darwin' and not create and owner_uid != os.getuid():
+        # macOS 13 and newer: open for search only (O_SEARCH), which needs search but not read access.
+        flags = MACOS_O_SEARCH | os.O_CLOEXEC
     if hasattr(os, "O_DIRECTORY"):
         flags |= os.O_DIRECTORY
     if hasattr(os, "O_NOFOLLOW"):

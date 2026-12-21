@@ -57,12 +57,15 @@ class Lab : Instrumentation() {
                     val tls = javax.net.ssl.SSLContext.getInstance("TLS")
                     tls.init(null, arrayOf(manager), null)
                     val client = http.newBuilder().sslSocketFactory(tls.socketFactory, manager).build()
-                    val remote = Remote.discover("https://localhost:" + args.getString("port")!!.toInt(), client)
+                    // The lab cannot unlock a key, so its key needs no unlock; the broker side of the lab accepts that.
+                    val remote = Remote.discover("https://localhost:" + args.getString("port")!!.toInt(), client,
+                        userAuth = false)
                     sendStatus(1, Bundle().apply { putString("code", remote.code) })
                     val proceed = java.io.File(targetContext.cacheDir, "broker-approved")
                     val start = android.os.SystemClock.elapsedRealtime()
                     while (!proceed.exists() && android.os.SystemClock.elapsedRealtime() - start < 30000) Thread.sleep(200)
                     check(proceed.delete())
+                    remote.check()
                     val request = org.json.JSONObject().put("origin", "https://login.example.com").put("kind", "password")
                     val choice = remote.call(request).array("choices").single { it.getString("username") == "mobile-test" }
                     val result = remote.call(request.put("selection", choice.getString("selection")))

@@ -213,6 +213,10 @@ class QuickUnlock:
         """The non-secret facts the unlock page gives the browser: credential IDs and salts."""
         return [{'id': r['credential'], 'salt': r['salt']} for r in self._all(strict=False) if self._mine(r, rp_id)]
 
+    def registrations(self, rp_id: str) -> list[tuple[str, int | None]]:
+        """Credential IDs and setup times for the private management page only."""
+        return [(r['credential'], r.get('created')) for r in self._all(strict=False) if self._mine(r, rp_id)]
+
     def count(self, rp_id: str) -> int:
         return len(self.credentials(rp_id))
 

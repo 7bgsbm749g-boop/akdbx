@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from .android_cli import AndroidError, pairing_status
-from .mobile import device_code
+from .mobile import parse_code
 from .pairing_notifications import BROWSERS, INVALID, is_device, valid_code
 
 COMMANDS = {'subscribe-pairing', 'pairing-subscription-status', 'unsubscribe-pairing'}
@@ -24,7 +24,8 @@ def add_parsers(commands):
                             help='register a one-shot HTTPS webhook for browser or Android pairing')
     p.add_argument('--webhook-url-file', required=True, type=Path,
                    help='owned mode-0600 file containing the private callback URL')
-    p.add_argument('--code', help='wait for an Android device code (32 hex digits) or browser code (ABCD-EFGH); '
+    p.add_argument('--code', help='use the 32-digit device field from android pair for Android; '
+                                  'short codes (ABCD-EFGH) select browsers only; '
                                   'default: any browser')
     p.add_argument('--ttl', type=int, default=0,
                    help='0 waits until a pairing or cancel (default); 60–3600 seconds only for an explicitly '
@@ -53,7 +54,9 @@ def valid_receipt(command, response):
 def run(args, request):
     code = getattr(args, 'code', None)
     if code is not None:
-        code = device_code(code) or code
+        device = parse_code(code)
+        if is_device(device):
+            code = device
     if not valid_code(code):
         print(json.dumps(dict(ok=False, error='--code must be a browser or Android device code; subscription not sent')))
         return 2

@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import struct
+import sys
 import time
 from typing import Any, Callable, Sequence
 
@@ -19,7 +20,7 @@ def send_message(sock: socket.socket, value: dict[str, Any], *, before_send: Cal
                  fds: Sequence[int] = ()) -> None:
     """Signal a possible send only after serialization and size validation.
 
-    ``fds`` (Linux Unix sockets only): descriptors that go with the message (SCM_RIGHTS).
+    ``fds`` (Linux and macOS Unix sockets only): descriptors that go with the message (SCM_RIGHTS).
     The receiver gets its own copies; the caller still owns and closes its descriptors.
     """
     data = json.dumps(value, separators=(",", ":")).encode("utf-8")
@@ -68,13 +69,29 @@ def _decode(sock, deadline, read) -> dict[str, Any]:
 
 
 def receive_message(sock: socket.socket, *, deadline: float | None = None) -> dict[str, Any]:
-    # A plain read: the kernel closes any descriptor that a peer passed with the message.
-    return _decode(sock, deadline, _read_exact)
+    """One message; any descriptor that a peer passed with it is closed."""
+    # Linux closes such a descriptor in a plain read. XNU puts it in the reader's table even without a
+    # control buffer, so on macOS the reader takes each one and closes it.
+    if sys.platform != 'darwin':
+        return _decode(sock, deadline, _read_exact)
+    fds: list[int] = []
+    try:
+        return _decode(sock, deadline, _fd_reader(fds, None))
+    finally:
+        close_fds(fds)
+
+
+# Linux marks received descriptors close-on-exec in the receive itself, and closes those that do not fit in
+# the control buffer. macOS has no such flag: the reader marks each one at once, before it reads on. Its
+# buffer there has room for every descriptor that one message can carry (XNU takes at most about 1 KiB of
+# control data), so that no descriptor stays open without the reader seeing it.
+RECEIVE_FLAGS = getattr(socket, 'MSG_CMSG_CLOEXEC', 0)
+DARWIN_ROOM = 256
 
 
 def receive_message_with_fds(sock: socket.socket, *, deadline: float | None = None,
                              max_fds: int = 1) -> tuple[dict[str, Any], list[int]]:
-    """Linux: one message and at most ``max_fds`` descriptors passed with it (SCM_RIGHTS).
+    """Linux and macOS: one message and at most ``max_fds`` descriptors passed with it (SCM_RIGHTS).
 
     The descriptors are close-on-exec, and the caller owns and closes them. More
     descriptors, a truncated control message (MSG_CTRUNC) or any other control
@@ -82,8 +99,19 @@ def receive_message_with_fds(sock: socket.socket, *, deadline: float | None = No
     is every one after any other error.
     """
     fds: list[int] = []
+    try:
+        return _decode(sock, deadline, _fd_reader(fds, max_fds)), fds
+    except BaseException:
+        close_fds(fds)
+        raise
+
+
+def _fd_reader(fds: list[int], max_fds: int | None):
+    """A read that adds each passed descriptor to ``fds``; with ``max_fds`` None it refuses none of them."""
     # Room for one more descriptor than allowed: one too many is then counted, not truncated.
-    space = socket.CMSG_SPACE((max_fds + 1) * array.array('i').itemsize)
+    room = (max_fds or 0) + 1
+    room = max(room, DARWIN_ROOM) if sys.platform == 'darwin' else room
+    space = socket.CMSG_SPACE(room * array.array('i').itemsize)
 
     def read(sock, size, deadline):
         chunks: list[bytes] = []
@@ -94,16 +122,21 @@ def receive_message_with_fds(sock: socket.socket, *, deadline: float | None = No
                 if timeout <= 0:
                     raise TimeoutError("message deadline exceeded")
                 sock.settimeout(timeout)
-            chunk, ancillary, flags, _ = sock.recvmsg(remaining, space, socket.MSG_CMSG_CLOEXEC)
+            chunk, ancillary, flags, _ = sock.recvmsg(remaining, space, RECEIVE_FLAGS)
             refused = bool(flags & socket.MSG_CTRUNC)
             for level, kind, payload in ancillary:
                 if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
                     items = array.array('i')
                     items.frombytes(payload[:len(payload) - len(payload) % items.itemsize])
                     fds.extend(items)
+                    if not RECEIVE_FLAGS:
+                        for fd in items:
+                            os.set_inheritable(fd, False)
                 else:
                     refused = True
-            if refused or len(fds) > max_fds:
+            if max_fds is None:
+                close_fds(fds)  # unwanted: closed at once, not when the whole message is in
+            elif refused or len(fds) > max_fds:
                 raise ProtocolError("passed descriptors refused")
             if not chunk:
                 raise ProtocolError("connection closed")
@@ -111,11 +144,7 @@ def receive_message_with_fds(sock: socket.socket, *, deadline: float | None = No
             remaining -= len(chunk)
         return b"".join(chunks)
 
-    try:
-        return _decode(sock, deadline, read), fds
-    except BaseException:
-        close_fds(fds)
-        raise
+    return read
 
 
 def close_fds(fds: list[int]) -> None:

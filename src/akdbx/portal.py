@@ -42,6 +42,7 @@ main {
   box-shadow: 0 36px 80px #0008, 0 4px 16px #0007, inset 0 1px 0 #ffffff07;
 }
 .sheet::before { content: ""; position: absolute; height: 1px; top: -1px; left: 18%; right: 18%; background: linear-gradient(90deg, transparent, #ffffff36, transparent); }
+.portal-broker { margin: 0 0 8px; padding: 2px 0; overflow: hidden; color: #ffffff8c; font-size: 11px; line-height: 1.5; letter-spacing: .12px; overflow-wrap: anywhere; }
 h1 { margin: 0 0 18px; font-size: 18px; line-height: 1.4; font-weight: 450; letter-spacing: -.4px; overflow-wrap: anywhere; }
 p { color: #ffffffb3; font-size: 13px; line-height: 1.65; margin: 0 0 18px; overflow-wrap: anywhere; }
 p:last-child { margin-bottom: 0; }
@@ -181,6 +182,15 @@ button:disabled { cursor: default; opacity: .4; }
 @media (prefers-reduced-motion: reduce) {
   .wizard.is-passed .done-mark circle, .wizard.is-passed .done-mark path { animation: none; stroke-dashoffset: 0; }
 }
+/* A pairing code to compare with the phone or extension; the permission lists keep every space of a group name. */
+.pairing-code { margin: 0 0 20px !important; padding: 14px 12px; border: 1px solid #ffffff1f; border-radius: 14px; background: #00000038;
+  color: #fff; font: 500 26px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 3px; text-align: center; overflow-wrap: anywhere; }
+.pairing-code.is-long { font-size: 15px; letter-spacing: 1px; line-height: 1.6; }
+.permission-heading { margin: 0 0 6px !important; color: #ffffff8c; font-size: 11px; line-height: 1.5; letter-spacing: .12px; }
+.permission-list { list-style: none; margin: 0 0 18px; padding: 0; }
+.permission-list li { position: relative; padding-left: 20px; color: #ffffffd9; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.permission-list li + li { margin-top: 4px; }
+.permission-list li::before { content: "\2713"; position: absolute; left: 1px; top: 0; color: #ffffff8c; font-size: 12px; }
 .setup-note { margin: 10px 0 0 !important; color: #ffffff8c; font-size: 12px; line-height: 1.55; }
 .unlock-keys { min-width: 0; }
 .unlock-keys-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; margin-top: 12px; }
@@ -197,6 +207,15 @@ button:disabled { cursor: default; opacity: .4; }
 button.quick-forget { background: none; border: 0; padding: 4px 0; color: #ffffffa6; font-size: 12px; text-align: left;
   text-decoration: underline; min-height: 0; box-shadow: none; }
 button.quick-forget::before, button.quick-forget::after { display: none; }
+.quick-heading, .quick-key { display: flex; justify-content: space-between; align-items: center;
+  gap: 4px 12px; flex-wrap: wrap; font-size: 13px; }
+.quick-heading { margin-top: 6px; }
+.quick-key { padding-top: 10px; border-top: 1px solid #ffffff20; }
+.quick-key strong { font-weight: 500; font-variant-numeric: tabular-nums; }
+.quick-key small { display: block; color: #ffffffa6; margin-top: 3px; font-size: 12px; }
+.quick-heading button, .quick-key button { width: auto; min-height: 32px; }
+.quick-key.matched { border-color: #fff; }
+.quick-key span { display: block; margin-top: 4px; font-weight: 600; }
 .field.unlock-hardware label { display: flex; align-items: center; gap: 10px; margin: 0; color: #fff; font-size: 14px; }
 .unlock-keys .copy-field .copy-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 button.copy-field {
@@ -893,16 +912,58 @@ SCRIPT = r""""use strict";
   }
   const QUICK_UNCONFIRMED = "Could not confirm the setup. Unlock with the master password again to see the " +
     "security keys set up here.";
+  // All changes on this sheet share one setup token. Only the next sheet gets a fresh one.
+  function quickBusy(control, busy) {
+    for (const item of control.closest(".quick-setup").querySelectorAll("button, input")) item.disabled = busy;
+  }
+  // Identify a registration locally. No PRF secret, broker request or change to the setup.
+  document.addEventListener("click", async event => {
+    const button = event.target.closest("[data-quick-identify]");
+    if (!button || button.disabled) return;
+    const rows = Array.from(document.querySelectorAll(".quick-key"));
+    const status = document.getElementById("quick-status");
+    quickBusy(button, true);
+    for (const row of rows) {
+      row.classList.remove("matched");
+      row.querySelector("span").hidden = true;
+    }
+    try {
+      setStatus(status, "Touch your security key, or confirm the passkey.", "");
+      const assertion = await navigator.credentials.get({publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)), timeout: 120000,
+        allowCredentials: rows.map(row => ({type: "public-key", id: fromB64u(row.dataset.credential)})),
+        userVerification: "preferred"}});
+      const match = rows.find(row => row.dataset.credential === toB64u(assertion.rawId));
+      if (!match) throw new Error();
+      match.classList.add("matched");
+      match.querySelector("span").hidden = false;
+      setStatus(status, match.querySelector("strong").textContent + " answered.", "");
+    } catch {
+      setStatus(status, "Could not identify a key. No keys changed.", "is-error");
+    } finally {
+      quickBusy(button, false);
+    }
+  });
   document.addEventListener("click", async event => {
     const button = event.target.closest("[data-quick-setup], [data-quick-forget]");
     if (!button || button.disabled) return;
+    const row = button.closest(".quick-key");
+    if (button.matches("[data-quick-forget]")) {
+      const question = row ? "Remove " + row.querySelector("strong").textContent + " for this vault here" :
+        button.textContent;
+      const scope = row ? "\nOther registrations on the same device will still work." : "";
+      if (!window.confirm(question + "?" + scope)) return;
+    }
     const status = document.getElementById("quick-status");
     const token = button.getAttribute("data-token");
     const fields = new URLSearchParams({token});
     let sent = false;
-    button.disabled = true;
+    quickBusy(button, true);
     try {
-      if (button.matches("[data-quick-forget]")) {
+      if (button.dataset.quickForget === "one") {
+        fields.set("action", "forget-one");
+        fields.set("credential", row.dataset.credential);
+      } else if (button.matches("[data-quick-forget]")) {
         fields.set("action", button.getAttribute("data-quick-forget") === "all" ? "forget-all" : "forget");
       } else {
         if (!PUBLIC_KEY) throw new Error("This browser cannot set up a security key.");
@@ -942,16 +1003,66 @@ SCRIPT = r""""use strict";
       const unknown = sent && !(error instanceof NothingDone);
       setStatus(status, unknown ? QUICK_UNCONFIRMED : error instanceof NothingDone ? NOTHING_CHANGED :
         error && error.message ? error.message : "The security key setup failed. Try again.", "is-error");
-      button.disabled = unknown;  // The broker may have used the one-time token.
+      quickBusy(button, unknown);  // The broker may have used the one-time token.
+    }
+  });
+  // Fill approvals (fill_approvals): the approval passkey is made after the master password page, and
+  // each approval page asks it to sign the broker's one-time challenge. The broker checks both.
+  document.addEventListener("click", async event => {
+    const button = event.target.closest("[data-approver-setup], [data-fill-approve]");
+    if (!button || button.disabled) return;
+    const status = document.getElementById("approval-status");
+    const token = button.getAttribute("data-token"), rp = button.getAttribute("data-rp");
+    const fields = new URLSearchParams({token});
+    let sent = false;
+    button.disabled = true;
+    try {
+      if (!PUBLIC_KEY) throw new Error("This browser cannot use a passkey here.");
+      setStatus(status, "Confirm with your passkey or security key.", "");
+      if (button.matches("[data-approver-setup]")) {
+        const created = await navigator.credentials.create({publicKey: {
+          rp: {id: rp, name: "akdbx"}, challenge: crypto.getRandomValues(new Uint8Array(32)), timeout: 120000,
+          user: {id: crypto.getRandomValues(new Uint8Array(16)), name: "akdbx approvals",
+                 displayName: "akdbx fill approvals"},
+          pubKeyCredParams: [{type: "public-key", alg: -7}, {type: "public-key", alg: -8}, {type: "public-key", alg: -257}],
+          authenticatorSelection: {userVerification: "required", residentKey: "discouraged"}}}).catch(() => null);
+        const key = created && created.response.getPublicKey?.();
+        if (!key) throw new Error("No passkey was made, or this browser cannot give its public key. Try again.");
+        fields.set("credential", toB64u(created.rawId));
+        fields.set("public_key", toB64u(key));
+        fields.set("alg", String(created.response.getPublicKeyAlgorithm()));
+      } else {
+        const assertion = await navigator.credentials.get({publicKey: {
+          challenge: fromB64u(button.getAttribute("data-challenge")), rpId: rp, timeout: 120000,
+          allowCredentials: JSON.parse(button.getAttribute("data-credentials"))
+            .map(id => ({type: "public-key", id: fromB64u(id)})),
+          userVerification: "required"}}).catch(() => null);
+        if (!assertion) throw new Error("The passkey did not answer. Try again.");
+        fields.set("credential", toB64u(assertion.rawId));
+        fields.set("client", toB64u(assertion.response.clientDataJSON));
+        fields.set("auth", toB64u(assertion.response.authenticatorData));
+        fields.set("signature", toB64u(assertion.response.signature));
+      }
+      sent = true;
+      const page = await request(button.getAttribute("data-action") + "?token=" + encodeURIComponent(token), fields);
+      document.querySelector("main > .sheet").replaceWith(page.querySelector("main > .sheet"));
+      document.title = page.title;
+    } catch (error) {
+      // After the request: only the broker's own answer says whether anything changed.
+      const unknown = sent && !(error instanceof NothingDone);
+      setStatus(status, unknown ? "Could not confirm the result. Ask the agent for a new link to check it." :
+        error instanceof NothingDone ? NOTHING_CHANGED :
+        error && error.message ? error.message : "The passkey step failed. Try again.", "is-error");
+      button.disabled = unknown;
     }
   });
   // The box under the security key setup saves whether later unlocks show it.
   document.addEventListener("change", async event => {
     const box = event.target.closest("[data-quick-offer]");
-    if (!box) return;
+    if (!box || box.disabled) return;
     const token = box.getAttribute("data-token");
     const fields = new URLSearchParams({token, action: box.checked ? "hide" : "show"});
-    box.disabled = true;
+    quickBusy(box, true);
     try {
       await quickRequest(token, fields);
     } catch (error) {
@@ -959,7 +1070,7 @@ SCRIPT = r""""use strict";
       if (error instanceof NothingDone) {
         // The broker did nothing with it: the box shows the saved choice again and works.
         box.checked = !box.checked;
-        box.disabled = false;
+        quickBusy(box, false);
         setStatus(status, NOTHING_CHANGED, "is-error");
         return;
       }
@@ -1086,8 +1197,15 @@ def field(label: str, name: str, *, kind: str = "password",
             f'{control}{note}</div>')
 
 
-def render(title: str, body: str) -> bytes:
-    """Wrap server-generated, already escaped form markup in the shared shell."""
+def render(title: str, body: str, broker: str | None = None) -> bytes:
+    """Wrap server-generated, already escaped form markup in the shared shell.
+
+    ``broker``: the name of the broker that serves the page (broker_name), shown
+    above the title. Only pages that a valid link opened pass it: a page that
+    anyone can reach (not found, invalid request) does not name the computer.
+    """
+    named = (f'<div class="portal-broker">akdbx on <strong><bdi>{html.escape(broker)}</bdi></strong></div>'
+             if broker else '')
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -1098,5 +1216,5 @@ def render(title: str, body: str) -> bytes:
 <svg class="grain" xmlns="http://www.w3.org/2000/svg"><filter id="portal-grain">
 <feTurbulence type="fractalNoise" baseFrequency=".95" numOctaves="3" stitchTiles="stitch"/>
 </filter><rect width="100%" height="100%" filter="url(#portal-grain)" opacity=".16"/></svg></div>
-<main><section class="sheet" aria-labelledby="portal-title"><h1 id="portal-title">{html.escape(title)}</h1>
+<main><section class="sheet" aria-labelledby="portal-title">{named}<h1 id="portal-title">{html.escape(title)}</h1>
 {body}</section></main><script>{SCRIPT}</script></body></html>""".encode("utf-8")

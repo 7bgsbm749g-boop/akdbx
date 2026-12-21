@@ -148,19 +148,25 @@ def test_page_script_reads_card_values_only_for_local_checks():
     # Every POST is one same-origin request with a random request ID (request()): the form to its
     # own action, and the security-key setup's fields (the setup, and the box under it that hides
     # it, 0.68.0), which come from the button, the box's token and checked state and the key's
-    # answer, never from an input. The other requests are the SMS setup page's bodiless status GET
+    # answer, never from an input; and the fill approval passkey buttons (0.91.0), whose fields are the
+    # button's token and the passkey's answer. The other requests are the SMS setup page's bodiless status GET
     # and, after a lost reply, the ask for the kept reply: a bodiless GET of the same address with
     # only the random request ID (0.67.1).
     assert script.count('fetch(') == 3
     send = ('await fetch(action, {\n        method: "POST", body, headers: {"X-Akdbx-Request": id}, '
             'credentials: "same-origin", cache: "no-store",')
-    assert send in script and script.count('request(') == 3
+    assert send in script and script.count('request(') == 4
     assert 'return await request(form.action, form.enctype === "multipart/form-data" ? data : ' in script
     ask = ('fetch(action, {headers: {"X-Akdbx-Result": id},\n'
            '          signal: AbortSignal.timeout?.(Math.min(20000, Math.ceil(left))),\n'
            '          credentials: "same-origin", cache: "no-store", redirect: "error"});')
     assert ask in script and script.count('askAgain(') == 2 and 'return await askAgain(action, id);' in script
     assert 'await request("/quick-unlock?token=" + encodeURIComponent(token), fields);' in script
+    approval = script[script.index('closest("[data-approver-setup], [data-fill-approve]")'):]
+    approval = approval[:approval.index('// The box under the security key setup')]
+    assert 'const fields = new URLSearchParams({token});' in approval and 'value' not in approval
+    assert ('await request(button.getAttribute("data-action") + "?token=" + encodeURIComponent(token), fields);'
+            in approval)
     assert script.count('await quickRequest(token, fields);') == 2
     assert 'const fields = new URLSearchParams({token, action: box.checked ? "hide" : "show"});' in script
     status = 'fetch(panel.getAttribute("data-wait") + "&after=" + count,\n          {credentials: "same-origin", cache: "no-store", redirect: "error"});'

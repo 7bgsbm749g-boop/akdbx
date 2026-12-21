@@ -13,7 +13,7 @@ from importlib import resources
 import pytest
 
 from akdbx import card_processor, processor_list, processor_records
-from akdbx.card_processor import frame_kind
+from akdbx.card_processor import address_allowed, frame_kind
 from conftest import TEST_PROCESSORS as PROCESSOR_ORIGINS
 from akdbx.extension_route import ExtensionError, card_route
 from akdbx.processor_records import RecordError
@@ -84,8 +84,63 @@ def test_frame_kind_takes_the_vault_list_as_well_as_the_built_in_list():
     top = 'https://shop.example.test/checkout'
     assert frame_kind(top, PROCESSOR + '/card') is None
     assert frame_kind(top, PROCESSOR + '/card', (PROCESSOR,)) == 'processor'
-    assert frame_kind(top, 'https://other.processor.test/card', (PROCESSOR,)) is None
     assert frame_kind(top, PROCESSOR_ORIGINS[0] + '/x') == 'processor'
+
+
+def test_one_approval_covers_every_host_of_the_processors_site():
+    top = 'https://shop.example.test/checkout'
+    approved = (PROCESSOR,)
+    for frame in ('https://other.processor.test/card', 'https://processor.test/x', 'https://a.b.processor.test/'):
+        assert frame_kind(top, frame, approved) == 'processor', frame
+        assert address_allowed(top, frame, approved), frame
+    # Another site, a look-alike, another port, a public suffix's sibling or an IP: no cover.
+    for frame in ('https://processor.test.evil.example/x', 'https://evilprocessor.test/x',
+                  'https://other.processor.test:8443/x', 'https://203.0.113.9/x'):
+        assert frame_kind(top, frame, approved) is None, frame
+        assert not address_allowed(top, frame, approved), frame
+    assert frame_kind(top, 'https://b.github.io/x', ('https://a.github.io',)) is None
+    assert frame_kind(top, 'https://pay.example.co.uk/x', ('https://cards.example.co.uk',)) == 'processor'
+    assert frame_kind(top, 'https://pay.other.co.uk/x', ('https://cards.example.co.uk',)) is None
+    # An approval with a port covers only itself.
+    assert frame_kind(top, 'https://pay.processor.test:8443/x', ('https://pay.processor.test:8443',)) == 'processor'
+    assert frame_kind(top, 'https://other.processor.test/x', ('https://pay.processor.test:8443',)) is None
+    # The built-in list stays exact.
+    assert frame_kind(top, 'https://m.stripe.com/x') is None
+
+
+def test_both_routes_take_another_host_of_an_approved_site():
+    from akdbx.browser_card import checkout_relation
+    from akdbx.extension_route import address_route
+    top, frame = 'https://shop.example.test/checkout', 'https://hpp.processor.test/card'
+    approved = (PROCESSOR,)
+    chain = [{'url': top}, {'url': frame}]
+    card_route(chain, approved)
+    address_route(chain, approved)
+    request = dict(top_url=top, frame_url=frame)
+    assert checkout_relation('card', request, approved) == 'processor'
+    assert checkout_relation('identity', dict(request, address_processor=True), approved) == 'address'
+    other = [{'url': top}, {'url': 'https://hpp.other-processor.test/card'}]
+    for check in (card_route, address_route):
+        with pytest.raises(ExtensionError):
+            check(other, approved)
+    assert checkout_relation('card', dict(request, frame_url=other[1]['url']), approved) is None
+
+
+def test_an_approval_replaces_only_the_old_list_header(monkeypatch):
+    from types import SimpleNamespace
+    old = 'Payment processor addresses that akdbx may fill card fields into, on any shop.\n' + processor_list.OLD_HEADER_LINE
+    entry = SimpleNamespace(notes=old + '\nhttps://pay.processor.test  (my note)\nOne address per line. Mine.',
+                            save_history=lambda: None)
+    monkeypatch.setattr(processor_list, 'list_entry', lambda vault: entry)
+    monkeypatch.setattr(processor_list, 'vault_origins', lambda vault: ())
+    processor_list.append_origin(object(), 'https://cards.other.test', 'https://shop.example.test', '2026-12-21T00:00')
+    assert entry.notes.split('\n')[:4] == processor_list.LIST_HEADER.split('\n') + [
+        'https://pay.processor.test  (my note)', 'One address per line. Mine.']
+    assert entry.notes.endswith('https://cards.other.test  (approved 2026-12-21, first seen on https://shop.example.test)')
+
+
+def test_frame_kind_and_card_route_take_the_vault_list():
+    top = 'https://shop.example.test/checkout'
     chain = [{'url': top}, {'url': PROCESSOR + '/card'}]
     with pytest.raises(ExtensionError):
         card_route(chain)
@@ -140,7 +195,8 @@ def test_stage_writes_nothing_and_the_page_shows_the_processor_and_the_shop(depl
     code, body = call(socket, 'GET', page(result))
     assert code == 200
     for shown in ('Approve a payment processor', '<strong>processor.test</strong>', PROCESSOR,
-                  'https://shop.example.test', 'Approve', 'Decline', 'name="password"', 'KeePassXC'):
+                  'https://shop.example.test', 'Approve', 'Decline', 'name="password"', 'KeePassXC',
+                  'every HTTPS address of <strong>processor.test</strong>', 'delete every line of that site'):
         assert shown in body
     # No trusted submission key in this vault: no box to send it on.
     assert 'name="send"' not in body
@@ -163,10 +219,18 @@ def test_approval_with_the_master_password_adds_one_line_for_every_card_and_shop
     # Single use; and a second approval of the same origin is refused before any page.
     assert approve(socket, result)[0] == 404
     assert 'already on your approved list' in stage(broker)['error']
+    # Another host of an approved processor's site is already covered: no second approval.
+    assert 'site is already on your approved list' in stage(broker, origin='https://cards.processor.test')['error']
+    # An origin with a port needs, and gets, an exact approval: the page names only that origin.
+    ported = stage(broker, origin='https://cards.processor.test:8443')
+    code, body = call(socket, 'GET', page(ported))
+    assert code == 200 and 'https://cards.processor.test:8443</strong> only' in body and 'every HTTPS address' not in body
+    code, body = approve(socket, ported)
+    assert code == 200 and 'frames from https://cards.processor.test:8443.' in body and 'processor.test addresses' not in body
     first = reopened(path).find_entries(title=processor_list.LIST_TITLE, first=True)
     second = stage(broker, origin='https://cards.second-processor.test')
     assert approve(socket, second)[0] == 200
-    assert listed(path) == (PROCESSOR, 'https://cards.second-processor.test')
+    assert listed(path) == (PROCESSOR, 'https://cards.processor.test:8443', 'https://cards.second-processor.test')
     # The update is a new version: strictly newer than the copy in its history,
     # so a vault merge keeps it and finds no same-second conflict.
     from akdbx import merge
@@ -175,7 +239,7 @@ def test_approval_with_the_master_password_adds_one_line_for_every_card_and_shop
     assert entry.mtime > first.mtime and entry.history[-1].mtime == first.mtime
     merge._check_ambiguity(vault)
     assert broker.dispatch({'action': 'processor-list'})['approved'] == [
-        PROCESSOR, 'https://cards.second-processor.test']
+        PROCESSOR, 'https://cards.processor.test:8443', 'https://cards.second-processor.test']
 
 
 def test_a_second_list_entry_after_a_sync_shows_in_the_list_and_is_not_asked_again(deployed):
@@ -296,6 +360,12 @@ def test_send_command_signs_only_an_origin_from_the_vault_list(deployed, monkeyp
     assert status(broker, result)['state'] == 'pending' and 'submission' not in status(broker, result)
     assert approve(socket, result)[0] == 200
     assert status(broker, result)['submission']['origin'] == PROCESSOR
+    # Another host of the approved site is covered, so it may be sent; the submission names it exactly.
+    sibling = send(broker, origin='https://cards.processor.test')
+    assert sibling['ok'] and sibling['submission_action'] == 'add'
+    assert approve(socket, sibling)[0] == 200
+    assert status(broker, sibling)['submission']['origin'] == 'https://cards.processor.test'
+    assert 'approved list in the vault' in send(broker, origin='https://cards.other-processor.test')['error']
     removal = send(broker, origin=PROCESSOR_ORIGINS[0], remove=True)
     assert approve(socket, removal)[0] == 200
     assert set(status(broker, removal)['submission']) == {'action', 'origin', 'removed', 'signature'}
@@ -445,7 +515,7 @@ def test_an_extension_card_pin_stops_when_the_user_withdraws_its_processor(monke
     pin = SimpleNamespace(closed=False, expires=130.0, created=99.0, kind='card', tab_id=1, document_id='D',
                           chain=[{'url': 'https://shop.example.test/checkout'}, {'url': PROCESSOR + '/frame'}],
                           pin_id='P', spec={}, channel=Channel(), top_url='https://shop.example.test/checkout')
-    monkeypatch.setattr(processor_list, 'vault_origins', lambda vault: (PROCESSOR,))
+    monkeypatch.setattr(processor_list, 'vault_origins', lambda vault: ('https://cards.processor.test',))
     assert hub._deliver(pin, ['synthetic-value'], lambda: True, 120.0) == 'filled' and sealed == ['fill:P']
     monkeypatch.setattr(processor_list, 'vault_origins', lambda vault: ())
     assert hub._deliver(pin, ['synthetic-value'], lambda: True, 120.0) == 'refused' and sealed == ['fill:P']

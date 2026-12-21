@@ -19,7 +19,7 @@ pull requests into it separately.
    git grep -l 'OLD_VERSION' -- tests
    ```
 
-   Add a short entry for user-visible changes where the README or skill
+   Add a short entry for user-visible changes where the documentation or skill
    references describe versioned capabilities.
 
    The browser extension has its own version, independent of akdbx releases:
@@ -186,7 +186,7 @@ runtime dependency in the release's `pyproject.toml` is present before
 switching. Keep the previous release directory for rollback.
 
 To set up a new broker after the install, run `akdbx setup` (0.27.0+); see
-[Quick start: akdbx setup](../README.md#quick-start-akdbx-setup). It finds the
+[Quick start: akdbx setup](quick-start.md#quick-start-akdbx-setup). It finds the
 skill that the wheel ships under `<environment>/share/akdbx/skills/akdbx`.
 
 Restarting a broker locks its vault. Use the host's existing restart procedure

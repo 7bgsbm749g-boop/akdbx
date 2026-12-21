@@ -3,7 +3,7 @@ import pytest
 
 from akdbx import cli, password_frames
 from akdbx.browser_password import DELIVERY
-from akdbx.target import TargetError
+from akdbx.target import Refusal, TargetError
 
 TOP = 'https://login.example.com/signin?step=1'
 
@@ -51,6 +51,25 @@ def test_policy_refusals(mutate):
     mutate(chain)
     with pytest.raises(TargetError):
         password_frames.check_chain(chain, TOP, 'https://auth.example.com')
+
+
+@pytest.mark.parametrize('opaque', password_frames.OPAQUE_ORIGINS)
+@pytest.mark.parametrize('hop', [1, 2])  # the middle frame and the field frame
+def test_an_opaque_child_frame_is_refused_as_its_owner(hop, opaque):
+    chain = good_chain()
+    chain[hop]['frame'].update(securityOrigin=opaque)
+    with pytest.raises(Refusal) as refused:
+        password_frames.check_chain(chain, TOP, 'https://auth.example.com')
+    assert refused.value.reason == 'frame-owner'
+
+
+@pytest.mark.parametrize('opaque', password_frames.OPAQUE_ORIGINS)
+def test_an_opaque_top_frame_is_not_named_as_a_frame_owner(opaque):
+    chain = good_chain()
+    chain[0]['frame'].update(securityOrigin=opaque)
+    with pytest.raises(TargetError) as refused:
+        password_frames.check_chain(chain, TOP, 'https://auth.example.com')
+    assert not isinstance(refused.value, Refusal)
 
 
 def test_wrong_requested_origin_and_ip_hosts_need_one_exact_origin():
