@@ -776,9 +776,25 @@ add more keys that replace the master password. To add a backup key, unlock
 with the master password. A vault with no master password has none to type:
 there, the setup shows after you unlock with all the keys that the vault needs,
 one of them brought by the page. **Set up another security key** adds a backup key
-or a passkey on another device, up to 8 for one vault at one address; then the page says so and
-offers no setup until you remove them. **Remove the security key set up
-here** removes all of them for this address and vault. A broker keeps up to
+or a passkey on another device, up to 8 for one vault at one address.
+
+**Remove one security key** (0.100.0). After a master-password unlock, the
+page lists each registration with a short ID and the time you set it up in
+UTC. With two or more registrations, select **Identify a key**, then touch
+the key or confirm the passkey. The browser marks the registration that
+answered as **Matched**. This check stays in the browser. A device can hold
+several registrations, and copies of a synced passkey share a registration.
+The broker has no device names.
+
+Select **Remove** next to the registration and confirm its ID. You can
+remove a lost key without touching it. Only that registration stops working
+for this vault at this address. If you set up the key more than once, remove
+each registration you want to revoke, including any on other brokers or
+addresses. **Remove all … security keys set up here** clears the list for
+this vault at this address. If you cannot tell which registration belongs to
+a lost key, clear the list and set up the keys you still have.
+
+A broker keeps up to
 64 setups in all; when setups for other vaults or old addresses (for example
 before a relay name change) fill them, the page offers **Remove all security
 keys of this broker**. A setup belongs to one
