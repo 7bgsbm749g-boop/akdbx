@@ -161,8 +161,8 @@ your user then cannot read its memory or its files, change its code or settings,
     locked. Every lock still ends the session: a lock request after the hand-off (`akdbx lock`, the idle timer, a
     lock event) takes it back out of the store; the old broker's lock watch runs until its servers are down, and
     `akdbx lock` tries again while the unit stops or starts. `systemctl stop`, a failed unit that systemd does not
-    restart and a reboot drop it, and a broker that crashes gives nothing. It needs systemd 246 or later
-    (`BARRIER=1`); with an older systemd a restart locks, as before. While the new broker opens the vault,
+    restart and a reboot drop it, and a broker that crashes gives nothing. It needs systemd 249 or later,
+    the oldest version it is checked on; with an older systemd a restart locks, as before. While the new broker opens the vault,
     `akdbx status` shows `"restoring": true`: a locked status is final only without it. One gap
     remains: a screen lock and unlock that both happen between the old broker's exit and the new broker's lock watch
     (usually about a second, at most 10) are not seen. A broker of your own account never gives or takes a session.

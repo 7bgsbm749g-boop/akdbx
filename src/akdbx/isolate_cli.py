@@ -504,8 +504,22 @@ def _properties(text):
     return dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
 
 
-def unit_text(account, home, runtime, argv):
-    """The system unit of the broker account."""
+# The oldest systemd whose descriptor store the restart hand-off is checked on (FDSTOREREMOVE, BARRIER=1).
+HANDOFF_SYSTEMD = 249
+
+
+def systemd_version(runner=subprocess.run):
+    """The version of the running systemd, or 0."""
+    try:
+        result = runner(['systemctl', '--version'], capture_output=True, text=True, timeout=10)
+        found = re.match(r'systemd (\d+)', result.stdout or '')
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    return int(found[1]) if found else 0
+
+
+def unit_text(account, home, runtime, argv, *, handoff=True):
+    """The system unit of the broker account; ``handoff``: name the descriptor store for the restart hand-off."""
     lines = [
         f'# {MARKER}: written by sudo akdbx isolate. Run it again to change it, or with --undo to remove it.',
         '[Unit]',
@@ -528,7 +542,7 @@ def unit_text(account, home, runtime, argv):
         # A stop, a failed unit and a reboot drop the store.
         # FDSTORE is set from systemd 254; the marker names the same unit for an older systemd. An older
         # systemd ignores FileDescriptorStorePreserve= (its store already lasts through a restart only).
-        systemd_environment(RESTART_HANDOFF_MARKER, '1'),
+        *([systemd_environment(RESTART_HANDOFF_MARKER, '1')] if handoff else []),
         'NotifyAccess=main',
         'FileDescriptorStoreMax=1',
         'FileDescriptorStorePreserve=restart',
@@ -1258,7 +1272,8 @@ class Isolation:
         return argv
 
     def service_text(self):
-        return unit_text(self.account, self.home, self.runtime, self.serve_argv())
+        return unit_text(self.account, self.home, self.runtime, self.serve_argv(),
+                         handoff=systemd_version() >= HANDOFF_SYSTEMD)
 
     def log_hint(self):
         return f'journalctl -u {self.unit_name}'
@@ -1319,6 +1334,7 @@ class Isolation:
         """Ask the broker for its status as the desktop user until it answers (or the start time ends)."""
         deadline = time.monotonic() + START_TIMEOUT
         detail = f'{self.socket} does not exist'
+        answered = None
         while True:
             if self.socket.exists():
                 result = self.run(self.as_user(self.python, '-I', '-m', 'akdbx.cli', 'status'), timeout=60)
@@ -1326,13 +1342,21 @@ class Isolation:
                     value = json.loads(result.stdout)
                 except ValueError:
                     value = None
-                # A restart hand-off may still be opening the vault (restoring): wait for the final state.
-                if isinstance(value, dict) and value.get('ok') and not value.get('restoring'):
-                    break
-                detail = (result.stderr or '').strip()[-300:] or result.stdout.strip()[-300:] or 'no answer'
-                if self.access == 'relay' and uid is not None and self.follow_relay_origin(uid):
-                    continue
+                if isinstance(value, dict) and value.get('ok'):
+                    # A restart hand-off may still be opening the vault (restoring): wait for the final state.
+                    if not value.get('restoring'):
+                        break
+                    answered = value
+                else:
+                    detail = (result.stderr or '').strip()[-300:] or result.stdout.strip()[-300:] or 'no answer'
+                    if self.access == 'relay' and uid is not None and self.follow_relay_origin(uid):
+                        continue
             if time.monotonic() > deadline:
+                if answered is not None:
+                    # The broker runs; only its restore takes longer.
+                    value = answered
+                    self.note("the broker still opens the vault of the last broker; run 'akdbx status' later")
+                    break
                 raise Refusal(f'{self.user.pw_name} could not reach the isolated broker ({detail}); '
                               f'see {self.log_hint()}')
             self.sleep(0.5)

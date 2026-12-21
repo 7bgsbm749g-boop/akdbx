@@ -381,6 +381,15 @@ def test_the_isolated_unit_has_a_descriptor_store():
             f'Environment="{handoff.MARKER}=1"'} <= set(text.splitlines())
 
 
+def test_the_store_is_named_only_under_a_checked_systemd():
+    argv = ('akdbx-alice', '/var/lib/akdbx/alice', 'akdbx-alice', ['/opt/akdbx/alice/venv/bin/python'])
+    assert f'Environment="{handoff.MARKER}=1"' not in isolate_cli.unit_text(*argv, handoff=False).splitlines()
+    run = lambda text: (lambda *a, **k: SimpleNamespace(stdout=text))
+    assert isolate_cli.systemd_version(run('systemd 249 (249.11-0ubuntu3.23)\n+PAM')) == 249
+    assert isolate_cli.systemd_version(run('')) == 0
+    assert isolate_cli.systemd_version(lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError())) == 0
+
+
 def test_akdbx_lock_waits_for_the_next_broker_of_a_restarting_unit(monkeypatch):
     answers = [FileNotFoundError(), ConnectionResetError(), {'ok': True, 'locked': True}]
 
@@ -442,3 +451,57 @@ def test_a_restart_with_a_hand_off_waits_less_for_the_relay(monkeypatch):
     monkeypatch.setattr(handoff, 'pending', lambda: False)
     cli._refresh_relay(args, SimpleNamespace(origin='https://x.test'), None)
     assert calls == [{'timeout': handoff.RELAY_TIMEOUT}, {}]
+
+
+def test_the_relay_check_at_a_restart_ends_at_its_deadline(monkeypatch):
+    """A relay check that hangs (a name lookup, a second endpoint) keeps the saved values at the deadline."""
+    release = threading.Event()
+    monkeypatch.setattr(cli.relay_module, 'broker_info', lambda *a, **k: release.wait(10))
+    monkeypatch.setattr(handoff, 'pending', lambda: True)
+    monkeypatch.setattr(handoff, 'RELAY_DEADLINE', 0.2)
+    config = SimpleNamespace(origin='https://x.test', relay='https://relay.test', secret='s', name='n')
+    args = SimpleNamespace(unlock_origin_explicit=False, unlock_origin=None)
+    started = time.monotonic()
+    try:
+        assert cli._refresh_relay(args, config, None) == (config, ())
+        assert time.monotonic() - started < 2
+    finally:
+        release.set()
+
+
+def test_status_reads_restoring_before_locked():
+    """The restore opens the vault and only then clears restoring: no status is locked and final too early."""
+    broker = ready(Broker(None, RecordingTyper(), lock_timeout=600))
+    broker.restoring = True
+    reads = []
+    original = Broker.locked
+
+    class Watching(Broker):
+        @property
+        def locked(self):
+            reads.append(('locked', self.restoring))
+            return original.fget(self)
+    broker.__class__ = Watching
+    status = broker.dispatch({'action': 'ping'})
+    assert status['restoring'] is True and status['locked'] and reads[0] == ('locked', True)
+    assert list(status).index('restoring') < list(status).index('locked')
+
+
+def test_a_lock_watch_that_did_not_stop_withdraws_the_hand_off(monkeypatch):
+    from akdbx import desktop_lock
+    broker = ready(Broker(None, RecordingTyper(), lock_timeout=600))
+    from akdbx import lock_watch
+    release = threading.Event()
+
+    def _logind(lock, stop, ready):
+        release.wait(10)  # a source that is still in a lock call when the watch ends
+    monkeypatch.setattr(lock_watch, 'applies', lambda: False)
+    monkeypatch.setattr(desktop_lock, '_logind', _logind)
+    join = threading.Thread.join
+    monkeypatch.setattr(threading.Thread, 'join', lambda self, timeout=None: join(self, 0.1))
+    try:
+        with desktop_lock.watch_locks(broker):
+            pass
+        assert broker.lock_watch_stopped is False
+    finally:
+        release.set()

@@ -1025,7 +1025,18 @@ def _refresh_relay(args, config, store):
     """
     # A restart hand-off must reach the new lock watch within its window: the relay check then waits less.
     pending = sys.platform.startswith('linux') and restart_handoff.pending()
-    result = relay_module.refresh(store, config, **({'timeout': restart_handoff.RELAY_TIMEOUT} if pending else {}))
+    if pending:
+        # One deadline for the whole check (name lookup, every address, the second endpoint). A check that
+        # ends later may still save what it got; the next start uses it.
+        done = []
+        worker = threading.Thread(target=lambda: done.append(relay_module.refresh(
+            store, config, timeout=restart_handoff.RELAY_TIMEOUT)), daemon=True, name='akdbx-relay-check')
+        worker.start()
+        worker.join(restart_handoff.RELAY_DEADLINE)
+        result = done[0] if done else relay_module.Refresh(
+            config, (), 'the relay did not answer in time at a restart; keeping the saved values')
+    else:
+        result = relay_module.refresh(store, config)
     if result.warning:
         print('akdbx relay: warning: ' + result.warning, file=sys.stderr)
     for change in result.changes:
@@ -1425,8 +1436,9 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
             stop_servers()
         finally:
             # After the lock watch has ended and its pending lock calls are done.
-            if given is not None and broker.lock_count != given:
-                # A lock request came after the hand-off: take the session back before this broker exits.
+            if given is not None and (broker.lock_count != given or not getattr(broker, 'lock_watch_stopped', True)):
+                # A lock request came after the hand-off, or a lock source may still send one: take the session
+                # back before this broker exits.
                 restart_handoff.withdraw(handoff_notifier)
     return 0
 

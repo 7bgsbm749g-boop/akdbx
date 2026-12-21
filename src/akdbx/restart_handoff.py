@@ -27,8 +27,8 @@ Every lock still ends the session:
 * the idle timer goes on from where it was: a restart never gives the vault more time.
 
 One gap remains: a screen lock and unlock that both happen between the old broker's exit and the new
-broker's lock watch (usually about a second, at most ``WINDOW``) are not seen. It needs systemd 246 or later
-(``BARRIER=1``); with an older one the barrier fails and a restart locks, as before.
+broker's lock watch (usually about a second, at most ``WINDOW``) are not seen. isolate names the store
+(``MARKER``) only under systemd 249 or later, the oldest one checked; with an older one a restart locks.
 """
 from __future__ import annotations
 
@@ -48,6 +48,8 @@ NAME = 'akdbx-handoff'
 MARKER = 'AKDBX_RESTART_HANDOFF'
 # A relay check at a restart with a hand-off waits this long per request; it otherwise keeps the saved values.
 RELAY_TIMEOUT = 2.5
+# ...and the whole check ends after this many seconds.
+RELAY_DEADLINE = 4.0
 VERSION = 1
 # From the old broker's capture to the new broker's ready lock watch.
 WINDOW = 10.0
