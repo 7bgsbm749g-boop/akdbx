@@ -20,9 +20,10 @@ class VaultSession:
         self.stopped = False
         self.deadline = time.monotonic() + self.timeout if unlocked else None
 
-    def opened(self):
+    def opened(self, remaining=None):
+        """Start the idle timer: the full timeout, or the seconds a restarted broker had left."""
         with self.condition:
-            self.deadline = time.monotonic() + self.timeout
+            self.deadline = time.monotonic() + (self.timeout if remaining is None else min(remaining, self.timeout))
             self.condition.notify_all()
 
     def due(self):

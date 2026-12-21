@@ -1,6 +1,6 @@
 """The broker side of the akdbx relay against an in-process fake relay (loopback only)."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import datetime
 import json
 import os
@@ -9,6 +9,7 @@ import re
 import socket
 import ssl
 import stat
+import sys
 import threading
 import time
 import tracemalloc
@@ -289,6 +290,37 @@ def test_serve_uses_the_saved_relay_and_unlocks_from_a_phone(fake, capsys, tmp_p
     assert secret_of() not in captured.out + captured.err
     # The relay lock is released when serve returns.
     RelayStore().lock().release()
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux restart hand-off')
+def test_relay_shutdown_finishes_before_capture_under_the_lock_watch(fake, capsys, tmp_path, database, monkeypatch):
+    from akdbx import desktop_lock, restart_handoff
+
+    enable(fake, capsys)
+    events = []
+    stop = RelayClient.stop
+
+    @contextmanager
+    def watch(broker):
+        events.append('watch')
+        yield
+        events.append('end watch')
+
+    def slow_stop(client):
+        stop(client)
+        time.sleep(0.05)
+        events.append('relay stopped')
+
+    monkeypatch.setattr(desktop_lock, 'watch_locks', watch)
+    monkeypatch.setattr(RelayClient, 'stop', slow_stop)
+    monkeypatch.setattr(restart_handoff, 'take', lambda: (object(), None))
+    monkeypatch.setattr(restart_handoff, 'capture', lambda *args: events.append('capture'))
+    monkeypatch.setattr(cli, 'signal', SimpleNamespace(SIGTERM=15, signal=lambda *args: None))
+    monkeypatch.setattr(cli, 'X11Typer', RecordingTyper)
+    monkeypatch.setattr(cli, 'serve', lambda path, broker, terminated: terminated.set())
+    assert cli.main(['--socket', str(tmp_path / 'private' / 'broker.sock'), 'serve', str(database),
+                     '--relay', '--no-print-unlock-link']) == 0
+    assert events == ['watch', 'relay stopped', 'capture', 'end watch']
 
 
 def test_serve_refuses_options_that_conflict_with_the_relay(fake, capsys, tmp_path, database):

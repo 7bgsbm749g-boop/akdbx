@@ -1771,6 +1771,52 @@ test("a refused card, identity or code pin names its first failed check, as the 
   assert.deepEqual(await pin({...card, document_id: "D8", frame_url: top + "#other"}), {ok: false, reason: "frame-changed"});
 });
 
+test("a card frame that moved inside its iframe binds its owner through the owner probe", async () => {
+  const {exports, chrome} = loadBackground();
+  const pin = async message => JSON.parse(JSON.stringify(await exports.pin(message)));
+  const top = "https://shop.example/checkout", processor = "https://pay.example.net/session;id=1";
+  chrome.tabs.get = async () => ({id: 7, url: top, active: true, windowId: 1});
+  chrome.webNavigation.getAllFrames = async () => [{frameId: 0, documentId: "DOC", url: top},
+    {frameId: 4, parentFrameId: 0, documentId: "CARD", parentDocumentId: "DOC", url: processor}];
+  let heard = ["nonce"], owned = {id: "o".repeat(32), origin: "https://start.example.net"};
+  const scripts = [];
+  chrome.scripting.executeScript = async details => {
+    scripts.push(details);
+    if (details.files) return [{result: undefined}];
+    const source = String(details.func);
+    if (source.includes(".pin(")) return [{result: "p".repeat(32)}];
+    if (source.includes(".guard(")) return [{result: null}];  // No iframe's src is the frame's URL.
+    if (source.includes(".ownerListen(")) return [{result: "listen"}];
+    if (source.includes(".ownerProbe(")) return [{result: "probe"}];
+    if (source.includes(".ownerHeard(")) return [{result: heard}];
+    if (source.includes(".guardOwned(")) return [{result: owned}];
+    if (source.includes(".geometry(")) return [{result: {x: 4, y: 4}}];
+    if (source.includes(".guardCheck(")) return [{result: true}];
+    return [{result: null}];
+  };
+  const card = {tab_id: 7, document_id: "CARD", top_url: top, frame_url: null, kind: "card",
+    spec: {selector: "#number", field: "cc-number"}};
+  // The owner's src origin goes to the broker, which checks it against the card frame's site; the
+  // frame's own origin keeps the earlier reply.
+  const reply = await pin(card);
+  assert.equal(reply.ok, true);
+  assert.equal(reply.owner_origin, "https://start.example.net");
+  owned = {id: "o".repeat(32), origin: "https://pay.example.net"};
+  assert.equal("owner_origin" in await pin(card), false);
+  owned = {id: "o".repeat(32), origin: "https://start.example.net"};
+  // The probe's nonce and the exact frame and top URLs go to the merchant page's guard.
+  const call = scripts.find(s => String(s.func || "").includes(".guardOwned("));
+  assert.deepEqual(JSON.parse(JSON.stringify(call.args)), ["probe", "nonce", processor, top]);
+  assert.deepEqual(JSON.parse(JSON.stringify(call.target)), {tabId: 7, documentIds: ["DOC"]});
+  assert.ok(scripts.some(s => String(s.func || "").includes(".ownerDone(")));
+  // Two nonces heard (a page that forwards a probe), none heard, or no iframe bound: frame-owner.
+  for (const [nonces, guard] of [[["a", "b"], owned], [[], owned], [["nonce"], null], [["nonce"], "o".repeat(32)]]) {
+    heard = nonces;
+    owned = guard;
+    assert.deepEqual(await pin(card), {ok: false, reason: "frame-owner"});
+  }
+});
+
 test("explain checks each frame owner once and keeps no guard, so no pin's guard is pushed out", async () => {
   const {exports, chrome} = loadBackground();
   const explain = async message => JSON.parse(JSON.stringify(await exports.explainPin(message)));

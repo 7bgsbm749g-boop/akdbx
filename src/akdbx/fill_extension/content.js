@@ -523,6 +523,33 @@
     return id;
   }
 
+  // A card frame whose iframe src no longer names its document (the hosted page
+  // navigated inside the iframe): the owner probe's nonce names the iframe that
+  // holds the card frame's window, and the card guard binds that iframe with the
+  // same checks. Its src must be HTTPS; the broker accepts the src's origin only
+  // on the card frame's own site (registrable domain).
+  function guardOwned(probeId, nonce, frameURL, topURL) {
+    const sent = ownerProbes.get(probeId);
+    ownerProbes.delete(probeId);
+    const view = sent && sent.get(nonce);
+    if (!view) return null;
+    const frames = Array.from(document.querySelectorAll("iframe")).slice(0, MAX_FRAMES + 1)
+      .filter(frame => frame.contentWindow === view);
+    if (frames.length !== 1) return null;
+    let state;
+    try {
+      state = GUARD.call(frames[0], frameURL, topURL, shadowRootOf, true);
+    } catch {
+      state = null;
+    }
+    if (!state) return null;
+    const id = randomId();
+    remember(guards, MAX_PINS, id, {state, frame: frames[0]});
+    // The src's origin, read in the same task as the guard: the broker accepts it only on the
+    // card frame's own site.
+    return {id, origin: new URL(frames[0].src).origin};
+  }
+
   function guardCheck(id, point) {
     const item = guards.get(id);
     try {
@@ -958,7 +985,7 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    pin, explain, diagnose, geometry, release, fill, read, guard, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,

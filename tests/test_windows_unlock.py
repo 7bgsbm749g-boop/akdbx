@@ -190,7 +190,7 @@ def test_remote_unlock_docs_require_a_verified_serve_target():
     import re
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
-    for name in ('docs/windows.md', 'docs/private-pages.md', 'README.md',
+    for name in ('docs/windows.md', 'docs/private-pages.md', 'docs/unlock.md',
                  'skills/akdbx/references/windows.md', 'skills/akdbx/references/vps-setup.md'):
         text = (root / name).read_text(encoding='utf-8')
         commands = re.findall(r'^\s*(?:sudo )?tailscale serve .*$', text, re.M)

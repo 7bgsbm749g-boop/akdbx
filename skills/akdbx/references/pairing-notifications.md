@@ -78,7 +78,7 @@ accepted the event; always check `status` before you fill.
 
 ## Restarts
 
-A broker restart ends every pairing. A saved subscription then waits for the
+A broker restart ends every pairing, except a restart of a Linux broker in its own account (0.99.0), which keeps them and the open vault (docs/security.md). A saved subscription then waits for the
 next pairing. The extension keeps its key until the browser restarts, so the
 user pairs again with the same code and the same subscription fires. An event
 that was queued but not sent before the restart is not sent: the pairing it

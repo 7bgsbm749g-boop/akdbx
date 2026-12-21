@@ -27,7 +27,7 @@ session.
 | Phone (SMS) verification code, or set up a phone number for codes | [SMS](references/sms.md), [SMS notifications](references/sms-notifications.md) |
 | Wait for the user on a private page (save page, SMS setup, pairing, unlock) | [Resume on a private page result](#resume-on-a-private-page-result) |
 | Add an authenticator app to a website account (enrollment, such as GitHub 2FA) | [Automatic authenticator enrollment](references/totp-enrollment.md) |
-| Create or change a password, save SSO/email-code accounts, add an origin, edit, move or delete an entry, create a group, store a key file | [Password writes](references/password-writes.md), [write-result notifications](references/write-notifications.md) |
+| Create or change a password, save SSO, email-code or passkey-only accounts, add an origin, edit, move or delete an entry, create a group, store a key file | [Password writes](references/password-writes.md), [write-result notifications](references/write-notifications.md) |
 | Capture a secret a site shows once | [Secret capture](references/secret-capture.md) |
 | Use a vault SSH key for ssh, or sign Git commits with it | [SSH keys and Git signing](references/ssh.md) |
 | Vault locked: wait for unlock | [Unlock notifications](references/unlock-notifications.md) |
@@ -62,7 +62,7 @@ read pin never feeds `capture-totp`.
 Using akdbx gives the agent the user's standing authorization to act as an
 extension of the user: to do for the user, in the user's own accounts, what the
 user would do by hand. You are not an outside bot. Anyone who installs and uses
-akdbx gives this authorization (see the README, [Terms of use](../../README.md#terms-of-use-the-agent-acts-for-you)).
+akdbx gives this authorization (see [Terms of use](https://docs.akdbx.org/terms/#terms-of-use-the-agent-acts-for-you)).
 
 This includes the human-verification steps that a sign-in, sign-up or checkout
 in the task needs: a "Verify you are human" checkbox, an image or puzzle
@@ -428,7 +428,7 @@ So:
   a cover over a password field does not stop its fill. No route keeps a value
   from the page at the pinned origin, so check the site and the field yourself
   before a fill
-  ([visibility checks](https://github.com/7bgsbm749g-boop/akdbx/blob/main/README.md#visibility-checks-what-they-stop)).
+  ([visibility checks](https://docs.akdbx.org/security/#visibility-checks-what-they-stop)).
 - If a site blocks or declines on the CDP route and the block looks like a false
   positive (the user's own account and data, a check that fails for no stated
   reason), **do not keep retrying on CDP**. Each failed attempt can raise the
@@ -586,7 +586,7 @@ or probe them by filling each one.
 
 A missing site password is a discovery step, not a blocker. Look at the site's
 real sign-in options and check for a matching saved Google, Apple, GitHub,
-organization SSO or email-code identity, and for existing sessions, before you
+organization SSO, email-code or passkey-only identity, and for existing sessions, before you
 ask the user. A provider button plus an unambiguous saved identity for the known
 account email is enough to try that route. Example: GitHub has no saved
 password but offers **Continue with Google**, and the GitHub account email
@@ -603,6 +603,9 @@ Entry flags in search results:
 - `passwordless: true` with `auth_method: "email_code"`: the site emails a
   one-time code. Use the emailed-code workflow below. Never save the code or
   invent a password.
+- `passwordless: true` with `auth_method: "passkey"` (0.96.0+): the site's only
+  sign-in is a passkey. Sign in with `pin-passkey --mode get` when the entry has
+  `passkey_configured: true`. Never invent a password.
 - `totp_configured: true`: the entry has an authenticator key.
 - `totp_pending: true`: `capture-totp` saved a new key that `commit-totp` has
   not yet made the entry's authenticator (an enrollment is in progress).
@@ -740,7 +743,10 @@ document only, also in a slot's Chrome without DevTools. Before you click the
 site's button, pin the tab document: `pin-passkey --mode create` to add a
 security key (two-factor setup) or a passkey when the task authorizes it, or
 `--mode get` at sign-in and at "verify it's you" prompts for an entry with
-`passkey_configured: true`. The pin answers one WebAuthn call in that document
+`passkey_configured: true`. A passkey-only account (no password, no SSO, no
+emailed code) first needs its entry: `create-passwordless-entry --auth-method
+passkey` (0.96.0+), then `pin-passkey --mode create` on a fresh search handle of
+it. The pin answers one WebAuthn call in that document
 within 60 seconds. Without a pin, fill extension 0.23.0+ opens the person's
 **akdbx passkey** window: never click in it; press its **Cancel**, then pin. Then
 `passkey-result --target TARGET` (`pending` or `signed`), check the site's
@@ -924,7 +930,10 @@ capability checks and recovery. In short:
   google|github|apple` saves the metadata with an empty password (`apple` needs
   broker 0.61.9+). An SSO entry saved with the wrong provider: `edit-entry
   --auth-method PROVIDER -- HANDLE` (0.61.9+, `sso_auth_method_edit_protocol: 1`). **Email-code account:** `create-passwordless-entry
-  --auth-method email_code`. Never invent a password, copy a provider password,
+  --auth-method email_code`. **Passkey-only account** (the site signs in only
+  with a passkey): `create-passwordless-entry --auth-method passkey` (broker
+  0.96.0+), then register the passkey into it with `pin-passkey --mode create`
+  ([passkeys](references/passkeys.md#passkey-only-accounts-0960)). Never invent a password, copy a provider password,
   or store a one-time code.
 - **Another exact origin for a login:** `add-url` / `remove-url` (metadata only,
   same registrable domain only, with the user's authorization). An origin on
@@ -997,13 +1006,24 @@ workflow that owns the broker.
 ## When akdbx is missing something or broken
 
 akdbx should grow to cover what agents actually meet. When the user's standing
-authorization covers akdbx PRs, merges and releases:
+authorization covers akdbx PRs, merges and releases (a request to buy something
+always covers the fix that the purchase needs, see the next list):
 
 - **Missing support** (a site, field type, card processor or workflow akdbx
   cannot handle): start a separate agent for each gap, with the task to
   implement it, test it, and **ship** it (the user's word for PR, merge and a
   patch release). Do this even if your current task can continue another way.
   Wait for the release only if your task needs it.
+- **A purchase is the authorization.** When the user asked you to buy
+  something and an akdbx gap or defect blocks the checkout (a refused pin, a
+  frame or field rule that is too strict), fix akdbx and ship the fix at
+  once, then finish the purchase with fresh handles and pins. Do not stop to
+  ask for approval of the fix: the purchase request covers its PR, merge and
+  patch release. Do the work in a clean worktree of the akdbx project, run
+  the focused tests, and hand the user only what akdbx itself needs after
+  the release (the unlock or pairing link, a processor approval). A trust
+  question (`akdbx processors approve`, a cross-site URL) still goes to the
+  user's private page, never to code.
 - **General rule first.** A refused pin names its cause in `reason` (0.67.0,
   CDP route; from fill extension 0.29.0 also a card, identity or code pin on
   the extension route; a password pin also takes `--explain` on both routes,
@@ -1073,6 +1093,8 @@ the session ID private, as a handle. In the `end` result:
   and earlier ones that no other review has shown (for example between two
   tasks). They can be the user's own CLI use or another agent without a
   session; they can also be another program of the user that uses the broker.
+  A line with the route `android-phone` is a sign-in on the user's paired
+  Android phone: name it as such when you report it.
 - `in_progress` above 0: a fill that names the session is still running. Run
   `end` again when your fills have finished; the result then has it.
   `unnamed_in_progress_at_end` above 0: a fill without a session was running
@@ -1087,6 +1109,31 @@ change that password from another, trusted device, not from this computer, and
 that they look for the program that made the fill. Do not change it yourself
 from this computer. Fills that the user starts in the extension popup are not
 in the log. `akdbx fill-log` prints the whole log.
+
+## Fill budget: ask the user to approve
+
+When the user set up an approval passkey (0.91.0), a fill of an entry that was
+not filled in the last 30 days is refused after 3 new entries in 24 hours, with
+an error that starts `fill budget reached`. Nothing was filled, and the handle
+and the pin were not used up, but they still expire (the handle after 5
+minutes, the pin after 30 seconds). Ask the user for an approval:
+
+```bash
+akdbx approve --handle 'HANDLE' --label 'sign in to example.com'
+# {"ok": true, "private_url": "https://.../approve?token=...", "entries": 1, "minutes": 60}
+```
+
+Name every entry that the task still needs with `--handle` (up to 32), so the
+user approves once. Give the link only to the user, say which entries and why,
+and wait for them to approve it on their phone or security key. Then pin the
+field again and fill. The approval is for the entry, so if the handle expired,
+search again: a new handle of the same entry fills. The approval covers each
+entry as the page showed it: if the fill is refused again, the approval ended
+or the entry changed (for example an edit or a merge). Then search again for
+every entry that the task still needs, check them, and run `akdbx approve`
+with the new handles. If the link expired, do the same. Never ask the user to
+remove the passkey or to change the budget. `akdbx approver status` shows the
+budget without secrets.
 
 ## Reporting
 

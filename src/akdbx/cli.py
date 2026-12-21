@@ -5,17 +5,20 @@ import hashlib
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import struct
+import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
-from .broker import Broker, FILL_START_TIMEOUT, serve
+from .broker import Broker, FILL_START_TIMEOUT, open_vault_with_password, serve
 from .protocol import ProtocolError, receive_message, send_message
 from .target import X11Typer, DELIVERY
 from .browser_password import DELIVERY as PASSWORD_DELIVERY
@@ -26,11 +29,12 @@ from .web_unlock import start_unlock_server
 from .local_https import is_loopback_origin, reload_certificate, start_local_unlock_server
 from .notifications import validate_webhook_url
 from .writes import BLANK_ENTRY_MINUTES_DEFAULT, BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
-from . import capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
+from . import approvals_cli, capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, devtools_handoff, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import isolate_cli, site_access_cli
-from . import client_trust, memory_guard
+from . import client_trust, memory_guard, restart_handoff
 from . import ssh_agent, ssh_cli
+from . import codename_cli
 from . import processor_cli, reasons
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES as FILL_ROUTES
@@ -42,6 +46,8 @@ DEFAULT_UNLOCK_ORIGIN = "https://unlock.example.invalid:9443"
 IDENTITY_CREATES = ('create-sso-entry', 'create-passwordless-entry')
 # The broker's writes.SSO_AUTH_METHODS (tests keep them equal); an older broker refuses a newer method.
 SSO_AUTH_METHODS = ('google', 'github', 'apple')
+# The broker's writes.PASSWORDLESS_AUTH_METHODS (tests keep them equal); the CLI checks the broker's list first.
+PASSWORDLESS_AUTH_METHODS = ('email_code', 'passkey')
 URL_CHANGES = ('add-url', 'remove-url')
 CROSS_SITE_ACTION = 'request-cross-site-url'
 CROSS_SITE_APPROVAL = 'private-page-master-password-v1'
@@ -101,13 +107,13 @@ def _private_system_runtime() -> Path | None:
 
 
 def default_socket() -> Path:
-    if sys.platform == 'darwin':
-        # /tmp is a symlink on macOS; keep the default under the user's real home.
-        return Path.home() / 'Library' / 'Application Support' / 'akdbx' / 'run' / 's'
     trusted = client_trust.load()
     if trusted is not None:
         # A broker in its own account (isolated setup): the administrator names its socket or pipe.
         return trusted['socket']
+    if sys.platform == 'darwin':
+        # /tmp is a symlink on macOS; keep the default under the user's real home.
+        return Path.home() / 'Library' / 'Application Support' / 'akdbx' / 'run' / 's'
     if os.name == 'nt':
         from .windows_rpc import default_pipe
         return default_pipe()
@@ -329,6 +335,43 @@ def _request_timeout(payload: dict) -> int:
     return 240 if action in (*IDENTITY_CREATES, *URL_CHANGES, CROSS_SITE_ACTION, *ENTRY_MOVES, *ENTRY_EDITS, 'edit-card', 'commit-password', secret_cli.COMMAND, *capture_cli.COMMANDS) else 15 if slow else 5
 
 
+def _unit_changing(runner=subprocess.run):
+    """Whether the isolated broker unit of this user (akdbx isolate) stops or starts now."""
+    import pwd
+    try:
+        unit = f'akdbx-{pwd.getpwuid(os.getuid()).pw_name}.service'
+        result = runner(['systemctl', 'is-active', unit], capture_output=True, text=True, timeout=5)
+    except (KeyError, OSError, subprocess.SubprocessError):
+        return False
+    return result.stdout.strip() in {'activating', 'deactivating', 'reloading'}
+
+
+def _lock_through_restart(args, payload, *, clock=time.monotonic, sleep=time.sleep, changing=_unit_changing):
+    """Lock a broker in its own account (Linux), also while its unit restarts.
+
+    The old broker may give its session to the next one (restart_handoff), so a lock that finds no broker
+    tries again until the next one answers; a lock is the same request when it is sent twice. The old
+    broker closes its socket first and then lets the work it took finish, which can take as long as a
+    lock waits for a merge: while the unit stops or starts, the retries go on for that long.
+    """
+    start = moved = clock()
+    while True:
+        try:
+            return request(args.socket, payload, broker_uid=args.broker_uid,
+                           expected_unlock_origin=args.unlock_origin)
+        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError, ProtocolError):
+            # A broker that stops closes its socket and drops the connections it did not take.
+            now = clock()
+            if now - start >= _request_timeout(payload):
+                raise
+            if changing():
+                moved = now
+            elif now - moved >= restart_handoff.WINDOW + 5:
+                # The next broker (Type=simple: "active" at once) had its own start time since the unit moved.
+                raise
+            sleep(0.2)
+
+
 def request(
     socket_path: Path,
     payload: dict,
@@ -354,8 +397,8 @@ def request(
         if os.name == 'nt':
             from .windows_rpc import connect
             if broker_uid is not None:
-                raise ValueError('--broker-uid is a Linux option; Windows takes the broker account from the '
-                                 'trust file of an isolated setup')
+                raise ValueError('--broker-uid is a Linux and macOS option; Windows takes the broker account from '
+                                 'the trust file of an isolated setup')
             # An isolated setup's broker account owns the pipe; else it is a broker of this user and session.
             broker_sid = client_trust.windows_broker_sid()
             if handoff is not None and broker_sid is None:
@@ -373,8 +416,9 @@ def request(
                     reply = receive_message(client)
                 return _validate_response(reply, expected_unlock_origin)
         broker_uid = os.getuid() if broker_uid is None else broker_uid
-        if handoff is not None and (not sys.platform.startswith('linux') or broker_uid == os.getuid()):
-            raise ValueError('a browser connection goes only to a Linux broker in its own account')
+        if handoff is not None and (not (sys.platform.startswith('linux') or sys.platform == 'darwin')
+                                    or broker_uid == os.getuid()):
+            raise ValueError('a browser connection goes only to a Linux or macOS broker in its own account')
         socket_path, runtime_fd = _validate_socket_path(socket_path, broker_uid)
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         client.settimeout(timeout)
@@ -444,15 +488,16 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--socket", type=_socket_option)
     result.add_argument(
         "--broker-uid", type=int,
-        help=("expected operating-system UID of the broker (Linux). Default: the administrator's "
+        help=("expected operating-system UID of the broker (Linux and macOS). Default: the administrator's "
               f"{client_trust.TRUST_DIR}/client-UID.json of an isolated setup, then AKDBX_BROKER_UID, "
               "then your own UID"),
     )
     result.add_argument(
         "--unlock-origin",
         help=("deployment HTTPS origin for private pages. Order: this option, then (not for 'serve') the "
-              "unlock_origin of an isolated setup's trust file (Linux /etc/akdbx/client-UID.json, Windows "
-              "%%ProgramFiles%%\\akdbx\\trust\\client-SID.json), then AKDBX_UNLOCK_ORIGIN, then the "
+              "unlock_origin of an isolated setup's trust file (Linux /etc/akdbx/client-UID.json, macOS "
+              "/private/etc/akdbx/client-UID.json, Windows %%ProgramFiles%%\\akdbx\\trust\\client-SID.json), "
+              "then AKDBX_UNLOCK_ORIGIN, then the "
               "origin of an enabled akdbx relay ('akdbx relay enable'), then https://localhost:9443. "
               "'serve --relay' ignores AKDBX_UNLOCK_ORIGIN and refuses this option unless it is the relay origin"),
     )
@@ -460,6 +505,7 @@ def parser() -> argparse.ArgumentParser:
     card_cli.add_parsers(commands)
     pairing_cli.add_parsers(commands)
     fill_log_cli.add_parsers(commands)
+    approvals_cli.add_parsers(commands)
     write_cli.add_parsers(commands)
     identity_cli.add_parsers(commands)
     extension_host.add_parser(commands)
@@ -469,6 +515,7 @@ def parser() -> argparse.ArgumentParser:
     passkey_cli.add_parsers(commands)
     sms_cli.add_parsers(commands)
     relay_cli.add_parser(commands)
+    codename_cli.add_parser(commands)
     setup_cli.add_parser(commands)
     isolate_cli.add_parser(commands)
     android_cli.add_parser(commands)
@@ -522,9 +569,9 @@ def parser() -> argparse.ArgumentParser:
                              + android_route.CONFIG_ENV + '; default ' + str(android_route.default_config_path())
                              + '); read at each request, so a change needs no restart'))
     start.add_argument('--client-uid', type=int, default=os.environ.get('AKDBX_CLIENT_UID') or None,
-                       help=('Linux, isolated setup: this broker runs in its own account and serves the desktop '
-                             'user with this UID (env AKDBX_CLIENT_UID). Its socket folder gets mode 0711 and its '
-                             'sockets accept only that user and the broker account'))
+                       help=('Linux and macOS, isolated setup: this broker runs in its own account and serves the '
+                             'desktop user with this UID (env AKDBX_CLIENT_UID). Its socket folder gets mode 0711 '
+                             'and its sockets accept only that user and the broker account'))
     start.add_argument('--client-sid', default=os.environ.get('AKDBX_CLIENT_SID') or None,
                        help=('Windows, isolated setup: this broker runs in its own account and serves the desktop '
                              'user with this SID (env AKDBX_CLIENT_SID). Its pipes let only that user, the broker '
@@ -598,7 +645,7 @@ def parser() -> argparse.ArgumentParser:
         help_text = {
             'create-entry': 'prepare a private new-entry form with either all destination fields or none',
             'create-sso-entry': 'save a Google, GitHub or Apple SSO identity (no password form)',
-            'create-passwordless-entry': 'save an email-code identity (no password or saved code)',
+            'create-passwordless-entry': 'save an email-code or passkey-only identity (no password or saved code)',
             'generate-password': 'stage a broker-generated password for an existing entry',
             'generate-entry': 'stage a broker-generated password for a new entry',
             'setup-totp': 'import an authenticator key through a private page for an existing entry; never pass keys on the command line',
@@ -614,7 +661,10 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument('--auth-method', required=True, choices=SSO_AUTH_METHODS,
                                  help='verified SSO provider (apple: Sign in with Apple; broker 0.61.9+); no separate site password')
         if name == 'create-passwordless-entry':
-            command.add_argument('--auth-method', required=True, choices=('email_code',), help='verified native email-code sign-in; no separate site password; never save the code')
+            command.add_argument('--auth-method', required=True, choices=PASSWORDLESS_AUTH_METHODS,
+                                 help='email_code: verified native email-code sign-in, never save the code; '
+                                      'passkey: the site signs in only with a passkey (broker 0.96.0+), then register '
+                                      'it with pin-passkey --mode create; no separate site password')
         if name in ('generate-password', 'generate-entry'):
             command.add_argument('--length', type=int, default=24)
             command.add_argument('--symbols', default='!@#$%*-_+=?', help='allowed ASCII punctuation; empty for letters and digits')
@@ -672,6 +722,8 @@ def parser() -> argparse.ArgumentParser:
     for command in (fill, generated, totp):
         command.add_argument('--target', required=True, help='fresh single-use pin-target token; no global fallback')
     commands.add_parser("lock", help="lock the vault and keep the broker running")
+    commands.add_parser("lock-watch", help=("macOS, isolated setup: run in your login session; the broker in its own "
+                                            "account locks when this session locks its screen or sleeps"))
     commands.add_parser("status", help="check broker status")
     new_link = commands.add_parser(
         "new-unlock-link",
@@ -971,7 +1023,21 @@ def _refresh_relay(args, config, store):
     A failed check keeps the saved values (one warning); it never stops the
     start. Return ``(config, changes)``.
     """
-    result = relay_module.refresh(store, config)
+    # A restart hand-off must reach the new lock watch within its window: the relay check then waits less.
+    pending = sys.platform.startswith('linux') and restart_handoff.pending()
+    if pending:
+        # One deadline for the whole check (name lookup, every address, the second endpoint). The check only
+        # fetches; this start saves what it uses, so a late answer changes nothing.
+        done = []
+        worker = threading.Thread(target=lambda: done.append(relay_module.refresh(
+            store, config, timeout=restart_handoff.RELAY_TIMEOUT, save=False)), daemon=True,
+            name='akdbx-relay-check')
+        worker.start()
+        worker.join(restart_handoff.RELAY_DEADLINE)
+        result = relay_module.commit(store, config, done[0]) if done else relay_module.Refresh(
+            config, (), 'the relay did not answer in time at a restart; keeping the saved values')
+    else:
+        result = relay_module.refresh(store, config)
     if result.warning:
         print('akdbx relay: warning: ' + result.warning, file=sys.stderr)
     for change in result.changes:
@@ -1046,8 +1112,8 @@ def main(argv: list[str] | None = None) -> int:
         print(url_error, file=sys.stderr)
         return 2
     if os.name == 'nt' and args.broker_uid is not None:
-        print('--broker-uid applies only to Linux; Windows takes the broker account from the trust file of an '
-              'isolated setup', file=sys.stderr)
+        print('--broker-uid applies only to Linux and macOS; Windows takes the broker account from the trust file '
+              'of an isolated setup', file=sys.stderr)
         return 2
     if os.name != 'nt' and args.broker_uid is None:
         try:
@@ -1083,6 +1149,12 @@ def main(argv: list[str] | None = None) -> int:
         return relay_cli.run(args, lambda: request(args.socket, {'action': 'relay-status'},
                                                    broker_uid=args.broker_uid,
                                                    expected_unlock_origin=args.unlock_origin))
+    if args.command == codename_cli.COMMAND:
+        return codename_cli.run(args, lambda payload: request(
+            args.socket, payload, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin))
+    if args.command == 'lock-watch':
+        from . import lock_watch
+        return lock_watch.run(Path(args.socket), args.broker_uid)
     if args.command == "serve":
         try:
             # Before any socket or state folder exists: a broker in its own account serves this user.
@@ -1143,6 +1215,9 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         print('could not block other programs of this user from reading the broker memory; '
               'the broker did not start', file=sys.stderr)
         return 2
+    # A broker in its own account takes the session that the last broker of its unit gave, and removes it
+    # from systemd's store at once (restart_handoff). Any other broker only drops such a descriptor.
+    handoff_notifier, handoff = restart_handoff.take() if sys.platform.startswith('linux') else (None, None)
     if sys.platform == 'darwin':
         from .macos import prepare_runtime, macos_page_socket
         try:
@@ -1222,6 +1297,12 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
                                 or is_loopback_origin(args.unlock_url or args.unlock_origin)):
             print('a loopback unlock origin or --local-port needs --tls-cert and --tls-key', file=sys.stderr)
             return 2
+        route = devtools_handoff.windows_default_route(args.default_fill_route, args.password_browser_profile,
+                                                      args.card_browser_profile, args.browser_profile_root)
+        if route != args.default_fill_route:
+            print('a broker in its own account on macOS with no CDP profile fills web pages over the extension '
+                  'route by default', file=sys.stderr)
+            args.default_fill_route = route
         try:
             if sys.platform == 'darwin':
                 from .macos import NoWindowDelivery
@@ -1300,22 +1381,24 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         except (OSError, ValueError, RuntimeError):
             print('could not start the SSH agent endpoint; check that no other broker uses it and that its '
                   'folder is private; the broker runs without it', file=sys.stderr)
-    from .runtime import service_stop
+    from .runtime import service_stop, client_uid
     stop = service_stop()
+    terminated = None
+    if handoff_notifier is not None:
+        # The handler only asks the accept loop to end; the hand-off runs in this thread after it.
+        terminated = threading.Event()
+        signal.signal(signal.SIGTERM, lambda *_: terminated.set())
     if stop is None:
         # A Windows service says so once its pipe listens (windows_service).
         print(f"Broker ready at {args.socket}; Ctrl-C locks it.", file=sys.stderr)
-    try:
-        from .desktop_lock import watch_locks
-        with watch_locks(broker):
-            if stop is None:
-                serve(args.socket, broker)
-            else:
-                # A Windows service (windows_service) ends the broker with its stop event.
-                serve(args.socket, broker, stop)
-    except KeyboardInterrupt:
-        print("\nBroker locked.", file=sys.stderr)
-    finally:
+    given = None
+    stopped = False
+
+    def stop_servers():
+        nonlocal stopped
+        if stopped:
+            return
+        stopped = True
         if agent_server is not None:
             agent_server.stop()
         if relay_client is not None:
@@ -1323,6 +1406,46 @@ def _serve(args, database, keyfile, relay_config, relay_store, relay_moved=()) -
         broker.passwords.close()
         unlock_server.shutdown()
         unlock_server.server_close()
+    try:
+        from .desktop_lock import watch_locks
+        with watch_locks(broker):
+            try:
+                if handoff is not None:
+                    restart_handoff.start_restore(broker, handoff, database, keyfile, open_vault_with_password,
+                                                  client_uid=client_uid())
+                    handoff = None
+                if stop is None and terminated is None:
+                    serve(args.socket, broker)
+                else:
+                    # A Windows service (windows_service) ends the broker with its stop event.
+                    serve(args.socket, broker, stop if terminated is None else terminated)
+                if terminated is not None and terminated.is_set():
+                    # The socket is closed and its requests are done; the lock watch still runs.
+                    # The relay client can take seconds to stop: before the capture, so the hand-off window
+                    # does not include it. The lock watch still runs.
+                    if relay_client is not None:
+                        relay_client.stop()
+                        relay_client = None
+                    captured = restart_handoff.capture(broker, database, keyfile, client_uid())
+                    if captured is not None:
+                        session, given = captured
+                        if restart_handoff.give(broker, handoff_notifier, session, given):
+                            print('Broker locked. A restart of this unit keeps the session; a stop drops it.',
+                                  file=sys.stderr)
+            finally:
+                # The lock watch runs until the servers are down, so a lock in that time still counts.
+                stop_servers()
+    except KeyboardInterrupt:
+        print("\nBroker locked.", file=sys.stderr)
+    finally:
+        try:
+            stop_servers()
+        finally:
+            # After the lock watch has ended and its pending lock calls are done.
+            if given is not None and (broker.lock_count != given or not getattr(broker, 'lock_watch_stopped', True)):
+                # A lock request came after the hand-off, or a lock source may still send one: take the session
+                # back before this broker exits.
+                restart_handoff.withdraw(handoff_notifier)
     return 0
 
 
@@ -1336,6 +1459,9 @@ def _command(args, *, blank_entry: bool) -> int:
     if args.command in write_cli.COMMANDS:
         return write_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
                                                          expected_unlock_origin=args.unlock_origin))
+    if args.command in approvals_cli.COMMANDS:
+        return approvals_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
+                                                             expected_unlock_origin=args.unlock_origin))
     if args.command in fill_log_cli.COMMANDS:
         return fill_log_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
                                                             expected_unlock_origin=args.unlock_origin))
@@ -1710,7 +1836,7 @@ def _command(args, *, blank_entry: bool) -> int:
                     or not isinstance(methods, list) or not all(isinstance(method, str) for method in methods)
                     or args.auth_method not in methods):
                 minimum = (('0.61.9' if args.auth_method == 'apple' else '0.8.1') if args.command == 'create-sso-entry'
-                           else '0.9.1')
+                           else '0.96.0' if args.auth_method == 'passkey' else '0.9.1')
                 print(json.dumps({'ok': False, 'error': f'broker lacks {identity_kind} identity protocol 1 for the requested method; require broker {minimum} or newer; {identity_kind} creation not sent'}))
                 return 1
         if cross_site:
@@ -1805,11 +1931,15 @@ def _command(args, *, blank_entry: bool) -> int:
             except devtools_handoff.Unavailable as exc:
                 print(json.dumps({'ok': False, 'error': str(exc)}))
                 return 1
-        response = request(
-            args.socket, payload, broker_uid=args.broker_uid,
-            expected_unlock_origin=args.unlock_origin,
-            **({'before_send': mark_send} if track_send else {}), **reply, **handoff,
-        )
+        if args.command == 'lock' and sys.platform.startswith('linux') and \
+                devtools_handoff.other_account(args.broker_uid):
+            response = _lock_through_restart(args, payload)
+        else:
+            response = request(
+                args.socket, payload, broker_uid=args.broker_uid,
+                expected_unlock_origin=args.unlock_origin,
+                **({'before_send': mark_send} if track_send else {}), **reply, **handoff,
+            )
     except (FileNotFoundError, ConnectionRefusedError):
         print("broker is not running", file=sys.stderr)
         return 2

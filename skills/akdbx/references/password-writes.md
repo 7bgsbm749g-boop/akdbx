@@ -12,7 +12,7 @@ Password workflows in this guide require CLI and broker version **0.12.0 or newe
 and the delivery capabilities below; 0.17.0 added this workflow on native
 Windows. All browser password fills require [DOM password protocol 1](target-fill.md).
 Native email-code creation requires **0.9.1** and its separate passwordless
-protocol below. Passwordless SSO creation requires CLI and broker **0.8.1 or
+protocol below; a passkey-only account (`--auth-method passkey`) requires **0.96.0**. Passwordless SSO creation requires CLI and broker **0.8.1 or
 newer** plus the exact capabilities below. Locate the absolute CLI path in
 private deployment configuration and set `AKDBX_UNLOCK_ORIGIN` to the trusted
 deployment origin. Examples below abbreviate the CLI as `akdbx`; use its
@@ -267,7 +267,7 @@ Do not invent/copy/generate a password to make `create-entry` accept the account
 Check `akdbx --version` and `akdbx status`. Require CLI/broker **0.9.1 or newer**,
 `passwordless_identity_supported: true`, integer
 `passwordless_identity_protocol: 1`, and `email_code` in
-`passwordless_auth_methods` (currently only `email_code`). Also require
+`passwordless_auth_methods` (`email_code`; from 0.96.0 also `passkey`). Also require
 `locked: false`, `writes_available: true`, `recovery_required: false`.
 The CLI checks this separate capability before sending creation. An existing
 0.9.0 broker advertises only Google/GitHub SSO protocol 1 and is refused;
@@ -321,6 +321,44 @@ version, running broker version and all passwordless/write capabilities; reread
 this skill/reference, search for duplicates, then save the already authorized
 identity once. Verify fresh search metadata. Website sign-in remains a separate
 non-secret check owned by the parent; a vault receipt does not prove sign-in.
+
+## Passwordless passkey-only records (0.96.0)
+
+Use this when the site's only sign-in is a WebAuthn passkey: no password, no
+SSO provider and no emailed code. The entry holds the account metadata and no
+password; `pin-passkey --mode create` then registers the passkey into it.
+
+Require CLI/broker **0.96.0 or newer**, `passwordless_identity_supported: true`,
+integer `passwordless_identity_protocol: 1`, and `passkey` in
+`passwordless_auth_methods`, plus `locked: false`, `writes_available: true` and
+`recovery_required: false`. The CLI checks the running broker's list before it
+sends; a 0.95.0 or older broker lists only `email_code` and the CLI refuses
+with "require broker 0.96.0 or newer". Sent directly, such a broker answers
+`passwordless auth_method must be email_code` and saves nothing.
+
+```bash
+akdbx create-passwordless-entry \
+  --title 'VERIFIED_SITE_TITLE' --username 'ACCOUNT_NAME' \
+  --url 'https://verified.example.test/login' --group 'EXACT_EXISTING_GROUP' \
+  --auth-method passkey
+```
+
+The same metadata, duplicate, write safety, backup and recovery checks as the
+email-code record apply. Success returns `ok: true`, `state: "saved"`, the
+supplied `metadata`, `auth_method: "passkey"` and `passwordless: true`. The
+encrypted record has an empty Password field, `akdbx.passwordless: "v1"`,
+`akdbx.auth-method: "passkey"` and notes
+`Sign-in method: Passkey. No separate site password.` Search adds
+`passwordless: true` and `auth_method: "passkey"`; login/password fills and
+password updates/generation refuse it; username-only fill works. Brokers older
+than 0.96.0 read the marker as passwordless with `auth_method: "unknown"` and
+also refuse password fills.
+
+Next, register the passkey: search for a fresh handle and follow
+[passkey-only accounts](passkeys.md#passkey-only-accounts-0960)
+(`pin-passkey --mode create`, `passkey-result`, `commit-passkey
+--site-accepted`; the first commit needs no `--replace`). Search then shows
+`passkey_configured: true` next to the passwordless flags.
 
 ## Passwordless SSO identity records (0.8.1)
 

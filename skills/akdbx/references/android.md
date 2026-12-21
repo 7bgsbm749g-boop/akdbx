@@ -472,8 +472,11 @@ guide.
 Pairing (the user always approves on a private page; unlike a web-view sign-in,
 there is no Digital Asset Links shortcut):
 
-1. The app shows a public device code. On the broker computer run `akdbx
-   android pair CODE`. By itself this allows only passkey sign-in (`get`). Add
+1. The app shows a public device code, such as `ABCD-EFGH` (an app or broker
+   older than 0.97.0: 32 hexadecimal digits, which the command still takes). On
+   the broker computer run `akdbx android pair CODE`. The short code works for
+   30 minutes after the app showed it; after that, or after a broker restart,
+   the user selects **Show device code** again. By itself this allows only passkey sign-in (`get`). Add
    `--register` to allow new passkeys (`create`) and `--passwords` to allow
    passwords and current authenticator codes; `--register` needs a writable
    broker vault. The receipt returns a private `pairing_url` valid for ten

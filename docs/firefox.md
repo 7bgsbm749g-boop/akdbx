@@ -236,7 +236,7 @@ its manifest as a temporary add-on. Register `org.akdbx.private_import` with
 `akdbx-browser-import install-host --browser firefox --origin ORIGIN`, adding
 `--socket CAPTURE_SOCKET` on Linux and macOS. Its host allows only
 `private-import@akdbx.org`. The user confirms the account on the private page
-before saving. See [private import](../skills/akdbx/references/private-import.md).
+before saving. See [private import](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/private-import.md).
 
 From fill extension 0.11.1, a card or address field inside a clipped drawer
 can pass the inset check in Firefox. The extension checks open and closed shadow
@@ -272,12 +272,12 @@ no hit test. The DOM hit test
 (`elementFromPoint`) skips a click-through cover (`pointer-events: none`,
 `inert`, a popover `::backdrop`), as the Chromium CDP route does from 0.61.4,
 so no route refuses such a cover. See
-[Visibility checks](../README.md#visibility-checks-what-they-stop).
+[Visibility checks](security.md#visibility-checks-what-they-stop).
 
 Fill extension 0.5.0 to 0.15.x had an experimental Enhanced security pixel
 check with tab screenshots. Fill extension 0.16.0 (after akdbx 0.52.0) removes
 it, with its settings page and its `<all_urls>` request
-([why](../skills/akdbx/references/extension.md#removed-enhanced-security)). A
+([why](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md#removed-enhanced-security)). A
 temporary add-on that was granted `<all_urls>` keeps the grant after a reload
 with the new build, until Firefox exits (tested with Firefox 161). 0.16.0 never
 uses it, and the QR check above still refuses a tainted canvas.

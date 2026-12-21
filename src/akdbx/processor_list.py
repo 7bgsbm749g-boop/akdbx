@@ -7,9 +7,10 @@ processors"): its Notes hold one origin per line, so the user can read and
 delete them in KeePassXC, and it syncs and stays encrypted with the vault. It
 is never a settings file on disk. Only the user's approval on a private page,
 with the master password, adds a line (``approval_web``), so an agent can
-never approve its own request. One approval is for one origin, for every card
-and every shop; each fill stays bound to the checkout page that the agent
-verified.
+never approve its own request. One approval is for the processor's whole site:
+the approved origin covers every HTTPS origin of its registrable domain on the
+default port (``card_processor.approved_covers``), for every card and every
+shop; each fill stays bound to the checkout page that the agent verified.
 
 A trusted user can also send an origin to the built-in list. The submission
 is signed with a dedicated key in the vault ("akdbx: card processor
@@ -30,14 +31,17 @@ import struct
 from datetime import datetime, timezone
 from importlib import resources
 
-from .card_processor import PROCESSOR_ORIGINS, processor_origin
+from .card_processor import PROCESSOR_ORIGINS, approved_covers, processor_origin
 from .processor_records import ACTIONS, MESSAGE_HEADER, NAMESPACE, TIME, RecordError, message as _message
 from .versions import live_entries
 
 LIST_TITLE = 'akdbx: approved payment processors'
 LIST_MARKER = 'akdbx.approved-processors'
+# The header of lists that releases before 0.98.0 created; an approval replaces it with LIST_HEADER.
+OLD_HEADER_LINE = 'One address per line. Delete a line to withdraw an approval.'
 LIST_HEADER = ('Payment processor addresses that akdbx may fill card fields into, on any shop.\n'
-               'One address per line. Delete a line to withdraw an approval.')
+               'One address per line; each covers its company\'s whole site (an address with a port covers only '
+               'itself). To withdraw a site, delete every line of that site.')
 KEY_TITLE = 'akdbx: card processor submission key'
 KEY_MARKER = 'akdbx.submission-key'
 KEY_PRIVATE = 'akdbx.submission-key.private'
@@ -148,7 +152,10 @@ def append_origin(vault, origin, shop, when):
         raise ListError('your approved processor list is full')
     else:
         entry.save_history()
-    notes = (entry.notes or '').rstrip('\n')
+    lines = (entry.notes or '').rstrip('\n').split('\n')
+    # Only akdbx's own old header line changes; every other line stays as the user left it.
+    lines = [LIST_HEADER.split('\n')[1] if line == OLD_HEADER_LINE else line for line in lines]
+    notes = '\n'.join(lines)
     entry.notes = (notes + '\n' if notes else '') + add_line(origin, shop, when)
     return entry
 
@@ -295,6 +302,7 @@ def submission_state(vault, origin, remove):
         return 'remove'
     if origin in PROCESSOR_ORIGINS:
         raise ListError('this processor is already on the built-in list')
-    if origin not in vault_origins(vault):
+    # The built-in list stays exact; any origin that the user's list covers (its site) may be sent.
+    if not approved_covers(origin, vault_origins(vault)):
         raise ListError('send only a processor that is on your approved list in the vault')
     return 'add'

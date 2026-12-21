@@ -26,6 +26,10 @@ import javax.crypto.spec.SecretKeySpec
 
 val Context.vaultFile get() = File(noBackupFilesDir, "device.kdbx")
 private const val PREFIX = "KPEX_PASSKEY_"
+// akdbx's provider ID in new credentials; the desktop broker writes the same value.
+internal val AAGUID: ByteArray = UUID.fromString("dc7e23c2-babe-49f3-a060-9b92e818e504").let {
+    ByteBuffer.allocate(16).putLong(it.mostSignificantBits).putLong(it.leastSignificantBits).array()
+}
 private val excluded = setOf("akdbx.card", "akdbx.identity", "akdbx.secret-record", "akdbx.version-capsules")
 private val passwordless = setOf("akdbx.passwordless", "akdbx.passwordless-sso", "akdbx.auth-method")
 private fun Entry.field(name: String) = fields[name]?.content.orEmpty()
@@ -251,7 +255,7 @@ internal class Local private constructor(
             .Add(-2, point.affineX.toByteArray().fixed()).Add(-3, point.affineY.toByteArray().fixed()).EncodeToBytes()
         val id = ByteArray(32).also(SecureRandom()::nextBytes)
         val result = response(request, options, rp, id.url64(), 0x4d) { body, auth, _ ->
-            val data = auth + ByteArray(16) + byteArrayOf(0, 32) + id + cose
+            val data = auth + AAGUID + byteArrayOf(0, 32) + id + cose
             val attestation = CBORObject.NewMap().Add("fmt", "none").Add("attStmt", CBORObject.NewMap())
                 .Add("authData", data).EncodeToBytes()
             body.put("attestationObject", attestation.url64()).put("authenticatorData", data.url64())

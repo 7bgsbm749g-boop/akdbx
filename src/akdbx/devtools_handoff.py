@@ -1,4 +1,4 @@
-"""CDP pins of a broker in its own account: Linux (0.77.0) and Windows (0.84.0).
+"""CDP pins of a broker in its own account: Linux (0.77.0), Windows (0.84.0) and macOS (0.93.0).
 
 A broker in its own account (``serve --client-uid``) cannot open the desktop
 user's Chrome profile, and Chrome's DevTools port belongs to that user. So for
@@ -6,7 +6,8 @@ each CDP pin request, the ``akdbx`` CLI of the desktop user reads
 ``DevToolsActivePort`` of the profile that the broker names (or of the chosen
 slot), connects to Chrome's loopback port, checks with the kernel that the
 server side of that connection belongs to the user, and passes the connected
-socket with the request (SCM_RIGHTS on the broker's Unix socket). The CLI
+socket with the request (SCM_RIGHTS on the broker's Unix socket; on macOS the
+kernel table of TCP connections names the server side's owner). The CLI
 writes nothing on that socket, closes its copy right after the send and never
 receives a value: the broker does the WebSocket handshake itself, writes every
 value to Chrome directly, and keeps every check of the CDP route. The pin keeps
@@ -63,6 +64,15 @@ MISSING = ('browser connection missing: a broker in its own account gets the Chr
            '0.77.0 or newer of the desktop user; pin again with that CLI')
 WINDOWS_MISSING = ('browser connection missing: a broker in its own account on Windows gets the Chrome connection '
                    'from the akdbx CLI 0.84.0 or newer of the desktop user; pin again with that CLI')
+MACOS_MISSING = ('browser connection missing: a broker in its own account on macOS gets the Chrome connection '
+                 'from the akdbx CLI 0.93.0 or newer of the desktop user; pin again with that CLI')
+# A macOS broker in its own account of 0.87.0 to 0.92.0 takes no browser connection: it refuses each CDP pin so
+# (browser_slots.MESSAGES).
+MACOS_UNAVAILABLE = ('browser connection missing: CDP pins are not yet available with a broker in its own account on '
+                     'macOS; pin with --route extension')
+# The same for the requests that only CDP serves: capture-page-shape and a read pin in a child frame.
+MACOS_CDP_ONLY = ('browser connection missing: capture-page-shape and reads in a child frame need CDP, which is not '
+                  'yet available with a broker in its own account on macOS')
 # Routes that reach the desktop directly. A broker in its own account refuses them before any work.
 WINDOW_REFUSAL = 'autofill not started: window pins are not available with a broker in its own account'
 NATIVE_REFUSAL = 'autofill not started: native field pins are not available with a broker in its own account'
@@ -78,6 +88,8 @@ OLD_BROKER = ('the broker runs in its own account and lacks CDP handoff protocol
               'newer; request not sent')
 WINDOWS_OLD_BROKER = ('the broker runs in its own account and lacks CDP handoff protocol 1; require broker 0.84.0 '
                       'or newer on Windows; request not sent')
+MACOS_OLD_BROKER = ('the broker runs in its own account and lacks CDP handoff protocol 1; require broker 0.93.0 '
+                    'or newer on macOS; request not sent')
 PROFILE_REFUSAL = ('browser connection not made: the CDP profile or its DevToolsActivePort is missing or fails the '
                    'checks of this user (start Chrome with umask 077 and --remote-debugging-port=0); '
                    'request not sent')
@@ -120,27 +132,30 @@ def refusal(action):
 
 
 def windows_default_route(default_route, *configured):
-    """``default_route``, but ``extension`` for a Windows broker in its own account with no CDP profile or slot root.
+    """``default_route``, but ``extension`` for a Windows or macOS broker in its own account with no CDP profile or
+    slot root.
 
-    ``configured``: its password and card profiles and its slot root. A service command written by hand (docs/windows.md)
-    names none of them, and 0.79.0-0.83.0 sent its pins to the extension; akdbx isolate names its route.
+    ``configured``: its password and card profiles and its slot root. A service command written by hand (docs/windows.md,
+    docs/macos.md) names none of them, and 0.79.0-0.83.0 on Windows and 0.87.0-0.92.0 on macOS sent its pins to the
+    extension; akdbx isolate names its route.
     """
-    if (os.name == 'nt' and serves_another_user() and default_route == 'cdp'
+    if (serves_another_user() and default_route == 'cdp' and (sys.platform == 'darwin' or os.name == 'nt')
             and all(value is None for value in configured)):
         return 'extension'
     return default_route
 
 
 def broker_refuses_cdp(caps: dict) -> bool:
-    """CLI side: a Windows broker in its own account of 0.79.0 to 0.83.0, which refuses CDP pins itself with
-    WINDOWS_CDP_REFUSAL."""
+    """CLI side: a Windows broker in its own account of 0.79.0 to 0.83.0, or a macOS one of 0.87.0 to 0.92.0,
+    which refuses CDP pins itself (WINDOWS_CDP_REFUSAL, MACOS_UNAVAILABLE)."""
     return caps.get('broker_own_account') is True and type(caps.get('cdp_handoff_protocol')) is not int
 
 
 def broker_refuses_sinks(caps: dict) -> bool:
     """CLI side: a Windows broker in its own account without the sink pipe (0.79.0 to 0.84.0), which refuses
-    deliveries."""
-    return caps.get('broker_own_account') is True and caps.get('windows_secret_sink_pipe') is not True
+    deliveries. A macOS broker in its own account delivers to its sinks."""
+    return (os.name == 'nt' and caps.get('broker_own_account') is True
+            and caps.get('windows_secret_sink_pipe') is not True)
 
 
 def restrict(caps: dict) -> dict:
@@ -166,8 +181,13 @@ def own_account(caps: dict) -> bool:
 
 
 def accepts_from(peer_uid: int) -> bool:
-    """Linux: a socket may come only from the desktop user that this broker in its own account serves."""
-    return sys.platform.startswith('linux') and serves_another_user() and peer_uid == client_uid()
+    """Linux and macOS: a socket may come only from the desktop user that this broker in its own account serves."""
+    return _passes_descriptors() and serves_another_user() and peer_uid == client_uid()
+
+
+def _passes_descriptors() -> bool:
+    """A Unix socket that carries descriptors (SCM_RIGHTS): Linux and macOS."""
+    return sys.platform.startswith('linux') or sys.platform == 'darwin'
 
 
 def route(request: dict, default_route) -> str | None:
@@ -284,8 +304,11 @@ def checked_socket(fd: int) -> socket.socket:
             cdp_peer.verify_lent(connection)
             return connection
         # TCP only: a UDP socket with the same two ports as a connection of the user would pass the
-        # kernel's table of TCP connections.
-        if connection.getsockopt(socket.SOL_SOCKET, socket.SO_PROTOCOL) != socket.IPPROTO_TCP:
+        # kernel's table of TCP connections. macOS has no SO_PROTOCOL; there an IPv4 stream socket is TCP.
+        if sys.platform == 'darwin':
+            if connection.family != socket.AF_INET or connection.type != socket.SOCK_STREAM:
+                raise TargetError()
+        elif connection.getsockopt(socket.SOL_SOCKET, socket.SO_PROTOCOL) != socket.IPPROTO_TCP:
             raise TargetError()
         connection.settimeout(2)
         # IPv4, connected (getpeername raises otherwise), both ends 127.0.0.1, and the kernel names the
@@ -341,14 +364,15 @@ class PassedDevTools:
 def capabilities(broker) -> dict:
     """For a broker in its own account: the handoff protocol and the profile that each pin request uses.
 
-    A Windows broker also says that it runs in its own account (an older one names no handoff protocol).
+    A Windows or macOS broker also says that it runs in its own account (an older one names no handoff protocol).
     """
     if not serves_another_user():
         return {}
     sources = {'pin-password-target': broker.passwords.profile, 'list-password-frames': broker.passwords.profile,
                'pin-card-target': broker.card_targets.profile, 'capture-page-shape': broker.card_targets.profile,
                'pin-identity-target': broker.identity_targets.profile, 'pin-code-target': broker.code_targets.profile}
-    return {'cdp_handoff_protocol': PROTOCOL, **({'broker_own_account': True} if os.name == 'nt' else {}),
+    return {'cdp_handoff_protocol': PROTOCOL,
+            **({'broker_own_account': True} if os.name == 'nt' or sys.platform == 'darwin' else {}),
             # Absolute, as the transports read them (a relative path is the broker's working folder).
             'cdp_handoff_profiles': {action: os.path.abspath(os.fspath(path)) for action, path in sources.items()
                                      if path is not None}}
@@ -404,8 +428,9 @@ def connect(profile, action, broker_uid) -> tuple[socket.socket, str]:
 def other_account(broker_uid) -> bool:
     """CLI side: the broker runs in another account, so CDP pin requests pass a socket.
 
-    Linux: ``--broker-uid`` names another user. Windows: the trust file of an isolated
-    setup names the broker account (a trust file that fails its checks: the request refuses).
+    Linux and macOS: ``--broker-uid`` (or the trust file of an isolated setup) names another
+    user. Windows: the trust file of an isolated setup names the broker account (a trust file
+    that fails its checks: the request refuses).
     """
     if os.name == 'nt':
         from .client_trust import TrustError, windows_broker_sid
@@ -413,7 +438,7 @@ def other_account(broker_uid) -> bool:
             return windows_broker_sid() is not None
         except TrustError:
             return False
-    return sys.platform.startswith('linux') and broker_uid is not None and broker_uid != os.getuid()
+    return _passes_descriptors() and broker_uid is not None and broker_uid != os.getuid()
 
 
 def client_handoff(broker_uid, caps: dict, payload: dict, chosen_route) -> dict:
@@ -421,14 +446,15 @@ def client_handoff(broker_uid, caps: dict, payload: dict, chosen_route) -> dict:
 
     For a broker in another account, on the CDP route, this connects to Chrome, adds
     FIELD (and the explicit route) to ``payload`` and returns ``{'handoff': socket}``
-    for ``request()``, which passes it (Linux) or lends it (Windows) and closes it.
+    for ``request()``, which passes it (Linux and macOS) or lends it (Windows) and closes it.
     Raises Unavailable with the refusal to print; nothing is sent then.
     """
     action = payload.get('action')
     if not other_account(broker_uid) or action not in ACTIONS or chosen_route != 'cdp':
         return {}
     if type(caps.get('cdp_handoff_protocol')) is not int or caps['cdp_handoff_protocol'] != PROTOCOL:
-        raise Unavailable(WINDOWS_OLD_BROKER if os.name == 'nt' else OLD_BROKER)
+        raise Unavailable(WINDOWS_OLD_BROKER if os.name == 'nt' else MACOS_OLD_BROKER if sys.platform == 'darwin'
+                          else OLD_BROKER)
     profile = _profile(caps, payload)
     if profile is None:
         return {}  # No slot or no profile: the broker refuses with its own message.

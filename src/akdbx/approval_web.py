@@ -114,6 +114,8 @@ class ProcessorPage:
         from .processor_list import site_of
         self.mode, self.origin = op.values['mode'], op.values['origin']
         self.shop, self.site = op.values.get('shop'), site_of(self.origin) or self.origin
+        # An origin with a port covers only itself (card_processor.approved_covers).
+        self.whole_site = urlsplit(self.origin).port is None
         self.title = {'approve': 'Approve a payment processor',
                       'send-add': "Submit a payment processor to the built-in list",
                       'send-remove': "Request removal from the built-in processor list"}[self.mode]
@@ -133,11 +135,18 @@ class ProcessorPage:
             rows = _rows((('Payment processor', (self.site,)), ('Exact address', self.origin),
                           ('Where the agent met it', self.shop + ' (as the agent reports)')))
             return (f'<p>An agent asks to let card details go to a payment processor\'s card form.</p>{rows}'
-                    f'<p>If you approve, the broker may fill card fields in card frames from <strong>{origin}</strong> '
-                    '(the company <strong>' + site + '</strong>) on any shop, for every card. Each fill still goes '
+                    + (f'<p>If you approve, the broker may fill card fields (and checkout address fields when an '
+                       f'agent asks for them) in frames from every HTTPS address of <strong>{site}</strong> on the '
+                       f'standard port (this one: <strong>{origin}</strong>) on any shop, for every card. '
+                       if self.whole_site else
+                       f'<p>If you approve, the broker may fill card fields (and checkout address fields when an '
+                       f'agent asks for them) in frames from <strong>{origin}</strong> only (the company <strong>'
+                       + site + '</strong>) on any shop, for every card. ')
+                    + 'Each fill still goes '
                     'only to the checkout page that the agent verified. Approve only if you know that this company '
                     'takes card payments for shops. You can remove it later in KeePassXC: the entry '
-                    '\u201cakdbx: approved payment processors\u201d, one line per address.</p>')
+                    '\u201cakdbx: approved payment processors\u201d, one line per address; to withdraw a site, '
+                    'delete every line of that site.</p>')
         rows = _rows((('Payment processor', (self.site,)), ('Exact address', self.origin)))
         if self.mode == 'send-add':
             what = ('add this address to akdbx\'s built-in list, for all users. '
@@ -155,7 +164,8 @@ class ProcessorPage:
 
     def approved(self):
         if self.mode == 'approve':
-            return (f'Approved. The broker can now fill card fields in frames from {self.origin}. '
+            where = f'{self.site} addresses' if self.whole_site else self.origin
+            return (f'Approved. The broker can now fill card fields in frames from {where}. '
                     'You may close this page.')
         return 'Approved and signed. The agent opens the pull request now. You may close this page.'
 
@@ -224,7 +234,7 @@ def _read_form(handler, writes):
 def handle_approval(handler, state) -> bool:
     from .unlock_keys import ChallengeChanged, held_keys_match, vault_seed
     from .hardware_key import HardwareKeyError
-    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, NO_CHALLENGE, _page, _submit, computer_name,
+    from .web_unlock import (HARDWARE_CHANGED, KEY_FIELDS, NO_CHALLENGE, _page, _submit, display_name,
                              hardware_problem, keys_section, parse_unlock_body, unlock_credentials)
     from .writes import expiry_text
     page_kind = PAGES.get(urlsplit(handler.path).path)
@@ -237,8 +247,10 @@ def handle_approval(handler, state) -> bool:
     page = None
 
     def send(status, body, title=None):
-        # A processor page names its own mode in the title.
-        handler._send(status, _page(title or getattr(page, 'title', None) or page_kind.title, body))
+        # A processor page names its own mode in the title. Only a page of a pending request
+        # (``page``, set once the token matched one) names the broker.
+        handler._send(status, _page(title or getattr(page, 'title', None) or page_kind.title, body,
+                                    named=page is not None))
 
     def current():
         """The pending request of this token; call under the vault lock."""
@@ -417,7 +429,7 @@ def handle_approval(handler, state) -> bool:
                 # No response, or one for another challenge: not a failed attempt.
                 state.cancel_attempt(attempt)
                 send(HTTPStatus.CONFLICT, form(HARDWARE_CHANGED if isinstance(exc, ChallengeChanged)
-                                               else hardware_problem(exc, computer_name())))
+                                               else hardware_problem(exc, display_name())))
                 return True
             except Exception:
                 state.cancel_attempt(attempt)

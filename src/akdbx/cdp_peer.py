@@ -103,7 +103,7 @@ def _windows_peer(local, remote, deadline):
         handle.Close()
 
 
-def _darwin_peer(local, remote, deadline):
+def _darwin_peer(local, remote, deadline, uid=None):
     # XNU tcp_pcblist64 takes the socket lock while copying both the tuple and
     # xsocket64.so_uid (the socket credential). No PID lookup or accept is needed.
     sysctl = ctypes.CDLL(None, use_errno=True).sysctlbyname
@@ -118,10 +118,12 @@ def _darwin_peer(local, remote, deadline):
     if (time.monotonic() >= deadline or sysctl(name, data, ctypes.byref(size), None, 0)
             or not 48 <= size.value <= len(data)):
         raise PeerError()
-    _darwin_rows(memoryview(data).cast('B')[:size.value], local, remote, deadline)
+    _darwin_rows(memoryview(data).cast('B')[:size.value], local, remote, deadline, uid)
 
 
-def _darwin_rows(data, local, remote, deadline):
+def _darwin_rows(data, local, remote, deadline, uid=None):
+    """``uid``: the owner that the server side must have; None is this process's user."""
+    owner = os.getuid() if uid is None else uid
     # XNU bsd/netinet/{in_pcb,tcp_var}.h and bsd/sys/socketvar.h, pack(4).
     # This frozen sysctl ABI brackets fixed xtcpcb64 records with two xinpgen
     # records. Refuse a different layout before interpreting any owner field.
@@ -147,7 +149,7 @@ def _darwin_rows(data, local, remote, deadline):
         if (struct.unpack_from('=I', row, 148)[0] != 108
                 or struct.unpack_from('=h', row, 160)[0] != socket.SOCK_STREAM
                 or struct.unpack_from('=ii', row, 176) != (socket.IPPROTO_TCP, socket.AF_INET)
-                or struct.unpack_from('=I', row, 252)[0] != os.getuid()):
+                or struct.unpack_from('=I', row, 252)[0] != owner):
             raise PeerError()
         matches += 1
     if matches != 1:
@@ -175,20 +177,21 @@ def verify_lent(connection):
 def verify_peer(connection, uid=None):
     """Check this open socket. The caller retains it for the handshake.
 
-    ``uid`` (Linux only): the user that must own the server side, when it is not
-    this process's user. A broker in its own account checks a browser connection
-    that the desktop user's CLI passed to it (devtools_handoff).
+    ``uid`` (Linux and macOS): the user that must own the server side, when it is
+    not this process's user. A broker in its own account checks a browser
+    connection that the desktop user's CLI passed to it (devtools_handoff).
     """
     local, remote = connection.getsockname(), connection.getpeername()
     if connection.family != socket.AF_INET or local[0] != '127.0.0.1' or remote[0] != '127.0.0.1':
         raise PeerError()
     deadline = time.monotonic() + PEER_SCAN_TIMEOUT
-    if uid is not None and (not sys.platform.startswith('linux') or type(uid) is not int or uid < 0):
+    if uid is not None and (not (sys.platform.startswith('linux') or sys.platform == 'darwin')
+                            or type(uid) is not int or uid < 0):
         raise PeerError()
     if sys.platform == 'win32':
         _windows_peer(local, remote, deadline)
     elif sys.platform == 'darwin':
-        _darwin_peer(local, remote, deadline)
+        _darwin_peer(local, remote, deadline, uid)
     elif sys.platform.startswith('linux'):
         _linux_peer(local, remote, deadline, os.getuid() if uid is None else uid)
     else:

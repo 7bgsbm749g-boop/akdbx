@@ -71,3 +71,11 @@ def no_memory_guard(monkeypatch):
 
 def pytest_configure(config):
     config.addinivalue_line('markers', 'isolate_origins(*origins): the synthetic card Chrome isolates these origins')
+
+
+@pytest.fixture(autouse=True)
+def no_real_codename(tmp_path_factory, monkeypatch):
+    """Pages name the broker: never with a codename from the real account (Windows reads LOCALAPPDATA)."""
+    from akdbx import broker_name
+    folder = tmp_path_factory.mktemp("codename") / "broker-identity"
+    monkeypatch.setattr(broker_name, "default_directory", lambda: folder)
