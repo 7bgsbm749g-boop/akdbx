@@ -11,7 +11,10 @@ with portable examples.
 
 An agent should:
 
-1. Run `akdbx status`, then `akdbx search <site-or-app>`. Match the site,
+1. Before loading a website for login, run `akdbx site-access lookup SITE --action sign_in`.
+   Check the returned action and completion count. Without a default setup,
+   read `task_completed` in each [site-access result](site-access.md#read-api-no-account).
+   Run `akdbx status`, then `akdbx search <site-or-app>`. Match the site,
    username and sign-in method to the intended account. Search order has
    no priority. If non-secret evidence cannot distinguish the accounts,
    ask which one to use. Never try each account.

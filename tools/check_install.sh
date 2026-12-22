@@ -13,6 +13,24 @@ if [ -x "$temp/clean/bin/python" ]; then py=$temp/clean/bin/python; else py=$tem
 # Windows prints CRLF; command substitution strips only the LF.
 installed=$("$py" -m akdbx.cli --version | tr -d '\r')
 test "$installed" = "$version"
+# Check the skill that setup finds in the wheel with no checkout on the import path.
+"$py" -I - <<'PY'
+import sysconfig
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from akdbx.cli import parser
+from akdbx.setup_cli import Setup
+
+with TemporaryDirectory() as home:
+    args = parser().parse_args(['setup', '--link-skill', '--dry-run'])
+    setup = Setup(args, ui=None, home=home, env={'LOCALAPPDATA': home})
+    skill = setup.skill_source()
+    assert skill == Path(sysconfig.get_path('data')) / 'share/akdbx/skills/akdbx', skill
+    for file in ('SKILL.md', 'agents/openai.yaml', 'references/site-access.md',
+                 'references/target-fill.md', 'references/extension.md', 'references/pairing-notifications.md'):
+        assert (skill / file).read_text(encoding='utf-8').strip(), file
+PY
 # The platform dependency comes from the same wheel's markers.
 case "${RUNNER_OS:-$(uname -s)}" in
   Windows|MINGW*|MSYS*) "$py" -c "import win32api, akdbx.windows_rpc" ;;

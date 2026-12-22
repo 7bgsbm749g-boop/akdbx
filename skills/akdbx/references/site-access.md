@@ -26,8 +26,8 @@ it.
 ## 1. Look up the site before the first load
 
 Before the browser loads the site, select **one** row. Replace `example.com`
-with the site's domain. For MCP `lookup_site`, give `site`, the same `action`
-and your `default_setup`.
+with the site's domain. For MCP `lookup_site`, give `site` and the same
+`action`. Include `default_setup` if known.
 
 | Current step | Run only the matching command |
 | --- | --- |
@@ -323,11 +323,16 @@ with `never`. The user can change the choice at any time with
 
 ## Your default setup
 
-`akdbx site-access default-setup --set FILE` saves this host's default setup
-(partial is fine; `--clear` removes it). `lookup` and `template` use it. Set it
-once per host from the host's own description of its browser and desktop, and
-again when that changes (for example a new browser major version). The host's
-agent guidance may give the values.
+No configuration is required for a lookup. Without a default setup the
+response omits `recommendation`. Read `task_completed` and `last_completed_day`
+in each `setups` entry. A missing recommendation does not mean zero records.
+Check `attempt_count`. Do not assume the first setup is suitable for this host.
+
+For a comparison, use `akdbx site-access schema` and supply a JSON object with
+only the setup fields you can verify. Pass `--default-setup FILE` for one
+lookup or `akdbx site-access default-setup --set FILE` to save it for
+`lookup` and `template`. Update it when the host changes. Use
+`akdbx site-access default-setup --clear` to remove it.
 
 ### Suggest permanent changes to the default setup
 

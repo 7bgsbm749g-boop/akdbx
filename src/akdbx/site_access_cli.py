@@ -348,8 +348,10 @@ def _lookup(args, config):
                      site=body['site'], action=args.action)
     answer['ok'] = True
     if not default:
-        answer['default_setup_note'] = ('No default setup is saved, so nothing is ranked against it. Save one with '
-                                        '`akdbx site-access default-setup --set FILE`.')
+        answer['default_setup_note'] = (
+            'No default setup was supplied. See task_completed and last_completed_day for each entry in setups. '
+            'For a personalized recommendation, pass --default-setup FILE or save a setup with '
+            '`akdbx site-access default-setup --set FILE`.')
     if not answer.get('setups'):
         answer['meaning'] = schema.empty_lookup_message(args.action)
     _print(answer)
