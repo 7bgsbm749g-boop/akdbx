@@ -67,6 +67,20 @@ def test_valid_uid_environment_selects_authenticated_broker(monkeypatch, tmp_pat
     assert json.loads(capsys.readouterr().out)['ok'] is True
 
 
+def test_search_warns_about_multiple_accounts_and_handles_after_pairing(monkeypatch, capsys):
+    entries = [{'username': account, 'handle': account + '-handle'} for account in ('first', 'second')]
+    monkeypatch.setattr(cli, 'request', lambda *args, **kwargs: {'ok': True, 'entries': entries})
+    for count in (2, 1, 0):
+        assert cli.main(['search', 'example']) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result['entries'] == entries
+        assert ('account_check' in result) == (count > 1)
+        assert ('handle_use' in result) == (count > 0)
+        if count:
+            assert 'pairing' in result['handle_use'] and 'search again' in result['handle_use']
+            entries.pop()
+
+
 def test_eof_after_completed_fill_requires_uncertainty_without_retry(tmp_path, capsys):
     """A completed delivery with a lost receipt cannot be classified as safe to repeat."""
     typer = RecordingTyper()

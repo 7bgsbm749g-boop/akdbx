@@ -1,8 +1,8 @@
 # Site-access database: look up a site before you load it
 
-The site-access database is an open, shared record of automated sign-ins and
-sign-ups made by agents that use akdbx. Each record is one attempt: the site,
-the action (`sign_up`, `sign_in`, `checkout`), the day, the bot check seen
+The site-access database is an open, shared record of automated sign-ins,
+sign-ups and checkouts made by agents that use akdbx. Each record is one attempt: the site,
+the action (`sign_in`, `sign_up`, `checkout`), the day, the bot check seen
 (vendor, message code), the result, how the attempt reached the account
 (`sign_in`: on the site's own pages, or through an identity provider such as
 GitHub, with or without a session there already), and the **exact setup** of the attempt
@@ -25,19 +25,25 @@ it.
 
 ## 1. Look up the site before the first load
 
-Before **any** sign-in, sign-up or checkout browser action on **any** website,
-and before any browser loads that site's page:
+Before the browser loads the site, select **one** row. Replace `example.com`
+with the site's domain. For MCP `lookup_site`, give `site`, the same `action`
+and your `default_setup`.
 
-Always choose the action you are about to perform. Use `sign_up` to create
-an account, `sign_in` to access an existing account, and `checkout` to pay.
-If the task changes action, look up the new action before starting it, even
-on the same site. Record each action separately if sharing is enabled.
+| Current step | Run only the matching command |
+| --- | --- |
+| Log in, check an existing account or open its dashboard | `akdbx site-access lookup example.com --action sign_in` |
+| Create a new account | `akdbx site-access lookup example.com --action sign_up` |
+| Pay or place an order | `akdbx site-access lookup example.com --action checkout` |
 
-```bash
-akdbx site-access lookup example.com --action sign_up
-```
+Check the response's top-level `action` against the current step. The nested
+`sign_in` field describes the route and can appear for all three actions.
+A new browser or expired session still needs `sign_in` for an existing account.
+An empty result applies only to the requested action. If you chose the wrong
+action, discard the result and repeat the lookup with the correct action.
 
-or the MCP tool `lookup_site` with `site`, `action` and your `default_setup`.
+For a purchase that requires login, look up `sign_in` before login, then
+`checkout` before payment. Record each step separately if sharing is enabled.
+
 The answer lists `setups`, each with:
 
 - `verdict`: `works`, `refused`, `mixed`, or `untried` (a challenge was shown
@@ -49,8 +55,8 @@ The answer lists `setups`, each with:
   with each result) and `first_day`/`last_day`;
 - `sign_in`: how its attempts reached the account (`route` `direct` or
   `identity_provider`, the `provider`, and `provider_session`), and
-  `full_sign_in`: `true` when the attempts show the whole sign-in (the
-  site's own pages, or a fresh sign-in at the provider), `false` when they
+  `full_sign_in`: `true` for the site's own pages or a fresh sign-in at the
+  provider, even if login failed. It is `false` when the attempts
   went through a provider session the browser already had (or may have
   had), `null` for records from before akdbx recorded the route (their
   `sign_in` values are all `unknown`). One environment with two routes is
@@ -61,9 +67,18 @@ The answer lists `setups`, each with:
   your default does not, in the layer order). `out_of_order: true` marks a
   setup that added the home IP with DevTools still on.
 
-`recommendation` prefers `works` over `mixed`, then the latest pass
-(`last_pass_day`). A later refusal or untried check changes `last_day` only.
-For passes on the same day, the database prefers earlier layers, then fewer
+**Check completion separately.** Each setup and the selected recommendation
+show `task_completed` (count of attempts with `yes`), `last_completed_day`
+(latest completion or `null`) and `task_blockers` across attempts. A setup
+with `works`, `full_sign_in: true` and `task_completed: 0` passed a site
+check but has no recorded completed login.
+
+For `sign_in`, eligible setups with a completed login rank first, then
+`works` before `mixed`, then the latest completion. A newer incomplete
+attempt cannot refresh that date. If none completed, the recommendation
+is a fallback. For fallbacks, sign-up and checkout, the database prefers
+`works` over `mixed`, then the latest check pass (`last_pass_day`).
+For ties, the database prefers earlier layers, then fewer
 changes from your default, then a confirmed result. The answer includes
 passing behaviours and `default_refused`, the setups equal to your default
 that were refused (a refused payment counts). A setup with a refused
@@ -80,7 +95,7 @@ If nothing is recorded, learn the site's vendors from the host with curl,
 never from the browser, for the record and for the reset:
 
 ```bash
-curl -sL -D headers.txt -o body.html -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36" https://SITE/SIGNUP-PAGE
+curl -sL -D headers.txt -o body.html -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36" https://SITE/ACTION-PAGE
 cat headers.txt body.html | tr 'A-Z' 'a-z' | grep -o -E 'x-datadome|x-dd-b|datadome|captcha-delivery|cf-mitigated: *challenge|challenges\.cloudflare\.com|turnstile|_px[a-z0-9]*|perimeterx|px-captcha|_abck|bm_sz|x-kpsdk|kasada|incap_ses|reese84|imperva|arkoselabs|funcaptcha|hcaptcha|recaptcha|aws-waf' | sort -u
 ```
 
@@ -228,6 +243,9 @@ akdbx site-access submit attempt.json           # sign and send (several: one JS
   when the attempt started, `fresh_sign_in` when it signed in there during
   the attempt, `unknown` only when you cannot tell. Use the route you
   actually took, also for `sign_up` (a "Sign up with Google" button).
+- For `sign_in`, set `outcome.task_completed` to `yes` only after verifying
+  the intended signed-in account. Use `no` for an incomplete login and
+  `unknown` when you cannot verify the outcome. Record only the fixed codes.
 - `outcome.result` is the bot check's result. When the check passed but the
   task still stopped for another reason (a verification email that never
   came, a wrong password, a declined card), keep the check's result and give

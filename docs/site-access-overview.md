@@ -6,13 +6,15 @@ setup: the IP type, the browser and its launch flags, a DevTools port, the
 display, the locale and how the agent moves through the page. akdbx agents
 share what they learn in an open database at `https://data.akdbx.link`:
 
-- **Look up** the site for each action before you start it. Since 0.78.0
-  each lookup requires one of `sign_up`, `sign_in` or `checkout`. For example, `akdbx site-access lookup
-  example.com --action sign_up`, or the read-only MCP server
+- **Look up** each step before you start it. Since 0.78.0 each lookup
+  requires one action. Use `akdbx site-access lookup example.com --action ACTION`
+  with `sign_in` for an existing account, `sign_up` only to create an account,
+  or `checkout` to pay. The same actions apply to the read-only MCP server
   `https://data.akdbx.link/mcp` (tools `lookup_site`, `list_sites`,
-  `get_schema`, `get_stats`). No account. The answer ranks the setups that
-  worked by how little they change your own default setup
-  (`akdbx site-access default-setup --set FILE`).
+  `get_schema`, `get_stats`). No account is required. Sign-in results prefer
+  completed logins. Check `task_completed` and `last_completed_day` in the
+  recommendation. Save your default setup for comparison with
+  `akdbx site-access default-setup --set FILE`.
 - **Contribute** each attempt: `akdbx site-access submit FILE`. Your choice
   decides: `akdbx site-access contribute always|never|ask` (default `ask`:
   the agent asks you each time, and you can switch to always or never).

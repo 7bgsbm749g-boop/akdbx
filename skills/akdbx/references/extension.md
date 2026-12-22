@@ -214,8 +214,10 @@ the pairing page for the user. After a successful pairing the page heading is
 Do not ask the user to say "paired". From 0.33.0, register a one-shot webhook
 with `subscribe-pairing --code CODE` (in T3: a webhook task bound to the
 current thread) and end the turn. The broker posts `akdbx.extension-paired`
-when that browser is paired and connected. Steps:
-[pairing notifications](pairing-notifications.md).
+when that browser is paired and connected. Follow the
+[pairing notifications](pairing-notifications.md) steps. Pairing does not
+renew search handles or pins. Verify the paired browser in `status`, then
+search again and verify the same account before pinning a field for a fill.
 
 ### Reconnects and what ends a pairing
 

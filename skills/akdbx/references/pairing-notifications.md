@@ -74,8 +74,11 @@ code.
    `bindToCurrentThread: true`, and a prompt to run broker `status` first and
    act only on what status shows:
    - the needed browser has `paired: true` in `extension_browsers`: remove
-     this trigger, cancel the subscription if it is still open, then resume the
-     pending authorized step with fresh pins.
+     this trigger and cancel the subscription if it is still open. Check what
+     remains pending. Before a fill, discard all pre-wait search handles and
+     field pins. Search again, verify the same account by its metadata and
+     sign-in method, then pin the current field. Never repeat an uncertain fill
+     automatically.
    - not paired yet: keep this trigger and end the turn.
 
    Include only the pending step and non-secret context. Never put the pairing

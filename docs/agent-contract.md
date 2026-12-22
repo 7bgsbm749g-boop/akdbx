@@ -11,8 +11,10 @@ with portable examples.
 
 An agent should:
 
-1. Run `akdbx status`, then `akdbx search <site-or-app>`, and pick the right
-   account from the non-secret results.
+1. Run `akdbx status`, then `akdbx search <site-or-app>`. Match the site,
+   username and sign-in method to the intended account. Search order has
+   no priority. If non-secret evidence cannot distinguish the accounts,
+   ask which one to use. Never try each account.
 2. Verify the destination, pin the exact field (preferably through the extension
    route), and fill it once with a fresh handle. The user has authorized fills,
    so no per-fill approval is needed.
@@ -21,7 +23,9 @@ An agent should:
    checkouts itself; see [Terms of use](terms.md#terms-of-use-the-agent-acts-for-you).
 3. Never ask for the master password, and never read, log, copy or inspect a
    filled field.
-4. Search again if a handle expires. `autofill not started` means nothing was
+4. After pairing, unlocking or waiting, discard old search handles and
+   field pins. Search again, match the same account and pin the current
+   field before filling. `autofill not started` means nothing was
    sent. A timeout or lost connection can mean the value was already delivered,
    so check the page and never retry automatically.
 

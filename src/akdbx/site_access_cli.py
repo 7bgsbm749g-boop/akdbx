@@ -1,8 +1,8 @@
 """`akdbx site-access ...`: look up and contribute to the shared site-access database.
 
-Before an automated sign-in or sign-up, an agent looks the site up
-(`lookup`) for a recommendation based on verdict, latest pass and changes
-from its default setup. It records each attempt (`submit`) as the
+Before a sign-in, sign-up or checkout, an agent looks the site up
+(`lookup`). Sign-in recommendations prefer completed logins.
+The agent records each attempt (`submit`) as the
 user's contribution preference allows (`contribute`: always, never or ask).
 `reset` removes all traces of a site and its check vendor from a stopped
 browser profile before a retry. `withdraw` removes records that this install
@@ -219,7 +219,7 @@ class _OneAction(argparse.Action):
 
 def add_parser(commands):
     command = commands.add_parser(
-        COMMAND, help='look up a website in the shared site-access database before a sign-in or sign-up, and '
+        COMMAND, help='look up a website in the shared site-access database before sign-in, sign-up or checkout, and '
                       'record attempts',
         description='The shared site-access database records how automated sign-ins, sign-ups and checkouts went on each '
                     'website: the bot check, the result and the exact setup. Records are anonymized and hold no '
@@ -228,7 +228,7 @@ def add_parser(commands):
 
     lookup = actions.add_parser('lookup', help='show the setups that passed and failed on a site')
     lookup.add_argument('site', help='domain or URL, for example npmjs.com')
-    lookup.add_argument('--action', choices=schema.ACTIONS, required=True, action=_OneAction)
+    lookup.add_argument('--action', choices=schema.ACTIONS, required=True, action=_OneAction, help=schema.ACTION_HELP)
     lookup.add_argument('--default-setup', metavar='FILE', help='rank against this setup instead of the saved one')
     lookup.add_argument('--attempts', type=int, default=0, metavar='N',
                         help='also show the N most recent attempts (at most 50)')
@@ -343,13 +343,15 @@ def _lookup(args, config):
     status, answer = http('POST', service_url(args, config) + '/v1/lookup', body)
     if status != 200:
         return _fail(answer.get('error', f'HTTP {status}'), 1, site=body['site'])
+    if not isinstance(answer, dict) or answer.get('site') != body['site'] or answer.get('action') != args.action:
+        return _fail('lookup response does not match the requested site and action',
+                     site=body['site'], action=args.action)
     answer['ok'] = True
     if not default:
         answer['default_setup_note'] = ('No default setup is saved, so nothing is ranked against it. Save one with '
                                         '`akdbx site-access default-setup --set FILE`.')
     if not answer.get('setups'):
-        answer['meaning'] = ('Nothing is recorded for this site and action yet. Start from the default setup, add layers one '
-                             'at a time after each refusal, and record each attempt.')
+        answer['meaning'] = schema.empty_lookup_message(args.action)
     _print(answer)
     return 0
 
