@@ -253,6 +253,57 @@ def test_recent_pass_precedes_a_smaller_change(tmp_path, old_record_format):
     assert app.site('npmjs.com', 'sign_in', default=DEFAULT)['recommendation']['setup_id'] == stale['setup_id']
 
 
+def test_completed_login_precedes_newer_incomplete_pass(tmp_path, service, capsys):
+    url, _ = service
+    folder = install(tmp_path, 'client')
+    incomplete = record(action='sign_in', check=PASSED['check'],
+                        outcome={**PASSED['outcome'], 'task_completed': 'no', 'task_blocker': 'two_factor_pending'})
+    assert submit(folder, url, [incomplete], capsys)[0] == 0
+    body = {'site': 'npmjs.com', 'action': 'sign_in', 'default_setup': DEFAULT}
+    fallback = post(url + '/v1/lookup', body)[1]['recommendation']
+    assert fallback['verdict'] == 'works' and fallback['full_sign_in'] is True
+    assert fallback['task_completed'] == 0 and fallback['last_completed_day'] is None
+    assert fallback['task_blockers'] == ['two_factor_pending'] and 'fallback' in fallback['meaning']
+
+    completed = record(action='sign_in', date='2026-11-29', setup={'browser.major_version': 157}, **PASSED)
+    assert submit(folder, url, [completed], capsys)[0] == 0
+    answer = post(url + '/v1/lookup', body)[1]
+    best, other = answer['setups']
+    assert best['task_completed'] == 1 and other['task_completed'] == 0
+    assert best['last_completed_day'] < other['last_pass_day']
+    assert answer['recommendation']['setup_id'] == best['setup_id'] == schema.setup_key(completed['setup'])
+    assert answer['recommendation']['task_completed'] == 1
+    assert answer['recommendation']['last_completed_day'] == '2026-11-29'
+    assert 'fallback' not in answer['recommendation']['meaning']
+
+
+def test_incomplete_pass_cannot_refresh_a_login_or_count_a_provider_session():
+    items = [record(action='sign_in', date=day, **PASSED) for day in ('2026-11-21', '2026-11-26')]
+    items += [record(action='sign_in', date='2026-11-30', check=PASSED['check'],
+                     outcome={**PASSED['outcome'], 'task_completed': 'unknown'}),
+              record(action='sign_in', date='2026-11-30', sign_in=GITHUB_SESSION, **PASSED),
+              record(action='sign_in', date='2026-11-28', setup={'browser.major_version': 157}, **PASSED)]
+    rows = [(item['action'], json.dumps(item), 'a') for item in items]
+    answer = server.summarize(rows, DEFAULT)
+    best, stale, session = answer['setups']
+    assert best['last_completed_day'] == '2026-11-28'
+    assert stale['last_completed_day'] == '2026-11-26' and stale['last_pass_day'] == '2026-11-30'
+    assert stale['task_completed'] == 2 and session['task_completed'] == 1
+    assert session['full_sign_in'] is False and session['setup_id'] == stale['setup_id']
+    assert answer['recommendation']['setup_id'] == best['setup_id']
+    assert answer['recommendation']['provider_session_passes'][0]['last_completed_day'] == '2026-11-30'
+
+
+@pytest.mark.parametrize('action', ['sign_in', 'sign_up', 'checkout'])
+def test_only_login_prefers_completed_mixed_setup_over_incomplete_works(action):
+    other = {'browser.major_version': 157}
+    items = [record(action=action, setup=other, date='2026-11-25', **PASSED),
+             record(action=action, setup=other, date='2026-11-26'),
+             record(action=action, check=PASSED['check'], outcome={**PASSED['outcome'], 'task_completed': 'no'})]
+    answer = server.summarize([(action, json.dumps(item), 'a') for item in items], DEFAULT)
+    assert answer['recommendation']['verdict'] == ('mixed' if action == 'sign_in' else 'works')
+
+
 def test_later_refusal_does_not_refresh_a_mixed_setup():
     other = {'browser.major_version': 157}
     items = [record(date='2026-11-20', **PASSED), record(date='2026-11-30'),
@@ -1050,6 +1101,56 @@ def test_the_template_and_schema_describe_the_sign_in_route(tmp_path, capsys):
     # submit refuses a schema 1 record before anything is sent.
     code, out = submit(folder, 'http://127.0.0.1:9', [old_record()], capsys, '--check')
     assert code == 2 and 'add sign_in' in out['error']
+
+
+def test_lookup_help_distinguishes_login_registration_and_payment(service, capsys):
+    with pytest.raises(SystemExit) as done:
+        cli_args('lookup', '--help')
+    assert done.value.code == 0
+    help_text = ' '.join(capsys.readouterr().out.split())
+    tools = rpc(service[0], 'tools/list')[1]['result']['tools']
+    lookup = next(t for t in tools if t['name'] == 'lookup_site')
+    action = lookup['inputSchema']['properties']['action']
+    assert 'default' not in action
+    for text in (help_text, action['description']):
+        assert 'sign_in = log in to an existing account' in text
+        assert 'sign_up = create a new account' in text
+        assert 'checkout = pay or place an order' in text
+
+
+def test_empty_registration_lookup_does_not_rule_out_login(tmp_path, service, capsys):
+    url, _ = service
+    folder = install(tmp_path, 'client')
+    assert submit(folder, url, [record(action='sign_in', **PASSED)], capsys)[0] == 0
+    args = cli_args('lookup', 'npmjs.com', '--action', 'sign_up', '--service', url)
+    assert cli.run(args, folder=folder) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer['action'] == 'sign_up' and answer['setups'] == []
+    assert 'create a new account' in answer['notice']
+    assert 'sign_up' in answer['recommendation']['meaning']
+    assert answer['recommendation']['setup_id'] is None
+    tool = {'name': 'lookup_site', 'arguments': {'site': 'npmjs.com', 'action': 'sign_up'}}
+    mcp = rpc(url, 'tools/call', tool)[1]['result']['structuredContent']
+    assert mcp['meaning'] == answer['meaning']
+    assert 'No records for sign_up' in mcp['meaning']
+    assert 'sign_in = log in to an existing account' in mcp['meaning']
+    login = get(url + '/v1/sites/npmjs.com?action=sign_in')
+    assert login['attempt_count'] == 1 and 'existing account' in login['notice']
+    assert 'meaning' not in login
+
+
+@pytest.mark.parametrize('reply', [
+    {'site': 'npmjs.com', 'action': 'sign_up'},
+    {'site': 'example.com', 'action': 'sign_in'},
+    {'site': 'npmjs.com'},
+])
+def test_cli_rejects_lookup_for_wrong_site_or_action(tmp_path, capsys, monkeypatch, reply):
+    monkeypatch.setattr(cli, 'http', lambda *args: (200, {**reply, 'recommendation': {}}))
+    args = cli_args('lookup', 'www.npmjs.com', '--action', 'sign_in')
+    assert cli.run(args, folder=tmp_path) == 1
+    answer = json.loads(capsys.readouterr().out)
+    assert not answer['ok'] and 'recommendation' not in answer
+    assert answer['site'] == 'npmjs.com' and answer['action'] == 'sign_in'
 
 
 def test_every_lookup_requires_one_action(service):

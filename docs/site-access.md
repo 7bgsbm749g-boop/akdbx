@@ -16,7 +16,7 @@ or `GET /v1/schema` lists every allowed value):
 | --- | --- |
 | `schema` | `2` (the server also accepts `1`: records from akdbx before schema 2, which have no `sign_in`) |
 | `site` | a registrable domain (the server normalizes a host or URL with the Public Suffix List). A name under a shared private suffix (`someone.github.io`) is refused: its first label can name a person |
-| `action` | `sign_up`, `sign_in`, `checkout` |
+| `action` | `sign_in` for an existing account, `sign_up` to create an account, `checkout` to pay |
 | `date` | `YYYY-MM-DD`, the day only |
 | `check` | `vendors` (list of vendor codes), `challenge`, `message` (a code; never the page's own words), `stage` |
 | `outcome` | `result` (`passed`, `challenge_passed`, `challenge_failed`, `challenge_shown`, `hard_block`, `hung`: the bot check's result), `task_completed`, `task_blocker` (why the task stopped when the check was not the cause) |
@@ -68,18 +68,27 @@ recommended, and one equal to the default is listed in `default_refused`.
 
 Each site lookup requires one action from version 0.78.0. This applies to
 GET, POST and MCP `lookup_site`. Counts, recommendations and recent attempts
-cover only that action. The directory and global statistics still cover all actions.
+cover only that action. Check the top-level `action` even for an empty result.
+The nested `sign_in` field describes the route for any action. The directory and global statistics still cover all actions.
 
 From 0.100.1, each setup shows `last_pass_day`, the date of its latest
 passing check, or `null` if none passed. A refusal or an untried check can
-advance `last_day` without changing `last_pass_day`. A pass does not by
-itself mean the task finished. The recommendation prefers `works` over
-`mixed`, then the most recent pass. For passes on the same day, it prefers
-earlier layers, then fewer changes, then a confirmed result.
+advance `last_day` without changing `last_pass_day`. The verdict describes
+the check and `full_sign_in` describes the route. Neither proves completion.
+
+Each setup and selected recommendation show `task_completed` (the number of
+attempts with `outcome.task_completed: yes`), `last_completed_day` (latest
+completion or `null`) and `task_blockers` across attempts. The counts apply
+to one setup and route. For `sign_in`, eligible setups with a completion
+rank first, then `works` before `mixed`, then the latest completion. A later
+incomplete pass cannot advance the completion date. If none completed, the
+recommendation identifies the fallback. Fallbacks, sign-ups and checkouts
+rank by verdict then latest pass. Ties favor earlier layers, fewer changes,
+then a confirmed result.
 
 | Request | Answer |
 | --- | --- |
-| `GET /v1/sites/SITE?action=sign_up&attempts=N` | setups (verdict `works`, `refused`, `mixed` or `untried`; confirmed, counts, vendors, messages, behaviours), at most 20, and N (at most 50) recent attempts |
+| `GET /v1/sites/SITE?action=ACTION&attempts=N` | setups (verdict `works`, `refused`, `mixed` or `untried`; confirmed, counts, vendors, messages, behaviours), at most 20, and N (at most 50) recent attempts |
 | `POST /v1/lookup` `{"site", "action", "default_setup"?}` | the same, plus `changes_from_default`, `not_compared` (fields the default does not give) and `layers` (the setup layers it adds, in the schema order) per setup, and a `recommendation` with the selected setup's `last_pass_day`, `sign_in` and `full_sign_in`, plus `provider_session_passes`. A setup that adds a security-lowering change (`lowers_security`, for example `no_sandbox`), has a refused payment (`payment_refusals`), adds `residential_ip` with DevTools still open (`out_of_order`) or passed only through an existing provider session (`full_sign_in: false`) is never recommended |
 | `GET /v1/sites?vendor=datadome&limit=200` | sites with counts |
 | `GET /v1/schema`, `GET /v1/stats`, `GET /healthz` | schema; record, site and install counts; health |

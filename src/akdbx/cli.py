@@ -2144,6 +2144,17 @@ def _command(args, *, blank_entry: bool) -> int:
     if args.command == 'status' and response.get('ok') is True:
         # A broker in its own account cannot read the slot folders of this user: this CLI lists them.
         response.update(browser_slots.client_status(response, args.broker_uid))
+    if args.command == 'search' and response.get('ok') and response.get('entries'):
+        # Put the decision before the handles, even when the result list is long.
+        guidance = {}
+        if len(response['entries']) > 1:
+            guidance['account_check'] = (
+                'Multiple matches. Search order has no priority. Match the site and account to the task '
+                'before filling. If still ambiguous, ask which account. Never try each login.')
+        guidance['handle_use'] = (
+            'Use a fresh search handle per fill. After pairing, unlocking or waiting, search again, '
+            'verify the same account and pin the field again.')
+        response = {**guidance, **response}
     print(json.dumps(response, indent=2))
     return 0 if response.get("ok") else 1
 
