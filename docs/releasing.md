@@ -36,8 +36,9 @@ pull requests into it separately.
 
    With `AKDBX_RELAY_SOURCE`, the relay gets the certificate through its real
    ACME client from that repository's fake ACME and Cloudflare servers.
-2. Merge the pull request into `main` after all checks pass. Fast-forward
-   `master` to the same commit.
+2. Merge the pull request into `main` when GitHub's merge requirements are
+   met. Optional checks can finish after the merge. Fast-forward `master`
+   to the same commit.
 3. Tag the merge commit and push only the tag:
 
    ```sh
