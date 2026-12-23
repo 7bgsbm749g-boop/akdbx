@@ -343,7 +343,7 @@ CAPTURE = r'''(function(selector, usernameSelector, mode, url, passwordPurpose, 
 # groups; capture-secret still refuses any space). Any mutation of the element, navigation, blur,
 # focus change or value change taints the pin. The value stays in the
 # renderer until the broker's own read call; the pin receipt never holds it.
-READ_CAPTURE = r'''(function(selector, url, frameOrigin) {
+READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
   const sameOrigin = () => frameOrigin === null || (location.origin === frameOrigin && self.origin === frameOrigin);
   if (!isSecureContext || location.href !== url || !sameOrigin() || !document.hasFocus() || document.visibilityState !== 'visible') throw 0;
   const query = s => { const a = document.querySelectorAll(s); if (a.length !== 1) throw 0; return a[0]; };
@@ -369,7 +369,10 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin) {
     return groups.length > 1 && size >= 3 && size <= 8 && joined.length >= 16 && /^[A-Za-z2-7]+=*$/.test(joined) &&
       groups.every((g, i) => g.length > 0 && (i < groups.length - 1 ? g.length === size : g.length <= size));
   };
+  // The extension can remove a fixed site label. The full original text remains
+  // subject to the pin's visibility, selection and mutation checks.
   const clean = raw => {
+    if (extract) raw = extract(raw);
     if (typeof raw !== 'string') return null;
     const value = raw.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
     if (!value || value.length > 4096) return null;

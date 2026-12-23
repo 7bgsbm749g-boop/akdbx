@@ -161,10 +161,10 @@ socket-activated helper described in the repository's `docs/secret-sinks.md`.
 Adding or changing a sink needs the operator and a broker restart; an agent
 must not edit the sink file or helper to reach a new destination.
 
-## Namecheap API Access (0.102.0)
+## Namecheap API Access (0.102.2)
 
 Use this route for an existing production key. It needs an unlocked broker,
-the current paired fill extension (0.31.0 or newer) and a verified Namecheap
+the current paired fill extension (0.32.1 or newer) and a verified Namecheap
 login whose saved username is the API username. Check `akdbx status` for
 `paired: true` and `version_status: current`. After pairing, search again.
 Check the signed-in account before opening API Access. The login must already
@@ -188,7 +188,8 @@ akdbx capture-secret --target TARGET --field namecheap_api_key --handle=HANDLE \
 Use the returned `page_id` and `main_frame_id`, the fresh read target and
 the exact metadata of the selected login, including its own URL. Capture
 within 30 seconds. The extension looks for one visible 32-digit hexadecimal
-value beside an English API Key label and applies the usual focus and
+value beside an English API Key label or on the same line after `API Key:`.
+It accepts a label split across inline elements and applies the usual focus and
 visibility checks. It cannot focus a read-only input for you. A masked,
 ambiguous or unsupported key must stay uncaptured. Do not probe for it.
 API use requires the special pin and an existing entry. A generic capture
@@ -205,6 +206,19 @@ The command only observes the page. It can also inspect
 with or without a final slash. After navigation, set URL to the new exact
 address and repeat the frame listing. Use only the same paired browser and
 verified tab. Stop if the tab or account is uncertain.
+
+On the separate list, Add IP, the IP form and the IP table can be outside the
+heading wrapper. A failed check returns only a fixed reason. Treat a missing
+control or a false `ip_listed` as unconfirmed. Never infer that an IP is absent.
+
+* For `page-reload`, reload the verified tab after the extension update.
+  For `page-inactive`, restore focus. For `page-unavailable`, check pairing
+  and version. Get fresh frame IDs after each change.
+* For `key-offscreen` or `ip-controls-unavailable`, check the viewport with
+  desktop scrolling and repeat the same check. Do not guess coordinates.
+* For any other `key-*` or `ip-*` reason, stop that operation. Report only
+  the reason and which of the two supported pages was in use. Do not inspect
+  the page to diagnose it.
 
 * Coordinates are centres in viewport CSS pixels. Use a known viewport origin
   and scale, such as full screen at 100% zoom and 1:1 display scale. Never

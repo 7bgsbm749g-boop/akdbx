@@ -17,6 +17,11 @@ COMMAND = 'namecheap.domains.getList'
 COMMANDS = ('namecheap-page', 'namecheap-domains')
 ROLES = {'edit', 'add_ip', 'ip', 'description', 'password', 'save'}
 MAX_BODY = 256 * 1024
+PAGE_REASONS = {'page-inactive', 'page-reload', 'page-unavailable'}
+KEY_REASONS = PAGE_REASONS | {'key-label-missing', 'key-layout', 'key-ambiguous', 'key-input-unfocused',
+                              'key-offscreen', 'key-pin-refused'}
+IP_REASONS = PAGE_REASONS | {'ip-panel-ambiguous', 'ip-dialog-unsupported', 'ip-controls-ambiguous',
+                             'ip-controls-unavailable', 'ip-layout', 'ip-panel-missing'}
 
 
 def valid_ip(value):
@@ -88,22 +93,43 @@ def valid_controls(data):
                     for c in data['controls'].values()))
 
 
+def _page(extension, request, ready):
+    from .extension_route import ExtensionRefusal
+    from .target import PageFocusError
+
+    fields = {'action', 'page_id', 'frame_id', 'top_url'}
+    if request.get('top_url') not in PAGES or not ready():
+        raise ValueError
+    pin = set(request) == fields | {'pin_key'} and request['pin_key'] is True
+    if pin and request['top_url'] in PAGES[:2]:
+        try:
+            return extension.pin_namecheap(request)
+        except PageFocusError:
+            return dict(ok=False, reason='page-inactive')
+        except ExtensionRefusal as exc:
+            # Only a failed DOM match warrants a fresh, sealed layout check.
+            if exc.reason != 'refused' or not ready():
+                raise
+    elif set(request) != fields | {'client_ip'} or not valid_ip(request['client_ip']):
+        raise ValueError
+    data = extension.namecheap_controls(request)
+    if not pin and valid_controls(data):
+        return dict(ok=True, **data)
+    if isinstance(data, dict) and set(data) == {'reason'} and data['reason'] in (KEY_REASONS if pin else IP_REASONS):
+        return dict(ok=False, reason=data['reason'])
+    raise ValueError
+
+
 def dispatch(broker, request, ready):
     try:
         if request['action'] == 'namecheap-domains':
             return _domains(broker, request, ready)
-        fields = {'action', 'page_id', 'frame_id', 'top_url'}
-        if request.get('top_url') in PAGES and ready():
-            if set(request) == fields | {'pin_key'} and request['pin_key'] is True and request['top_url'] in PAGES[:2]:
-                return broker.extension.pin_namecheap(request)
-            if set(request) == fields | {'client_ip'} and valid_ip(request['client_ip']):
-                data = broker.extension.namecheap_controls(request)
-                if valid_controls(data):
-                    return dict(ok=True, **data)
+        return _page(broker.extension, request, ready)
     except Exception:
         # Transport exceptions may contain the form body or response.
-        pass
-    return dict(ok=False, error='Namecheap request refused or unavailable')
+        if request['action'] == 'namecheap-page':
+            return dict(ok=False, reason='page-unavailable')
+        return dict(ok=False, error='Namecheap request refused or unavailable')
 
 
 def add_parsers(commands):
@@ -132,6 +158,10 @@ def run(args, request):
     try:
         from .fill_approvals import REFUSALS
         result = dict(request(payload))
+        if (args.command == 'namecheap-page' and set(result) == {'ok', 'reason'} and result['ok'] is False
+                and result['reason'] in (KEY_REASONS if args.pin_key else IP_REASONS)):
+            print(json.dumps(result))
+            return 1
         if result in REFUSALS:
             print(json.dumps(result))
             return 1
