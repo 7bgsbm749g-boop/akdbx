@@ -167,7 +167,9 @@ FIELD_RULES = r'''(() => {
     const named = el instanceof HTMLInputElement && token(el, 'identity', field) === null;
     // The token or verified purpose is still required. The references
     // themselves must name exactly one part, with an optional Date prefix.
-    const name = spinRefs && spinRefs.join(' ').trim().toLowerCase().replace(/\s+/g, ' ');
+    const words = spinRefs && spinRefs.map(label => label.trim().toLowerCase().replace(/\s+/g, ' '));
+    if (words && new Set(words).size !== words.length) return null;
+    const name = words && words.join(' ');
     // Keep the ordinary token rules for localized or ungrouped inputs.
     const prefixed = name === 'date ' + part;
     const shared = dateGroup ? !named || name === part || prefixed :
@@ -198,7 +200,7 @@ FIELD_RULES = r'''(() => {
     }
     if (!named && !identified) return null;
     if ((shared || !named) && part !== 'date' && context.some(label => label &&
-        !/^(date of birth|birth date|birthday|dob)[\s:*]*$/i.test(label.trim()))) return null;
+        !/^(date of birth|birth date|birthday|dob)(?:\s+\(required\))?[\s:*]*$/i.test(label.trim()))) return null;
     return JSON.stringify([labels, context, dateGroup, ...['id','name','role','aria-labelledby','contenteditable','inputmode',
       'min','max','step','aria-valuemin','aria-valuemax','minlength','maxlength','pattern'].map(attr)]);
   }

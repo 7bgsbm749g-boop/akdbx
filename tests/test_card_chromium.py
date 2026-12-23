@@ -1001,6 +1001,8 @@ def test_birth_date_text_spinbuttons_require_one_referenced_part(chrome):
     assert run('pin({field_purpose:undefined})') is None
     for change in (
         "part.setAttribute('aria-labelledby','prefix')", "part.setAttribute('aria-labelledby','unit unit')",
+        "part.autocomplete='bday-day'; part.setAttribute('aria-labelledby','unit unit')",
+        "part.autocomplete='bday-day'; prefix.textContent='Day'",
         "part.setAttribute('aria-labelledby','prefix unit next')", "part.setAttribute('aria-labelledby','unit prefix')",
         "unit.textContent='Day Month'", "unit.textContent='Month'", "unit.textContent='Day of payment'",
         "prefix.textContent='Expiration date'", "prefix.textContent='Appointment date'",
@@ -1011,6 +1013,8 @@ def test_birth_date_text_spinbuttons_require_one_referenced_part(chrome):
         "document.querySelector('legend').textContent='Expiry date'",
         "document.querySelector('legend').textContent='Valid through'",
         "part.autocomplete='bday-day'; document.querySelector('legend').textContent='Expiration date'",
+        "part.autocomplete='bday-day'; document.querySelector('legend').textContent='Expiry date (required)'",
+        "part.autocomplete='bday-day'; document.querySelector('legend').textContent='Appointment date (required)'",
         "group.setAttribute('aria-label','Date')", "group.setAttribute('aria-labelledby','missing')",
         "part.autocomplete='cc-exp-month'", "part.autocomplete='off'", "part.type='number'",
         "part.setAttribute('aria-valuenow','0')", "part.setAttribute('aria-valuetext','1')",
@@ -1044,8 +1048,9 @@ def test_birth_date_text_spinbuttons_require_one_referenced_part(chrome):
         assert run('write()') == 'filled'
         assert run("edits===2 && part.value==='09'")
         assert run('pin()') is None
-    # A native autocomplete token can identify a localized label or an ungrouped input.
+    # Preserve unambiguous token-based fields inside or outside a named group.
     for shape in (
+        "document.querySelector('legend').textContent='Date of birth (required)'",
         "unit.textContent='Jour'; part.setAttribute('aria-labelledby','unit'); part.placeholder=''",
         "group.removeAttribute('role'); document.querySelector('legend').remove()",
     ):
