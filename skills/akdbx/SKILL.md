@@ -793,8 +793,12 @@ result, and after a registration that the site accepted, `commit-passkey
 that confirms through a browser URL (for example `npm publish
 --auth-type=web`) works the same way in the paired browser.
 
-**Texted (SMS) codes.** When a site texts a code, read it with `sms-wait`
-(masked previews only) and fill it with `fill-sms-code` into a fresh
+**Texted (SMS) codes.** Record the time just before requesting a text.
+Use `sms-wait --source NAME --since UNIX_TIME` for the matching phone.
+If the wait returns no code, [check the result](references/sms.md#interpret-an-empty-wait)
+before requesting another. A saved source does not confirm that the iPhone
+automation is on. An earlier `empty` result cannot explain a later request.
+For a matching masked preview, use `fill-sms-code` with a fresh
 `pin-code-target` pin. In the paired browser, check for `extension` in
 `sms_fill_routes` and pin with `--route extension`; on the CDP route
 (also on macOS from 0.50.1 with a configured profile) check for `cdp`.
@@ -809,8 +813,10 @@ other sites reject VoIP numbers, so a virtual number (`--kind twilio`) does not
 always work. If `sms_sources_configured` is 0, add a source once with
 `sms-add-source` and give the user its private setup link; register
 `subscribe-sms --source NAME --any-text` first to resume on the user's test
-text. Codes, webhook URLs and setup links never appear in output. To resume when the text arrives
-instead of waiting, register `subscribe-sms --source NAME --recent 120` with a
+text. For [an existing iPhone source](references/sms.md#check-an-existing-iphone-source),
+use `sms-test-page NAME` with an incoming sample. Keep all codes and
+webhook URLs private. Share a setup or test link only with the user.
+To resume when the text arrives, register `subscribe-sms --source NAME --recent 120` with a
 webhook task bound to the current thread and end the turn; the
 `akdbx.sms-received` event carries only the source and message id. Details:
 [SMS](references/sms.md), [SMS notifications](references/sms-notifications.md).

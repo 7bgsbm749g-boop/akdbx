@@ -160,6 +160,11 @@ button:disabled { cursor: default; opacity: .4; }
 .sms-test-text { margin: 0 !important; color: #ffffffd9; font-size: 14px; line-height: 1.55; }
 .sms-test.is-warning { border-color: #ffffff3d; }
 .sms-test.is-warning .sms-test-dot { background: transparent; border: 1px solid #fff; }
+.is-wizard .sms-test[hidden] + .sms-help { display: none; }
+.sms-help { margin-top: 12px; font-size: 14px; line-height: 1.55; color: #ffffffd9; }
+.sms-help summary { padding: 10px 0; cursor: pointer; color: #fff; }
+.sms-help ol { margin: 0; padding-left: 20px; }
+.sms-help li + li { margin-top: 10px; }
 .wizard.is-done > :not(.wizard-done) { display: none !important; }
 .wizard-done { padding: 6px 0 2px; text-align: center; }
 .done-mark { width: 64px; height: 64px; fill: none; stroke: #fff; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
@@ -393,6 +398,7 @@ SCRIPT = r""""use strict";
     if (title) title.hidden = index !== first;
     wizard.querySelectorAll("[data-wizard-url]").forEach(part => { part.hidden = index < 0 || !steps[index].hasAttribute("data-url"); });
     const count = wizard.querySelector(".wizard-count");
+    count.hidden = steps.length === 1;
     count.textContent = index < 0 ? "Choose your iOS version" : "Step " + (index + 1) + " of " + steps.length;
     count.classList.toggle("is-label", index < 0);
     wizard.querySelector("[data-wizard-back]").hidden = index === first;
@@ -408,80 +414,114 @@ SCRIPT = r""""use strict";
     if (panel) {
       panel.hidden = !testing;
       if (testing) {
-        panel.classList.remove("is-warning");
-        panel.querySelector(".sms-test-text").textContent = "Waiting for your test text…";
-        const words = (steps[index].getAttribute("data-words") || "").split(" ").filter(Boolean);
-        watchTest(wizard, panel, index === last, steps[index].getAttribute("data-test"), words);
+        steps[index].removeAttribute("data-passed");
+        watchTest(wizard, panel, steps[index], index === last);
       } else testRun += 1;
     }
   }
-  // The live test asks the broker for the next text (an 8-second wait per
-  // request). The answer has only a count and a result, never the text.
+  // Only fixed guidance and the page's own sample can reach the live region.
   const TEST_RESULTS = {
-    "empty": "A text arrived, but it was empty. Check that the text field in the automation uses Message.",
-    "no-code-word": "A text arrived, but it has no word such as code. Send: ",
-    "no-code": "A text arrived, but it has no code of 4 to 8 digits. Send: ",
-    "several-codes": "A text arrived, but it has more than one number. Send: ",
-    "other-automation": "A code arrived, but not through this automation. Send: ",
+    "no-code-word": "The text had no verification word.",
+    "no-code": "The text had no clear code of 4 to 8 digits.",
+    "several-codes": "The text had more than one possible code.",
+    "other-automation": "A code arrived with different filter words.",
     "expired": "This page has expired. Ask your agent for a new one."
   };
+  const SHORTCUT_RESULTS = {
+    "empty": "A request arrived without message text. Play can run without Shortcut Input. Check the text variable and receive the sample from another phone.",
+    "no-code-word": "The text had no verification word. Check that the text field uses the blue Message or Shortcut Input variable. Receive the sample again.",
+    "missing-text": "A request arrived without a valid text field. Set the JSON field text to the Message or Shortcut Input variable.",
+    "invalid-request": "The request reached akdbx, but the body was invalid. Check that Get Contents of URL uses POST and a JSON body.",
+    "too-long": "The text was too long. Send only the message content in the text field.",
+    "limited": "Too many requests reached akdbx. Wait a minute before you send another sample."
+  };
   let testRun = 0;
-  // A step with filter words passes only for a text with one of them and no
-  // other filter word: that text came through that step's automation.
+  // Check the filter words. A shared webhook cannot identify which shortcut ran.
   function viaStep(reply, words) {
     const got = Array.isArray(reply.words) ? reply.words : [];
     return !words.length || got.length === 1 && words.includes(got[0]);
   }
-  async function watchTest(wizard, panel, final, sample, words) {
+  async function watchTest(wizard, panel, step, final) {
     const run = ++testRun;
-    // The count is kept on the panel, so a later test waits only for newer texts.
-    let count = Number(panel.getAttribute("data-count"));
+    const shortcut = panel.hasAttribute("data-shortcut");
+    const words = step.dataset.words.split(" ").filter(Boolean);
+    const label = panel.querySelector(".sms-test-text");
+    const show = (message, warning = true) => {
+      panel.classList.toggle("is-warning", warning);
+      if (label.textContent !== message) label.textContent = message;
+    };
+    // A setup page may have been open for a long time. Establish the baseline
+    // before showing each sample. A test-only page starts at its initial GET.
+    let count = words.length ? null : Number(panel.dataset.count);
+    let warning = "";
+    step.hidden = count === null;
+    show(step.hidden ? "Preparing the test…" : "Waiting for your test text…", false);
     while (run === testRun) {
       let reply = null;
       try {
-        const response = await fetch(panel.getAttribute("data-wait") + "&after=" + count,
-          {credentials: "same-origin", cache: "no-store", redirect: "error"});
+        const response = await fetch(panel.dataset.wait + "&after=" + (count ?? "now"),
+          {credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout?.(20000)});
         if (response.status === 404) reply = {result: "expired"};
         else if (response.ok) reply = await response.json();
       } catch {
         reply = null;
       }
       if (run !== testRun) return;
-      if (reply === null) {
+      if (reply?.result === "expired") {
+        show(TEST_RESULTS.expired);
+        return;
+      }
+      if (reply?.ok !== true || !Number.isSafeInteger(reply.count) || reply.count < 0) {
         // The phone may pause the page in the background; try again soon.
+        show("This page cannot check delivery right now. Retrying…");
         await new Promise(resume => setTimeout(resume, 1500));
         continue;
       }
-      if (reply.result === "expired") {
-        panel.classList.add("is-warning");
-        panel.querySelector(".sms-test-text").textContent = TEST_RESULTS.expired;
-        return;
-      }
-      if (reply.count > count) {
+      if (count === null) {
         count = reply.count;
-        panel.setAttribute("data-count", String(count));
+        panel.dataset.count = String(count);
+        step.hidden = false;
+      } else if (reply.count > count) {
+        count = reply.count;
+        panel.dataset.count = String(count);
         if (reply.result === "code" && viaStep(reply, words)) {
+          step.setAttribute("data-passed", "");
           // The next automation's steps follow a test that is not the last.
-          if (final) finish(wizard, true);
+          if (final) finish(wizard);
           else showStep(wizard, Number(wizard.getAttribute("data-step")) + 1);
           return;
         }
-        panel.classList.add("is-warning");
-        const message = reply.result === "code" ? TEST_RESULTS["other-automation"]
-          : TEST_RESULTS[reply.result] || TEST_RESULTS["no-code"];
-        panel.querySelector(".sms-test-text").textContent = message.endsWith("Send: ") ? message + sample : message;
+        const tip = shortcut && SHORTCUT_RESULTS[reply.result];
+        const reason = TEST_RESULTS[reply.result === "code" ? "other-automation" : reply.result];
+        if (typeof tip === "string") warning = tip;
+        else if (typeof reason === "string") warning = reason + " Try “" + step.dataset.test + "”.";
+        else warning = "The request contained no usable message text.";
+      } else if (shortcut && !warning) {
+        // A complete 8-second wait with no request is different from a lost connection.
+        warning = "No new request yet. Check that the saved Message automation is on and matches the incoming text. Still listening…";
       }
+      show(warning || "Waiting for your test text…", !!warning);
     }
   }
-  function finish(wizard, passed) {
+  function finish(wizard) {
     testRun += 1;
+    const tests = Array.from(wizard.querySelectorAll("ol.setup-steps:not([hidden]) > [data-test]"));
+    const missing = tests.filter(step => !step.hasAttribute("data-passed"));
+    const passed = missing.length === 0;
     const done = wizard.querySelector(".wizard-done");
     wizard.classList.add("is-done", passed ? "is-passed" : "is-skipped");
     done.hidden = false;
     const title = done.querySelector(".wizard-done-title");
-    title.textContent = passed ? "Code received" : "Setup finished";
+    title.textContent = passed ? "Code received" : tests.length > 1 ? "Tests incomplete" : "Test skipped";
     const text = done.querySelector(".wizard-done-text");
     text.textContent = text.getAttribute(passed ? "data-passed" : "data-skipped");
+    if (tests.length > 1) {
+      if (passed) text.textContent = "A code arrived for each filter.";
+      else if (missing.length === 1) {
+        const filter = missing[0].dataset.words === "otp" ? "OTP" : "code";
+        text.textContent = "One test passed. The “" + filter + "” filter still needs a test.";
+      }
+    }
     title.focus();
     window.scrollTo({top: 0});
   }
@@ -492,7 +532,7 @@ SCRIPT = r""""use strict";
       const wizard = skip.closest("[data-wizard]");
       const steps = wizard.querySelectorAll("ol.setup-steps:not([hidden]) > li");
       const index = Number(wizard.getAttribute("data-step"));
-      if (index < steps.length - 1) showStep(wizard, index + 1); else finish(wizard, false);
+      if (index < steps.length - 1) showStep(wizard, index + 1); else finish(wizard);
     }
     const close = event.target.closest("[data-wizard-close]");
     if (!close) return;

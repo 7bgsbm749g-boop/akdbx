@@ -443,6 +443,40 @@ def test_streams_are_spliced_to_the_real_tls_page(fake, page):
     assert any('connected; the private pages are at ' + page.config.origin in line for line in logs)
 
 
+def test_shortcut_posts_reach_the_broker_through_the_tls_relay(fake, page, tmp_path, caplog, capsys):
+    inbox = page.broker.sms
+    inbox.path = tmp_path / 'state' / 'sms.json'
+    token = inbox.add_source('iphone', 'shortcut')
+    path = '/sms/in/' + token
+    phone = fake.acme_ca.client_context()
+    client, logs = client_for(fake, page)
+
+    def post(values, *extra):
+        headers = (('Content-Type', 'application/json; charset=utf-8'), *extra)
+        status, body, _ = phone_request(fake.public_port, page.config.name, phone, 'POST', path, headers,
+                                        json.dumps(values).encode())
+        return status, body
+
+    client.start()
+    try:
+        wait_until(client.connected.is_set)
+        source = inbox.source_for(token)
+        assert post({}, ('Origin', page.config.origin)) == (404, b'{"ok":false}')
+        assert source.last_request is None
+        assert post(dict(text=None)) == (400, b'{"ok":false}')
+        assert source.last_request[1] == 'missing-text' and source.last_received is None
+        assert post(dict(text='')) == (200, b'{"ok":true}')
+        assert source.last_result == 'empty' and inbox.wait() == []
+        assert post({'text': 'Example verification code 357913', 'from': 'PrivateSender'}) == (200, b'{"ok":true}')
+        [row] = inbox.wait(source='iphone')
+        assert row['code_length'] == 6 and '357913' not in str(row)
+        assert page.broker.dispatch(dict(action='sms-wait', sms_protocol=1))['error'] == 'vault locked'
+    finally:
+        client.stop()
+    output = caplog.text + ''.join(capsys.readouterr()) + ''.join(logs)
+    assert not any(item in output for item in (token, '357913', 'PrivateSender', '/sms/in/', 'Example verification'))
+
+
 def test_idle_relay_read_allows_a_reply_without_overlapping_tls_calls(fake, page, monkeypatch):
     # The relay waits for the local reply before sending another frame. A blocking
     # SSL_read here would overlap SSL_write on the very same OpenSSL connection.

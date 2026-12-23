@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -56,6 +57,8 @@ FILTER_WORDS = ('code', 'otp')
 DUPLICATE_WINDOW = 15
 # Why the last text was kept or dropped; never text content.
 RESULTS = ('code', 'empty', 'no-code-word', 'no-code', 'several-codes')
+# Scoped waits also distinguish a rejected Shortcut request from an accepted text.
+REQUEST_RESULTS = RESULTS + ('none-observed', 'missing-text', 'invalid-request', 'too-long', 'limited')
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
 TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 MESSAGE_ID = re.compile(r'[0-9a-f]{32}')
@@ -67,7 +70,7 @@ class SmsError(Exception):
 
 def capabilities(configured: int) -> dict:
     return dict(sms_protocol=PROTOCOL, sms_source_kinds=list(KINDS), sms_sources_configured=configured,
-                sms_message_ttl=MESSAGE_TTL)
+                sms_message_ttl=MESSAGE_TTL, sms_wait_diagnostics=True)
 
 
 # Words that mark a verification text, in the languages most services use.
@@ -1036,9 +1039,10 @@ class Source:
     created: str
     received: list[float] = field(default_factory=list)  # monotonic arrival times, last minute only
     last_received: str | None = None
-    # In memory only: the last text's extraction result (no content) and how
-    # many texts arrived since the broker started.
+    # In memory only. A rejected request can explain a failed test without
+    # replacing the last accepted text's result or waking a subscription.
     last_result: str | None = None
+    last_request: tuple[float, str] | None = None  # wall clock and fixed result
     count: int = 0
     # Which iPhone filter words the last text held (a setup page's live test
     # checks each Shortcuts automation with it); never the text itself.
@@ -1161,10 +1165,32 @@ class SmsInbox:
     def _save(self) -> None:
         if self.path is None:
             return
-        data = json.dumps(dict(version=1, sources=[
+        self._write_state(dict(version=1, sources=[
             dict(name=s.name, kind=s.kind, token_sha256=s.token_sha256, created=s.created,
                  **({'last_received': s.last_received} if s.last_received else {}))
-            for s in self.sources.values()]), sort_keys=True).encode()
+            for s in self.sources.values()]))
+
+    def _save_timestamp(self, source: Source) -> None:
+        """Update only a matching iPhone registration in the current private file."""
+        if self.path is None:
+            return
+        raw = self._read()
+        if raw is None:
+            return
+        state = json.loads(raw)
+        if state.get('version') != 1:
+            return
+        for row in state['sources']:
+            if (row['name'] == source.name and row['kind'] == source.kind
+                    and row['token_sha256'] == source.token_sha256):
+                row['last_received'] = source.last_received
+                self._write_state(state)
+                return
+
+    def _write_state(self, state: dict) -> None:
+        data = json.dumps(state, sort_keys=True).encode()
+        if len(data) > STATE_LIMIT:
+            raise ValueError('invalid SMS source state')
         if os.name == 'nt':
             from . import windows_security
             windows_security.ensure_private_directory(self.path.parent)
@@ -1294,9 +1320,9 @@ class SmsInbox:
             return setup
 
     def setup_status(self, key: object, after: object = None, timeout: float = 0) -> dict | None:
-        """For a setup page's live test: the source's text count and last result.
+        """For a setup page's live test: the source's request count and last result.
 
-        Waits up to ``timeout`` seconds for a text after count ``after``. None
+        Waits up to ``timeout`` seconds for a request after count ``after``. None
         when the setup page is not valid. It never returns text content.
         """
         if not self.setup(key):
@@ -1306,9 +1332,10 @@ class SmsInbox:
             while True:
                 setup = self.setups.get(key)
                 source = self.sources.get(setup.source) if setup is not None else None
-                if source is None or source.token_sha256 != setup.token_sha256:
+                if source is None or source.token_sha256 != setup.token_sha256 or setup.expires <= self.clock():
                     return None
-                status = dict(count=source.count, result=source.last_result, words=list(source.last_words))
+                status = dict(count=source.count, result=source.last_request[1] if source.last_request else None,
+                              words=list(source.last_words))
                 if not isinstance(after, int) or source.count > after:
                     return status
                 remaining = deadline - self.clock()
@@ -1329,29 +1356,53 @@ class SmsInbox:
                     found = source
         return found
 
+    def _record_request(self, source: Source, when: float, result: str, words: tuple = ()) -> None:
+        source.last_request = (when, result)
+        source.last_words = words
+        source.count += 1
+        self.condition.notify_all()
+
+    def rejected_request(self, source: Source, *, missing_text: bool = False) -> None:
+        """An authenticated Shortcut POST failed before it could supply a text."""
+        with self.condition:
+            if source.kind == 'shortcut' and self.sources.get(source.name) is source:
+                self._record_request(source, self.wall_clock(), 'missing-text' if missing_text else 'invalid-request')
+
     def receive(self, token: object, sender: object, text: object) -> str:
         """Accept one forwarded text: 'kept', 'dropped', 'limited' or 'unknown'."""
-        source = self.source_for(token)
-        if source is None:
-            return 'unknown'
-        now = self.clock()
         with self.condition:
+            # A source may have been replaced while the HTTP body was in flight.
+            source = self.source_for(token)
+            if source is None:
+                return 'unknown'
+            now, when = self.clock(), self.wall_clock()
             source.received = [t for t in source.received if now - t < 60]
             if len(source.received) >= RATE_LIMIT:
+                if source.kind == 'shortcut':
+                    self._record_request(source, when, 'limited')
                 return 'limited'
             source.received.append(now)
-            source.last_received = _iso(self.wall_clock())
+            stamp = _iso(when)
+            changed = stamp != source.last_received
+            source.last_received = stamp
+            if source.kind == 'shortcut' and changed:
+                # Save only the existing timestamp, at most once per second.
+                # A state write failure must not lose a received code.
+                try:
+                    self._save_timestamp(source)
+                except Exception:
+                    pass
             reading = read(text)
             code, source.last_result = reading.code, reading.result
-            folded = text.casefold() if isinstance(text, str) else ''
-            source.last_words = tuple(word for word in FILTER_WORDS if word in folded)
-            source.count += 1
-            self.condition.notify_all()
+            too_long = source.kind == 'shortcut' and isinstance(text, str) and len(text) > MAX_TEXT
+            folded = text.casefold() if isinstance(text, str) and not too_long else ''
+            self._record_request(source, when, 'too-long' if too_long else reading.result,
+                                 tuple(word for word in FILTER_WORDS if word in folded))
             message = None
             if code is not None:
                 self._prune()
                 message = Message(secrets.token_hex(16), source.name, clean_sender(sender, code), reading.preview,
-                                  code, now, self.wall_clock())
+                                  code, now, when)
                 # A hash, so the record never holds the code itself.
                 key = hashlib.sha256('\0'.join((source.name, code, reading.preview)).encode()).hexdigest()
                 both = source.kind == 'shortcut' and len(source.last_words) == len(FILTER_WORDS)
@@ -1372,7 +1423,6 @@ class SmsInbox:
                         self.copies[key] = (now, message.id, source.name)
                     self.messages.append(message)
                     del self.messages[:-MAX_MESSAGES]
-                self.condition.notify_all()
             if self.on_any_text is not None:
                 # Only marks waits; the delivery worker posts them later.
                 try:
@@ -1397,13 +1447,20 @@ class SmsInbox:
         return [m for m in self.messages
                 if (since is None or m.received_at >= since) and (source is None or m.source == source)]
 
-    def wait(self, *, since: object = None, source: object = None, timeout: object = 0, ready=lambda: True) -> list[dict]:
+    def wait(self, **options) -> list[dict]:
+        return self.wait_receipt(**options)['messages']
+
+    def wait_receipt(self, *, since: object = None, source: object = None, timeout: object = 0,
+                     ready=lambda: True, diagnostics: bool = False) -> dict:
         """Codes received at or after ``since`` (wall-clock seconds), newest first.
 
         With a timeout, wait up to that many seconds for the first one. This is
         an event wait on the inbox, not a poll of any outside service.
         """
-        if since is not None and (isinstance(since, bool) or not isinstance(since, (int, float))):
+        if type(diagnostics) is not bool or (diagnostics and (since is None or source is None)):
+            raise SmsError('SMS diagnostics require a source and start time')
+        if since is not None and (type(since) not in (int, float)
+                                  or isinstance(since, float) and not math.isfinite(since)):
             raise SmsError('since must be a Unix time in seconds')
         if source is not None and (not isinstance(source, str) or not NAME.fullmatch(source)):
             raise SmsError('unknown SMS source')
@@ -1427,7 +1484,16 @@ class SmsInbox:
             finally:
                 self.waiters -= 1
             now = self.clock()
-            return [m.metadata(now) for m in sorted(found, key=lambda m: m.arrived, reverse=True)]
+            rows = [m.metadata(now) for m in sorted(found, key=lambda m: m.arrived, reverse=True)]
+            receipt = dict(ok=True, messages=rows)
+            # Snapshot the result under the same lock as the empty inbox. A
+            # whole-second timestamp from a previous run cannot label this wait.
+            if diagnostics and not found:
+                current = self.sources.get(source)
+                if current is not None and current.kind == 'shortcut':
+                    last = current.last_request
+                    receipt['last_request'] = last[1] if last and last[0] >= since else 'none-observed'
+            return receipt
 
     def restore(self, message: Message) -> None:
         """Put back a message whose fill never started, unless it has expired."""
@@ -1490,10 +1556,11 @@ def dispatch(broker, request: dict, delivery_ready) -> dict:
         if action == 'sms-add-source':
             return _add_source(broker, request, delivery_ready)
         if action == 'sms-wait':
-            if set(request) - {'action', 'sms_protocol', 'since', 'source', 'timeout'}:
+            if set(request) - {'action', 'sms_protocol', 'since', 'source', 'timeout', 'diagnostics'}:
                 raise SmsError('invalid SMS request')
-            return dict(ok=True, messages=inbox.wait(since=request.get('since'), source=request.get('source'),
-                                                     timeout=request.get('timeout', 0), ready=delivery_ready))
+            return inbox.wait_receipt(since=request.get('since'), source=request.get('source'),
+                                      timeout=request.get('timeout', 0), ready=delivery_ready,
+                                      diagnostics=request.get('diagnostics', False))
         if action == 'pin-code-target':
             from . import browser_slots
             from .browser_card import CardTargetError

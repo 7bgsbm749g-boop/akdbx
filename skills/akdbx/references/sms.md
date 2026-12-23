@@ -20,13 +20,14 @@ Only a 0.49.x macOS broker reports an empty list: its inbox works, but it has
 no desktop SMS fill route. Android `--mode sms` pins are not
 in this list: check `android_fill_modes` and `android_devices_configured`. The
 local target still needs to pass its pin checks.
-`sms_sources_configured` tells you how many phone numbers forward texts.
+`sms_sources_configured` counts configured sources. It cannot show whether
+an iPhone automation is enabled.
 
 ## Two kinds of phone number
 
 | Source kind | What it is | Works with |
 | --- | --- | --- |
-| `shortcut` (**recommended**) | The user's real iPhone number. An iOS Shortcuts automation forwards each verification text. | Every site, because it is a real carrier number. |
+| `shortcut` (**recommended**) | The user's real iPhone number. An iOS Shortcuts automation forwards matching texts. | Sites that accept the number and send a text that matches a filter. |
 | `twilio` | A virtual Twilio number. Twilio posts each text to akdbx. | Only sites that accept VoIP numbers. |
 | `webhook` | Any other service that can POST each text. | Depends on the number. |
 
@@ -51,13 +52,12 @@ end the turn. Do not poll `sms-sources`.
 The page shows the webhook URL (tap to copy) and the Shortcuts steps for the
 iPhone's iOS version: it detects the version from the browser and offers the
 other versions (iOS 27 and later, iOS 17 to 26, iOS 16 and earlier) in a list.
-The page sets up two automations: a **Message** trigger (Message contains
-`code`), then a second one (Message contains `OTP`), because iOS matches one
-word per automation and many banks and shops send only `OTP`. Each runs
-without confirmation and calls **Get Contents of URL** with Method POST and a
-JSON body: `text` = the message, `from` = its Sender (optional). Both use the
-same webhook URL, and the page tests each one with its own test text. The user
-must do these steps on the phone; you cannot.
+The page guides the user through two **Message** triggers, one for `code`
+and one for `OTP`. Both use the same address in **Get Contents of URL**
+with POST and a JSON body. The `text` field takes the **Message** or
+**Shortcut Input** variable (choose **Content** if offered). The optional
+`from` field takes **Sender**. After saving each automation the user checks
+that it is on and receives the matching sample from another phone.
 
 A text with neither word (for example `código`, or one that says only `PIN`)
 is not forwarded, and `sms-wait` stays empty. The broker's reader still
@@ -89,11 +89,52 @@ when the console has a country picker; a saved `0…` value without the
 format becomes a wrong `+CC0…` number, and Twilio then drops that phone's
 texts without a log entry.
 
-`akdbx sms-sources` lists sources (never tokens), with `last_received` and
-`last_result` (why the last text was kept or dropped: `code`, `no-code-word`,
-`no-code`, `several-codes` or `empty`). `sms-add-source NAME --kind
-KIND --replace` issues a new URL (the old one stops working at once);
-`sms-remove-source NAME` removes it. Replace a source if its URL may have leaked.
+`akdbx sms-sources` lists source names, kinds and the last accepted submission.
+The broker keeps `last_result` in memory. For iPhone sources it saves
+`last_received` on receipt when possible.
+Older versions could show a stale timestamp after restart. Neither field
+ties a submission to a site or a request. If the address leaked, replace it
+with `sms-add-source NAME --kind KIND --replace`. The old URL stops working
+at once. `sms-remove-source NAME` removes the source.
+
+## Check an existing iPhone source
+
+Use `akdbx sms-test-page NAME` to test without showing or rotating its webhook
+URL. Give the private page only to the user. Register the
+[any-text wait](sms-notifications.md#setup-and-test-pages-0530) before sharing
+the page. Use the page's harmless sample. There is no need to request a
+sign-in code to test forwarding.
+
+The user checks **Shortcuts → Automation** on the receiving iPhone. Reopen
+the saved rule, check that it is on and that the message filter matches.
+Leave the sender filter blank. On iOS 27 turn off **Confirm Before Run**.
+On iOS 17–26 select **Run Immediately**. On older versions the user may need
+to tap a notification. A manual **Play** can have no message input and does
+not test the trigger. The broker cannot inspect or enable it remotely.
+
+The setup page checks each filter separately. The test-only page passes
+on any fresh code from that source. Test one filter at a time. The result
+cannot identify the automation that ran.
+
+## Interpret an empty wait
+
+With `sms_wait_diagnostics: true`, an empty `sms-wait` for a shortcut with
+`--source NAME` and `--since UNIX_TIME` or `--recent SECONDS` includes
+`last_request`. It covers the latest request recorded for that source in the
+specified window during the current broker run. Do not attribute the result
+to a particular message. An older broker or an unscoped wait may omit it.
+
+- `none-observed` means no such request was recorded. Check activation,
+  filters, connection permission and reachability. A connected relay alone
+  does not prove delivery.
+- `empty` means blank text. `missing-text` means a missing or unusable text
+  field. Check the input variable. `invalid-request` means to check POST and
+  the JSON body. `too-long` means the message exceeds 2,048 characters.
+- `limited` means the source reached its rate limit. Wait at least a minute
+  before testing again.
+- `no-code-word`, `no-code` and `several-codes` mean the reader could not
+  select one supported code. `code` with an empty inbox can mean the code
+  expired or was already used. Only fill an available, matching row.
 
 ## Complete a phone challenge
 
@@ -103,10 +144,11 @@ KIND --replace` issues a new URL (the old one stops working at once);
 2. Wait for it. This is an event wait on the broker's inbox, not polling:
 
    ```bash
-   akdbx sms-wait --recent 120 --timeout 120
+   akdbx sms-wait --source NAME --since UNIX_TIME --timeout 120
    ```
 
-   If the text can take longer, or the user must act first, register a
+   Use the source for this phone and the time from step 1. If the text can
+   take longer, or the user must act first, register a
    one-shot webhook instead and end the turn:
    [SMS notifications](sms-notifications.md) (`subscribe-sms`).
 
@@ -123,11 +165,9 @@ KIND --replace` issues a new URL (the old one stops working at once);
      of a card number, an amount or a reference;
    - `code_length` is the number of digits that the page asks for.
 
-   If a check fails, do not fill that row. If no row matches, the text has
-   not arrived, was not forwarded, or was dropped; do not guess. `sms-sources`
-   shows why the last text was dropped: `several-codes` (more than one
-   possible code) or `no-code` (no code of 4 to 8 digits; this includes a
-   code in letters, which akdbx cannot type: ask the user for that code).
+   If a check fails, do not fill that row. If no row matches,
+   [check the wait result](#interpret-an-empty-wait). Never ask for the
+   message, code or webhook URL in chat.
 3. Focus the code field, pin it and fill once:
 
    ```bash

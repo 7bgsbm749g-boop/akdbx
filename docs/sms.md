@@ -8,10 +8,10 @@ code, the text or the webhook token.
 A **source** is one phone number that forwards its texts to the broker's HTTPS
 origin (the akdbx relay, or another origin the phone or provider can reach):
 
-- `shortcut` (**recommended**): the user's own iPhone number. An iOS Shortcuts
-  automation (Message trigger that runs without confirmation, **Get Contents of URL**) posts
-  each verification text as JSON `{"text": ..., "from": ...}`. It works with
-  every site, because it is a real carrier number.
+- `shortcut` (**recommended**) uses the user's own iPhone number. A Shortcuts
+  **Message** automation sends matching texts with **Get Contents of URL**.
+  It uses POST with a JSON body. The `text` field holds the message content.
+  The optional `from` field holds its sender.
 - `twilio`: a Twilio virtual number whose "A message comes in" webhook posts
   to akdbx (form fields `Body` and `From`; akdbx answers with empty TwiML).
   Google, many banks, WhatsApp and some other sites reject VoIP numbers, so a
@@ -24,8 +24,9 @@ origin (the akdbx relay, or another origin the phone or provider can reach):
 
 ```bash
 akdbx sms-add-source iphone --kind shortcut            # private setup page for the phone
+akdbx sms-test-page iphone                            # check the saved setup without changing its URL
 akdbx sms-add-source twilio-us --kind twilio --target PIN   # type the URL into a pinned console field
-akdbx sms-sources                                      # names, kinds, last text; never tokens
+akdbx sms-sources                                      # names, kinds and receipt metadata
 akdbx sms-wait --recent 120 --timeout 120              # masked previews of received codes
 akdbx pin-code-target --page-id P --frame-id F --top-url URL --frame-url URL --selector '#code' [--route extension]
 akdbx fill-sms-code MESSAGE_ID --target PIN            # fills the code; returns no code
@@ -36,19 +37,78 @@ akdbx subscribe-sms --source iphone --recent 120 --webhook-url-file FILE  # one-
 `subscribe-sms` registers a one-shot HTTPS webhook, like `subscribe-unlock`:
 the broker posts `akdbx.sms-received` with only the source and the message id
 when the next text with a code arrives, so an agent can end its turn and
-resume on the text. The setup page also ends with a live test: it waits for a
-test text and shows **Code received** when the code arrives, or why AKDBX dropped
-the text. From 0.53.0, `subscribe-sms --source NAME --any-text` wakes on the
+resume on the text. From 0.53.0, `subscribe-sms --source NAME --any-text` wakes on the
 next text that source forwards, with or without a code, so an agent can
 resume when the user finishes a setup or test page
 (`sms_notifications_any_text: true`). Its event adds the text's `result`
 (`code`, `no-code-word`, `no-code`, `several-codes` or `empty`) and has a
-message id only when a code was kept.
+message id only when a code was kept. An accepted request with blank text can wake this wait.
+That alone does not confirm that either automation works.
+
+## Save and test iPhone forwarding
+
+1. Set up two **Message** automations, one for `code` and one for `OTP`.
+   Use the same private address for both. Leave **Sender** blank. Shortcuts
+   requires all [trigger conditions](https://support.apple.com/guide/shortcuts/communication-triggers-apdd711f9dff/ios)
+   to match. Texts with neither phrase, such as a text that says only `PIN`,
+   will not start either automation.
+2. In each action, set the JSON field `text` to the blue **Message** or
+   **Shortcut Input** variable. Choose **Content** if available. Typing the
+   variable name sends the same words every time.
+3. Save the automation. Reopen **Shortcuts → Automation** and check that
+   each rule is on. On iOS 27, check the [Turned On list](https://support.apple.com/en-euro/guide/shortcuts/apdfbdbd7123/ios)
+   and turn off **Confirm Before Run**. On iOS 17–26, choose **Run Immediately**.
+   If you see [Enable This Automation](https://support.apple.com/guide/shortcuts/enable-or-disable-a-personal-automation-apd602971e63/9.0/ios/26),
+   switch it on. On iOS 16 or earlier you may have to tap a notification.
+4. Wait for the page to show the sample. Have another phone send that sample
+   to the iPhone. Allow the connection only if the destination is correct.
+   **Play** can run without message input and does not test the trigger.
+   A real sign-in code is unnecessary.
+
+Each setup test checks for a new code with just its own filter phrase.
+A skipped test stays unconfirmed. For an existing source, use
+`sms-test-page NAME`. This page neither shows nor changes the webhook URL.
+It accepts any new code from that source, including one with both phrases.
+Open a fresh test for the other filter. A shared URL cannot identify which
+automation ran or whether iOS has disabled one.
+
+## When no code appears
+
+With `sms_wait_diagnostics: true` in broker status, use
+`sms-wait --source NAME --since UNIX_TIME` with the time just before the
+request. You can also use `--recent SECONDS`. If there are no matching codes
+for an iPhone source, `last_request` describes the latest request recorded
+for that source in the specified window during the current broker run.
+
+| Result | What to check |
+| --- | --- |
+| `none-observed` | No request was recorded in that window. Check that the phone received the text, the automation is on, the filter matches and the saved address is reachable. |
+| `empty` | The request had blank text. A manual run or a missing input variable can cause this. |
+| `missing-text` | The request lacked a usable text field. Check the JSON field name, type and variable. |
+| `invalid-request` | Check the POST body format and size. Use JSON for Shortcuts. |
+| `too-long` | The text exceeded 2,048 characters. Send only the message content. |
+| `limited` | The source reached the rate limit. Wait a minute before another test. |
+| `no-code-word`, `no-code`, `several-codes` | Text arrived. The reader could not select a single supported code. |
+| `code` | The reader identified a code. It may have expired or been used. |
+
+The private page keeps listening after an input warning. It reports a
+connection failure separately. No result identifies a particular site's message.
+`sms-sources` shows the last accepted submission, including blank text.
+Its `last_result` and the any-text event both use `empty` for blank or
+oversized text. For iPhone sources the broker saves `last_received` on receipt
+when possible. On older brokers it could be stale after a restart.
+The extraction result, request diagnostics,
+test pages and codes are cleared on restart. A rejected POST does not change
+`last_received` or send a text notification.
+
+## Storage and delivery
 
 Each source has its own random 256-bit token in its webhook URL
-(`/sms/in/TOKEN`). The broker saves only its SHA-256 hash, in a private mode
-0600 file (`serve --sms-sources`; by default beside `--notification-state`, or
-in the per-user state folder). A request needs the exact Host of the origin
+(`/sms/in/TOKEN`). The broker saves the token's SHA-256 hash with the source
+name, kind and timestamps in a private file (mode 0600). Use
+`serve --sms-sources` to set the path. By default the file is beside
+`--notification-state` or in the per-user state folder.
+A request needs the exact Host of the origin
 and no `Origin` header, so a web page cannot post texts. Each source accepts
 at most 20 texts a minute.
 
@@ -69,8 +129,4 @@ For a native app, use `pin-native-target --mode code` and the same
 `sms_fill_routes`. Only a 0.49.x macOS broker reports an empty list: it can
 receive texts but has no supported desktop fill route. An Android `--mode sms` pin is a separate
 destination: check `android_fill_modes` and `android_devices_configured`.
-The iPhone setup page makes two Shortcuts automations, one for texts with the
-word `code` and one for texts with `OTP` (iOS matches one word per
-automation), and tests each one. A text with neither word (for example a
-Spanish `código` text or one that says only `PIN`) is not forwarded. See
-[the SMS workflow](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/sms.md).
+See [the SMS workflow](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/sms.md).
