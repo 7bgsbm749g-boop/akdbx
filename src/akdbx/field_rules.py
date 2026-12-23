@@ -128,6 +128,8 @@ FIELD_RULES = r'''(() => {
       return null;
     const labels = birthLabels(el);
     if (!labels || el.labels?.length > 8) return null;
+    const spinRefs = el instanceof HTMLInputElement && el.type === 'text' && role === 'spinbutton' &&
+      labels.length > 1 ? labels.slice(1) : null;
     // Only native inputs can take a name from a placeholder. A generic
     // editable segment needs its own accessible part label.
     if (el instanceof HTMLInputElement) {
@@ -138,13 +140,23 @@ FIELD_RULES = r'''(() => {
     // A presentation wrapper can sit between the part and the named date
     // group. Bind the nearest name without interpreting unrelated headings.
     const groups = 'fieldset,[role~=group i]';
-    let context = [];
+    let context = [], dateGroup = null;
     for (let group = el.closest(groups), n = 0; group; group = group.parentElement?.closest(groups)) {
       if (++n > 8) return null;
       context = birthLabels(group);
       if (!context) return null;
       if (group instanceof HTMLFieldSetElement) context.push(group.querySelector(':scope > legend')?.textContent);
-      if (context.some(label => label?.trim())) break;
+      const names = context.filter(label => label?.trim());
+      if (!names.length) continue;
+      // A shared "Date" label names the widget, not its purpose. Look
+      // through it so it cannot hide an outer expiry or validity label.
+      if (spinRefs && names.length === 1 && /^date$/i.test(names[0].trim())) {
+        if (dateGroup || names[0].length > 256) return null;
+        dateGroup = [context, attribute.call(group, 'aria-labelledby')];
+        context = [];
+        continue;
+      }
+      break;
     }
     // Do not guess where a period of validity starts or ends. Reject
     // the cue itself, even alongside a matching autocomplete token.
@@ -153,11 +165,27 @@ FIELD_RULES = r'''(() => {
     const part = field === 'bday' ? 'date' : field.slice(5);
     const parts = {day:'day', dd:'day', month:'month', mm:'month', year:'year', yyyy:'year'};
     const named = el instanceof HTMLInputElement && token(el, 'identity', field) === null;
+    // The token or verified purpose is still required. The references
+    // themselves must name exactly one part, with an optional Date prefix.
+    const name = spinRefs && spinRefs.join(' ').trim().toLowerCase().replace(/\s+/g, ' ');
+    // Keep the ordinary token rules for localized or ungrouped inputs.
+    const prefixed = name === 'date ' + part;
+    const shared = dateGroup ? !named || name === part || prefixed :
+      prefixed && context.some(label => label?.trim());
+    if (shared) {
+      if (name !== part && !prefixed) return null;
+      // A referenced <label for> is one source. A second label or title
+      // could describe a different date even when both mention this part.
+      const ids = attr('aria-labelledby').match(/\S+/g);
+      if (labels[0]?.trim() || attr('title')?.trim() ||
+          Array.from(el.labels).some(label => !ids.includes(label.id))) return null;
+    }
     // On a segment aria-labelledby takes precedence. An aria-label must
     // agree, but it can identify the part only if the references include it.
     const referenced = !(el instanceof HTMLInputElement) && attr('aria-labelledby')?.trim();
-    let identified = el.type === 'date';
-    for (const [index, label] of labels.entries()) {
+    let identified = shared || el.type === 'date';
+    const checks = shared ? [attr('placeholder')] : labels;
+    for (const [index, label] of checks.entries()) {
       if (!label) continue;
       const text = label.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[\s,*:]+$/, '');
       const detail = text.replace(/\b(date of birth|birth date|birthday|dob)\b/, '')
@@ -166,12 +194,12 @@ FIELD_RULES = r'''(() => {
         if (part === 'date' && text) identified = true;
       } else if (Object.hasOwn(parts, detail) && parts[detail] === part) {
         if (!referenced || index > 0) identified = true;
-      } else if (!named || /\b(day|month|year|dd|mm|yy|yyyy)\b/.test(text)) return null;
+      } else if (shared || !named || /\b(day|month|year|dd|mm|yy|yyyy)\b/.test(text)) return null;
     }
     if (!named && !identified) return null;
-    if (!named && part !== 'date' && context.some(label => label &&
+    if ((shared || !named) && part !== 'date' && context.some(label => label &&
         !/^(date of birth|birth date|birthday|dob)[\s:*]*$/i.test(label.trim()))) return null;
-    return JSON.stringify([labels, context, ...['id','name','role','aria-labelledby','contenteditable','inputmode',
+    return JSON.stringify([labels, context, dateGroup, ...['id','name','role','aria-labelledby','contenteditable','inputmode',
       'min','max','step','aria-valuemin','aria-valuemax','minlength','maxlength','pattern'].map(attr)]);
   }
   // The autocomplete part of purpose(): also for a custom dropdown, whose element
