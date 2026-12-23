@@ -14,7 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import android_lifecycle, android_setup, page_lifetime
-from .identities import supports_tel_national
+from .identities import BDAY_FIELDS, supports_tel_national
 from .mobile import DEVICE, parse_code, short_code
 from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
                            WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, load_devices)
@@ -289,6 +289,8 @@ def _request(args, request, leases):
             return 1
         if command == 'pin' and args.purpose == 'tel-national' and not supports_tel_national(caps):
             raise AndroidError('broker lacks tel-national identity protocol 1; request not sent')
+        if command == 'pin' and args.purpose in BDAY_FIELDS:
+            raise AndroidError('birth date fields require a desktop browser; request not sent')
         managed = caps.get('android_managed_devices', {}).get(getattr(args, 'device', None))
         if managed and (command == 'inspect' or not caps.get('locked')):
             device = load_devices(android_setup.config_path()).get(args.device)

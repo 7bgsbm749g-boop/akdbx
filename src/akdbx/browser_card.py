@@ -240,9 +240,11 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
     return owned[0];
   }
   const listId = ariaList(), aria = listId !== null;
-  if (!input && !select && !textarea && !aria) return null;
+  const birth = identity && RULES.BDAY.includes(field);
+  const segment = birth && RULES.birthSegment(el, field);
+  if (!input && !select && !textarea && !aria && !segment) return null;
   const type = el.type, autocomplete = el.getAttribute('autocomplete');
-  if (purpose !== false && purpose !== field) return null;
+  if ((purpose !== false || segment) && purpose !== field) return null;
   // The shared field rule (field_rules): the element type the detail needs, then
   // the autocomplete token in the HTML grammar, or the purpose the agent named
   // after it checked the page (no token or `on`; `off` only with its own flag).
@@ -251,11 +253,59 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
   const wrong = aria ? RULES.token(el, kind, field, purpose === field, allowOff) :
     RULES.purpose(el, kind, field, purpose === field, allowOff);
   if (wrong) return null;
-  const proto = input ? HTMLInputElement.prototype :
+  const proto = input || segment ? HTMLInputElement.prototype :
     textarea ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
   const getter = Object.getOwnPropertyDescriptor(proto, 'value').get;
   const selectIndex = identity && select && Object.getOwnPropertyDescriptor(proto, 'selectedIndex');
+  const binding = birth && RULES.birthBinding(el, field);
+  // Never replace an existing or partly typed date. A number or date input
+  // can have an empty value while the browser is editing an invalid number.
+  const placeholder = segment && el.textContent;
+  const valueText = birth && el.getAttribute('aria-valuetext');
+  function empty() {
+    const hint = {'bday-day':'dd','bday-month':'mm','bday-year':'yyyy'}[field];
+    if (el.hasAttribute('aria-valuenow') || el.getAttribute('aria-valuetext') !== valueText ||
+        valueText && !['empty', hint].includes(valueText.trim().toLowerCase())) return false;
+    if (!segment) return getter.call(el) === '' && !el.validity.badInput;
+    return el.textContent === placeholder && ['', hint].includes(placeholder.trim().toLowerCase());
+  }
+  if (birth && (crossOrigin || binding === null || !empty())) return null;
+  function birthValue(value) {
+    const pattern = {'bday-day': /^(0[1-9]|[12][0-9]|3[01])$/, 'bday-month': /^(0[1-9]|1[0-2])$/,
+                     'bday-year': /^(?!0000)[0-9]{4}$/, bday: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/}[field];
+    if (typeof value !== 'string' || !pattern.test(value) || !empty()) return null;
+    const actual = type === 'number' ? String(Number(value)) : value;
+    // Check native calendar/range/step constraints without writing into the page.
+    const probe = doc.createElement('input');
+    probe.type = field === 'bday' ? 'date' : 'number';
+    probe.min = el.min || el.getAttribute('aria-valuemin') || '';
+    probe.max = el.max || el.getAttribute('aria-valuemax') || '';
+    probe.step = el.step || '';
+    setter.call(probe, actual);
+    if (getter.call(probe) !== actual || !probe.validity.valid || input && actual.length < el.minLength) return null;
+    if (el.pattern && ['tel','text'].includes(type)) {
+      probe.type = type;
+      probe.pattern = el.pattern;
+      if (probe.validity.patternMismatch) return null;
+    }
+    return actual;
+  }
+  let segmentWritten = false;
+  // A segmented editor can advance focus as it consumes the entire part.
+  // The original node and selector must still match and no second write follows.
+  const focused = () => doc.activeElement === el || segmentWritten &&
+    doc.activeElement?.parentElement === parent && doc.activeElement.getAttribute('role') === 'spinbutton';
+  async function insertSegment(value) {
+    const event = new InputEvent('beforeinput', {inputType:'insertText', data:value, bubbles:true, cancelable:true});
+    if (el.dispatchEvent(event)) return 'uncertain';
+    segmentWritten = true;
+    // The widget owns its state. Never paint the text or set an ARIA value.
+    await pause();
+    const shown = el.textContent.trim(), now = el.getAttribute('aria-valuenow');
+    const same = text => (text === value || text === String(Number(value)));
+    return valid() && same(shown) && same(now) ? 'filled' : 'uncertain';
+  }
   // The shared style guard (card_processor.styleChain) on the node and every element that draws it.
   function shown(node, owner, forbidTransform=false) {
     return styleChain(node, owner, forbidTransform, shadowRootOf) === true &&
@@ -273,11 +323,12 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
         !el.isConnected || el.ownerDocument !== doc || el.getRootNode() !== doc ||
         el.form !== form || el.parentElement !== parent ||
         el.type !== type || el.getAttribute('autocomplete') !== autocomplete ||
+        (birth && RULES.birthBinding(el, field) !== binding) ||
         (aria && ariaList() !== listId) ||
         el.disabled || el.matches(':disabled') || el.readOnly || el.hidden || el.closest('[inert]') ||
         document.querySelectorAll(selector).length !== 1 || document.querySelector(selector) !== el ||
         document.visibilityState !== 'visible') return false;
-    if (identity && (!doc.hasFocus() || doc.activeElement !== el || (select && el.multiple))) return false;
+    if (identity && (!doc.hasFocus() || !focused() || (select && el.multiple))) return false;
     if (!exposed(el, doc)) return false;
     // A cross-origin card frame cannot inspect its parents. The retained
     // merchant-side guard and browser frame ancestry supply that check.
@@ -380,16 +431,22 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
   if (!valid()) return null;
   const pinnedAt = performance.now();
   return {node() { return el; },geometry() { return valid() || null; },
-  // The browser's own hit test may land on the dropdown button's text or icon.
+  // A hit can land on the segment's text or the dropdown button's text or icon.
   part(node) {
     const element = node instanceof Text ? node.parentElement : node;
-    return aria && (node instanceof Text && element === el || ownPart(element));
+    return segment && node instanceof Text && element === el ||
+      aria && (node instanceof Text && element === el || ownPart(element));
   },
   fill(value, maxAgeMs, notifyPage) {
     if (performance.now() - pinnedAt >= Math.min(30000, maxAgeMs) || !valid()) return 'refused';
     if (aria) return choose(value, maxAgeMs);
     if (identity && field === 'tel-national' &&
         (typeof value !== 'string' || !/^[0-9]{4,14}$/.test(value))) return 'refused';
+    if (birth) {
+      value = birthValue(value);
+      if (value === null || performance.now() - pinnedAt >= Math.min(30000, maxAgeMs)) return 'refused';
+      if (segment) return notifyPage === true ? insertSegment(value) : 'refused';
+    }
     if (identity && input && value.includes('\n')) return 'refused';
     if ((input || textarea) && el.maxLength >= 0 && value.length > el.maxLength) return 'refused';
     let actual = value, option;
@@ -407,7 +464,8 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
       setter.call(el, actual);
     }
     if (identity) {
-      const retained = () => getter.call(el) === actual && (!selectIndex || el.options[el.selectedIndex] === option);
+      const retained = () => getter.call(el) === actual && (!birth || el.validity.valid) &&
+        (!selectIndex || el.options[el.selectedIndex] === option);
       if (notifyPage === true) {
         el.dispatchEvent(new Event('input', {bubbles:true}));
         if (!valid() || !retained()) return 'uncertain';

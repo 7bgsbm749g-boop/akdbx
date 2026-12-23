@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from . import browser_slots, card_hit_test, card_processor
 from .field_rules import DIAGNOSE
+from .identities import BDAY_FIELDS
 
 PROTOCOL = 1
 KINDS = ('username', 'password', 'card', 'identity', 'code')
@@ -34,7 +35,7 @@ ATTRIBUTES = ('id', 'name', 'type', 'autocomplete', 'role', 'data-testid', 'maxl
 STYLES = ('display', 'visibility', 'opacity', 'position', 'transform', 'clip-path', 'filter', 'mask-image',
           'overflow', 'pointer-events', 'z-index', 'content-visibility', 'width', 'height')
 
-SCRIPT = r"""(selector, frameURL) => {
+SCRIPT = r"""(selector, frameURL, birth) => {
   // The document the broker checked, in the same call that reads it: a page that navigated meanwhile is not read.
   if (location.href !== frameURL) return {changed: true, top: window === window.top};
   const ATTRIBUTES = __ATTRIBUTES__, STYLES = __STYLES__;
@@ -43,6 +44,11 @@ SCRIPT = r"""(selector, frameURL) => {
   function node(el) {
     const attributes = {};
     for (const a of Array.from(el.attributes).slice(0, 64)) {
+      // Date widgets can repeat a short number in a label, id or other
+      // attribute. Keep only fixed control vocabulary in a birth date shape.
+      if (birth && !(['type','role','inputmode','autocomplete'].includes(a.name) &&
+          /^(date|number|text|tel|hidden|spinbutton|textbox|group|numeric|on|off|bday(-day|-month|-year)?)$/i.test(a.value)))
+        continue;
       if (ATTRIBUTES.includes(a.name)) attributes[a.name] = clean(a.value);
     }
     const s = getComputedStyle(el), r = el.getBoundingClientRect(), style = {};
@@ -252,7 +258,8 @@ def capture(cards, request):
                 if 'exceptionDetails' in result:
                     raise ShapeError()
                 return result.get('result', {}).get('value')
-            shape = run(SCRIPT, [request['selector'], request['frame_url']])
+            shape = run(SCRIPT, [request['selector'], request['frame_url'],
+                                 kind == 'identity' and request['field'] in BDAY_FIELDS])
             if not isinstance(shape, dict):
                 raise ShapeError()
             if shape.get('changed') is True:

@@ -11,7 +11,7 @@ field shape that one route takes is taken by the others.
 
 | Check | Username | Password | Card | Identity | Code |
 | --- | --- | --- | --- | --- | --- |
-| Element type (`field-kind`) | `text` or `email` input | `password` input | `text`, `tel` or `password` input; a `<select>` or a custom dropdown for an expiry month or year | `text` input (`email`, `tel` for those details), `<select>` for a country or region, `<textarea>` for a street address | `text`, `tel`, `number`, `password` input (code); `text`, `url` (webhook URL) |
+| Element type (`field-kind`) | `text` or `email` input | `password` input | `text`, `tel` or `password` input, a `<select>` or a custom dropdown for an expiry month or year | `text` input (`email`, `tel` for those details), `<select>` for a country or region, `<textarea>` for a street address, [date controls](#date-of-birth) | `text`, `tel`, `number`, `password` input (code), `text`, `url` (webhook URL) |
 | Autocomplete token names the detail (`token-conflict`) | `username` | `current-password` or `new-password` (or the named purpose) | `[section-*] [billing] cc-*` | `[section-*] [shipping\|billing] [home\|work\|mobile\|fax\|pager] field` | any value |
 | No token or only `on` (`token-missing`) | refused (a username takes no purpose) | needs a named purpose | needs a named purpose | needs a named purpose | taken |
 | `autocomplete=off` (`token-off`) | refused | needs a named purpose and its own flag | same | same | taken |
@@ -43,7 +43,8 @@ for an identity or code field outside the top page's origin, or below a frame
 of another site; `frame-not-processor` for a card frame of another site that is
 not a listed or approved processor). From 0.78.0, an identity pin with
 `--address-processor` and an exact frame URL may also target a listed or
-approved checkout processor below top-origin ancestors. It still needs focus
+approved checkout processor below top-origin ancestors. Dates of birth
+are excluded. The processor field still needs focus
 and the owner checks. The extension route requires fill extension 0.30.0.
 A box of a split phone-digit challenge
 must be the digit's box in a group of that many boxes (`field-place`). A field
@@ -54,6 +55,30 @@ can see closed roots, so it checks their wrappers' styles instead. The few
 checks that these codes cannot describe stay generic: the custom dropdown's
 list, a closed-root check that cannot finish, and a frame walk that cannot
 finish (a parent frame of another origin).
+
+## Date of birth
+
+The [date of birth tokens](identities.md#date-of-birth) apply only to
+empty fields on the top page's origin. A complete date needs an HTML
+`date` input or an ISO date `text` input. A separate part can use a
+`number`, `text` or `tel` input. The pin checks the token, label and
+constraints again at delivery. A different part, a conflicting token, an
+existing value or a partially entered number or date stops the fill.
+
+For a missing hint or `on`, verify the date of birth label and supply a
+matching `--field-purpose`. For `off`, also supply `--allow-autocomplete-off`.
+A split field without a token must identify the part, for example Day,
+Month or Year. Width and position cannot distinguish a day from a month.
+
+An editable `span` or `div` with `role="spinbutton"`, numeric input mode
+and an unambiguous part label needs an explicit purpose and `--notify-page`.
+The field must be empty or show its own placeholder. The pin sends one
+cancelable `beforeinput` event containing only that part. The widget must
+consume the event and report the same number in its visible text and
+`aria-valuenow`. A display-only element or a hidden backing field cannot
+receive a date. The page may advance focus to a sibling segment or submit
+the form. If confirmation fails after dispatch, the result is uncertain.
+Never retry that fill automatically.
 
 ## Reasons
 
@@ -78,6 +103,10 @@ rule from the browser's frame chain. The broker passes on only a code of the
 table, and only for these kinds.
 
 ## Page shapes
+
+For a date of birth, a shape keeps only fixed control terms in the type,
+role, input mode and autocomplete attributes. It omits free text from
+the target and surrounding controls because a label can repeat a date.
 
 When a rule refuses a field that it should take, the fix is a change to the
 general rule with the field's structure as its test, never a branch for one

@@ -123,6 +123,7 @@ FIELD_PURPOSE_VERSION = (0, 7, 0)
 PHONE_DIGIT_VERSION = (0, 20, 0)
 # The first build with the national phone field rule.
 TEL_NATIONAL_VERSION = (0, 30, 3)
+BDAY_VERSION = (0, 31, 0)
 # Card pins with an explicit field purpose, and ARIA expiry dropdowns (pin-card-target --field-purpose).
 CARD_PURPOSE_VERSION = (0, 18, 0)
 # Card pins in a frame of another origin (the merchant's site or a listed processor):
@@ -1622,7 +1623,7 @@ class ExtensionHub:
         from . import card_processor
         from .browser_code import FIELDS as CODE_FIELDS
         from .cards import FILL_FIELDS as CARD_FIELDS
-        from .identities import WEB_FILL_FIELDS as IDENTITY_FIELDS
+        from .identities import BDAY_FIELDS, WEB_FILL_FIELDS as IDENTITY_FIELDS
         protocol = kind + '_protocol'
         allowed = {'action', protocol, 'page_id', 'frame_id', 'top_url', 'selector', 'field', 'route'}
         allowed |= set(request) & {'frame_url'}
@@ -1674,6 +1675,8 @@ class ExtensionHub:
             needs = CHECKOUT_FRAME_VERSION
         if kind == 'identity' and request['field'] == 'tel-national':
             needs = max(needs or (), TEL_NATIONAL_VERSION)
+        if kind == 'identity' and request['field'] in BDAY_FIELDS:
+            needs = max(needs or (), BDAY_VERSION)
         channel, tab_id, pin_id, chain, created = self._pin(kind, request, spec, request.get('frame_url'), hardened=False,
                                                             needs=needs)
         try:
@@ -1823,7 +1826,11 @@ class ExtensionHub:
 
     def fill_element(self, pin, value, field, ready, deadline=None, *, notify_page=False):
         from .browser_card import failure
+        from .identities import BDAY_FIELDS
         if field != pin.mode:
+            return failure(kind=pin.kind)
+        if pin.kind == 'identity' and field in BDAY_FIELDS and (
+                pin.channel.refusal() or not pin.channel.supports(BDAY_VERSION)):
             return failure(kind=pin.kind)
         deadline = self.clock() + 4 if deadline is None else deadline
         values = dict(value=value)

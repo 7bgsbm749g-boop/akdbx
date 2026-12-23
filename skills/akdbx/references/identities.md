@@ -48,7 +48,9 @@ comma-separated list of the field keys in the fill table below (for example
 `--fields tel` or `--fields tel,email`; `street-address` is a fill token, not a
 saved field, so use `address-line1` and the other lines). The private page then
 shows only those fields, and the broker accepts and stores only those fields.
-Without `--fields`, the page shows all fields. `--fields` needs
+Without `--fields`, the page shows the contact and address fields. A date
+of birth appears only when you request `bday`. The three date parts are
+fill tokens only. `--fields` needs
 `identity_fields_protocol: 1` from `akdbx status` (0.28.2); the CLI refuses
 before sending the request otherwise.
 
@@ -143,8 +145,8 @@ contact field, use `--address-processor` with the exact frame URL on
 `pin-identity-target` or `capture-page-shape --kind identity` (0.78.0+).
 Verify the shop, processor and intended recipient first. The processor must
 be on the built-in or user-approved list. All ancestors must share the top
-origin. A sibling domain alone does not qualify. Phone-digit challenges and
-verification codes cannot use this option. On the extension route use fill
+origin. A sibling domain alone does not qualify. Dates of birth, phone-digit
+challenges and verification codes cannot use this option. On the extension route use fill
 extension 0.30.0 or later. Use `--frame-url-file` for long URLs up to 256 KiB.
 Keep the entire query and fragment.
 
@@ -163,7 +165,7 @@ label matches, subject to the response size limit. Use `--exact` for the full
 case-sensitive label and `--group EXACT_GROUP_PATH` for the group. These filters run before
 the limits. Select the exact label and group. If more than one entry has the
 same label and group path, the broker omits those entries. Search does not
-inspect address, phone, name or email values. A pin lasts 30 seconds. A search handle
+inspect personal field values. A pin lasts 30 seconds. A search handle
 lasts up to five minutes. Each is consumed on the first fill attempt.
 
 Use the matching HTML autocomplete field token:
@@ -178,6 +180,8 @@ Use the matching HTML autocomplete field token:
 | `country`, `country-name` | Two-letter code or separately saved name |
 | `tel`, `email` | Phone number and email address |
 | `tel-national` | National significant digits from the saved `tel`. Requires `--format national --calling-code CODE`. |
+| `bday` | The complete date of birth for a date input or an ISO date text field. |
+| `bday-day`, `bday-month`, `bday-year` | Only the requested part of `bday` for a separate field. |
 
 Text inputs, compatible email and telephone inputs, and a street-address
 textarea can receive values. Single-select country and region controls
@@ -284,6 +288,76 @@ akdbx pin-identity-target --route extension --page-id PAGE_ID --frame-id FRAME_I
   needs fill extension 0.7.0 or newer (`extension_browsers` in `status`
   shows `version_status: "current"`); the broker refuses a purpose pin to an
   older extension.
+
+### Date of birth (0.101.2)
+
+Use `akdbx status` to check `identity_bday_protocol: 1`. Use the desktop
+CDP route or a current paired fill extension (0.31.0 or later). The
+extension works with DevTools off. Use the page's own HTTPS origin. The
+toolbar popup, native apps, Android and `--address-processor` cannot fill
+these fields.
+
+Look for an existing identity first. Match the exact non-secret title and
+group. Request just the missing detail on the private page.
+
+```bash
+akdbx search-identities ''
+akdbx search-identities "$title" --exact --group "$group"
+akdbx update-identity --title "$title" --group "$group" --fields bday -- "$handle"
+akdbx subscribe-write "$write_handle" --webhook-url-file "$webhook_file"
+akdbx write-status -- "$write_handle"   # once, after the event
+```
+
+Only if no identity fits, use `akdbx create-identity --title "$title"
+--group "$group" --fields bday` in place of the update. Before sharing
+the link, register the [write notification](write-notifications.md).
+Only the user enters the date. Never ask for it in chat or put it in a
+label, command, log or screenshot. The broker checks the calendar date and
+rejects a future date. A saved receipt gives the title and group to use.
+
+Verify the recipient, the date of birth label and the intended empty
+control without reading any value. A browser can present one native date
+input as three spinbuttons. For that input use `--selector 'input[type=date]:focus'`
+and `--field bday` once. A single text input must accept `YYYY-MM-DD`.
+For separate controls use the part that the control itself names. Number
+inputs take integers. Text and telephone inputs take two digits for day
+and month and four for year. Do not infer a part from position, size or
+the spinbutton role alone.
+
+For example, focus the verified Day input. Keep the exact page URL in an
+owned mode-0600 file. Use the current frame ID from the listing. Use
+`main_frame_id` only when the control is in the main document.
+
+```bash
+akdbx list-password-frames --route extension --top-url-file "$top_file"
+akdbx pin-identity-target --route extension --top-url-file "$top_file" \
+  --page-id "$page_id" --frame-id "$frame_id" --selector 'input:focus' \
+  --field bday-day --field-purpose bday-day
+akdbx search-identities "$title" --exact --group "$group"
+akdbx fill-identity --field bday-day --target "$target" -- "$handle"
+```
+
+Use a fresh pin and a fresh search handle for Month (`bday-month`) and
+Year (`bday-year`). Omit `--field-purpose` for a matching standard token.
+When the field has no hint or only `on`, use the verified purpose as above.
+Only add `--allow-autocomplete-off` with that purpose for `off`.
+For CDP use `--route cdp` for both discovery and pinning, and add
+`--frame-url-file "$frame_file"` on the pin. Use the appropriate
+`--browser-slot` on a broker with browser slots.
+
+Some forms use editable numeric `role="spinbutton"` segments. These need
+a matching `--field-purpose`, an unambiguous label, an empty segment or
+its own `DD`, `MM` or `YYYY` placeholder, and a stable selector such as
+`[role="spinbutton"][aria-label^="day" i]`. Focus the segment first.
+Use `--notify-page` on the fill only when the site's edit handlers are
+authorized to run. A segment receives one `beforeinput` event for that
+part. The widget must consume it and show the same number in its text
+and `aria-valuenow`. A display-only widget cannot be filled. Ordinary
+inputs use `--notify-page` only if they need `input` and `change`.
+
+The page can advance or submit on an edit. Check only its non-secret
+state. Stop on an uncertain result and never retry automatically. Never
+modify page attributes, type, paste or fill a hidden backing input.
 
 ### Phone number next to a country picker
 

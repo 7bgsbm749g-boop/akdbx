@@ -1,6 +1,7 @@
 """Private KDBX identity records and receipt-only broker operations."""
 from __future__ import annotations
 
+from datetime import date
 import json
 import re
 import unicodedata
@@ -27,10 +28,16 @@ FIELDS = {
     'tel': 'Phone number',
     'email': 'Email address',
 }
+# A birth date needs an explicit private page field. An ordinary address
+# request, including one from an older client, never asks for it.
+SAVE_FIELDS = {**FIELDS, 'bday': 'Date of birth'}
+BDAY_FIELDS = ('bday', 'bday-day', 'bday-month', 'bday-year')
+BDAY_PROTOCOL = 1
 FILL_FIELDS = (*FIELDS, 'street-address')
 # Only a DOM pin can verify this token. It is neither a saved field nor a
 # popup role: a popup fill has no calling code or format.
-WEB_FILL_FIELDS = (*FILL_FIELDS, 'tel-national')
+ANDROID_FILL_FIELDS = (*FILL_FIELDS, 'tel-national')
+WEB_FILL_FIELDS = (*ANDROID_FILL_FIELDS, *BDAY_FIELDS)
 TEL_NATIONAL_PROTOCOL = 1
 FIELD_LIMIT = 256
 COMMANDS = {'create-identity', 'update-identity', 'search-identities', 'pin-identity-target', 'fill-identity'}
@@ -94,7 +101,7 @@ TRUNK_ZERO = {
 def capabilities():
     return dict(identity_fields_protocol=FIELDS_PROTOCOL, identity_update_protocol=UPDATE_PROTOCOL,
                 identity_field_purpose_protocol=FIELD_PURPOSE_PROTOCOL, identity_tel_formats=list(TEL_FORMATS),
-                identity_tel_national_protocol=TEL_NATIONAL_PROTOCOL,
+                identity_tel_national_protocol=TEL_NATIONAL_PROTOCOL, identity_bday_protocol=BDAY_PROTOCOL,
                 identity_notify_page=True, identity_phone_digit_protocol=PHONE_DIGIT_PROTOCOL)
 
 
@@ -215,14 +222,24 @@ def formatted(value, field, formatting, expected_code):
 
 
 def requested_fields(request):
-    """The page's fields in FIELDS order: all of them, or the requested subset."""
+    """The address form by default, or exactly the requested fields in form order."""
     if 'fields' not in request:
         return tuple(FIELDS)
     fields = request['fields']
     if (not isinstance(fields, list) or not fields or len(set(map(str, fields))) != len(fields)
-            or any(not isinstance(f, str) or f not in FIELDS for f in fields)):
+            or any(not isinstance(f, str) or f not in SAVE_FIELDS for f in fields)):
         raise WriteError()
-    return tuple(f for f in FIELDS if f in fields)
+    return tuple(f for f in SAVE_FIELDS if f in fields)
+
+
+def _valid_bday(value):
+    """One complete calendar date, including when the target needs only one part."""
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
+        return False
+    try:
+        return date.fromisoformat(value) <= date.today()
+    except ValueError:
+        return False
 
 
 def _label(entry):
@@ -271,7 +288,15 @@ def _text(value, limit, *, allow_joiners=False):
 
 
 def _value_for(entry, field):
-    if field not in FILL_FIELDS or not is_identity(entry) or entry.get_custom_property(MARKER) != 'v1':
+    if not is_identity(entry) or entry.get_custom_property(MARKER) != 'v1':
+        raise WriteError()
+    if field in BDAY_FIELDS:
+        value = _field_value(entry, 'bday')
+        if not _valid_bday(value):
+            raise WriteError()
+        # Only the selected component leaves the broker, even on a split form.
+        return {'bday': value, 'bday-day': value[8:], 'bday-month': value[5:7], 'bday-year': value[:4]}[field]
+    if field not in FILL_FIELDS:
         raise WriteError()
     if field == 'street-address':
         value = '\n'.join(filter(None, (_field_value(entry, f'address-line{i}') for i in (1, 2, 3))))
@@ -445,6 +470,8 @@ class IdentityManager:
                 or op.revision != self.broker.writes.revision or op.expires <= self.broker.clock()
                 or not op.fields or set(values) != set(op.fields) or any(not _text(v, FIELD_LIMIT, allow_joiners=True) for v in values.values())):
             return dict(ok=False, error='invalid or expired identity save')
+        if values.get('bday') and not _valid_bday(values['bday']):
+            return dict(ok=False, error='Enter a valid date of birth that is not in the future.')
         values = {key: value.strip() for key, value in values.items()}
         country = values.get('country', '')
         if not any(values.values()) or country and not re.fullmatch('[A-Za-z]{2}', country):

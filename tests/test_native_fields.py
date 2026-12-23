@@ -215,7 +215,8 @@ def test_native_totp_cli_receipt_coexists_with_browser_routes(monkeypatch, capsy
 
 @pytest.mark.parametrize('field,control,mode', [(None, 0, 'password'), (None, 1, 'username'),
                                              (None, 1, 'read'), ('not-a-card-field', 0, 'card'),
-                                             ('tel-national', 0, 'identity')])
+                                             ('tel-national', 0, 'identity'), ('bday', 0, 'identity'),
+                                             ('bday-day', 0, 'identity')])
 def test_pin_refuses_wrong_control_role_or_field_before_delivery(field, control, mode):
     session = Session()
     manager = NativeFields(scan=lambda pid: [session])

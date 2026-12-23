@@ -1579,6 +1579,19 @@ def test_tel_national_needs_a_supporting_broker_before_starting_a_device(capsys)
         assert code == 1 and sent == [dict(action='ping')] and 'lacks tel-national' in output.out
 
 
+def test_birth_dates_are_not_android_app_or_android_chrome_fields(device_file, capsys):
+    broker, _ = app_broker(device_file)
+    cdp = FakeCDP('https://example.com/signup')
+    browser, _ = chrome_broker(device_file, cdp)
+    for purpose in ('bday', 'bday-day', 'bday-month', 'bday-year'):
+        args = ['android', 'pin', '--device', 'phone', '--mode', 'identity', '--field', '#test', '--purpose', purpose]
+        code, sent, output = run_cli(args, [], capsys, capabilities=dict(caps(), android_managed_devices={'phone': {'unit': 'phone'}}))
+        assert code == 1 and sent == [dict(action='ping')] and 'desktop browser' in output.out
+        assert not pin(broker, mode='identity', purpose=purpose, field='21', app_site='https://example.com')['ok']
+        assert not pin(browser, mode='identity', purpose=purpose, field='#test')['ok']
+    assert not fill_requests() and not cdp.calls
+
+
 def test_tel_national_is_for_a_chrome_field_and_never_an_app_control(device_file):
     from test_identities import SyntheticPhone
     broker, _ = app_broker(device_file)

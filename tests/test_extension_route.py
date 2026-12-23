@@ -2480,6 +2480,80 @@ def test_a_text_expired_or_taken_by_the_agent_is_not_released_and_a_lock_drops_r
     assert not broker.extension.restores and not broker.sms.messages
 
 
+def test_birth_date_pins_seal_only_the_selected_part_for_a_current_paired_extension(capsys, caplog):
+    class BirthEntry(Entry):
+        birthday = '1987-03-09'
+
+        def get_custom_property(self, key):
+            return {IDENTITY_MARKER: 'v1', property_key('bday'): self.birthday}.get(key)
+
+    now, entry = [100.0], BirthEntry(title='Personal')
+    broker = make_broker([entry], now=now)
+    channel, extension = attach(broker, {5: [Document('TOP', TOP), Document('PAY', HABANERO, 'TOP')]})
+    refused = card_failure(kind='identity')
+    receipts = []
+
+    def pin(**extra):
+        request = dict(action='pin-identity-target', identity_protocol=1, page_id=f'{channel.id}.5',
+                       frame_id='TOP', top_url=TOP, selector='#part', field='bday-day', route='extension')
+        result = broker.dispatch(request | extra)
+        receipts.append(result)
+        return result
+
+    def handle():
+        result = broker.dispatch(dict(action='search-identities', identity_protocol=1, query='Personal'))
+        receipts.append(result)
+        return result['entries'][0]['handle']
+
+    def fill(target, selected, **extra):
+        request = dict(action='fill-identity', identity_protocol=1, handle=selected,
+                       target=target, field='bday-day', start_deadline=now[0] + 4)
+        result = broker.dispatch(request | extra)
+        receipts.append(result)
+        return result
+
+    for channel.version in (None, '0.30.3.15776', OTHER_BUILD):
+        assert not pin()['ok']
+    channel.version = BUILT
+    assert pin(phone_digit=1, of_last=4) == pin(field_purpose='bday-month') == refused
+    assert pin(frame_id='PAY', frame_url=HABANERO, address_processor=True) == refused
+    assert 'pin' not in extension.calls
+    assert not pin(frame_id='PAY', frame_url=HABANERO)['ok']
+    assert not pin(frame_url=TOP + 'changed')['ok']
+    assert not pin(top_url=TOP + 'changed')['ok']
+    for extra in (dict(field='bday'), dict(field='bday-month'), dict(format='national'),
+                  dict(notify_page=False), dict(identity_protocol=True), dict(start_deadline=now[0])):
+        target, selected = pin()['target'], handle()
+        assert fill(target, selected, **extra) == refused
+        assert not extension.pins and broker._peek(selected) is None
+        assert fill(target, handle()) == fill(pin()['target'], selected) == refused
+    target = pin()['target']
+    now[0] += 30
+    assert fill(target, handle()) == refused
+    target = pin()['target']
+    channel.stale = True
+    assert fill(target, handle()) == refused and not pin()['ok']
+    channel.stale = False
+    for entry.birthday in (None, '', '1987-02-29', '1987-13-02', '9999-01-01', ' 1987-03-09'):
+        assert fill(pin(field='bday-year')['target'], handle(), field='bday-year') == refused
+    assert 'fill' not in extension.calls and not extension.pins
+
+    entry.birthday = '1987-03-09'
+    for field, expected in [('bday-day', '09'), ('bday-month', '03'), ('bday-year', '1987'), ('bday', entry.birthday)]:
+        target = pin(field=field, field_purpose=field)['target']
+        assert fill(target, handle(), field=field) == dict(ok=True, filled=field, identity_delivery=route.DELIVERY)
+        assert extension.filled.pop() == dict(value=expected)
+        assert fill(target, handle(), field=field) == refused
+        [row] = popup(broker, channel, 'match', kind='identity', **facts())['entries']
+        assert not popup(broker, channel, 'release', handle=row['handle'], roles=[field], formats={}, **facts())['ok']
+    target, selected = pin()['target'], handle()
+    broker.lock()
+    assert fill(target, selected)['error'] == 'vault locked'
+    assert not extension.pins and not extension.filled
+    captured = capsys.readouterr()
+    assert entry.birthday not in json.dumps(receipts) + captured.out + captured.err + caplog.text
+
+
 class SplitPhoneEntry(Entry):
     def get_custom_property(self, key):
         return {IDENTITY_MARKER: 'v1', property_key('tel'): '+1 (555) 010-0128'}.get(key)  # Synthetic only.

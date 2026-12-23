@@ -531,6 +531,28 @@ def test_save_pages_share_the_busy_state_and_saved_screen(synthetic_chromium, sa
     assert broker.dispatch(dict(action='write-status', write_handle=prepared['write_handle']))['state'] == 'saved'
 
 
+@pytest.mark.parametrize('save_lab', ['identity'], indirect=True)
+def test_private_birth_date_page_keeps_a_correction_out_of_the_receipt(synthetic_chromium, save_lab):
+    _, _, cdp, session, _, _ = synthetic_chromium
+    _, broker, _, base, _, release = save_lab
+    release.set()
+    prepared = begin_identity(broker, fields=['bday'])
+    open_save_page(cdp, session, base, prepared, 'Save identity')
+    assert cdp.evaluate("""[...document.querySelectorAll('form input[name]')].map(i=>i.name)""", session) == [
+        'title', 'bday', 'confirmed']
+    assert cdp.evaluate("""document.getElementById('bday').type === 'date' &&
+        document.getElementById('bday').autocomplete === 'off'""", session)
+    cdp.evaluate("""document.getElementById('bday').value='9999-01-01';
+        document.querySelector('[name=confirmed]').click();document.querySelector('.portal-submit').click()""", session)
+    wait_for(cdp, session, "document.body.innerText.includes('valid date of birth')")
+    assert cdp.evaluate("!document.body.innerText.includes('9999')", session)
+    cdp.evaluate("""document.getElementById('bday').value='2000-02-29';
+        document.querySelector('.portal-submit').click()""", session)
+    result = saved_screen(cdp, session)
+    assert not result['forms'] and result['heading'] == 'Success' and '2000' not in str(result)
+    assert broker.dispatch(dict(action='write-status', write_handle=prepared['write_handle']))['state'] == 'saved'
+
+
 @pytest.mark.parametrize('save_lab', ['password'], indirect=True)
 def test_save_page_keeps_a_correctable_form_and_shows_a_final_error(synthetic_chromium, save_lab):
     _, _, cdp, session, _, _ = synthetic_chromium

@@ -19,7 +19,7 @@ from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
 from .broker import UNLOCK_LINK_MAX_FAILURES, Broker, is_wrong_credentials, open_vault_with_password
-from .identities import FIELDS as IDENTITY_FIELDS, FIELD_LIMIT as IDENTITY_FIELD_LIMIT
+from .identities import SAVE_FIELDS as IDENTITY_FIELDS, FIELD_LIMIT as IDENTITY_FIELD_LIMIT
 from . import cards
 from .extension_route import EXTENSION_ORIGIN
 from . import page_results
@@ -1377,7 +1377,8 @@ def handler_for(state: UnlockState):
                         body = _card_form(op, action, group_paths(state.broker.vault))
                     elif kind == 'identity':
                         # Only the fields the agent asked for; inputs are never prefilled.
-                        fields = ''.join(field(IDENTITY_FIELDS[key], key, kind='text', maxlength=IDENTITY_FIELD_LIMIT,
+                        fields = ''.join(field(IDENTITY_FIELDS[key], key, kind='date' if key == 'bday' else 'text',
+                                               maxlength=None if key == 'bday' else IDENTITY_FIELD_LIMIT,
                                                required=len(op.fields) == 1) for key in op.fields)
                         hint = 'Enter the detail you want to save.' if len(op.fields) == 1 else 'Enter only the details you want to save.'
                         if op.uuid is not None:
