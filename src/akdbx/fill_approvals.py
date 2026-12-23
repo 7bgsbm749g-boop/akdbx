@@ -45,7 +45,7 @@ MAX_PENDING = 16
 MAX_FAILURES = 3
 MAX_LISTED = 32  # approvals in one status reply
 # The fills of vault secrets: each names an entry handle.
-ACTIONS = frozenset({'fill', 'fill-totp', 'fill-card', 'fill-identity', 'android-google-sign-in'})
+ACTIONS = frozenset({'fill', 'fill-totp', 'fill-card', 'fill-identity', 'namecheap-domains', 'android-google-sign-in'})
 CONTROL = frozenset({'approver-enroll', 'approver-remove', 'approver-status', 'approve'})
 APPROVER_ROUTE = '/approver'
 SETUP_ROUTE = '/approver/setup'

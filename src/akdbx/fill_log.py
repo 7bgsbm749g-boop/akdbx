@@ -26,7 +26,7 @@ from .totp import https_origin
 
 PROTOCOL = 1
 LOGGED = frozenset({'fill', 'fill-totp', 'fill-generated', 'fill-card', 'fill-identity', 'fill-sms-code',
-                    'deliver-secret', 'android-google-sign-in'})
+                    'deliver-secret', 'namecheap-domains', 'android-google-sign-in'})
 COMMANDS = frozenset({'fill-session-start', 'fill-session-end', 'fill-log'})
 MAX_LINES = 2000
 MAX_SESSIONS = 200
@@ -36,7 +36,7 @@ MAX_TEXT = 100
 PAGE_BYTES = 48 * 1024
 # The mode of a fill whose request names none.
 DEFAULT_MODES = {'fill': 'login', 'fill-totp': 'totp', 'fill-sms-code': 'one-time-code',
-                 'sms-add-source': 'webhook-url', 'android-google-sign-in': 'sign-in'}
+                 'sms-add-source': 'webhook-url', 'android-google-sign-in': 'sign-in', 'namecheap-domains': 'domains.getList'}
 # Fixed error texts of handlers whose value may have been delivered.
 UNCERTAIN = ('outcome uncertain', 'unconfirmed', 'check the sink', 'nothing confirmed')
 SESSION_DROPPED = ('fill session dropped at the limit of 200 sessions; the fills since it started '
@@ -72,6 +72,8 @@ def _origin(value):
 
 
 def _route(action, response):
+    if action == 'namecheap-domains':
+        return 'https://api.namecheap.com'
     for key, value in sorted(response.items()):
         if key.endswith('_delivery') and isinstance(value, str) and len(value) <= 60:
             return value

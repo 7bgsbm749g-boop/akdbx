@@ -160,3 +160,84 @@ Operators define sinks in a JSON file passed as `serve --secret-sinks PATH`
 socket-activated helper described in the repository's `docs/secret-sinks.md`.
 Adding or changing a sink needs the operator and a broker restart; an agent
 must not edit the sink file or helper to reach a new destination.
+
+## Namecheap API Access (0.102.0)
+
+Use this route for an existing production key. It needs an unlocked broker,
+the current paired fill extension (0.31.0 or newer) and a verified Namecheap
+login whose saved username is the API username. Check `akdbx status` for
+`paired: true` and `version_status: current`. After pairing, search again.
+Check the signed-in account before opening API Access. The login must already
+allow the exact dashboard origin `https://ap.www.namecheap.com`. Follow the
+normal approval procedure if it does not.
+
+Keep DevTools off. Do not inspect the page with a screenshot, accessibility
+tree, script, clipboard or text dump. Do not generate, reset or copy the key.
+Use only the paired extension and desktop input. Start with the dashboard URL
+below. The optional final slash must match the page exactly.
+
+```bash
+URL=https://ap.www.namecheap.com/settings/tools/apiaccess/
+akdbx list-password-frames --route extension --top-url "$URL"
+akdbx search Namecheap
+akdbx namecheap-page --top-url "$URL" --page-id PAGE_ID --frame-id MAIN_FRAME_ID --pin-key
+akdbx capture-secret --target TARGET --field namecheap_api_key --handle=HANDLE \
+  --title TITLE --username USERNAME --url ENTRY_URL --group GROUP
+```
+
+Use the returned `page_id` and `main_frame_id`, the fresh read target and
+the exact metadata of the selected login, including its own URL. Capture
+within 30 seconds. The extension looks for one visible 32-digit hexadecimal
+value beside an English API Key label and applies the usual focus and
+visibility checks. It cannot focus a read-only input for you. A masked,
+ambiguous or unsupported key must stay uncaptured. Do not probe for it.
+API use requires the special pin and an existing entry. A generic capture
+cannot enable API use or replace the bound key. Check for a saved field before any retry.
+
+### Check one approved IPv4 address
+
+```bash
+akdbx namecheap-page --top-url "$URL" --page-id PAGE_ID --frame-id MAIN_FRAME_ID --client-ip IPV4
+```
+
+The command only observes the page. It can also inspect
+`https://ap.www.namecheap.com/settings/tools/apiaccess/whitelisted-ips`
+with or without a final slash. After navigation, set URL to the new exact
+address and repeat the frame listing. Use only the same paired browser and
+verified tab. Stop if the tab or account is uncertain.
+
+* Coordinates are centres in viewport CSS pixels. Use a known viewport origin
+  and scale, such as full screen at 100% zoom and 1:1 display scale. Never
+  guess a browser offset. Recheck after scrolling and before each action.
+  The extension checks the IP heading’s own panel or one Add IP dialog.
+  It cannot infer associations across panels. Missing or duplicate controls
+  give no usable point. A key must be the only value directly beside its
+  label. Mixed text, such as a mask followed by another ID, cannot identify it.
+* Only if authorized to add this address, use `edit`, then `add_ip`. Verify
+  `focused` on `ip` and `description` before typing each non-secret value.
+  Require `ip_entered: true` for the intended address before using `save`.
+  If a password is required, focus `password`, check its focus, then use
+  `akdbx pin-password-target --route extension --top-url "$URL" --page-id PAGE_ID --frame-id MAIN_FRAME_ID --mode password --password-purpose current-password --selector 'input[type=password]:focus'`
+  and `akdbx fill --mode password --target TARGET -- HANDLE` with a fresh
+  login handle. Never type the password. Stop on a failed pin or fill.
+* After saving, reopen the list and require `ip_listed: true` for one visible
+  matching IP column cell in a simple table with a single header row.
+  Nested tables and spanning cells cannot confirm an address. False means
+  unconfirmed. It does not establish
+  absence. Do not submit again on that basis.
+
+### Check the API from the approved host
+
+```bash
+akdbx search Namecheap
+akdbx namecheap-domains --client-ip IPV4 -- HANDLE
+```
+
+Use a fresh handle for the same entry and the broker's approved public IPv4
+address. The broker sends one HTTPS POST to the production
+[domains.getList](https://www.namecheap.com/support/api/methods/domains/get-list/)
+endpoint. Only the total count comes back. Check it against the expected
+account. No sink file is needed. The normal fill budget applies. If the
+broker requests approval, use `akdbx approve --handle=HANDLE` and follow the
+private approval instructions. On any other failure check pairing, entry,
+address and authorization. Never log a request body or raw API reply.

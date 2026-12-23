@@ -455,7 +455,7 @@ async function run(tabId, documentId, func, args = []) {
 
 // ----- broker requests (agent route) -------------------------------------
 async function handleCall(message) {
-  if (message.op === "frames" || message.op === "pin" || message.op === "explain") {
+  if (message.op === "frames" || message.op === "namecheap-page" || message.op === "pin" || message.op === "explain") {
     // A newer build on disk: this worker's code may not match the content script it would inject.
     const disk = await staleBuild();
     if (disk) {
@@ -465,6 +465,18 @@ async function handleCall(message) {
       return {ok: false, error: "stale", tabs: (await akdbxBrowser.tabs.query({})).filter(tab => tab.url === message.top_url &&
         (message.tab_id === null || message.tab_id === undefined || tab.id === message.tab_id)).length};
     }
+  }
+  if (message.op === "namecheap-page") {
+    const session = await channelTrusted();
+    if (!session) return {ok: false};
+    const {facts} = await unseal(message.sealed, "namecheap-page", session.sealKey);
+    const {tab_id: tab, document_id: doc, top_url: url, client_ip: ip} = facts;
+    const chain = await chainFor(tab, doc);
+    if (!chain || chain.length !== 1 || chain[0].url !== url) return {ok: false};
+    await inject(tab, doc);
+    const data = await run(tab, doc, (url, ip) => globalThis.__akdbxContent.namecheapControls(url, ip), [url, ip]);
+    if (!data || channel !== session) return {ok: false};
+    return {sealed: await sealCapture(data, facts, "namecheap-controls", session.captureKey)};
   }
   if (message.op === "frames") return frames(message);
   if (message.op === "pin") return pin(message);
@@ -733,7 +745,7 @@ async function pin(message) {
   // The extension reads secrets only in the top document.
   if (message.kind === "read" && chain.length !== 1) return {ok: false};
   const qr = message.kind === "read" && spec.read_kind === "qr";
-  if (message.kind === "read" && spec.read_kind !== undefined && !qr) return {ok: false};
+  if (message.kind === "read" && spec.read_kind !== undefined && !qr && spec.read_kind !== "namecheap") return {ok: false};
   // Password pins in a child frame need the frame owners, as on the CDP route.
   let owners = [];
   if (message.kind === "password" && chain.length > 1) {

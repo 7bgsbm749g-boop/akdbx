@@ -29,7 +29,7 @@ from .web_unlock import start_unlock_server
 from .local_https import is_loopback_origin, reload_certificate, start_local_unlock_server
 from .notifications import validate_webhook_url
 from .writes import BLANK_ENTRY_MINUTES_DEFAULT, BLANK_ENTRY_PROTOCOL, ENTRY_METADATA_FIELDS
-from . import approvals_cli, capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
+from . import approvals_cli, capture_cli, card_cli, extension_host, fill_log_cli, identity_cli, namecheap, pairing_cli, passkey_cli, relay as relay_module, relay_cli, secret_cli, sms_cli
 from . import android_cli, android_route, browser_slots, devtools_handoff, page_lifetime, page_url, setup_cli, native_cli, write_cli
 from . import isolate_cli, site_access_cli
 from . import client_trust, memory_guard, restart_handoff
@@ -320,6 +320,8 @@ def _request_timeout(payload: dict) -> int:
     action = payload.get('action')
     if action == 'lock':
         return 490  # A lock waits for an admitted merge to finish.
+    if action in namecheap.COMMANDS:
+        return 25
     if action in passkey_cli.COMMANDS:
         return passkey_cli.request_timeout(payload)
     if action in {'merge', 'admit'}:
@@ -512,6 +514,7 @@ def parser() -> argparse.ArgumentParser:
     native_cli.add_parsers(commands)
     secret_cli.add_parser(commands)
     capture_cli.add_parsers(commands)
+    namecheap.add_parsers(commands)
     passkey_cli.add_parsers(commands)
     sms_cli.add_parsers(commands)
     relay_cli.add_parser(commands)
@@ -1488,6 +1491,9 @@ def _command(args, *, blank_entry: bool) -> int:
             args.socket, payload, broker_uid=args.broker_uid, expected_unlock_origin=args.unlock_origin, **kwargs))
     if args.command in passkey_cli.COMMANDS:
         return passkey_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
+                                                          expected_unlock_origin=args.unlock_origin))
+    if args.command in namecheap.COMMANDS:
+        return namecheap.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
                                                           expected_unlock_origin=args.unlock_origin))
     if args.command in capture_cli.COMMANDS:
         return capture_cli.run(args, lambda payload: request(args.socket, payload, broker_uid=args.broker_uid,
