@@ -18,7 +18,7 @@ COMMANDS = ('namecheap-page', 'namecheap-domains')
 ROLES = {'edit', 'add_ip', 'ip', 'description', 'password', 'save'}
 MAX_BODY = 256 * 1024
 PAGE_REASONS = {'page-inactive', 'page-reload', 'page-unavailable'}
-KEY_REASONS = PAGE_REASONS | {'key-label-missing', 'key-layout', 'key-ambiguous', 'key-input-unfocused',
+KEY_REASONS = PAGE_REASONS | {'key-label-missing', 'key-label-ambiguous', 'key-layout', 'key-ambiguous', 'key-input-unfocused',
                               'key-offscreen', 'key-pin-refused'}
 IP_REASONS = PAGE_REASONS | {'ip-panel-ambiguous', 'ip-dialog-unsupported', 'ip-controls-ambiguous',
                              'ip-controls-unavailable', 'ip-layout', 'ip-panel-missing'}

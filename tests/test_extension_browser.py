@@ -3517,6 +3517,43 @@ def test_namecheap_nested_labels_and_separate_list(harness):
     lab.evaluate('document.querySelector("span").style.cssText = "position:fixed;top:calc(100vh - 6px)"; true')
     assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-offscreen')
 
+    render('nested')
+    assert set(controls()['controls']) == {'edit'}
+    pin = broker.dispatch(dict(page, pin_key=True))
+    assert pin['ok'] and read_value(harness, pin, page['top_url']) == sha('1234abcd' * 4)
+    pin = broker.dispatch(dict(page, pin_key=True))
+    lab.evaluate('document.body.insertAdjacentHTML("beforeend", "<label>API Key</label>"); true')
+    assert read_value(harness, pin, page['top_url']) is None
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-label-ambiguous')
+    render('nested')
+    lab.evaluate('document.querySelector("code").insertAdjacentHTML("afterend", "<code>" + "abcd1234".repeat(4) + "</code>"); true')
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
+    for change in [
+        'key.querySelector("div").outerHTML = "<label for=other><em><span>API Key</span></em></label>"',
+        'key.querySelector("span").outerHTML = "<label for=other>API Key</label>"',
+        'key.querySelector("code").outerHTML = "<div><input readonly value=****>" + key.querySelector("code").outerHTML + "</div>"',
+    ]:
+        render('nested')
+        lab.evaluate('(() => {const key = document.querySelector("section"); ' + change +
+                     '; key.insertAdjacentHTML("afterend", "<input id=other readonly value=****>"); return true})()')
+        assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
+    for change in [
+        'panel.removeAttribute("aria-labelledby")',
+        'panel.querySelector("h2").setAttribute("aria-label", "API Key")',
+        'panel.querySelector("h2").setAttribute("aria-labelledby", "other")',
+        'panel.querySelector("button").setAttribute("popovertarget", "other")',
+        'panel.querySelector("button").setAttribute("commandfor", "other")',
+        'panel.insertAdjacentHTML("afterend", "<div id=ips>History</div>")',
+        'panel.insertAdjacentHTML("beforeend", "<button type=button>Edit</button>")',
+        'panel.querySelector("button").before("Other account settings")',
+        'panel.querySelector("button").setAttribute("aria-label", "Edit API key")',
+        'panel.querySelector("header").append(" and API Key")',
+        'panel.querySelector("button").outerHTML = "<section><button type=button>Edit</button></section>"',
+    ]:
+        render('nested')
+        lab.evaluate('(() => {const panel = document.querySelector("[aria-labelledby]"); ' + change + '; return true})()')
+        assert controls() == dict(ok=False, reason='ip-layout')
+
     previous = page
     page = navigate('/settings/tools/apiaccess/whitelisted-ips')
     render('list')

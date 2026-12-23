@@ -161,10 +161,10 @@ socket-activated helper described in the repository's `docs/secret-sinks.md`.
 Adding or changing a sink needs the operator and a broker restart; an agent
 must not edit the sink file or helper to reach a new destination.
 
-## Namecheap API Access (0.102.2)
+## Namecheap API Access (0.102.3)
 
 Use this route for an existing production key. It needs an unlocked broker,
-the current paired fill extension (0.32.1 or newer) and a verified Namecheap
+the current paired fill extension (0.32.2 or newer) and a verified Namecheap
 login whose saved username is the API username. Check `akdbx status` for
 `paired: true` and `version_status: current`. After pairing, search again.
 Check the signed-in account before opening API Access. The login must already
@@ -189,7 +189,7 @@ Use the returned `page_id` and `main_frame_id`, the fresh read target and
 the exact metadata of the selected login, including its own URL. Capture
 within 30 seconds. The extension looks for one visible 32-digit hexadecimal
 value beside an English API Key label or on the same line after `API Key:`.
-It accepts a label split across inline elements and applies the usual focus and
+It counts one label inside nested emphasis tags once and applies the usual focus and
 visibility checks. It cannot focus a read-only input for you. A masked,
 ambiguous or unsupported key must stay uncaptured. Do not probe for it.
 API use requires the special pin and an existing entry. A generic capture
@@ -216,6 +216,9 @@ control or a false `ip_listed` as unconfirmed. Never infer that an IP is absent.
   and version. Get fresh frame IDs after each change.
 * For `key-offscreen` or `ip-controls-unavailable`, check the viewport with
   desktop scrolling and repeat the same check. Do not guess coordinates.
+* `key-label-ambiguous` means multiple possible labels or labelled lines.
+  `key-ambiguous` means the adjacent value could not be isolated. Stop in
+  either case. Never choose between candidates.
 * For any other `key-*` or `ip-*` reason, stop that operation. Report only
   the reason and which of the two supported pages was in use. Do not inspect
   the page to diagnose it.
@@ -224,6 +227,8 @@ control or a false `ip_listed` as unconfirmed. Never infer that an IP is absent.
   and scale, such as full screen at 100% zoom and 1:1 display scale. Never
   guess a browser offset. Recheck after scrolling and before each action.
   The extension checks the IP heading’s own panel or one Add IP dialog.
+  On API Access it can also locate an Edit button immediately after a header
+  if the section explicitly identifies that header’s unique title.
   It cannot infer associations across panels. Missing or duplicate controls
   give no usable point. A key must be the only value directly beside its
   label. Mixed text, such as a mask followed by another ID, cannot identify it.
