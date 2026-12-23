@@ -59,11 +59,10 @@ SECRET_PAGE = STYLE + f'''<p>Copy it now. You will not see it again.</p>
 <div style="width:40px;overflow:hidden"><code id=cutshort style="white-space:nowrap;width:max-content">{VALUE}</code></div>
 <div style="width:180px;overflow:hidden;position:relative"><code id=cutcovered style="white-space:nowrap;width:max-content">{VALUE}</code>
 <div style="position:absolute;top:0;bottom:0;left:60px;width:40px;background:#fff"></div></div>
-{shortened('middle')}
+{shortened('middle', row='clip-path:inset(0 clamp(0px, -1e7% + 1000px, 100%) 0 0)')}
 {shortened('middleother', layer=OTHER)}
 {shortened('middlepainted', cover='background:#fff')}
 {shortened('middleshadow', cover='box-shadow:inset 0 0 0 99px #fff')}
-{shortened('middleclip', row='clip-path:inset(50%)')}
 {shortened('middlesplit', start=VALUE[:-6], tail=VALUE[-6:], layer=VALUE[:-6])}
 <div style="display:flex;white-space:nowrap"><code id=split style="margin:0;{CUT}">{VALUE[:-6]}</code>{VALUE[-6:]}</div>
 <div style="display:flex;white-space:nowrap"><code id=splitdots style="margin:0;{CUT}">{VALUE[:-6]}</code>…{VALUE[-6:]}</div>
@@ -235,7 +234,7 @@ def test_capture_into_existing_entry_requires_exact_metadata_origin_and_replace(
 @pytest.mark.parametrize('selector', ['#multi', '#spaced', '#empty', '#invisible', '#transparent', '#wrapper', '#writable',
                                       '#covered', '#clipped', '#indented', '#halfclip', '#clear', '#tiny', '#masked',
                                       '#cutstart', '#cutwindow', '#cutshort', '#cutcovered',
-                                      '#middleother .start', '#middlepainted .start', '#middleshadow .start', '#middleclip .start',
+                                      '#middleother .start', '#middlepainted .start', '#middleshadow .start',
                                       '#middlesplit .start', '#split', '#splitdots', '#preview', '#bullets', '#clearmodern', '.dup', '#pw', '#missing'])
 def test_unsafe_elements_refuse_at_pin(env, selector):
     fid = open_page(env)

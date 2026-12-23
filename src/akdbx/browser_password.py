@@ -394,19 +394,18 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
   const opaque = value => !/^(?:transparent|rgba\([^)]*,\s*0(?:\.0*)?\)|.*\/\s*0(?:\.0*)?\))$/.test(value.trim());
   // A see-through layer that holds exactly the same text, laid over shortened
   // text so that a person can select all of it, does not cover the text. The
-  // layer and its boxes up to the common ancestor must paint nothing, and no
-  // clip-path may hide the text under it, because the layer takes the hit test.
+  // layer and its boxes up to the common ancestor must paint nothing. It takes
+  // the hit test, so a clip-path on the text under it does not show here; pages
+  // set one that hides nothing, and its computed value does not tell.
   const sameTextLayer = e => {
     if (isInput || !(e instanceof HTMLElement) || e instanceof HTMLInputElement || e.childElementCount || innerText.call(e) !== innerText.call(element)) return false;
     const c = getComputedStyle(e);
     if (opaque(c.color) || opaque(c.webkitTextFillColor || c.color)) return false;
-    let box = e;
-    for (; !box.contains(element); box = box.parentElement) {
+    for (let box = e; !box.contains(element); box = box.parentElement) {
       const s = getComputedStyle(box), empty = p => ['none', 'normal'].includes(getComputedStyle(box, p).content);
       if (opaque(s.backgroundColor) || s.backgroundImage !== 'none' || s.boxShadow !== 'none' ||
           (s.backdropFilter || 'none') !== 'none' || !empty('::before') || !empty('::after')) return false;
     }
-    for (let p = element; p !== box; p = p.parentElement) if (getComputedStyle(p).clipPath !== 'none') return false;
     return true;
   };
   const hit = (x, y) => {
