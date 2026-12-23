@@ -793,6 +793,9 @@ class Broker:
                 return {'ok': False, 'error': str(exc)}
             except Exception:
                 return target_failure()
+        if action in ('namecheap-page', 'namecheap-domains'):
+            from . import namecheap
+            return namecheap.dispatch(self, request, delivery_ready)
         if action == 'capture-secret':
             try:
                 return self.secrets.capture(request, delivery_ready)

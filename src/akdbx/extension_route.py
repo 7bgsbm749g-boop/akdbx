@@ -1559,6 +1559,25 @@ class ExtensionHub:
         token = self._publish(pin)
         return dict(ok=True, target=token, expires_in=TTL, target_delivery=DELIVERY)
 
+    def pin_namecheap(self, request):
+        return self._frame_pin('read', 'read', request, dict(read_kind='namecheap', frame_origin=None),
+                               None, hardened=True, needs=(0, 31, 0))
+
+    def namecheap_controls(self, request):
+        channels, tab = self._channels_for(request)
+        if (len(channels) != 1 or tab is None or not channels[0].supports((0, 31, 0))
+                or not DOCUMENT_ID.fullmatch(request['frame_id'])):
+            raise ExtensionError()
+        channel = channels[0]
+        facts = dict(tab_id=tab, document_id=request['frame_id'], top_url=request['top_url'],
+                     client_ip=request['client_ip'], nonce=secrets.token_hex(16))
+        sealed = channel.seal(dict(values={}, facts=facts), 'namecheap-page')
+        result = channel.checked_call('namecheap-page', 8, sealed=sealed)
+        payload = channel.open(result.get('sealed'), 'namecheap-controls')
+        if not payload or payload.get('facts') != facts:
+            raise ExtensionError()
+        return payload['value']
+
     def pin_read(self, request):
         """A read pin for secret capture: the CDP read pin's request shape plus ``route``.
 

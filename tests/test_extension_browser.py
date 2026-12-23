@@ -162,6 +162,13 @@ LOGIN_FRAME = ('<!doctype html><meta charset="utf-8"><h1>Outer page</h1>'
                '</iframe><iframe id="decoy" src="https://auth.example.com/decoy" style="width:200px;height:100px;border:0">'
                '</iframe>')
 PAGES = {
+    '/settings/tools/apiaccess/': f"""<!doctype html>{SECRET_STYLE}
+        <section><label>API Key:</label><code id="key">{'1234abcd' * 4}</code></section>
+        <section><h3>Whitelisted IPs</h3><button>Edit</button><button>Add IP</button>
+        <input placeholder="IP Address"><label>Description<input></label>
+        <input type="password"><button>Save Changes</button>
+        <table><tr><th>IP Address</th><th>Description</th></tr>
+        <tr><td>192.0.2.1</td><td>192.0.2.2</td></tr></table></section>""",
     '/secret': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<p>Copy it now.</p><code id="secret" tabindex="0">{SECRET}</code>',
     # A setup key in an element that is not focusable (GitHub shows its key in a <div>): the
     # extension's read pin focuses it itself (fill extension 0.25.0). Two matches and an opaque cover refuse.
@@ -542,7 +549,7 @@ def extension_session(private_dir, certificates, mode=None, *, host_name=None, p
     server.start()
     try:
         with chromium_lab(private_dir, *certificates, pages=PAGES, binary=binary, extension=extension,
-                          hosts=('js.stripe.com', 'm.stripe.com', *AMAZON_HOSTS), native_hosts=native_hosts) as lab:
+                          hosts=('js.stripe.com', 'm.stripe.com', 'ap.www.namecheap.com', *AMAZON_HOSTS), native_hosts=native_hosts) as lab:
             deadline = time.monotonic() + 60
             while not broker.extension.channels:
                 assert time.monotonic() < deadline, 'the extension host did not attach to the broker'
@@ -3278,3 +3285,59 @@ def test_the_extension_checks_a_closed_shadow_wrapper_around_a_processor_frame(h
                                     field='cc-number'))['ok']
     expected = sha(CARD['number']) if fills else EMPTY
     assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == expected
+
+
+def test_namecheap_dashboard(harness, tmp_path, template):
+    """Namecheap host mapped to the loopback fixture. Only synthetic keys and IPs."""
+    import shutil
+    from pykeepass import PyKeePass
+    from akdbx import namecheap
+    from akdbx.broker import open_vault_with_password
+    from akdbx.writes import metadata
+
+    lab, broker = harness.lab, harness.broker
+    path = tmp_path / 'dashboard.kdbx'
+    shutil.copyfile(template, path)
+    vault = PyKeePass(str(path), password=WRITE_MASTER)
+    entry = vault.find_entries(title='Synthetic site', first=True)
+    entry.url = 'https://www.namecheap.com/'
+    entry.set_custom_property('KP2A_URL_1', namecheap.ORIGIN)
+    info = metadata(entry)
+    vault.save()
+    broker.vault = open_vault_with_password(path, WRITE_MASTER)
+    trusted(harness)
+    lab.origin = namecheap.ORIGIN
+    url = lab.navigate('/settings/tools/apiaccess/')
+    listing = harness.frames(url)
+    page = dict(action='namecheap-page', page_id=listing['page_id'], frame_id=listing['main_frame_id'], top_url=url)
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
+    assert controls['ok'] and controls['ip_listed'] and not controls['ip_entered'], controls
+    assert set(controls['controls']) == namecheap.ROLES
+    assert '1234abcd' not in json.dumps(controls)
+    lab.evaluate('document.querySelector("input").value = "192.0.2.2"')
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.2'))
+    assert not controls['ip_listed'] and controls['ip_entered']
+    lab.evaluate('document.querySelector("button").after(document.querySelector("button").cloneNode(true))')
+    assert 'edit' not in broker.dispatch(dict(page, client_ip='192.0.2.1'))['controls']
+    assert not broker.dispatch(dict(page, client_ip='192.0.2.1', extra=True))['ok']
+    assert not broker.dispatch(dict(page, client_ip='192.0.2.1', top_url='https://example.org/'))['ok']
+    assert not broker.dispatch(dict(page, pin_key=True, selector='input'))['ok']
+    assert not broker.dispatch(dict(page, pin_key=True, top_url=url + '?extra'))['ok']
+    assert not broker.dispatch(dict(page, pin_key=True, frame_id='f' * 32))['ok']
+    pin = broker.dispatch(dict(page, pin_key=True))
+    assert pin['ok'], pin
+    lab.evaluate('document.querySelector("code").textContent = "abcd1234".repeat(4)')
+    assert read_value(harness, pin, url) is None
+    lab.evaluate('document.querySelector("code").after(document.querySelector("code").cloneNode(true))')
+    assert not broker.dispatch(dict(page, pin_key=True))['ok']
+    lab.evaluate('document.querySelector("code").remove()')
+    pin = broker.dispatch(dict(page, pin_key=True))
+    handle = broker.dispatch(dict(action='search', query='Synthetic site'))['entries'][0]['handle']
+    receipt = broker.dispatch(dict(action='capture-secret', target=pin['target'], capture_protocol=1,
+                                   metadata=info, handle=handle, field=namecheap.FIELD))
+    assert receipt['ok'] and 'abcd1234' not in json.dumps(receipt), receipt
+    saved = PyKeePass(str(path), password=WRITE_MASTER).find_entries(title=info['title'], first=True)
+    assert saved.is_custom_property_protected(namecheap.FIELD)
+    assert saved.get_custom_property(namecheap.FIELD) == 'abcd1234' * 4
+    assert saved.is_custom_property_protected(namecheap.OWNER)
+    assert saved.get_custom_property(namecheap.OWNER) == saved.username and saved.password == entry.password
