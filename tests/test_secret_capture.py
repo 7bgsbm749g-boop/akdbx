@@ -25,6 +25,15 @@ from test_writes import MASTER, template  # noqa: F401  (fixture)
 VALUE = 'SynthCapture-' + secrets.token_hex(12)
 OTHER = 'SynthOther-' + secrets.token_hex(12)
 STYLE = '<style>body{margin:0}code,input,span{display:block;margin:2px;font:14px monospace}</style>'
+def shortened(name, start=VALUE, tail=VALUE, layer=VALUE, row='', cover=''):
+    """A key drawn as "start…end" from two cut-off boxes, with a see-through full copy over it."""
+    return (f'<div id={name} style="position:relative;width:320px;white-space:nowrap"><span aria-hidden=true style="display:flex;margin:0;'
+            f'pointer-events:none;{row}"><span class=start style="margin:0;width:150px;overflow:hidden">{start}</span>'
+            f'<span style="margin:0">…</span><span style="margin:0;width:150px;overflow:hidden;direction:rtl">{tail}</span></span>'
+            f'<div style="position:absolute;inset:0;overflow:hidden;{cover}"><span style="margin:0;color:transparent">{layer}</span></div></div>')
+
+
+CUT = 'white-space:nowrap;width:180px;overflow:hidden'
 SECRET_PAGE = STYLE + f'''<p>Copy it now. You will not see it again.</p>
 <code id=secret tabindex=0>
    {VALUE}
@@ -50,15 +59,26 @@ SECRET_PAGE = STYLE + f'''<p>Copy it now. You will not see it again.</p>
 <div style="width:40px;overflow:hidden"><code id=cutshort style="white-space:nowrap;width:max-content">{VALUE}</code></div>
 <div style="width:180px;overflow:hidden;position:relative"><code id=cutcovered style="white-space:nowrap;width:max-content">{VALUE}</code>
 <div style="position:absolute;top:0;bottom:0;left:60px;width:40px;background:#fff"></div></div>
-<div id=middle style="position:relative;width:320px;white-space:nowrap"><span aria-hidden=true style="display:flex;margin:0;pointer-events:none">
-<span class=start style="margin:0;width:150px;overflow:hidden">{VALUE}</span><span style="margin:0">…</span><span style="margin:0;width:150px;overflow:hidden;direction:rtl">{VALUE}</span></span>
-<span style="margin:0;position:absolute;inset:0;overflow:hidden;color:transparent">{VALUE}</span></div>
-<div id=middleother style="position:relative;width:320px;white-space:nowrap"><span aria-hidden=true style="display:flex;margin:0;pointer-events:none">
-<span class=start style="margin:0;width:150px;overflow:hidden">{VALUE}</span><span style="margin:0">…</span><span style="margin:0;width:150px;overflow:hidden;direction:rtl">{VALUE}</span></span>
-<span style="margin:0;position:absolute;inset:0;overflow:hidden;color:transparent">{OTHER}</span></div>
-<div id=middlepainted style="position:relative;width:320px;white-space:nowrap"><span aria-hidden=true style="display:flex;margin:0;pointer-events:none">
-<span class=start style="margin:0;width:150px;overflow:hidden">{VALUE}</span><span style="margin:0">…</span><span style="margin:0;width:150px;overflow:hidden;direction:rtl">{VALUE}</span></span>
-<span style="margin:0;position:absolute;inset:0;overflow:hidden;color:transparent;background:#fff">{VALUE}</span></div>
+{shortened('middle')}
+{shortened('middleother', layer=OTHER)}
+{shortened('middlepainted', cover='background:#fff')}
+{shortened('middleshadow', cover='box-shadow:inset 0 0 0 99px #fff')}
+{shortened('middleclip', row='clip-path:inset(50%)')}
+{shortened('middlesplit', start=VALUE[:-6], tail=VALUE[-6:], layer=VALUE[:-6])}
+<div style="display:flex;white-space:nowrap"><code id=split style="margin:0;{CUT}">{VALUE[:-6]}</code>{VALUE[-6:]}</div>
+<div style="display:flex;white-space:nowrap"><code id=splitdots style="margin:0;{CUT}">{VALUE[:-6]}</code>…{VALUE[-6:]}</div>
+<div style="display:flex;gap:14px"><code id=cutlabel style="margin:0;{CUT}">{VALUE}</code>Created today</div>
+<code id=cutnodes style="{CUT}">{VALUE[:9]}<!-- -->{VALUE[9:]}</code>
+<code id=cutzoom style="{CUT};zoom:1.25">{VALUE}</code>
+<code id=cuttight style="{CUT};line-height:12px">{VALUE}</code>
+<pre id=newline style="margin:2px;width:max-content">{VALUE}
+</pre>
+<div><template shadowrootmode=open><div style="width:180px;overflow:hidden"><slot></slot></div></template><code id=slotted style="white-space:nowrap;width:max-content">{VALUE}</code></div>
+<div style="width:60px;height:4px;overflow:hidden"><div style="position:fixed;left:400px;top:4px"><code id=dialogkey>{VALUE}</code>
+<div style="width:180px;overflow:hidden"><code id=dialogcut style="white-space:nowrap;width:max-content">{VALUE}</code></div></div></div>
+<code id=preview>{VALUE[:12]}…{VALUE[-4:]}</code>
+<code id=bullets>{VALUE[:12]}••••</code>
+<code id=clearmodern style="color:oklch(0.5 0.1 20 / 0)">{VALUE}</code>
 <code id=clear style="color:transparent">{VALUE}</code>
 <code id=tiny style="font-size:0.5px">{VALUE}</code>
 <input id=masked readonly style="-webkit-text-security:disc" value="{VALUE}">'''
@@ -159,7 +179,9 @@ def clean(*responses):
 
 
 @pytest.mark.parametrize('selector,how', [('#secret', 'focus'), ('#twin', 'focus'), ('#tok', 'focus'),
-                                          ('#cutoff', 'focus'), ('#cutself', 'focus'), ('#middle .start', 'focus')])
+                                          ('#cutoff', 'focus'), ('#cutself', 'focus'), ('#middle .start', 'focus'),
+                                          *((s, 'focus') for s in ('#cutlabel', '#cutnodes', '#cutzoom', '#cuttight', '#newline', '#slotted',
+                                                                   '#dialogkey', '#dialogcut'))])
 def test_capture_saves_protected_field_and_returns_receipt_only(env, selector, how, caplog, capsys):
     caplog.set_level(logging.DEBUG)
     fid = open_page(env)
@@ -212,7 +234,9 @@ def test_capture_into_existing_entry_requires_exact_metadata_origin_and_replace(
 
 @pytest.mark.parametrize('selector', ['#multi', '#spaced', '#empty', '#invisible', '#transparent', '#wrapper', '#writable',
                                       '#covered', '#clipped', '#indented', '#halfclip', '#clear', '#tiny', '#masked',
-                                      '#cutstart', '#cutwindow', '#cutshort', '#middleother .start', '#middlepainted .start', '#cutcovered', '.dup', '#pw', '#missing'])
+                                      '#cutstart', '#cutwindow', '#cutshort', '#cutcovered',
+                                      '#middleother .start', '#middlepainted .start', '#middleshadow .start', '#middleclip .start',
+                                      '#middlesplit .start', '#split', '#splitdots', '#preview', '#bullets', '#clearmodern', '.dup', '#pw', '#missing'])
 def test_unsafe_elements_refuse_at_pin(env, selector):
     fid = open_page(env)
     point(env, fid, selector if selector not in ('.dup', '#missing') else '#secret')

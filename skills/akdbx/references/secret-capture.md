@@ -84,15 +84,21 @@ The pin is single use and expires after 30 seconds. It refuses unless:
   most 4096 characters with no space, line break, control or invisible character;
 - the text is on screen and uncovered. From 0.102.8 (fill extension 0.32.6) one
   line may be cut off at its end by its box: the pin needs the start of the
-  line, at least eight font sizes wide, and reads the whole value;
+  line, at least eight font sizes wide, and reads the whole value (CDP and
+  extension; an Android pin still refuses it);
+- the text is not a preview: a value that holds `…` or `•` refuses (0.102.8);
 - it is a text read pin: a QR read pin (`--qr`) is for `capture-totp --qr` only.
 
-**A key shortened in the middle ("start…end", 0.102.8).** Such a page draws two
-cut-off copies and lays a see-through full copy over them for selection. Pin
-the leaf that draws the start: the first of the shortened copies, whose box
-starts at the left edge of the field. A leaf is on the wrong layer when its
-colour is transparent or a `clip-path` hides it. Compare the receipt's
-`length` with the length of the site's keys.
+**A key shortened in the middle ("start…end", 0.102.8).** Some pages draw two
+cut-off copies of the whole key and lay a see-through full copy over them for
+selection. Pin the leaf that draws the start: the first of the shortened copies,
+whose box starts at the left edge of the field. A leaf is on the wrong layer when
+its colour is transparent or a `clip-path` hides it. Other pages split the key:
+the first leaf holds only the start. Before you pin, compare the text lengths of
+the start leaf and of the end leaf or the full layer (lengths only, never the
+text). Stop if they differ: no leaf holds the whole key. The pin refuses the
+split that it can see, but not an end that CSS draws. After the capture, compare
+the receipt's `length` with the length of the site's keys when it is known.
 
 ## 2. Capture into an explicit entry
 

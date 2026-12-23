@@ -253,8 +253,10 @@ does not change the text that akdbx saves: the page shows that text itself.
 From 0.102.8 a read pin also takes text that a box with hidden or scrolled
 overflow cuts off at its end, and saves the whole text, also the part that is
 not on screen. A see-through layer with exactly the same text over it does not
-count as a cover. Pages use both to show a long key in a short field. Text cut
-off at its start, by the window's edge or by a clip-path still refuses.
+count as a cover when it and its boxes paint nothing. Pages use both to show a
+long key in a short field. Text cut off at its start, by the window's edge or by a
+clip-path still refuses, and so does a box that holds only the start of a key
+whose end is in the next box.
 The toolbar popup's login, card and TOTP fills check that the focused field and
 its form partners are visible (no style guard, no hit test); its address and
 texted-code fills use the agent pin checks. Native field and Android pins have

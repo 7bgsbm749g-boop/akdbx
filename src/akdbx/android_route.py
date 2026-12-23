@@ -773,7 +773,8 @@ KEY_PROOF = r"""(function(guard, field, mode, url) {
   return {focused: !!valid(), node: () => field, points() {
     if (!valid()) return [];
     if (mode !== 'read') return [guard.geometry()];
-    // Match the read guard's visibility probes for every rendered text line.
+    // The read guard's probes for text that is all on screen. Text cut off by its box
+    // or under a layer with the same text passes that guard but refuses here.
     let rects;
     if (field instanceof HTMLInputElement) {
       rects = [field.getBoundingClientRect()];

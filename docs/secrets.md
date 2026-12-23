@@ -9,7 +9,11 @@ new or explicitly selected entry, through the verified encrypted save. The
 pin refuses hidden, duplicated, editable, empty, spaced or multi-line targets,
 and capture refuses if the element, focus, frame or URL changed. From 0.102.8
 (fill extension 0.32.6) a pin takes a one-line value that its box cuts off at
-the end, and reads all of it. Pins accept
+the end, and reads all of it (CDP and extension; an Android pin still refuses
+it). It refuses such a box when the text that touches the cut is not the end of
+the value, because the page then shares one key between two boxes. Text drawn by
+CSS (`::after`) cannot be compared. A value that holds `…` or `•` refuses: it is a
+preview, not the key. Pins accept
 focus only, because X11 Chromium publishes selected text to PRIMARY.
 `deliver-secret --sink NAME` writes such a field only to an operator-defined
 `KEY=VALUE` file sink (`serve --secret-sinks PATH`), atomically and with an

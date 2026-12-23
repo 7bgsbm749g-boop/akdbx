@@ -377,6 +377,7 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
     const value = raw.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
     if (!value || value.length > 4096) return null;
     if (/[\s\p{C}\p{Z}]/u.test(value) && !grouped(value)) return null;
+    if (/[…•]/.test(value)) return null;  // A preview that the page itself shortened or masked.
     return value;
   };
   const visible = () => {
@@ -390,14 +391,23 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
   // start, centre and end, in an opaque colour: a clipped start, covers, indents
   // and pointer-transparent tricks then refuse rather than read unseen text.
   // A Range is measured only; the document selection is never changed.
-  const opaque = value => !/^(?:transparent|rgba\([^)]*,\s*0(?:\.0*)?\))$/.test(value.trim());
+  const opaque = value => !/^(?:transparent|rgba\([^)]*,\s*0(?:\.0*)?\)|.*\/\s*0(?:\.0*)?\))$/.test(value.trim());
   // A see-through layer that holds exactly the same text, laid over shortened
-  // text so that a person can select all of it, does not cover the text.
+  // text so that a person can select all of it, does not cover the text. The
+  // layer and its boxes up to the common ancestor must paint nothing, and no
+  // clip-path may hide the text under it, because the layer takes the hit test.
   const sameTextLayer = e => {
     if (isInput || !(e instanceof HTMLElement) || e instanceof HTMLInputElement || e.childElementCount || innerText.call(e) !== innerText.call(element)) return false;
-    const s = getComputedStyle(e), unpainted = p => ['none', 'normal'].includes(getComputedStyle(e, p).content);
-    return !opaque(s.color) && !opaque(s.webkitTextFillColor || s.color) && !opaque(s.backgroundColor) && s.backgroundImage === 'none' &&
-      (s.backdropFilter || 'none') === 'none' && unpainted('::before') && unpainted('::after');
+    const c = getComputedStyle(e);
+    if (opaque(c.color) || opaque(c.webkitTextFillColor || c.color)) return false;
+    let box = e;
+    for (; !box.contains(element); box = box.parentElement) {
+      const s = getComputedStyle(box), empty = p => ['none', 'normal'].includes(getComputedStyle(box, p).content);
+      if (opaque(s.backgroundColor) || s.backgroundImage !== 'none' || s.boxShadow !== 'none' ||
+          (s.backdropFilter || 'none') !== 'none' || !empty('::before') || !empty('::after')) return false;
+    }
+    for (let p = element; p !== box; p = p.parentElement) if (getComputedStyle(p).clipPath !== 'none') return false;
+    return true;
   };
   const hit = (x, y) => {
     const found = document.elementFromPoint(x, y);
@@ -407,35 +417,55 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
   // up to round(right) - 1: with a fractional right edge below .5 (an inline
   // <code> or <span> whose box ends with the text), right - 1 falls outside it.
   const end = t => Math.round(t.right) - 1.5;
+  // "start…end" can be one value split in two boxes, or the whole value in both.
+  // Text that touches the cut, after an ellipsis if there is one, must then be
+  // the end of the value: otherwise the element holds only a part of it.
+  const wholeAtCut = (edge, y, size) => {
+    const value = innerText.call(element).trim(), range = document.createRange(), texts = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (element.contains(n) || !n.data.trim()) continue;
+      range.selectNodeContents(n);
+      const t = range.getBoundingClientRect(), e = n.parentElement;
+      // A right-to-left box keeps the end of the text at its right edge and cuts off or leaves free its left.
+      const left = getComputedStyle(e).direction === 'rtl' ? e.getBoundingClientRect().left : t.left;
+      if (t.width > 0 && t.top < y && t.bottom > y) texts.push({left, right: t.right, tail: n.data.trim().replace(/^[.…·•*]+/, '')});
+    }
+    const touching = x => texts.filter(t => t.left > x - 2 && t.left < x + size / 2);
+    const dots = touching(edge).find(t => !t.tail);
+    return touching(dots ? dots.right : edge).every(t => value.endsWith(t.tail));
+  };
   // One line of left-to-right text that a box with hidden or scrolled overflow
   // cuts off at its end, as pages show a long key in a short field. The part on
   // screen must hold the start of the line, be at least eight font sizes wide
-  // and hit-test to the element all along. null: no box cuts the text off at its
-  // end, so the full check applies. A cut at the start or by the window's edge,
-  // a second line and a clip-path keep refusing.
+  // and hit-test to the element all along. A cut at the start or by the window's
+  // edge, a second line and a clip-path refuse.
   const cutOff = rects => {
-    if (!rects.length) return null;
-    // text-overflow: ellipsis gives the whole line and its shown part, from one start.
-    const t = rects.reduce((a, b) => b.right > a.right ? b : a);
-    if (!rects.every(q => Math.abs(q.left - t.left) < 1 && Math.abs(q.top - t.top) < 1 && Math.abs(q.bottom - t.bottom) < 1)) return null;
-    let left = 0, top = 0, right = Infinity, bottom = innerHeight;
-    for (let e = element; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+    // Text nodes, and the shown part under text-overflow: ellipsis, have their own rectangles.
+    const t = rects[0], start = Math.min(...rects.map(q => q.left)), stop = Math.max(...rects.map(q => q.right));
+    if (!t || !rects.every(q => Math.abs(q.top - t.top) < 1 && Math.abs(q.bottom - t.bottom) < 1)) return false;
+    const style = getComputedStyle(element), size = parseFloat(style.fontSize);
+    let left = 0, top = 0, right = Infinity, bottom = innerHeight, absolute = false;
+    for (let e = element; e && e !== document.body && e !== document.documentElement; e = e.assignedSlot || e.parentElement || e.getRootNode().host) {
       const s = getComputedStyle(e), b = e.getBoundingClientRect(), clips = v => ['hidden', 'clip', 'auto', 'scroll'].includes(v);
-      if (['inline', 'contents'].includes(s.display)) continue;
+      if (['inline', 'contents'].includes(s.display) || absolute && s.position === 'static') continue;
+      const x = b.width / e.offsetWidth || 1, y = b.height / e.offsetHeight || 1;  // CSS zoom and scale
       if (clips(s.overflowX)) {
-        left = Math.max(left, b.left + e.clientLeft);
-        right = Math.min(right, b.left + e.clientLeft + e.clientWidth);
+        left = Math.max(left, b.left + e.clientLeft * x);
+        right = Math.min(right, b.left + (e.clientLeft + e.clientWidth) * x);
       }
       if (clips(s.overflowY)) {
-        top = Math.max(top, b.top + e.clientTop);
-        bottom = Math.min(bottom, b.top + e.clientTop + e.clientHeight);
+        top = Math.max(top, b.top + e.clientTop * y);
+        bottom = Math.min(bottom, b.top + (e.clientTop + e.clientHeight) * y);
       }
+      // Boxes outside the containing block do not clip.
+      if (s.position === 'fixed' || e.matches(':modal, :popover-open')) break;
+      absolute = s.position === 'absolute';
     }
-    if (t.right <= right + 1) return null;
-    const s = getComputedStyle(element), from = t.left + 1, to = Math.round(right) - 1.5;
-    return s.direction === 'ltr' && s.writingMode === 'horizontal-tb' && right <= innerWidth && t.height > 0 &&
-      t.left >= left - 1 && t.top >= top - 1 && t.bottom <= bottom + 1 && to - from >= 8 * parseFloat(s.fontSize) &&
-      Array.from({length: 9}, (_, i) => from + (to - from) * i / 8).every(x => hit(x, t.top + t.height / 2));
+    const from = start + 1, to = Math.round(right) - 1.5, y = t.top + t.height / 2;
+    return stop > right + 1 && right <= innerWidth && style.direction === 'ltr' && style.writingMode === 'horizontal-tb' &&
+      t.height > 0 && start >= left - 1 && t.top >= top - size / 4 && t.bottom <= bottom + size / 4 && to - from >= 8 * size &&
+      Array.from({length: 9}, (_, i) => from + (to - from) * i / 8).every(x => hit(x, y)) && wholeAtCut(right, y, size);
   };
   const shown = r => {
     const s = getComputedStyle(element);
@@ -445,14 +475,12 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
     if (!isInput) {
       const range = document.createRange();
       range.selectNodeContents(element);
-      rects = [...range.getClientRects()];
-      const cut = cutOff(rects);
-      if (cut !== null) return cut;
+      rects = [...range.getClientRects()].filter(t => t.width > 0);  // Not the newline at the end of a <pre>.
     }
     return rects.length > 0 && rects.every(t => t.width > 0 && t.height > 0 && t.left >= 0 && t.top >= 0 &&
       t.right <= innerWidth && t.bottom <= innerHeight && t.left >= r.left - 1 && t.right <= r.right + 1 &&
       t.top >= r.top - 1 && t.bottom <= r.bottom + 1 &&
-      [t.left + 1, t.left + t.width / 2, end(t)].every(x => hit(x, t.top + t.height / 2)));
+      [t.left + 1, t.left + t.width / 2, end(t)].every(x => hit(x, t.top + t.height / 2))) || !isInput && cutOff(rects);
   };
   // Focus only, with no active selection anywhere: on X11 a selection is
   // published to PRIMARY.
