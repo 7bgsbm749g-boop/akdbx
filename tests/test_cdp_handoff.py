@@ -664,12 +664,13 @@ def test_the_cli_connects_to_the_named_profile_and_passes_the_socket(private_tmp
     capsys.readouterr()
     assert sent == [({'action': 'list-password-frames', 'password_protocol': 1, 'frame_protocol': 1, 'top_url': TOP,
                       'route': 'cdp', 'devtools_path': PATH}, chrome.port)]
-    # The CLI wrote nothing on the connection: the broker makes the handshake.
-    assert chrome.accepted == 1
+    # The CLI can close its socket before the listener thread runs. Wait
+    # for the listener to record the connection and the bytes it received.
     for _ in range(100):
         if chrome.before_handshake:
             break
         threading.Event().wait(0.02)
+    assert chrome.accepted == 1
     assert chrome.before_handshake == [b'']
 
 

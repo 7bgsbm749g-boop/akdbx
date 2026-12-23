@@ -180,6 +180,15 @@ def test_page_script_reads_card_values_only_for_local_checks():
             in approval)
     assert script.count('await quickRequest(token, fields);') == 2
     assert 'const fields = new URLSearchParams({token, action: box.checked ? "hide" : "show"});' in script
-    status = 'fetch(panel.getAttribute("data-wait") + "&after=" + count,\n          {credentials: "same-origin", cache: "no-store", redirect: "error"});'
-    assert status in script
+    # SMS status uses a request count (or a fresh baseline) and a fixed test
+    # filter from the setup instructions. It must never read form fields.
+    watch = script[script.index('async function watchTest'):script.index('function finish(wizard)')]
+    assert 'FormData' not in watch and '.value' not in watch
+    assert 'const test = shortcut ? "&test=" + (step.dataset.words || "any") : "";' in watch
+    assert 'let count = step.dataset.words ? null : Number(panel.dataset.count);' in watch
+    assert '!Number.isSafeInteger(reply.count) || reply.count < 0' in watch
+    status = ('fetch(panel.dataset.wait + "&after=" + (count ?? "now") + test,\n'
+              '          {credentials: "same-origin", cache: "no-store", redirect: "error", '
+              'signal: AbortSignal.timeout?.(20000)});')
+    assert status in watch
     assert script.count('new FormData(form)') == 1

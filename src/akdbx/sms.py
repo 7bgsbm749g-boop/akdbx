@@ -18,14 +18,17 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
 import stat
+import sys
 import threading
 import time
 import unicodedata
 import uuid
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -56,6 +59,8 @@ FILTER_WORDS = ('code', 'otp')
 DUPLICATE_WINDOW = 15
 # Why the last text was kept or dropped; never text content.
 RESULTS = ('code', 'empty', 'no-code-word', 'no-code', 'several-codes')
+# Scoped waits also distinguish a rejected Shortcut request from an accepted text.
+REQUEST_RESULTS = RESULTS + ('none-observed', 'missing-text', 'invalid-request', 'too-long', 'limited')
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
 TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 MESSAGE_ID = re.compile(r'[0-9a-f]{32}')
@@ -67,7 +72,7 @@ class SmsError(Exception):
 
 def capabilities(configured: int) -> dict:
     return dict(sms_protocol=PROTOCOL, sms_source_kinds=list(KINDS), sms_sources_configured=configured,
-                sms_message_ttl=MESSAGE_TTL)
+                sms_message_ttl=MESSAGE_TTL, sms_wait_diagnostics=True)
 
 
 # Words that mark a verification text, in the languages most services use.
@@ -1036,13 +1041,17 @@ class Source:
     created: str
     received: list[float] = field(default_factory=list)  # monotonic arrival times, last minute only
     last_received: str | None = None
-    # In memory only: the last text's extraction result (no content) and how
-    # many texts arrived since the broker started.
+    # In memory only. A rejected request can explain a failed test without
+    # replacing the last accepted text's result or waking a subscription.
     last_result: str | None = None
+    last_request: tuple[float, str] | None = None  # wall clock and fixed result
     count: int = 0
     # Which iPhone filter words the last text held (a setup page's live test
     # checks each Shortcuts automation with it); never the text itself.
     last_words: tuple = ()
+    # Latest matching request number for each filter and for a test of any code.
+    # A later error must not hide a success while the page is in the background.
+    last_matches: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -1068,6 +1077,7 @@ class Setup:
     token: str | None  # None: a test page, which never shows the webhook URL
     token_sha256: str
     expires: float
+    start_count: int
 
 
 class SmsInbox:
@@ -1118,18 +1128,37 @@ class SmsInbox:
             return windows_security.read_private_optional(self.path, limit=STATE_LIMIT)
         if not os.path.lexists(self.path):
             return None  # Nothing saved yet: create and check no folder until a save.
+        with self._posix_state(write=False) as (raw, _):
+            return raw
+
+    @contextmanager
+    def _posix_state(self, *, write: bool):
+        """Keep the checked directory and, for an update, the locked file open through publication."""
         directory = self._directory()
+        access = os.O_RDWR if write else os.O_RDONLY
         try:
             try:
-                fd = os.open(self.path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                fd = os.open(self.path.name, access | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             except FileNotFoundError:
-                return None
+                fd = None
+            if fd is None:
+                yield None, directory
+                return
             try:
                 info = os.fstat(fd)
                 if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                         or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > STATE_LIMIT):
                     raise ValueError('invalid SMS source state')
-                return os.read(fd, STATE_LIMIT + 1)
+                if write:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    # A writer may have replaced the file between open and lock.
+                    # Check the locked file first. NFS can still cache the old name.
+                    locked = os.fstat(fd)
+                    entry = os.stat(self.path.name, dir_fd=directory, follow_symlinks=False)
+                    if not locked.st_nlink or not os.path.samestat(locked, entry):
+                        raise ValueError('SMS source state changed')
+                yield os.read(fd, STATE_LIMIT + 1), directory
             finally:
                 os.close(fd)
         finally:
@@ -1158,34 +1187,107 @@ class SmsInbox:
         except (ValueError, KeyError, TypeError, UnicodeDecodeError):
             raise ValueError('invalid SMS source state') from None
 
-    def _save(self) -> None:
+    @contextmanager
+    def _state_writer(self):
+        """Read the current registry under its writer lock, or prepare a first save."""
+        assert self.path is not None
+        if os.name == 'nt':
+            import pywintypes
+            import win32con
+            import win32file
+            from . import windows_security as security
+            security.ensure_private_directory(self.path.parent)
+            lock_path = self.path.with_name('.' + self.path.name + '.lock')
+            access = win32con.GENERIC_READ | win32con.GENERIC_WRITE | win32con.READ_CONTROL
+            with security.trusted_directory(self.path.parent), security.checked_handle(
+                    lock_path, access=access, creation=win32con.OPEN_ALWAYS) as lock:
+                overlap = pywintypes.OVERLAPPED()
+                win32file.LockFileEx(lock, win32con.LOCKFILE_EXCLUSIVE_LOCK | win32con.LOCKFILE_FAIL_IMMEDIATELY,
+                                     1, 0, overlap)
+                try:
+                    yield self._read(), None
+                finally:
+                    win32file.UnlockFileEx(lock, 1, 0, overlap)
+            return
+        with self._posix_state(write=True) as state:
+            yield state
+
+    def _save(self, name: str, previous: Source | None) -> None:
+        """Apply one change after checking the saved registration."""
         if self.path is None:
             return
-        data = json.dumps(dict(version=1, sources=[
-            dict(name=s.name, kind=s.kind, token_sha256=s.token_sha256, created=s.created,
-                 **({'last_received': s.last_received} if s.last_received else {}))
-            for s in self.sources.values()]), sort_keys=True).encode()
+        current = self.sources.get(name)
+        with ExitStack() as writer:
+            raw, directory = writer.enter_context(self._state_writer())
+            state = json.loads(raw) if raw is not None else dict(version=1, sources=[])
+            rows = state['sources']
+            if state.get('version') != 1 or not isinstance(rows, list):
+                raise ValueError('invalid SMS source state')
+            row = next((r for r in rows if r['name'] == name), None)
+            if previous is None:
+                if row is not None or len(rows) >= MAX_SOURCES:
+                    raise ValueError('SMS source list changed')
+                row = {}
+                rows.append(row)
+            elif (row is None or row['kind'] != previous.kind
+                  or row['token_sha256'] != previous.token_sha256):
+                raise ValueError('SMS source registration changed')
+
+            if current is previous:
+                # A receipt may update only the timestamp of its own registration.
+                if not current.last_received or current.last_received <= (row.get('last_received') or ''):
+                    return
+                row['last_received'] = current.last_received
+            else:
+                if current is None:
+                    rows.remove(row)
+                else:
+                    row.clear()
+                    row.update(name=name, kind=current.kind, token_sha256=current.token_sha256, created=current.created)
+                # As before, a configuration save also flushes pending receipt
+                # times. Keep a newer time written by another broker.
+                for record in rows:
+                    source = self.sources.get(record['name'])
+                    if (source and source.token_sha256 == record['token_sha256'] and source.last_received
+                            and source.last_received > (record.get('last_received') or '')):
+                        record['last_received'] = source.last_received
+            self._write_state(state, directory=directory)
+            # Replacement made the change visible. A sync or close error
+            # cannot roll it back, so keep the same registration in memory.
+            try:
+                with writer.pop_all():
+                    if directory is not None:
+                        os.fsync(directory)
+            except Exception:
+                if current is not previous:  # Receipt timestamps are best effort.
+                    with suppress(Exception):
+                        print('SMS source change is active but may not survive a system crash.', file=sys.stderr)
+
+    def _write_state(self, state: dict, *, directory: int | None) -> None:
+        data = json.dumps(state, sort_keys=True).encode()
+        if len(data) > STATE_LIMIT:
+            raise ValueError('invalid SMS source state')
         if os.name == 'nt':
             from . import windows_security
             windows_security.ensure_private_directory(self.path.parent)
             windows_security.replace_private(self.path, data)
             return
-        directory = self._directory()
+        assert directory is not None
         name = '.sms-sources-' + uuid.uuid4().hex
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
         try:
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(name, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
-            os.fsync(directory)
-        finally:
+        except BaseException:
+            # A successful replacement consumes the temporary name.
             try:
                 os.unlink(name, dir_fd=directory)
-            except FileNotFoundError:
+            except OSError:
                 pass
-            os.close(directory)
+            raise
 
     # Sources -----------------------------------------------------------
 
@@ -1223,7 +1325,7 @@ class SmsInbox:
             previous = self.sources.get(name)
             self.sources[name] = Source(name, kind, _hash(token), _iso(self.wall_clock()))
             try:
-                self._save()
+                self._save(name, previous)
             except Exception:
                 if previous is None:
                     del self.sources[name]
@@ -1242,7 +1344,7 @@ class SmsInbox:
                 return False
             previous = self.sources.pop(name)
             try:
-                self._save()
+                self._save(name, previous)
             except Exception:
                 self.sources[name] = previous
                 raise SmsError('SMS source not removed; nothing changed') from None
@@ -1268,7 +1370,8 @@ class SmsInbox:
             source = self.sources.get(name)
             if source is None or not hmac.compare_digest(source.token_sha256, _hash(token)):
                 raise SmsError('unknown SMS source')
-            self.setups[key] = Setup(name, source.kind, token, source.token_sha256, self.clock() + SETUP_TTL)
+            self.setups[key] = Setup(name, source.kind, token, source.token_sha256, self.clock() + SETUP_TTL,
+                                     source.count)
         return key
 
     def new_test_page(self, name: object) -> str:
@@ -1279,7 +1382,8 @@ class SmsInbox:
             source = self.sources.get(name) if isinstance(name, str) else None
             if source is None:
                 raise SmsError('unknown SMS source')
-            self.setups[key] = Setup(name, source.kind, None, source.token_sha256, self.clock() + SETUP_TTL)
+            self.setups[key] = Setup(name, source.kind, None, source.token_sha256, self.clock() + SETUP_TTL,
+                                     source.count)
         return key
 
     def setup(self, key: object) -> Setup | None:
@@ -1293,22 +1397,26 @@ class SmsInbox:
                 return None
             return setup
 
-    def setup_status(self, key: object, after: object = None, timeout: float = 0) -> dict | None:
-        """For a setup page's live test: the source's text count and last result.
+    def setup_status(self, key: object, after: object = None, timeout: float = 0, *,
+                     test: str | None = None) -> dict | None:
+        """For a setup page's live test: the source's request count and last result.
 
-        Waits up to ``timeout`` seconds for a text after count ``after``. None
+        Waits up to ``timeout`` seconds for a request after count ``after``. None
         when the setup page is not valid. It never returns text content.
         """
-        if not self.setup(key):
+        if not self.setup(key) or test not in (None, 'any', *FILTER_WORDS):
             return None
         deadline = self.clock() + max(0.0, min(float(timeout), 10.0))
         with self.condition:
             while True:
                 setup = self.setups.get(key)
                 source = self.sources.get(setup.source) if setup is not None else None
-                if source is None or source.token_sha256 != setup.token_sha256:
+                if source is None or source.token_sha256 != setup.token_sha256 or setup.expires <= self.clock():
                     return None
-                status = dict(count=source.count, result=source.last_result, words=list(source.last_words))
+                status = dict(count=source.count, result=source.last_request[1] if source.last_request else None,
+                              words=list(source.last_words))
+                if test is not None and source.kind == 'shortcut' and isinstance(after, int):
+                    status['matched'] = source.last_matches.get(test, 0) > max(setup.start_count, after)
                 if not isinstance(after, int) or source.count > after:
                     return status
                 remaining = deadline - self.clock()
@@ -1329,29 +1437,57 @@ class SmsInbox:
                     found = source
         return found
 
+    def _record_request(self, source: Source, when: float, result: str, words: tuple = ()) -> None:
+        source.last_request = (when, result)
+        source.last_words = words
+        source.count += 1
+        if source.kind == 'shortcut' and result == 'code':
+            source.last_matches['any'] = source.count
+            if len(words) == 1:
+                source.last_matches[words[0]] = source.count
+        self.condition.notify_all()
+
+    def rejected_request(self, source: Source, *, missing_text: bool = False) -> None:
+        """An authenticated Shortcut POST failed before it could supply a text."""
+        with self.condition:
+            if source.kind == 'shortcut' and self.sources.get(source.name) is source:
+                self._record_request(source, self.wall_clock(), 'missing-text' if missing_text else 'invalid-request')
+
     def receive(self, token: object, sender: object, text: object) -> str:
         """Accept one forwarded text: 'kept', 'dropped', 'limited' or 'unknown'."""
-        source = self.source_for(token)
-        if source is None:
-            return 'unknown'
-        now = self.clock()
         with self.condition:
+            # A source may have been replaced while the HTTP body was in flight.
+            source = self.source_for(token)
+            if source is None:
+                return 'unknown'
+            now, when = self.clock(), self.wall_clock()
             source.received = [t for t in source.received if now - t < 60]
             if len(source.received) >= RATE_LIMIT:
+                if source.kind == 'shortcut':
+                    self._record_request(source, when, 'limited')
                 return 'limited'
             source.received.append(now)
-            source.last_received = _iso(self.wall_clock())
+            stamp = _iso(when)
+            changed = stamp != source.last_received
+            source.last_received = stamp
+            if source.kind == 'shortcut' and changed:
+                # Save only the existing timestamp, at most once per second.
+                # A state write failure must not lose a received code.
+                try:
+                    self._save(source.name, source)
+                except Exception:
+                    pass
             reading = read(text)
             code, source.last_result = reading.code, reading.result
-            folded = text.casefold() if isinstance(text, str) else ''
-            source.last_words = tuple(word for word in FILTER_WORDS if word in folded)
-            source.count += 1
-            self.condition.notify_all()
+            too_long = source.kind == 'shortcut' and isinstance(text, str) and len(text) > MAX_TEXT
+            folded = text.casefold() if isinstance(text, str) and not too_long else ''
+            self._record_request(source, when, 'too-long' if too_long else reading.result,
+                                 tuple(word for word in FILTER_WORDS if word in folded))
             message = None
             if code is not None:
                 self._prune()
                 message = Message(secrets.token_hex(16), source.name, clean_sender(sender, code), reading.preview,
-                                  code, now, self.wall_clock())
+                                  code, now, when)
                 # A hash, so the record never holds the code itself.
                 key = hashlib.sha256('\0'.join((source.name, code, reading.preview)).encode()).hexdigest()
                 both = source.kind == 'shortcut' and len(source.last_words) == len(FILTER_WORDS)
@@ -1372,7 +1508,6 @@ class SmsInbox:
                         self.copies[key] = (now, message.id, source.name)
                     self.messages.append(message)
                     del self.messages[:-MAX_MESSAGES]
-                self.condition.notify_all()
             if self.on_any_text is not None:
                 # Only marks waits; the delivery worker posts them later.
                 try:
@@ -1397,13 +1532,20 @@ class SmsInbox:
         return [m for m in self.messages
                 if (since is None or m.received_at >= since) and (source is None or m.source == source)]
 
-    def wait(self, *, since: object = None, source: object = None, timeout: object = 0, ready=lambda: True) -> list[dict]:
+    def wait(self, **options) -> list[dict]:
+        return self.wait_receipt(**options)['messages']
+
+    def wait_receipt(self, *, since: object = None, source: object = None, timeout: object = 0,
+                     ready=lambda: True, diagnostics: bool = False) -> dict:
         """Codes received at or after ``since`` (wall-clock seconds), newest first.
 
         With a timeout, wait up to that many seconds for the first one. This is
         an event wait on the inbox, not a poll of any outside service.
         """
-        if since is not None and (isinstance(since, bool) or not isinstance(since, (int, float))):
+        if type(diagnostics) is not bool or (diagnostics and (since is None or source is None)):
+            raise SmsError('SMS diagnostics require a source and start time')
+        if since is not None and (type(since) not in (int, float)
+                                  or isinstance(since, float) and not math.isfinite(since)):
             raise SmsError('since must be a Unix time in seconds')
         if source is not None and (not isinstance(source, str) or not NAME.fullmatch(source)):
             raise SmsError('unknown SMS source')
@@ -1427,7 +1569,16 @@ class SmsInbox:
             finally:
                 self.waiters -= 1
             now = self.clock()
-            return [m.metadata(now) for m in sorted(found, key=lambda m: m.arrived, reverse=True)]
+            rows = [m.metadata(now) for m in sorted(found, key=lambda m: m.arrived, reverse=True)]
+            receipt = dict(ok=True, messages=rows)
+            # Snapshot the result under the same lock as the empty inbox. A
+            # whole-second timestamp from a previous run cannot label this wait.
+            if diagnostics and not found:
+                current = self.sources.get(source)
+                if current is not None and current.kind == 'shortcut':
+                    last = current.last_request
+                    receipt['last_request'] = last[1] if last and last[0] >= since else 'none-observed'
+            return receipt
 
     def restore(self, message: Message) -> None:
         """Put back a message whose fill never started, unless it has expired."""
@@ -1490,10 +1641,11 @@ def dispatch(broker, request: dict, delivery_ready) -> dict:
         if action == 'sms-add-source':
             return _add_source(broker, request, delivery_ready)
         if action == 'sms-wait':
-            if set(request) - {'action', 'sms_protocol', 'since', 'source', 'timeout'}:
+            if set(request) - {'action', 'sms_protocol', 'since', 'source', 'timeout', 'diagnostics'}:
                 raise SmsError('invalid SMS request')
-            return dict(ok=True, messages=inbox.wait(since=request.get('since'), source=request.get('source'),
-                                                     timeout=request.get('timeout', 0), ready=delivery_ready))
+            return inbox.wait_receipt(since=request.get('since'), source=request.get('source'),
+                                      timeout=request.get('timeout', 0), ready=delivery_ready,
+                                      diagnostics=request.get('diagnostics', False))
         if action == 'pin-code-target':
             from . import browser_slots
             from .browser_card import CardTargetError

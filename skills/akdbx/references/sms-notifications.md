@@ -21,8 +21,8 @@ notification-state file plus `.sms` (mode 0600), like unlock subscriptions.
   have sent the text, so a text that arrives just before you register is not
   missed.
 
-Only a text with exactly one verification code wakes a subscription. AKDBX drops
-other texts at once; `sms-sources` shows the last result per source
+Only a text with exactly one verification code wakes an ordinary subscription.
+AKDBX drops other texts at once. `sms-sources` shows the last result per source
 (`last_result`: `code`, `no-code-word`, `no-code`, `several-codes` or `empty`).
 
 ## T3
@@ -90,20 +90,22 @@ akdbx subscribe-sms --source iphone --any-text --webhook-url-file /private/tempo
 Register it before `sms-add-source` (a subscription can name a source that
 does not exist yet) or at least before you share the page, so the test text
 cannot come first. `--any-text` needs `--source` and takes no `--since` or
-`--recent`. In T3, use the same webhook task steps as above; its prompt checks
-`sms-sources` for the source's `last_received` and `last_result` and resumes
-the original task. The event adds `result` and has a `message_id` only when a
+`--recent`. In T3, use the same webhook task steps as above. Inspect the
+event's result before resuming. The event adds `result` and has a `message_id` only when a
 code was kept:
 
 ```json
 {"event": "akdbx.sms-received", "source": "iphone", "message_id": null, "result": "no-code-word", "subscription_id": "…", "event_id": "…"}
 ```
 
-`result: "no-code-word"` from a test text means that forwarding works, but
-only texts with the filter word reach the inbox; that is normal for a test
-text without the word `code`. A text from another source does not wake the
-wait, and an `--any-text` wait never wakes an ordinary code wait. The receipt
-and `sms-subscription-status` show `any_text: true` and the `result`.
+An any-text event confirms one accepted submission. It cannot confirm
+that both automations work. In particular, `empty` can be a manual run
+without message input or oversized text. A rejected request does not fire
+this event. See [iPhone checks and diagnostics](sms.md#check-an-existing-iphone-source).
+If another sample is needed, register a fresh one-shot wait before it arrives.
+A different source does not wake this wait. Ordinary code waits still need
+a code. The receipt and `sms-subscription-status` show `any_text: true` and
+the `result`.
 
 ## Restarts
 

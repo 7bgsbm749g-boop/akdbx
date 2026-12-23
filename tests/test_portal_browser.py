@@ -1091,66 +1091,37 @@ def test_security_key_quick_unlock_with_a_virtual_authenticator(synthetic_chromi
         server.server_close()
 
 
-def test_sms_setup_wizard_tests_each_shortcuts_automation_in_turn(synthetic_chromium, tmp_path):
-    # One Shortcuts automation per word ("code", then "OTP"), each with its own live test. A passed test that is
-    # not the last moves on to the next automation's steps; the page never shows a text.
+@pytest.fixture
+def sms_lab(synthetic_chromium, tmp_path):
     _, _, cdp, session, _, _ = synthetic_chromium
     broker = Broker(Vault([Entry()]), RecordingTyper(), sms_sources_path=tmp_path / 'state' / 'sms.json')
     socket = tmp_path / 'private' / 'portal.sock'
-    server, url = start_unlock_server(broker, tmp_path / 'unused.kdbx', None, socket, 'https://node.example:9443')
+    server, _ = start_unlock_server(broker, tmp_path / 'unused.kdbx', None, socket, 'https://node.example:9443')
     bridge, worker = start_bridge(socket)
     try:
-        receipt = broker.dispatch(dict(action='sms-add-source', sms_protocol=1, name='iphone', kind='shortcut'))
-        page = urlsplit(receipt['private_url'])
-        key = page.query.split('=', 1)[1]
+        setup = broker.dispatch(dict(action='sms-add-source', sms_protocol=1, name='iphone', kind='shortcut'))
+        key = urlsplit(setup['private_url']).query.split('=', 1)[1]
         token = broker.sms.setup(key).token
         cdp.call('Emulation.setDeviceMetricsOverride', {
             'width': 390, 'height': 844, 'deviceScaleFactor': 1, 'mobile': True}, session)
-        cdp.call('Page.navigate', {'url': f'http://127.0.0.1:{bridge.server_port}{page.path}?{page.query}'}, session)
-        wait_for(cdp, session, "document.readyState === 'complete' && !!document.querySelector('[data-wizard]')")
+
+        def visit(*, test_only=False):
+            receipt = (broker.dispatch(dict(action='sms-test-page', sms_protocol=1, name='iphone'))
+                       if test_only else setup)
+            page = urlsplit(receipt['private_url'])
+            cdp.call('Page.navigate', {'url': f'http://127.0.0.1:{bridge.server_port}{page.path}?{page.query}'}, session)
+            wait_for(cdp, session, "document.readyState === 'complete' && !!document.querySelector('.is-wizard')")
 
         def evaluate(expression):
             return cdp.evaluate(expression, session)
 
-        def until(expression, seconds):
+        def until(expression, seconds=5):
             deadline = time.monotonic() + seconds
             while not evaluate(expression):
                 assert time.monotonic() < deadline, expression
                 time.sleep(.05)
 
-        visible = "Array.from(document.querySelectorAll('ol.setup-steps:not([hidden]) > li'))"
-        tests = evaluate(f"{visible}.map((li, i) => [i, li.getAttribute('data-test')]).filter(x => x[1])")
-        assert [sample for _, sample in tests] == ['Your test code is 482913', 'Your OTP is 482913']
-        assert 'contains <code>OTP</code>' in evaluate(f"{visible}.map(li => li.innerHTML).join('|')")
-
-        def open_step(index):
-            evaluate(f"document.querySelector('[data-wizard]').setAttribute('data-step', '{index - 1}');"
-                     "document.querySelector('[data-wizard-next]').click()")
-            wait_for(cdp, session, f"document.querySelector('[data-wizard]').getAttribute('data-step') === '{index}'")
-
-        first, second = tests[0][0], tests[1][0]
-        open_step(first)
-        wait_for(cdp, session, "!document.querySelector('[data-wizard-test]').hidden")
-        # On a test step Skip test is the one way on.
-        assert evaluate("document.querySelector('[data-wizard-next]').hidden") is True
-        assert evaluate("document.querySelector('[data-wizard-skip]').hidden") is False
-        # A text without a code word warns and names this step's test text.
-        threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'See you at 1930 tomorrow')).start()
-        until("document.querySelector('.sms-test-text').textContent.endsWith('Send: Your test code is 482913')", 20)
-        threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'Your test code is 482913')).start()
-        until(f"document.querySelector('[data-wizard]').getAttribute('data-step') === '{first + 1}'", 20)
-        assert evaluate("document.querySelector('.wizard-done').hidden") is True
-
-        open_step(second)
-        wait_for(cdp, session, "document.querySelector('.sms-test-text').textContent === 'Waiting for your test text…'")
-        # A code that came through the first automation (a resent test text) does not pass the OTP test.
-        threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'Your test code is 482913')).start()
-        until("document.querySelector('.sms-test-text').textContent.startsWith('A code arrived, but not through this automation')", 20)
-        assert evaluate("document.querySelector('.wizard-done').hidden") is True
-        threading.Timer(0.5, broker.sms.receive, (token, 'Me', 'Your OTP is 482913')).start()
-        until("!document.querySelector('.wizard-done').hidden", 20)
-        assert evaluate("document.querySelector('.wizard-done-title').textContent") == 'Code received'
-        assert '482913' not in evaluate("document.body.innerText.replace(/Your (test code|OTP) is 482913/g, '')")
+        yield broker, token, visit, evaluate, until
     finally:
         bridge.shutdown()
         bridge.server_close()
@@ -1158,6 +1129,114 @@ def test_sms_setup_wizard_tests_each_shortcuts_automation_in_turn(synthetic_chro
         server.shutdown()
         server.server_close()
         broker.unlock_notifications.close()
+
+
+def test_sms_setup_wizard_tests_each_shortcuts_automation_in_turn(sms_lab):
+    broker, token, visit, evaluate, until = sms_lab
+    visit()
+    visible = "Array.from(document.querySelectorAll('ol.setup-steps:not([hidden]) > li'))"
+    tests = evaluate(f"{visible}.map((li, i) => [i, li.getAttribute('data-test')]).filter(x => x[1])")
+    assert [sample for _, sample in tests] == ['Your test code is 482913', 'Your OTP is 482913']
+    assert 'contains <code>OTP</code>' in evaluate(f"{visible}.map(li => li.innerHTML).join('|')")
+
+    def open_step(index):
+        evaluate(f"document.querySelector('[data-wizard]').setAttribute('data-step', '{index - 1}');"
+                 "document.querySelector('[data-wizard-next]').click()")
+        until(f"document.querySelector('[data-wizard]').getAttribute('data-step') === '{index}'")
+
+    first, second = tests[0][0], tests[1][0]
+    # A code that arrived while the action was being edited cannot pass the test.
+    broker.sms.receive(token, 'Me', 'Your test code is 482913')
+    open_step(first)
+    until("!document.querySelector('[data-wizard-test]').hidden")
+    until("document.querySelector('[data-wizard-test]').dataset.count === '1'")
+    assert evaluate(f"!{visible}[{first}].hidden")
+    # On a test step Skip test is the one way on.
+    assert evaluate("document.querySelector('[data-wizard-next]').hidden") is True
+    assert evaluate("document.querySelector('[data-wizard-skip]').hidden") is False
+    # A typed variable name is ordinary text. The page should explain how to bind the variable.
+    broker.sms.receive(token, 'Me', 'Shortcut Input')
+    until("document.querySelector('.sms-test-text').textContent.includes('blue Message')")
+    broker.sms.receive(token, 'Me', 'Your test code is 482913')
+    until(f"document.querySelector('[data-wizard]').getAttribute('data-step') === '{first + 1}'", 20)
+    assert evaluate("document.querySelector('.wizard-done').hidden") is True
+
+    broker.sms.receive(token, 'Me', 'Your OTP is 482913')
+    open_step(second)
+    until("document.querySelector('[data-wizard-test]').dataset.count === '4'")
+    until("document.querySelector('.sms-test-text').textContent === 'Waiting for your test text…'")
+    # A code that came through the first automation (a resent test text) does not pass the OTP test.
+    broker.sms.receive(token, 'Me', 'Your test code is 482913')
+    until("document.querySelector('.sms-test-text').textContent.includes('different filter')", 20)
+    assert evaluate("document.querySelector('.wizard-done').hidden") is True
+    broker.sms.receive(token, 'Me', 'Your OTP is 482913')
+    until("!document.querySelector('.wizard-done').hidden", 20)
+    assert evaluate("document.querySelector('.wizard-done-title').textContent") == 'Code received'
+    assert '482913' not in evaluate("document.body.innerText.replace(/Your (test code|OTP) is 482913/g, '')")
+
+
+def test_skipping_one_shortcut_test_does_not_pass_both(sms_lab):
+    broker, token, visit, evaluate, until = sms_lab
+    visit()
+    next_test = """(() => {
+        const next = document.querySelector('[data-wizard-next]');
+        for (let i = 0; i < 40 && !next.hidden; i++) next.click();
+    })()"""
+    evaluate(next_test)
+    until("!document.querySelector('[data-words=code]').hidden")
+    evaluate("document.querySelector('[data-wizard-skip]').click()")
+    evaluate(next_test)
+    until("!document.querySelector('[data-words=otp]').hidden")
+    broker.sms.receive(token, '', 'Your OTP is 482913')
+    until("document.querySelector('.wizard').classList.contains('is-skipped')")
+    assert evaluate("document.querySelector('.wizard-done-title').textContent") == 'Tests incomplete'
+    assert '“code”' in evaluate("document.querySelector('.wizard-done-text').textContent")
+
+
+def test_shortcut_test_page_distinguishes_a_connection_failure_from_silence(sms_lab, synthetic_chromium):
+    broker, token, visit, evaluate, until = sms_lab
+    _, _, cdp, session, _, _ = synthetic_chromium
+    cdp.call('Network.enable', {}, session)
+    cdp.call('Network.setBlockedURLs', {'urls': ['*/sms/setup/wait*']}, session)
+    visit(test_only=True)
+    until("document.querySelector('.sms-test-text').textContent.includes('Retrying')")
+    assert not evaluate("document.body.innerText.includes('No new request')")
+    # Both requests reach the broker before the suspended page reconnects.
+    broker.sms.receive(token, '', 'Your test code is 482913')
+    broker.sms.rejected_request(broker.sms.source_for(token))
+    cdp.call('Network.setBlockedURLs', {'urls': []}, session)
+    until("document.querySelector('.wizard').classList.contains('is-passed')")
+
+
+def test_shortcut_test_page_recovers_from_silence_and_empty_or_invalid_requests(sms_lab):
+    broker, token, visit, evaluate, until = sms_lab
+    inbox = broker.sms
+    # An earlier code cannot complete a new test-only page.
+    inbox.receive(token, '', 'Example code 357913')
+    visit(test_only=True)
+    text = "document.querySelector('.sms-test-text').textContent"
+    until(f"{text}.includes('No new request yet')", 16)
+    assert evaluate("document.querySelector('.wizard-done').hidden")
+    evaluate("document.querySelector('.sms-help summary').click()")
+    assert evaluate("document.body.innerText.includes('Run Immediately')")
+    assert evaluate("document.documentElement.scrollWidth <= innerWidth")
+    inbox.receive(token, 'PrivateSender', ' ')
+    until(f"{text}.includes('without message text')")
+    assert evaluate(f"{text}.includes('Play') && {text}.includes('Shortcut Input')")
+    until(f"{text}.includes('No newer request yet')", 16)
+    assert evaluate(f"{text}.includes('Play') && {text}.includes('saved Message automation')")
+    inbox.rejected_request(inbox.source_for(token), missing_text=True)
+    until(f"{text}.includes('without a valid text field')")
+    assert not evaluate(f"{text}.includes('No newer request yet')")
+    inbox.rejected_request(inbox.source_for(token))
+    until(f"{text}.includes('timed out')")
+    assert evaluate(f"{text}.includes('incomplete') && {text}.includes('invalid body') && {text}.includes('Try again')")
+    assert evaluate("document.querySelector('.wizard-done').hidden")
+    inbox.receive(token, 'PrivateSender', 'Example OTP code 357913')
+    until("document.querySelector('.wizard').classList.contains('is-passed')")
+    assert evaluate("document.querySelector('.wizard-done-title').textContent") == 'Code received'
+    assert not evaluate("/357913|PrivateSender|Example|Play/.test(document.body.innerText)")
+    assert inbox.source_for(token).name == 'iphone'
 
 
 def test_pair_and_approve_with_the_vault_passkey(synthetic_chromium, tmp_path, certificates, template):

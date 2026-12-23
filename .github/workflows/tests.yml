@@ -209,6 +209,19 @@ jobs:
             tests/test_notifications.py::test_verified_https_delivery_and_redirect_refusal \
             tests/test_sms.py::test_https_intake_from_a_shortcut_and_twilio \
             tests/test_sms.py::test_https_intake_refuses_wrong_token_host_origin_method_and_body \
+            tests/test_sms.py::test_shortcut_state_allows_a_full_length_filename \
+            tests/test_sms.py::test_equivalent_state_names_share_a_writer_lock \
+            tests/test_sms.py::test_state_filename_only_needs_to_encode_as_spelled \
+            tests/test_sms.py::test_independent_state_files_allow_lock_like_names \
+            tests/test_sms.py::test_state_writer_refuses_a_file_replaced_between_open_and_lock \
+            tests/test_sms.py::test_successful_state_save_needs_no_cleanup \
+            tests/test_sms.py::test_published_state_stays_active_when_finishing_the_save_fails \
+            tests/test_sms.py::test_failed_file_sync_preserves_the_active_registration \
+            tests/test_sms.py::test_failed_first_state_save_leaves_no_empty_registry \
+            tests/test_sms.py::test_receipt_and_source_edits_cannot_replace_each_others_writes \
+            tests/test_sms.py::test_configuration_change_can_finish_while_a_receipt_still_reaches_the_inbox \
+            tests/test_sms.py::test_delayed_receipt_keeps_the_newer_saved_time \
+            tests/test_sms.py::test_source_edit_preserves_another_writers_newer_receipt_and_registration \
             tests/test_web_unlock.py::test_tailscale_identity_and_one_time_web_unlock \
             tests/test_import_totp.py::test_host_install_is_explicit_and_refuses_overwrite \
             tests/test_import_totp.py::test_host_install_records_invoked_script_without_path_lookup \

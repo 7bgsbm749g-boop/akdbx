@@ -12,7 +12,7 @@ from .browser_code import DELIVERY, FIELDS
 from .extension_route import (DELIVERY as EXTENSION_DELIVERY, EXTENSION_VERSION_FORMAT, ROUTES,
                               valid_extension_version, version_parts)
 from .target import failure as x11_failure
-from .sms import KINDS, MAX_WAIT, MESSAGE_ID, NAME, PROTOCOL, RESULTS, ROUTE_SETUP, TOKEN
+from .sms import KINDS, MAX_WAIT, MESSAGE_ID, NAME, PROTOCOL, REQUEST_RESULTS, RESULTS, ROUTE_SETUP, TOKEN
 from .target import DELIVERY as WINDOW_DELIVERY
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 
@@ -49,8 +49,8 @@ def add_parsers(commands):
     p.add_argument('--replace', action='store_true', help='issue a new webhook URL for an existing source')
     p.add_argument('--target', help='fresh pin-code-target token for a webhook-url field: type the URL there '
                                     'instead of returning a setup page (for example the Twilio Console)')
-    p = commands.add_parser('sms-test-page', help='a private page that waits for a test text from a working source '
-                                                  'and shows when its code arrives; the webhook URL stays the same')
+    p = commands.add_parser('sms-test-page', help='test an existing source on a private page without changing its '
+                                                  'webhook URL')
     p.add_argument('name', type=_name)
     p = commands.add_parser('sms-remove-source', help='remove an SMS source; its webhook URL stops working')
     p.add_argument('name', type=_name)
@@ -60,7 +60,8 @@ def add_parsers(commands):
     since = p.add_mutually_exclusive_group()
     since.add_argument('--since', type=float, help='only texts received at or after this Unix time (seconds)')
     since.add_argument('--recent', type=int, metavar='SECONDS', help='only texts from the last SECONDS seconds')
-    p.add_argument('--source', type=_name, help='only texts from this source')
+    p.add_argument('--source', type=_name, help='only texts from this source. With --since or --recent, an empty '
+                                                'iPhone wait can report the last request result in that window')
     p.add_argument('--timeout', type=int, default=0,
                    help=f'wait up to this many seconds (0-{MAX_WAIT}) for the first matching text; default 0')
     p = commands.add_parser('pin-code-target', help='pin one focused HTTPS input for a verification code '
@@ -216,6 +217,9 @@ def valid_receipt(args, response):
             and r.get('last_result', 'code') in RESULTS for r in rows))
     if args.command == 'sms-wait':
         rows = response.get('messages')
+        if 'last_request' in response:
+            return (getattr(args, 'diagnostics', False) and set(response) == {'ok', 'messages', 'last_request'}
+                    and rows == [] and response['last_request'] in REQUEST_RESULTS)
         keys = {'id', 'source', 'sender', 'preview', 'code_length', 'received_at', 'age_seconds'}
         return (set(response) == {'ok', 'messages'} and isinstance(rows, list) and all(
             isinstance(r, dict) and set(r) == keys and MESSAGE_ID.fullmatch(str(r['id']))
@@ -274,6 +278,10 @@ def run(args, request):
                 payload['since'] = since
             if args.source is not None:
                 payload['source'] = args.source
+            args.diagnostics = (caps.get('sms_wait_diagnostics') is True and since is not None
+                                and args.source is not None)
+            if args.diagnostics:
+                payload['diagnostics'] = True
             payload['timeout'] = args.timeout
         elif args.command == 'pin-code-target':
             # A broker without extension code pins takes them only over CDP and refuses a route field.
