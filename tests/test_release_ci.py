@@ -1,4 +1,5 @@
-"""tools/release_ci.py: the Release workflow reuses a suite's result only for runs on exactly the tagged code."""
+"""tools/release_ci.py: the Release workflow reuses a suite's result only for runs on exactly the tagged code.
+tools/ci_macos.py: the macOS jobs run only for a macOS change."""
 from __future__ import annotations
 
 import importlib.util
@@ -10,9 +11,16 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('release_ci', ROOT / 'tools' / 'release_ci.py')
-release_ci = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(release_ci)
+
+
+def tool(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / 'tools' / f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+release_ci, ci_macos = tool('release_ci'), tool('ci_macos')
 
 TESTS, CARDS = release_ci.SUITES['tests'], release_ci.SUITES['card-safety']
 
@@ -169,3 +177,80 @@ def test_the_token_is_not_sent_to_the_log_storage_redirect():
     new = release_ci._NoTokenOnRedirect().redirect_request(
         request, None, 302, 'Found', {}, 'https://productionresultssa0.blob.core.windows.net/log?sig=x')
     assert new.full_url.startswith('https://productionresultssa0.') and not new.has_header('Authorization')
+
+
+def save(repo, name: str, text: str) -> str:
+    Path(name).parent.mkdir(parents=True, exist_ok=True)
+    Path(name).write_text(text, encoding='utf-8')
+    repo('add', name)
+    repo('commit', '-q', '-m', name)
+    return repo('rev-parse', 'HEAD')
+
+
+def macos(monkeypatch, capsys, ref='refs/pull/1/merge', before=''):
+    monkeypatch.setenv('GITHUB_REF', ref)
+    monkeypatch.setenv('BEFORE', before)
+    monkeypatch.delenv('GITHUB_OUTPUT', raising=False)
+    assert ci_macos.main() == 0
+    return capsys.readouterr().out.startswith('macos=true')
+
+
+@pytest.mark.parametrize('name, text, expected', [
+    ('src/akdbx/macos_acl.py', 'x = 1\n', True),
+    ('tests/test_isolate_macos.py', 'x = 1\n', True),
+    ('src/akdbx/broker.py', "if sys.platform == 'darwin':\n", True),
+    ('pyproject.toml', "pyobjc; platform_system == 'Darwin'\n", True),
+    ('tools/check_install.sh', 'case macOS\n', True),
+    ('src/akdbx/broker.py', 'x = 1\n', False),
+    ('tests/test_broker.py', "sys.platform == 'darwin'\n", False),
+    ('docs/macos.md', 'macOS\n', False),
+    ('.github/workflows/tests.yml', 'runs-on: macos-15\n', False),
+])
+def test_only_a_macos_change_in_the_pull_request_needs_macos(repo, monkeypatch, capsys, name, text, expected):
+    save(repo, 'src/akdbx/macos.py', 'base\n')
+    repo('switch', '-q', '-c', 'pr')
+    save(repo, name, text)
+    repo('switch', '-q', 'main')
+    save(repo, 'src/akdbx/macos.py', 'changed on the base branch\n')
+    merge(repo, 'pr')
+    assert macos(monkeypatch, capsys) is expected
+
+
+def test_removed_macos_code_is_a_macos_change(repo, monkeypatch, capsys):
+    save(repo, 'src/akdbx/broker.py', "sys.platform == 'darwin'\n")
+    save(repo, 'src/akdbx/broker.py', 'x = 1\n')
+    assert macos(monkeypatch, capsys)
+
+
+def test_a_tag_counts_every_change_since_the_previous_version(repo, monkeypatch, capsys):
+    save(repo, 'src/akdbx/macos.py', 'one\n')
+    repo('tag', 'v1.0.0')
+    # The first version has nothing to compare with.
+    assert macos(monkeypatch, capsys, 'refs/tags/v1.0.0')
+    repo.commit('other')
+    repo('tag', 'v1.0.1')
+    assert not macos(monkeypatch, capsys, 'refs/tags/v1.0.1')
+    save(repo, 'src/akdbx/macos.py', 'two\n')
+    repo.commit('later')
+    repo('tag', 'v1.0.2')
+    assert macos(monkeypatch, capsys, 'refs/tags/v1.0.2')
+
+
+def test_a_push_counts_every_pushed_commit(repo, monkeypatch, capsys):
+    before = repo.commit('base')
+    save(repo, 'src/akdbx/macos.py', 'one\n')
+    repo.commit('later')
+    assert macos(monkeypatch, capsys, 'refs/heads/main', before)
+    # A new branch or an unknown commit: the last commit decides.
+    assert not macos(monkeypatch, capsys, 'refs/heads/main', '0' * 40)
+
+
+def test_every_macos_job_waits_for_a_macos_change():
+    workflows = ROOT / '.github' / 'workflows'
+    tests = (workflows / 'tests.yml').read_text(encoding='utf-8')
+    gate = "    needs: changes\n    if: needs.changes.outputs.macos == 'true'\n    runs-on: macos-15\n"
+    assert tests.count('runs-on: macos') == tests.count(gate) == 3
+    for path in workflows.glob('*.yml'):
+        for line in path.read_text(encoding='utf-8').splitlines():
+            if re.search(r'^\s*(os|runs-on):.*macos', line):
+                assert "outputs.macos == 'true' &&" in line or path.name == 'tests.yml' and 'runs-on:' in line, line

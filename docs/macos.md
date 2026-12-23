@@ -417,6 +417,7 @@ socket accepts you and the broker account only.
 
 ## Validation
 
+The macOS CI jobs run only for [a change that is specific to macOS](releasing.md#macos-jobs).
 The `Native macOS broker` CI job uses a real Darwin runner for Unix peer
 credentials, private socket RPC, encrypted save/reopen, checked TLS loading
 and unlock, the extension protocol tests, and native field tests against a
