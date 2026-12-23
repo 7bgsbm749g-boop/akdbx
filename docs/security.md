@@ -254,12 +254,14 @@ From 0.102.8 a read pin also takes text that a box with hidden or scrolled
 overflow cuts off at its end, and saves the whole text, also the part that is
 not on screen. It does so only under a see-through layer with exactly the same
 text, which pages lay over a shortened key so that a person can select all of
-it. The layer and its boxes must paint nothing, and nothing else may lie between
-it and the text; akdbx then does not see a clip-path on the text under it. Cut-off
-text without such a layer refuses, because the box can hold only the start of a key
-whose end is in the next box, and so does text cut off at its start or by the
-window's edge. A fully visible box is saved as it is, also when it holds only a
-part of the key.
+it. The layer and its boxes must have no visible text, background, border, outline,
+shadow, stroke, decoration or generated content, and nothing else that takes pointer
+events may lie between it and the text. Other ways to hide the text under the layer
+(a clip-path on it, a negative z-index, `::first-line`) are not seen; the saved text
+is still the whole text of the layer. Cut-off text without such a layer refuses,
+because the box can hold only the start of a key whose end is in the next box, and
+so does text cut off at its start or by the window's edge. A fully visible box is
+saved as it is, also when it holds only a part of the key.
 The toolbar popup's login, card and TOTP fills check that the focused field and
 its form partners are visible (no style guard, no hit test); its address and
 texted-code fills use the agent pin checks. Native field and Android pins have

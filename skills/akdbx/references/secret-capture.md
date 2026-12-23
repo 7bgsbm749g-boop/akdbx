@@ -87,7 +87,9 @@ The pin is single use and expires after 30 seconds. It refuses unless:
   the same text lies over it: the pin needs the start of the line, at least eight
   font sizes wide, and reads the whole value (CDP and extension; an Android pin
   still refuses it);
-- the text is not a preview: a value with `…`, `•`, `...` or `***` refuses (0.102.8);
+- the text is not a preview: a value with `…` or `•` refuses (0.102.8). A preview
+  written with other characters (`sk-...AbCd`, `sk_live_****AbCd`) is saved as
+  shown, because a real key can hold them: never pin a masked list row;
 - it is a text read pin: a QR read pin (`--qr`) is for `capture-totp --qr` only.
 
 **A key shortened in the middle ("start…end", 0.102.8).** Some pages draw two

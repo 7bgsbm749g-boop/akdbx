@@ -782,6 +782,7 @@ KEY_PROOF = r"""(function(guard, field, mode, url) {
       const range = document.createRange();
       range.selectNodeContents(field);
       rects = Array.from(range.getClientRects());
+      if (rects.length > 1 && !rects.at(-1).width && field.textContent.endsWith('\n')) rects.pop();  // As in the read guard.
     }
     if (rects.length > 16) return [];
     return rects.flatMap(r => [r.left + 1, r.left + r.width / 2, r.right - 1].map(x =>

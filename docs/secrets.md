@@ -14,8 +14,9 @@ same text over it so that a person can select the whole value (CDP and extension
 Android pin still refuses it). Without such a layer a cut-off value refuses: a page can
 also split one key between two boxes, and akdbx cannot tell the box with the start from
 one that holds the whole key. Text that is fully visible is saved as it is, also when
-the page shows the rest of the key in another box. A value with `…`, `•`, `...` or
-`***` refuses: it is a preview, not the key. Pins accept
+the page shows the rest of the key in another box. A value with `…` or `•` refuses: it
+is a preview, not the key. Other forms, such as `sk-...AbCd` or `sk_live_****AbCd`, are
+saved as shown, because a real key can hold those characters. Pins accept
 focus only, because X11 Chromium publishes selected text to PRIMARY.
 `deliver-secret --sink NAME` writes such a field only to an operator-defined
 `KEY=VALUE` file sink (`serve --secret-sinks PATH`), atomically and with an

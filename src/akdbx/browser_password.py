@@ -377,7 +377,7 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
     const value = raw.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
     if (!value || value.length > 4096) return null;
     if (/[\s\p{C}\p{Z}]/u.test(value) && !grouped(value)) return null;
-    if (/…|•|\.{3}|\*{3}/.test(value)) return null;  // A preview that the page itself shortened or masked.
+    if (/[…•]/.test(value)) return null;  // A preview that the page itself shortened or masked. A real key can hold "..." or "***".
     return value;
   };
   const visible = () => {
@@ -391,7 +391,7 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
   // start, centre and end, in an opaque colour: a clipped start, covers, indents
   // and pointer-transparent tricks then refuse rather than read unseen text.
   // A Range is measured only; the document selection is never changed.
-  const opaque = value => !/^(?:transparent|rgba\([^)]*,\s*0(?:\.0*)?\)|.*\/\s*0(?:\.0*)?\))$/.test(value.trim());
+  const opaque = value => !/^(?:transparent|rgba\([^)]*,\s*0(?:\.0*)?\)|.*\/\s*(?:0(?:\.0*)?|none)\))$/.test(value.trim());
   const painted = value => value !== 'none' && (value.match(/[a-z-]+\([^)]*\)/g) || [value]).some(opaque);  // A shadow list
   // Pages show a long key shortened and lay a see-through layer with the whole
   // key over it, so that a person can select all of it. Such a layer takes the
@@ -403,7 +403,8 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
   const seeThrough = box => {
     const s = getComputedStyle(box), empty = p => ['none', 'normal'].includes(getComputedStyle(box, p).content);
     return !opaque(s.backgroundColor) && s.backgroundImage === 'none' && (s.backdropFilter || 'none') === 'none' &&
-      !painted(s.boxShadow) && !painted(s.textShadow) && s.outlineStyle === 'none' && !(parseFloat(s.webkitTextStrokeWidth) > 0) &&
+      !painted(s.boxShadow) && !painted(s.textShadow) && s.textDecorationLine === 'none' && !(parseFloat(s.webkitTextStrokeWidth) > 0) &&
+      !(s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0 && opaque(s.outlineColor)) &&
       !['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(s[`border${k}Width`]) > 0 && opaque(s[`border${k}Color`])) &&
       empty('::before') && empty('::after');
   };
@@ -413,7 +414,8 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
         layer.contains(element) || innerText.call(layer) !== innerText.call(element)) return false;
     const c = getComputedStyle(layer), under = stack.findIndex(e => e.contains(element));
     return !opaque(c.color) && !opaque(c.webkitTextFillColor || c.color) && under > 0 &&
-      stack.slice(0, under).every(e => e.contains(layer) && seeThrough(e));
+      stack.slice(0, under).every(e => e.contains(layer) && seeThrough(e) &&
+        (e === layer || ![...e.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.data.trim())));
   };
   const hit = (x, y) => {
     const found = document.elementFromPoint(x, y);
@@ -436,7 +438,8 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
     const style = getComputedStyle(element);
     let size = 0, left = 0, top = 0, right = Infinity, bottom = innerHeight;
     for (let e = element; e && e !== document.body && e !== document.documentElement; e = e.assignedSlot || e.parentElement || e.getRootNode().host) {
-      const s = getComputedStyle(e), b = e.getBoundingClientRect(), clips = v => ['hidden', 'clip', 'auto', 'scroll'].includes(v);
+      const s = getComputedStyle(e), b = e.getBoundingClientRect(), paint = /paint|strict|content/.test(s.contain) || (s.contentVisibility || 'visible') !== 'visible',
+        clips = v => paint || ['hidden', 'clip', 'auto', 'scroll'].includes(v);
       if (['inline', 'contents'].includes(s.display)) continue;
       const x = b.width / e.offsetWidth || 1, y = b.height / e.offsetHeight || 1;  // CSS zoom and scale
       size = size || parseFloat(style.fontSize) * x;
@@ -463,7 +466,8 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
     if (!isInput) {
       const range = document.createRange();
       range.selectNodeContents(element);
-      rects = [...range.getClientRects()].filter(t => t.width > 0);  // Not the newline at the end of a <pre>.
+      rects = [...range.getClientRects()];
+      if (rects.length > 1 && !rects.at(-1).width && element.textContent.endsWith('\n')) rects.pop();  // The newline at the end of a <pre>.
     }
     return rects.length > 0 && rects.every(t => t.width > 0 && t.height > 0 && t.left >= 0 && t.top >= 0 &&
       t.right <= innerWidth && t.bottom <= innerHeight && t.left >= r.left - 1 && t.right <= r.right + 1 &&
