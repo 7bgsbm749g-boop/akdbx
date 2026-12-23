@@ -115,3 +115,47 @@ def test_failure_receipts_are_fixed_and_logged(api, status, data):
     assert broker.dispatch(req) == dict(ok=False, error='Namecheap request unconfirmed', delivery='uncertain')
     assert calls == ['/xml.response']
     assert broker.dispatch(dict(action='fill-log'))['lines'][0]['outcome'] == 'uncertain'
+
+
+@pytest.mark.parametrize('pin,reason', [(True, 'key-ambiguous'), (False, 'ip-layout'), (True, 'page-reload')])
+def test_only_fixed_page_diagnostics_cross_both_boundaries(monkeypatch, capsys, pin, reason):
+    from types import SimpleNamespace
+    from akdbx.extension_route import ExtensionRefusal
+
+    def refuse(request):
+        raise ExtensionRefusal('refused')
+
+    args = ['namecheap-page', '--page-id', '12345678.1', '--frame-id', 'A' * 32]
+    args.extend(['--pin-key'] if pin else ['--client-ip', IP])
+    extension = SimpleNamespace(pin_namecheap=refuse, namecheap_controls=lambda request: data)
+    broker = SimpleNamespace(extension=extension)
+    for data in [dict(reason=reason), dict(reason=KEY), dict(reason=reason, extra=KEY),
+                 dict(reason='ip-layout' if pin else 'key-ambiguous'), dict(reason=[KEY])]:
+        def route(socket, req, **kw):
+            return nc.dispatch(broker, req, lambda: True)
+
+        monkeypatch.setattr(cli, 'request', route)
+        assert cli.main(args) == 1
+        output = capsys.readouterr()
+        assert json.loads(output.out) == dict(ok=False, reason=reason if data == dict(reason=reason) else 'page-unavailable')
+        assert KEY not in output.err
+        monkeypatch.setattr(cli, 'request', lambda *a, **kw: dict(ok=False, **data))
+        assert cli.main(args) == 1
+        output = capsys.readouterr()
+        assert KEY not in output.out + output.err
+        assert ('reason' in json.loads(output.out)) == (data == dict(reason=reason))
+
+
+def test_no_layout_probe_on_transport_or_binding_failure():
+    from types import SimpleNamespace
+    from akdbx.extension_route import ExtensionRefusal
+
+    def refuse(request):
+        raise ExtensionRefusal('frame-id')
+
+    calls = []
+    broker = SimpleNamespace(extension=SimpleNamespace(pin_namecheap=refuse, namecheap_controls=calls.append))
+    request = dict(action='namecheap-page', page_id='12345678.1', frame_id='A' * 32, top_url=nc.DASHBOARD, pin_key=True)
+    for change in [{}, dict(selector='input'), dict(top_url=nc.PAGES[-1]), dict(client_ip=IP)]:
+        assert not nc.dispatch(broker, dict(request, **change), lambda: True)['ok']
+    assert not calls

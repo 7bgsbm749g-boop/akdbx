@@ -126,59 +126,101 @@
     el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) && el.getClientRects().length > 0;
   const dashboardLabel = text => text.trim().toLowerCase().replace(/\s+/g, " ").replace(/[ *:]+$/, "");
 
+  const keyTitle = /^(?:your |namecheap )?api key$/;
+  const inlineKey = /^(?:your |namecheap )?api key[ \t]*:[ \t]*([a-f0-9]{32})$/i;
+  const keyValue = text => inlineKey.exec(text.trim())?.[1] ?? text;
+  const titleTags = "label,dt,th,td,span,div,p,b,strong,h1,h2,h3,h4,h5,h6,legend,[role=heading]";
+  // Match rendered labels even when an icon or emphasis splits the words.
+  // Nested copies of the same label are a single heading, not several panels.
+  function dashboardTitles(pattern) {
+    const matches = [...document.querySelectorAll(titleTags)].filter(el =>
+      el.textContent.length <= 128 && !el.textContent.includes("*") && pattern.test(dashboardLabel(el.textContent)) &&
+      !el.closest("a,button,nav,[role=navigation]") && !el.querySelector("input,button,textarea,select") &&
+      dashboardVisible(el) && pattern.test(dashboardLabel(el.innerText)));
+    const all = new Set(matches);
+    return matches.filter(el => !all.has(el.parentElement));
+  }
+
   // Derive a structural selector locally. Neither the selector nor any candidate text leaves this world.
-  function keySelector(url) {
-    if (!onDashboard(url, true)) return null;
-    const candidates = new Set();
-    for (const title of document.querySelectorAll("label,dt,th,td,span,div,p,b,strong,h2,h3,h4,h5")) {
-      if (title.childElementCount || !/^(?:your |namecheap )?api key$/.test(dashboardLabel(title.textContent)) || !dashboardVisible(title)) continue;
-      // A wrapped title may occupy the first cell of the row. Never search outside that row.
-      const wrapper = title.parentElement;
-      const anchor = !title.nextElementSibling && wrapper.matches("span,div,td,th") &&
-        wrapper.childElementCount === 1 && dashboardLabel(wrapper.innerText) === dashboardLabel(title.innerText) ? wrapper : title;
+  function keyTarget(url) {
+    if (!onDashboard(url, true)) return {reason: "page-inactive"};
+    const titles = dashboardTitles(keyTitle);
+    const leaves = "code,pre,span,div,p,td,dd,b,strong,samp,output,input[readonly]";
+    const inline = [...document.querySelectorAll(leaves)].filter(el =>
+      !el.childElementCount && inlineKey.test(el.textContent.trim()) && dashboardVisible(el) &&
+      inlineKey.test(el.innerText.trim()));
+    if (!titles.length && !inline.length) return {reason: "key-label-missing"};
+    if (titles.length + inline.length !== 1) return {reason: "key-ambiguous"};
+    let node = inline[0];
+    if (!node) {
+      const anchor = titles[0];
       let field = anchor.nextSibling;
       while (field && (field.nodeType === Node.COMMENT_NODE ||
              field.nodeType === Node.TEXT_NODE && !field.textContent.trim())) field = field.nextSibling;
-      if (!(field instanceof HTMLElement) || field.matches("section,form,table,article,fieldset")) return null;
-      const selector = "code,pre,span,div,p,td,dd,b,strong,samp,input[readonly]";
-      const nearby = anchor.parentElement.querySelectorAll(selector);
-      if (nearby.length > 40) return null;
+      if (!(field instanceof HTMLElement) || field.matches("section,form,table,article,fieldset")) {
+        return {reason: "key-layout"};
+      }
+      const nearby = anchor.parentElement.querySelectorAll(leaves);
+      if (nearby.length > 40) return {reason: "key-layout"};
       for (const el of nearby) {
         if (el.childElementCount || !dashboardVisible(el) || el.closest("a,button,[contenteditable]")) continue;
         const text = el instanceof HTMLInputElement ? el.type === "text" && el.readOnly ? el.value : "" : el.innerText;
         if (/^[a-f0-9]{32}$/i.test(text.trim())) {
-          if (!field.contains(el) || field !== el && field.textContent.trim() !== text.trim()) return null;
-          candidates.add(el);
+          if (node || !field.contains(el) || field !== el && field.textContent.trim() !== text.trim()) {
+            return {reason: "key-ambiguous"};
+          }
+          node = el;
         }
       }
     }
-    if (candidates.size !== 1) return null;
-    let [node] = candidates;
+    if (!node || node.closest("a,button,[contenteditable]")) return {reason: "key-layout"};
+    if (node instanceof HTMLInputElement && document.activeElement !== node) return {reason: "key-input-unfocused"};
+    const rect = node.getBoundingClientRect();
+    if (rect.top >= innerHeight || rect.bottom <= 0 || rect.left >= innerWidth || rect.right <= 0) {
+      return {reason: "key-offscreen"};
+    }
     const path = [];
     while (node && node !== document.documentElement) {
       path.unshift(":nth-child(" + (Array.prototype.indexOf.call(node.parentElement.children, node) + 1) + ")");
       node = node.parentElement;
     }
-    return "html>" + path.join(">");
+    return {selector: "html>" + path.join(">")};
+  }
+
+  function keySelector(url) {
+    return keyTarget(url).selector ?? null;
   }
 
   // Only named controls in the IP section. Never return labels, input values or arbitrary DOM attributes.
   function namecheapControls(url, ip) {
-    if (!onDashboard(url)) return null;
-    const headings = [...document.querySelectorAll("h1,h2,h3,h4,h5,h6,dt,span,strong,label,div,p,th,td")]
-      .filter(el => !el.childElementCount && /^(?:whitelisted ips?|ip whitelist|whitelisted ip addresses|allowed ips?)$/
-        .test(dashboardLabel(el.textContent)) && dashboardVisible(el));
+    if (!onDashboard(url)) return {reason: "page-inactive"};
+    // A failed pin gets a sealed, fixed diagnosis only. Never send the structural selector.
+    if (ip === null) return {reason: keyTarget(url).reason ?? "key-pin-refused"};
+    const listPage = url === dashboard + "/whitelisted-ips" || url === dashboard + "/whitelisted-ips/";
+    const headings = dashboardTitles(/^(?:whitelisted ips?|ip whitelist|whitelisted ip addresses|allowed ips?)(?: \([0-9]+\))?$/);
     const dialogs = [...document.querySelectorAll("dialog,[role=dialog]")].filter(dashboardVisible);
     const titles = dialogs.length ? [...document.querySelectorAll("dialog h1,dialog h2,dialog h3,[role=dialog] :is(h1,h2,h3,h4,[role=heading])")]
       .filter(el => dashboardVisible(el) && /^add ip(?: address)?$/.test(dashboardLabel(el.innerText))) : headings;
-    if (titles.length !== 1 || dialogs.length > 1) return null;
+    if (titles.length > 1 || dialogs.length > 1) return {reason: "ip-panel-ambiguous"};
+    if (dialogs.length && !titles.length) return {reason: "ip-dialog-unsupported"};
     const heading = titles[0];
     const boundary = "section,fieldset,article,dialog,[role=dialog],[role=region]";
     const labelledDialog = dialogs[0]?.contains(heading) && heading.id &&
       dialogs[0].getAttribute("aria-labelledby") === heading.id && document.getElementById(heading.id) === heading;
-    const section = labelledDialog ? dialogs[0] : (heading.closest("h1,h2,h3,h4,h5,h6,[role=heading]") || heading).parentElement;
-    if (!section || section === document.body) return null;
-    const inSection = el => section.contains(el) && el.closest(boundary) === heading.closest(boundary);
+    const section = labelledDialog ? dialogs[0] : (heading?.closest("h1,h2,h3,h4,h5,h6,[role=heading]") || heading)?.parentElement;
+    const inSection = el => section && section !== document.body && section.contains(el) &&
+      el.closest(boundary) === heading.closest(boundary);
+    // A dedicated list can put its toolbar, table and form outside the title wrapper.
+    // Only the specific Add IP action, an IP form and the IP column can use this scope.
+    const inList = el => {
+      if (!listPage || dialogs.length || el.closest("nav,aside,footer,[role=navigation]")) return false;
+      const main = document.querySelectorAll("main,[role=main]");
+      if (main.length && (main.length !== 1 || !main[0].contains(el))) return false;
+      const panel = el.closest(boundary);
+      if (!panel || panel.contains(heading)) return true;
+      const title = panel.querySelector("h1,h2,h3,h4,h5,h6,legend,[role=heading]");
+      return !title || /^add ip(?: address)?$/.test(dashboardLabel(title.innerText));
+    };
     const point = el => {
       if (!dashboardVisible(el)) return null;
       const r = el.getBoundingClientRect(), x = Math.floor(r.left + r.width / 2), y = Math.floor(r.top + r.height / 2);
@@ -187,7 +229,10 @@
     };
     const matches = new Map(), controls = {};
     for (const el of document.querySelectorAll("a,button,[role=button],input,textarea")) {
-      if (!dashboardVisible(el) || !inSection(el) || el.matches(":disabled,[aria-disabled=true]")) continue;
+      if (!dashboardVisible(el) || el.matches(":disabled,[aria-disabled=true]")) continue;
+      const directEdit = !dialogs.length && !listPage && el instanceof HTMLAnchorElement &&
+        [dashboard + "/whitelisted-ips", dashboard + "/whitelisted-ips/"].includes(el.href);
+      if (!inSection(el) && !inList(el) && !directEdit) continue;
       let role;
       if (el.matches("input,textarea") && !el.matches("input[type=button],input[type=submit]")) {
         if (el.readOnly) continue;
@@ -204,7 +249,11 @@
         if (/^\+? ?add ip(?: address)?$/.test(name)) role = "add_ip";
         if (name === "save changes") role = "save";
       }
-      if (["edit", "add_ip"].includes(role) && (dialogs.length || (el.form || el.closest("form")) !== heading.closest("form"))) continue;
+      const owner = el.form || el.closest("form");
+      if (role === "edit" && !directEdit && !inSection(el)) continue;
+      if (role === "add_ip" && !inSection(el) && !inList(el)) continue;
+      if (["edit", "add_ip"].includes(role) && (dialogs.length || owner !== (heading?.closest("form") ?? null))) continue;
+      if (!inSection(el) && role !== "edit" && role !== "add_ip" && !(heading && inList(el) && owner)) continue;
       if (role) matches.set(role, matches.has(role) ? null : el);
     }
     for (const [role, el] of matches) {
@@ -218,16 +267,23 @@
     const ip_entered = Boolean(controls.ip && matches.get("ip").value.trim() === ip);
     // Only a saved row in the IP column counts, never the edit field, a description or a current-IP hint.
     let rows = 0;
-    for (const cell of document.querySelectorAll("td,[role=cell]")) {
-      if (dialogs.length || !inSection(cell) || !point(cell) || cell.innerText.trim() !== ip || cell.querySelector("input,textarea")) continue;
-      const table = cell.closest("table,[role=table]");
-      const headers = table && table.querySelectorAll("th,[role=columnheader]");
+    const tables = [...document.querySelectorAll("table,[role=table]")].filter(table =>
+      heading && !dialogs.length && (inSection(table) || inList(table)) && dashboardVisible(table));
+    const table = tables.length === 1 ? tables[0] : null;
+    for (const cell of table?.querySelectorAll("td,[role=cell]") || []) {
+      if (!point(cell) || cell.innerText.trim() !== ip || cell.querySelector("input,textarea")) continue;
+      const headers = table.querySelectorAll("th,[role=columnheader]");
       if (!headers?.length || table.parentElement.closest("table,[role=table]") ||
           table.querySelector("table,[role=table],[colspan],[rowspan],[aria-colspan],[aria-rowspan]") ||
           headers.length !== cell.parentElement.children.length || headers.length !== headers[0].parentElement.children.length ||
           ![...headers].every(h => h.parentElement === headers[0].parentElement)) continue;
       const index = Array.prototype.indexOf.call(cell.parentElement.children, cell);
       if (headers[index] && /^(?:ip|ipv4)(?: address)?$/.test(dashboardLabel(headers[index].innerText))) ++rows;
+    }
+    if (!Object.keys(controls).length && rows !== 1) {
+      if (rows > 1 || [...matches.values()].includes(null)) return {reason: "ip-controls-ambiguous"};
+      if (matches.size) return {reason: "ip-controls-unavailable"};
+      return {reason: heading ? "ip-layout" : "ip-panel-missing"};
     }
     return {controls, ip_listed: rows === 1, ip_entered};
   }
@@ -326,7 +382,7 @@
         if (window !== window.top) return null;
         focused = focusReadTarget(spec.selector, frameURL, spec.read_kind === "qr");
         state = spec.read_kind === "qr" ? await QR_CAPTURE(globalThis.jsQR, spec.selector, frameURL, null) :
-          READ_CAPTURE(spec.selector, frameURL, null);
+          READ_CAPTURE(spec.selector, frameURL, null, registrar ? keyValue : null);
         if (registrar) {
           const check = state.check;
           state.check = () => check() && keySelector(frameURL) === spec.selector;
@@ -1132,7 +1188,7 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    namecheapLayout: 2, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,

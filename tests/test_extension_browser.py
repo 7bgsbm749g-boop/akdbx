@@ -163,6 +163,7 @@ LOGIN_FRAME = ('<!doctype html><meta charset="utf-8"><h1>Outer page</h1>'
                '</iframe><iframe id="decoy" src="https://auth.example.com/decoy" style="width:200px;height:100px;border:0">'
                '</iframe>')
 PAGES = {
+    '/settings/tools/apiaccess/whitelisted-ips': f'<!doctype html>{SECRET_STYLE}<main></main>',
     '/settings/tools/apiaccess/': f"""<!doctype html>{SECRET_STYLE}
         <section><label>API Key:</label><code id="key">{'1234abcd' * 4}</code></section>
         <section><h3>Whitelisted IPs</h3><button>Edit</button><button>Add IP</button>
@@ -3473,3 +3474,57 @@ def test_namecheap_unrelated_controls_and_masked_key(harness):
         html = '<div><label>API Key:</label> ' + value.format('abcd1234' * 4) + '</div>'
         lab.evaluate('document.body.innerHTML = ' + json.dumps(html) + '; true')
         assert not broker.dispatch(dict(page, pin_key=True))['ok']
+
+
+def test_namecheap_nested_labels_and_separate_list(harness):
+    from akdbx import namecheap
+
+    fixtures = json.loads(Path(__file__).with_name('namecheap_pages.json').read_text())
+    lab, broker = harness.lab, harness.broker
+    lab.origin = namecheap.ORIGIN
+    trusted(harness)
+
+    def navigate(path):
+        url = lab.navigate(path)
+        listing = harness.frames(url)
+        return dict(action='namecheap-page', page_id=listing['page_id'], frame_id=listing['main_frame_id'], top_url=url)
+
+    def render(name):
+        lab.evaluate('document.body.innerHTML = ' + json.dumps(fixtures[name]) + '; true')
+
+    def controls(ip='192.0.2.1'):
+        return broker.dispatch(dict(page, client_ip=ip))
+
+    page = navigate('/settings/tools/apiaccess/')
+    for name in ('dashboard', 'inline'):
+        render(name)
+        if name == 'dashboard':
+            assert set(controls()['controls']) == {'edit'}
+        pin = broker.dispatch(dict(page, pin_key=True))
+        assert pin['ok'] and read_value(harness, pin, page['top_url']) == sha('1234abcd' * 4)
+    pin = broker.dispatch(dict(page, pin_key=True))
+    lab.evaluate('document.querySelector("span").textContent = "Other: " + "1234abcd".repeat(4); true')
+    assert read_value(harness, pin, page['top_url']) is None
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-label-missing')
+    render('masked')
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
+    assert controls() == dict(ok=False, reason='ip-panel-missing')
+
+    previous = page
+    page = navigate('/settings/tools/apiaccess/whitelisted-ips')
+    render('list')
+    assert not broker.dispatch(dict(previous, pin_key=True))['ok']
+    assert not broker.dispatch(dict(page, pin_key=True))['ok']
+    result = controls()
+    assert set(result['controls']) == {'add_ip'} and result['ip_listed']
+    assert not controls('192.0.2.2')['ip_listed']
+    lab.evaluate('document.querySelector("main").append(document.querySelector("table").cloneNode(true)); true')
+    assert not controls()['ip_listed']
+    render('form')
+    result = controls()
+    assert set(result['controls']) == {'ip', 'description', 'password', 'save'}
+    assert result['ip_entered'] and not result['ip_listed']
+    render('wrongForm')
+    assert set(controls()['controls']) == {'ip'}
+    render('ambiguous')
+    assert controls() == dict(ok=False, reason='ip-controls-ambiguous')

@@ -474,7 +474,10 @@ async function handleCall(message) {
     const chain = await chainFor(tab, doc);
     if (!chain || chain.length !== 1 || chain[0].url !== url) return {ok: false};
     await inject(tab, doc);
-    const data = await run(tab, doc, (url, ip) => globalThis.__akdbxContent.namecheapControls(url, ip), [url, ip]);
+    const data = await run(tab, doc, (url, ip) => {
+      const content = globalThis.__akdbxContent;
+      return content.namecheapLayout === 2 ? content.namecheapControls(url, ip) : {reason: "page-reload"};
+    }, [url, ip]);
     if (!data || channel !== session) return {ok: false};
     return {sealed: await sealCapture(data, facts, "namecheap-controls", session.captureKey)};
   }
@@ -769,6 +772,7 @@ async function pin(message) {
       (kind, value, url, top, cross) => {
         // An open document can still hold an older isolated script.
         const content = globalThis.__akdbxContent;
+        if (kind === "read" && value.read_kind === "namecheap" && content.namecheapLayout !== 2) return null;
         if (kind === "identity" && value.field.startsWith("bday") && content.birthDates !== true) return null;
         return content.pin(kind, value, url, top, cross);
       },
