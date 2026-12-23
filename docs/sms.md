@@ -74,7 +74,7 @@ automation ran or whether iOS has disabled one.
 
 ## When no code appears
 
-Use akdbx 0.102.5 or later for **both the CLI and the broker**. Check
+Use akdbx 0.102.6 or later for **both the CLI and the broker**. Check
 for `sms_wait_diagnostics: true` in broker status. An older CLI can show
 this flag but omit `last_request`. A missing field tells you nothing about
 delivery.
