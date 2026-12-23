@@ -37,13 +37,13 @@ akdbx subscribe-sms --source iphone --recent 120 --webhook-url-file FILE  # one-
 `subscribe-sms` registers a one-shot HTTPS webhook, like `subscribe-unlock`:
 the broker posts `akdbx.sms-received` with only the source and the message id
 when the next text with a code arrives, so an agent can end its turn and
-resume on the text. From 0.53.0, `subscribe-sms --source NAME --any-text` wakes on the
-next text that source forwards, with or without a code, so an agent can
-resume when the user finishes a setup or test page
+resume on the text. From 0.53.0, `subscribe-sms --source NAME --any-text`
+waits for the next accepted submission from that source
 (`sms_notifications_any_text: true`). Its event adds the text's `result`
 (`code`, `no-code-word`, `no-code`, `several-codes` or `empty`) and has a
-message id only when a code was kept. An accepted request with blank text can wake this wait.
-That alone does not confirm that either automation works.
+message id only when a code was kept. A blank submission or the first of
+two samples can trigger this event before setup is complete. Check the
+result and register a new one-shot wait before the next sample if needed.
 
 ## Save and test iPhone forwarding
 

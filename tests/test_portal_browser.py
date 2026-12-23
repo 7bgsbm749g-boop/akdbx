@@ -1201,8 +1201,10 @@ def test_shortcut_test_page_distinguishes_a_connection_failure_from_silence(sms_
     visit(test_only=True)
     until("document.querySelector('.sms-test-text').textContent.includes('Retrying')")
     assert not evaluate("document.body.innerText.includes('No new request')")
-    cdp.call('Network.setBlockedURLs', {'urls': []}, session)
+    # Both requests reach the broker before the suspended page reconnects.
     broker.sms.receive(token, '', 'Your test code is 482913')
+    broker.sms.rejected_request(broker.sms.source_for(token))
+    cdp.call('Network.setBlockedURLs', {'urls': []}, session)
     until("document.querySelector('.wizard').classList.contains('is-passed')")
 
 
@@ -1221,8 +1223,11 @@ def test_shortcut_test_page_recovers_from_silence_and_empty_or_invalid_requests(
     inbox.receive(token, 'PrivateSender', ' ')
     until(f"{text}.includes('without message text')")
     assert evaluate(f"{text}.includes('Play') && {text}.includes('Shortcut Input')")
+    until(f"{text}.includes('No newer request yet')", 16)
+    assert evaluate(f"{text}.includes('Play') && {text}.includes('saved Message automation')")
     inbox.rejected_request(inbox.source_for(token), missing_text=True)
     until(f"{text}.includes('without a valid text field')")
+    assert not evaluate(f"{text}.includes('No newer request yet')")
     inbox.rejected_request(inbox.source_for(token))
     until(f"{text}.includes('body was invalid')")
     assert evaluate("document.querySelector('.wizard-done').hidden")

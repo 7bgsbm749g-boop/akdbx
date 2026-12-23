@@ -334,6 +334,31 @@ def test_merge_capability_uses_built_in_engine(synthetic_vault, monkeypatch):
     assert status['merge_available'] and status['merge_engine'] == 'akdbx-native-v1'
 
 
+def test_sms_registration_lock_excludes_edits_without_losing_incoming_codes(private_dir):
+    from akdbx.sms import SmsError, SmsInbox
+
+    path = private_dir / 'state' / 'sms.json'
+    first = SmsInbox(path)
+    token = first.add_source('iphone', 'shortcut')
+    other = SmsInbox(path)
+    before = security.read_private(path)[0]
+    with first._state_writer():
+        with pytest.raises(SmsError):
+            other.remove_source('iphone')
+        assert other.receive(token, '', 'Your test code is 482913') == 'kept'
+        assert len(other.wait()) == 1
+        assert security.read_private(path)[0] == before
+    assert first.receive(token, '', 'Your test code is 482913') == 'kept'
+    saved = security.read_private(path)[0]
+    stamp = first.source_for(token).last_received
+    expected = json.loads(before)
+    expected['sources'][0]['last_received'] = stamp
+    assert stamp and json.loads(saved) == expected and token.encode() not in saved
+    assert SmsInbox(path).source_for(token).last_received == stamp
+    assert other.remove_source('iphone')
+    assert SmsInbox(path).source_for(token) is None
+
+
 def test_until_unlock_subscriptions_survive_a_broker_restart(private_dir):
     from akdbx.notifications import UnlockNotifications
     state = private_dir / 'state' / 'unlock-notifications.json'

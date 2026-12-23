@@ -44,7 +44,8 @@ def handle_sms(handler, state) -> bool:
 def _setup_wait(handler, state) -> None:
     """The setup page's live test: wait up to 8 seconds for the next request.
 
-    The answer has only a count, result and matching filter names, never text content.
+    Return a count, the latest result and filter names, and an optional
+    indication that the selected test passed. Never return text content.
     """
     handler.close_connection = True
     query = parse_qs(urlsplit(handler.path).query)
@@ -58,7 +59,7 @@ def _setup_wait(handler, state) -> None:
             if current is not None:
                 status = dict(count=current['count'])
         elif re.fullmatch('[0-9]{1,10}', after) and int(after) < 2 ** 31:
-            status = state.broker.sms.setup_status(key, int(after), timeout=8)
+            status = state.broker.sms.setup_status(key, int(after), timeout=8, test=query.get('test', [None])[0])
     if status is None:
         _json(handler, HTTPStatus.NOT_FOUND)
         return
@@ -101,6 +102,7 @@ def _inbound(handler, state, token: str) -> None:
             raise ValueError
         raw = read_body(handler, length)
         if len(raw) != length or handler._expired():
+            inbox.rejected_request(source)
             return
         kind = handler.headers.get('Content-Type', '').split(';')[0].strip().lower()
         if kind == 'application/json':

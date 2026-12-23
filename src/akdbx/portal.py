@@ -157,7 +157,7 @@ button:disabled { cursor: default; opacity: .4; }
 }
 .sms-test[hidden] { display: none; }
 .sms-test-dot { flex-shrink: 0; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: #fff; }
-.sms-test-text { margin: 0 !important; color: #ffffffd9; font-size: 14px; line-height: 1.55; }
+.sms-test-text { margin: 0 !important; color: #ffffffd9; font-size: 14px; line-height: 1.55; white-space: pre-line; }
 .sms-test.is-warning { border-color: #ffffff3d; }
 .sms-test.is-warning .sms-test-dot { background: transparent; border: 1px solid #fff; }
 .is-wizard .sms-test[hidden] + .sms-help { display: none; }
@@ -436,15 +436,10 @@ SCRIPT = r""""use strict";
     "limited": "Too many requests reached akdbx. Wait a minute before you send another sample."
   };
   let testRun = 0;
-  // Check the filter words. A shared webhook cannot identify which shortcut ran.
-  function viaStep(reply, words) {
-    const got = Array.isArray(reply.words) ? reply.words : [];
-    return !words.length || got.length === 1 && words.includes(got[0]);
-  }
   async function watchTest(wizard, panel, step, final) {
     const run = ++testRun;
     const shortcut = panel.hasAttribute("data-shortcut");
-    const words = step.dataset.words.split(" ").filter(Boolean);
+    const test = shortcut ? "&test=" + (step.dataset.words || "any") : "";
     const label = panel.querySelector(".sms-test-text");
     const show = (message, warning = true) => {
       panel.classList.toggle("is-warning", warning);
@@ -452,14 +447,14 @@ SCRIPT = r""""use strict";
     };
     // A setup page may have been open for a long time. Establish the baseline
     // before showing each sample. A test-only page starts at its initial GET.
-    let count = words.length ? null : Number(panel.dataset.count);
+    let count = step.dataset.words ? null : Number(panel.dataset.count);
     let warning = "";
     step.hidden = count === null;
     show(step.hidden ? "Preparing the test…" : "Waiting for your test text…", false);
     while (run === testRun) {
       let reply = null;
       try {
-        const response = await fetch(panel.dataset.wait + "&after=" + (count ?? "now"),
+        const response = await fetch(panel.dataset.wait + "&after=" + (count ?? "now") + test,
           {credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout?.(20000)});
         if (response.status === 404) reply = {result: "expired"};
         else if (response.ok) reply = await response.json();
@@ -484,7 +479,7 @@ SCRIPT = r""""use strict";
       } else if (reply.count > count) {
         count = reply.count;
         panel.dataset.count = String(count);
-        if (reply.result === "code" && viaStep(reply, words)) {
+        if (shortcut ? reply.matched === true : reply.result === "code") {
           step.setAttribute("data-passed", "");
           // The next automation's steps follow a test that is not the last.
           if (final) finish(wizard);
@@ -496,9 +491,11 @@ SCRIPT = r""""use strict";
         if (typeof tip === "string") warning = tip;
         else if (typeof reason === "string") warning = reason + " Try “" + step.dataset.test + "”.";
         else warning = "The request contained no usable message text.";
-      } else if (shortcut && !warning) {
+      } else if (shortcut) {
         // A complete 8-second wait with no request is different from a lost connection.
-        warning = "No new request yet. Check that the saved Message automation is on and matches the incoming text. Still listening…";
+        const idle = warning ? warning + "\n\nNo newer request yet." : "No new request yet.";
+        show(idle + " Check that the saved Message automation is on and matches the incoming text. Still listening…");
+        continue;
       }
       show(warning || "Waiting for your test text…", !!warning);
     }
