@@ -3654,6 +3654,7 @@ def test_namecheap_key_metadata_and_ip_diagnostics(harness):
     lab.evaluate('document.querySelector("small").textContent = "Request ID"; true')
     assert read_value(harness, pin, page['top_url']) is None
     for change in [
+        'document.querySelector("code").style.textTransform = "uppercase"',
         'document.querySelector("small").textContent += " Request ID"',
         'document.querySelector("small").hidden = true',
         'document.querySelector("button").textContent = "Other"',
@@ -3662,6 +3663,12 @@ def test_namecheap_key_metadata_and_ip_diagnostics(harness):
     ]:
         render('updated', change)
         assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-field-layout')
+    render('updated', """
+        document.querySelector("div").outerHTML = '<label for="other">API Key</label>';
+        document.body.insertAdjacentHTML("beforeend", "<input id=other>");
+        document.querySelector("small").textContent = "Request ID"
+    """)
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
     render('updated', 'document.querySelector("code").insertAdjacentHTML("afterend", "<span>" + "abcd1234".repeat(4) + "</span>")')
     assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
 

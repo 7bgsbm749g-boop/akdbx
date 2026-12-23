@@ -162,6 +162,7 @@
   // trim metadata off a value, or interact with the adjacent action.
   function keyWithMetadata(field, node) {
     if (!field.matches("div,span,p,dd,td") || node instanceof HTMLInputElement ||
+        node.textContent.trim() !== node.innerText.trim() ||
         node.closest("label,[role=button],[role=link]") || field.childNodes.length > 12) return false;
     const parts = [...field.childNodes].filter(n => n.nodeType !== Node.COMMENT_NODE &&
       !(n.nodeType === Node.TEXT_NODE && !n.textContent.trim()));
@@ -209,17 +210,17 @@
       if ([...field.querySelectorAll("input,textarea,select")].some(el => el !== node && dashboardVisible(el))) {
         return {reason: "key-ambiguous"};
       }
-      if (node && field !== node) {
-        const text = node instanceof HTMLInputElement ? node.value : node.innerText;
-        if (field.textContent.trim() !== text.trim() && !keyWithMetadata(field, node)) {
-          return {reason: "key-field-layout"};
-        }
-      }
       const labels = [...anchor.querySelectorAll("label[for]")];
       const owner = anchor.closest("label[for]");
       if (owner) labels.push(owner);
       if (labels.length && (labels.length !== 1 || !node || labels[0].control !== node || !uniqueDashboardId(node))) {
         return {reason: "key-ambiguous"};
+      }
+      if (node && field !== node) {
+        const text = node instanceof HTMLInputElement ? node.value : node.innerText;
+        if (field.textContent.trim() !== text.trim() && !keyWithMetadata(field, node)) {
+          return {reason: "key-field-layout"};
+        }
       }
     }
     if (!node || node.closest("a,button,[contenteditable]")) return {reason: "key-layout"};
