@@ -335,16 +335,18 @@ def test_successful_state_save_needs_no_cleanup(inbox, monkeypatch, edit):
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX atomic replacement')
 @pytest.mark.parametrize('failure', ['directory_sync', 'close'])
-@pytest.mark.parametrize('edit', ['create', 'rotate', 'remove'])
+@pytest.mark.parametrize('edit', ['create', 'rotate', 'remove', 'receipt'])
 def test_published_state_stays_active_when_finishing_the_save_fails(inbox, monkeypatch, capsys, edit, failure):
     if edit != 'create':
         original = inbox.add_source('iphone', 'shortcut')
         setup = inbox.new_setup('iphone', original)
+    faults = []
     sync = os.fsync
     writer = inbox._state_writer
 
     def fail_directory_sync(fd):
         if stat.S_ISDIR(os.fstat(fd).st_mode):
+            faults.append('directory_sync')
             raise OSError('private sync detail')
         sync(fd)
 
@@ -352,6 +354,7 @@ def test_published_state_stays_active_when_finishing_the_save_fails(inbox, monke
     def fail_close():
         with writer() as state:
             yield state
+        faults.append('close')
         raise OSError('private close detail')
 
     with monkeypatch.context() as patch:
@@ -359,10 +362,24 @@ def test_published_state_stays_active_when_finishing_the_save_fails(inbox, monke
             patch.setattr(os, 'fsync', fail_directory_sync)
         else:
             patch.setattr(inbox, '_state_writer', fail_close)
-        if edit == 'remove':
+        if edit == 'receipt':
+            notifications = []
+            inbox.on_text = lambda *args: notifications.append(args)
+            assert inbox.receive(original, 'Example', 'Your test code is 482913') == 'kept'
+        elif edit == 'remove':
             assert inbox.remove_source('iphone')
         else:
             current = inbox.add_source('iphone', 'shortcut', replace=edit == 'rotate')
+
+    assert faults == [failure]
+    if edit == 'receipt':
+        assert capsys.readouterr() == ('', '')
+        messages = inbox.wait()
+        assert len(messages) == 1
+        assert notifications == [('iphone', messages[0]['id'])]
+        stamp = inbox.source_for(original).last_received
+        assert stamp and SmsInbox(inbox.path).source_for(original).last_received == stamp
+        return
 
     assert capsys.readouterr() == ('', 'SMS source change is active but may not survive a system crash.\n')
     if edit != 'create':
