@@ -138,7 +138,11 @@
       !el.closest("a,button,nav,[role=navigation]") && !el.querySelector("input,button,textarea,select") &&
       dashboardVisible(el) && pattern.test(dashboardLabel(el.innerText)));
     const all = new Set(matches);
-    return matches.filter(el => !all.has(el.parentElement));
+    // The key's field follows the label wrapper. For controls keep the
+    // innermost heading, so an empty wrapper never widens the panel.
+    if (pattern === keyTitle) return matches.filter(el => !all.has(el.parentElement));
+    for (const el of matches) all.delete(el.parentElement);
+    return [...all];
   }
 
   // Derive a structural selector locally. Neither the selector nor any candidate text leaves this world.
@@ -175,8 +179,13 @@
     }
     if (!node || node.closest("a,button,[contenteditable]")) return {reason: "key-layout"};
     if (node instanceof HTMLInputElement && document.activeElement !== node) return {reason: "key-input-unfocused"};
-    const rect = node.getBoundingClientRect();
-    if (rect.top >= innerHeight || rect.bottom <= 0 || rect.left >= innerWidth || rect.right <= 0) {
+    let rects = [node.getBoundingClientRect()];
+    if (!(node instanceof HTMLInputElement)) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      rects = [...range.getClientRects()];
+    }
+    if (rects.some(r => r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth)) {
       return {reason: "key-offscreen"};
     }
     const path = [];
@@ -197,7 +206,8 @@
     // A failed pin gets a sealed, fixed diagnosis only. Never send the structural selector.
     if (ip === null) return {reason: keyTarget(url).reason ?? "key-pin-refused"};
     const listPage = url === dashboard + "/whitelisted-ips" || url === dashboard + "/whitelisted-ips/";
-    const headings = dashboardTitles(/^(?:whitelisted ips?|ip whitelist|whitelisted ip addresses|allowed ips?)(?: \([0-9]+\))?$/);
+    const listTitle = /^(?:whitelisted ips?|ip whitelist|whitelisted ip addresses|allowed ips?)(?: \([0-9]+\))?$/;
+    const headings = dashboardTitles(listTitle);
     const dialogs = [...document.querySelectorAll("dialog,[role=dialog]")].filter(dashboardVisible);
     const titles = dialogs.length ? [...document.querySelectorAll("dialog h1,dialog h2,dialog h3,[role=dialog] :is(h1,h2,h3,h4,[role=heading])")]
       .filter(el => dashboardVisible(el) && /^add ip(?: address)?$/.test(dashboardLabel(el.innerText))) : headings;
@@ -212,6 +222,15 @@
       el.closest(boundary) === heading.closest(boundary);
     // A dedicated list can put its toolbar, table and form outside the title wrapper.
     // Only the specific Add IP action, an IP form and the IP column can use this scope.
+    const labelledForList = el => {
+      for (let panel = el; panel; panel = panel.parentElement?.closest(boundary)) {
+        const labels = [panel.getAttribute("aria-label"), panel.querySelector(":scope > caption")?.innerText];
+        const ref = panel.getAttribute("aria-labelledby");
+        if (ref) labels.push(document.getElementById(ref)?.innerText ?? "");
+        if (labels.some(label => label != null && !listTitle.test(dashboardLabel(label)))) return false;
+      }
+      return true;
+    };
     const inList = el => {
       if (!listPage || dialogs.length || el.closest("nav,aside,footer,[role=navigation]")) return false;
       const main = document.querySelectorAll("main,[role=main]");
@@ -268,17 +287,19 @@
     // Only a saved row in the IP column counts, never the edit field, a description or a current-IP hint.
     let rows = 0;
     const tables = [...document.querySelectorAll("table,[role=table]")].filter(table =>
-      heading && !dialogs.length && (inSection(table) || inList(table)) && dashboardVisible(table));
+      heading && !dialogs.length && (inSection(table) || inList(table)) && dashboardVisible(table) && labelledForList(table));
     const table = tables.length === 1 ? tables[0] : null;
+    const headers = [...(table?.querySelectorAll("th,[role=columnheader]") || [])];
+    const columns = headers.filter(h => /^(?:ip|ipv4)(?: address)?$/.test(dashboardLabel(h.innerText)));
+    const column = columns.length === 1 && dashboardVisible(columns[0]) ? headers.indexOf(columns[0]) : -1;
     for (const cell of table?.querySelectorAll("td,[role=cell]") || []) {
       if (!point(cell) || cell.innerText.trim() !== ip || cell.querySelector("input,textarea")) continue;
-      const headers = table.querySelectorAll("th,[role=columnheader]");
-      if (!headers?.length || table.parentElement.closest("table,[role=table]") ||
+      if (column < 0 || table.parentElement.closest("table,[role=table]") ||
           table.querySelector("table,[role=table],[colspan],[rowspan],[aria-colspan],[aria-rowspan]") ||
           headers.length !== cell.parentElement.children.length || headers.length !== headers[0].parentElement.children.length ||
-          ![...headers].every(h => h.parentElement === headers[0].parentElement)) continue;
+          !headers.every(h => h.parentElement === headers[0].parentElement)) continue;
       const index = Array.prototype.indexOf.call(cell.parentElement.children, cell);
-      if (headers[index] && /^(?:ip|ipv4)(?: address)?$/.test(dashboardLabel(headers[index].innerText))) ++rows;
+      if (index === column) ++rows;
     }
     if (!Object.keys(controls).length && rows !== 1) {
       if (rows > 1 || [...matches.values()].includes(null)) return {reason: "ip-controls-ambiguous"};

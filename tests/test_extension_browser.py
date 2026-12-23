@@ -3510,6 +3510,13 @@ def test_namecheap_nested_labels_and_separate_list(harness):
     assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
     assert controls() == dict(ok=False, reason='ip-panel-missing')
 
+    lab.evaluate("""document.body.innerHTML = `<section><div><h2>API Key</h2><button>Edit</button></div>
+        <div><h2>Whitelisted IPs</h2></div></section>`; true""")
+    assert controls() == dict(ok=False, reason='ip-layout')
+    render('inline')
+    lab.evaluate('document.querySelector("span").style.cssText = "position:fixed;top:calc(100vh - 6px)"; true')
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-offscreen')
+
     previous = page
     page = navigate('/settings/tools/apiaccess/whitelisted-ips')
     render('list')
@@ -3520,6 +3527,16 @@ def test_namecheap_nested_labels_and_separate_list(harness):
     assert not controls('192.0.2.2')['ip_listed']
     lab.evaluate('document.querySelector("main").append(document.querySelector("table").cloneNode(true)); true')
     assert not controls()['ip_listed']
+    for change in [
+        'table.outerHTML = "<section aria-label=History>" + table.outerHTML + "</section>"',
+        'table.outerHTML = "<p id=other>History</p><section aria-labelledby=other>" + table.outerHTML + "</section>"',
+        'table.createCaption().textContent = "History"',
+        'table.rows[0].cells[0].style.visibility = "hidden"',
+        'table.rows[0].cells[1].textContent = "IP Address"',
+    ]:
+        render('list')
+        lab.evaluate('(() => {const table = document.querySelector("table"); ' + change + '; return true})()')
+        assert not controls()['ip_listed']
     render('form')
     result = controls()
     assert set(result['controls']) == {'ip', 'description', 'password', 'save'}
