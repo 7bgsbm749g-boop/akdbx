@@ -1562,11 +1562,11 @@ class ExtensionHub:
 
     def pin_namecheap(self, request):
         return self._frame_pin('read', 'read', request, dict(read_kind='namecheap', frame_origin=None),
-                               None, hardened=True, needs=(0, 32, 2))
+                               None, hardened=True, needs=(0, 32, 4))
 
     def namecheap_controls(self, request):
         channels, tab = self._channels_for(request)
-        if (len(channels) != 1 or tab is None or not channels[0].supports((0, 32, 2))
+        if (len(channels) != 1 or tab is None or not channels[0].supports((0, 32, 4))
                 or not DOCUMENT_ID.fullmatch(request['frame_id'])):
             raise ExtensionError()
         channel = channels[0]

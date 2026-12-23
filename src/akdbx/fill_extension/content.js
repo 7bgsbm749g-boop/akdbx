@@ -157,6 +157,24 @@
     return [...all];
   }
 
+  // The API Access row can show the update time below the key and Reset
+  // beside it. Only a separate first leaf is readable. Never pin the row,
+  // trim metadata off a value, or interact with the adjacent action.
+  function keyWithMetadata(field, node) {
+    if (!field.matches("div,span,p,dd,td") || node instanceof HTMLInputElement ||
+        node.closest("label,[role=button],[role=link]") || field.childNodes.length > 12) return false;
+    const parts = [...field.childNodes].filter(n => n.nodeType !== Node.COMMENT_NODE &&
+      !(n.nodeType === Node.TEXT_NODE && !n.textContent.trim()));
+    if (parts.shift() !== node || !parts.length) return false;
+    const plain = (el, selector, pattern) => el instanceof HTMLElement && el.matches(selector) &&
+      !el.childElementCount && dashboardVisible(el) && pattern.test(el.textContent.trim()) && pattern.test(el.innerText.trim());
+    if (parts[0] instanceof HTMLBRElement) parts.shift();
+    const updated = /^Updated on (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12]\d|3[01]), 20\d\d at (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M \(E[SD]T\)$/i;
+    const date = plain(parts[0], "small,span,div,time,p", updated);
+    if (date) parts.shift();
+    return !parts.length ? date : parts.length === 1 && plain(parts[0], "button,a,[role=button]", /^reset$/i);
+  }
+
   // Derive a structural selector locally. Neither the selector nor any candidate text leaves this world.
   function keyTarget(url) {
     if (!onDashboard(url, true)) return {reason: "page-inactive"};
@@ -182,9 +200,7 @@
         if (el.childElementCount || !dashboardVisible(el) || el.closest("a,button,[contenteditable]")) continue;
         const text = el instanceof HTMLInputElement ? el.type === "text" && el.readOnly ? el.value : "" : el.innerText;
         if (/^[a-f0-9]{32}$/i.test(text.trim())) {
-          if (node || !field.contains(el) || field !== el && field.textContent.trim() !== text.trim()) {
-            return {reason: "key-ambiguous"};
-          }
+          if (node || !field.contains(el)) return {reason: "key-ambiguous"};
           node = el;
         }
       }
@@ -192,6 +208,12 @@
       // identifier must not make the identifier look like the sole value.
       if ([...field.querySelectorAll("input,textarea,select")].some(el => el !== node && dashboardVisible(el))) {
         return {reason: "key-ambiguous"};
+      }
+      if (node && field !== node) {
+        const text = node instanceof HTMLInputElement ? node.value : node.innerText;
+        if (field.textContent.trim() !== text.trim() && !keyWithMetadata(field, node)) {
+          return {reason: "key-field-layout"};
+        }
       }
       const labels = [...anchor.querySelectorAll("label[for]")];
       const owner = anchor.closest("label[for]");
@@ -278,10 +300,15 @@
       const title = panel.querySelector("h1,h2,h3,h4,h5,h6,legend,[role=heading]");
       return !title || /^add ip(?: address)?$/.test(dashboardLabel(title.innerText));
     };
-    const point = el => {
+    let obscured = false;
+    const point = (el, control = false) => {
       if (!dashboardVisible(el)) return null;
       const r = el.getBoundingClientRect(), x = Math.floor(r.left + r.width / 2), y = Math.floor(r.top + r.height / 2);
-      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || !el.contains(document.elementFromPoint(x, y))) return null;
+      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+      if (!el.contains(document.elementFromPoint(x, y))) {
+        if (control) obscured = true;
+        return null;
+      }
       return {x, y, focused: el === document.activeElement};
     };
     const matches = new Map(), controls = {};
@@ -313,12 +340,13 @@
       if (!inSection(el) && role !== "edit" && role !== "add_ip" && !(heading && inList(el) && owner)) continue;
       if (role) matches.set(role, matches.has(role) ? null : el);
     }
+    const dependent = ["password", "description", "save"];
     for (const [role, el] of matches) {
-      if (["password", "description", "save"].includes(role)) {
+      if (dependent.includes(role)) {
         const address = matches.get("ip");
         if (!address || !el || (el.form || el.closest("form")) !== address.form) continue;
       }
-      const pos = el && point(el);
+      const pos = el && point(el, true);
       if (pos) controls[role] = pos;
     }
     const ip_entered = Boolean(controls.ip && matches.get("ip").value.trim() === ip);
@@ -341,6 +369,9 @@
     }
     if (!Object.keys(controls).length && rows !== 1) {
       if (rows > 1 || [...matches.values()].includes(null)) return {reason: "ip-controls-ambiguous"};
+      // An unbound form never reached the hit test. Scrolling cannot bind it.
+      if (!matches.has("ip") && dependent.some(role => matches.has(role))) return {reason: "ip-form-unrecognized"};
+      if (obscured) return {reason: "ip-controls-obscured"};
       if (matches.size) return {reason: "ip-controls-unavailable"};
       return {reason: heading ? "ip-layout" : "ip-panel-missing"};
     }
@@ -1247,7 +1278,7 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    namecheapLayout: 3, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    namecheapLayout: 4, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,

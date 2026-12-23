@@ -3624,3 +3624,52 @@ def test_namecheap_nested_labels_and_separate_list(harness):
     assert set(controls()['controls']) == {'ip'}
     render('ambiguous')
     assert controls() == dict(ok=False, reason='ip-controls-ambiguous')
+
+
+def test_namecheap_key_metadata_and_ip_diagnostics(harness):
+    from akdbx import namecheap
+
+    fixtures = json.loads(Path(__file__).with_name('namecheap_pages.json').read_text())
+    lab, broker = harness.lab, harness.broker
+    lab.origin = namecheap.ORIGIN
+    trusted(harness)
+
+    def navigate(path):
+        url = lab.navigate(path)
+        listing = harness.frames(url)
+        return dict(action='namecheap-page', page_id=listing['page_id'], frame_id=listing['main_frame_id'], top_url=url)
+
+    def render(name, change=''):
+        lab.evaluate('document.body.innerHTML = ' + json.dumps(fixtures[name]) + ';' + change + '; true')
+
+    page = navigate('/settings/tools/apiaccess/')
+    for change in ['', 'document.querySelector("button").remove()', 'document.querySelector("small").remove()']:
+        render('updated', change)
+        lab.evaluate('document.body.onclick = () => document.body.dataset.clicked = "yes"; true')
+        pin = broker.dispatch(dict(page, pin_key=True))
+        assert pin['ok'] and read_value(harness, pin, page['top_url']) == sha('1234abcd' * 4)
+        assert lab.evaluate('!document.body.dataset.clicked')
+    render('updated')
+    pin = broker.dispatch(dict(page, pin_key=True))
+    lab.evaluate('document.querySelector("small").textContent = "Request ID"; true')
+    assert read_value(harness, pin, page['top_url']) is None
+    for change in [
+        'document.querySelector("small").textContent += " Request ID"',
+        'document.querySelector("small").hidden = true',
+        'document.querySelector("button").textContent = "Other"',
+        'document.querySelector("code").before("****")',
+        'document.querySelector("button").after("****")',
+    ]:
+        render('updated', change)
+        assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-field-layout')
+    render('updated', 'document.querySelector("code").insertAdjacentHTML("afterend", "<span>" + "abcd1234".repeat(4) + "</span>")')
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
+
+    page = navigate('/settings/tools/apiaccess/whitelisted-ips')
+    request = dict(page, client_ip='192.0.2.1')
+    render('unrecognized')
+    assert broker.dispatch(request) == dict(ok=False, reason='ip-form-unrecognized')
+    render('form', 'document.querySelector("form").style.cssText = "position:fixed;top:150vh"')
+    assert broker.dispatch(request) == dict(ok=False, reason='ip-controls-unavailable')
+    render('form', 'document.body.appendChild(document.createElement("div")).style.cssText = "position:fixed;inset:0;z-index:100"')
+    assert broker.dispatch(request) == dict(ok=False, reason='ip-controls-obscured')
