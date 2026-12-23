@@ -210,6 +210,14 @@ fill sends no event. An app field has no page to notify: from 0.52.0 the
 broker refuses `--notify-page` there before any value, with `identity fill
 not started: --notify-page needs a web page, and an app field has none`. The
 pin is used up; pin again and fill without the option.
+
+On Android Chrome, a focused input marked `autocomplete="tel-national"`
+can take `android pin --mode identity --purpose tel-national` from 0.101.1.
+Confirm the selected code and the phone's country, then use
+`fill-identity --field tel-national --format national --calling-code CODE`
+with the pin and a fresh identity handle. App controls and app web views
+refuse this field. See [national phone fields](identities.md#phone-number-next-to-a-country-picker).
+
 For a read pin, focus a visible read-only text input or a focusable text leaf.
 Supply a simple selector for that element. Read pins accept up to 16 rendered text rectangles. A leaf may need a selector from
 the page because `android inspect` lists input fields. The read pin checks

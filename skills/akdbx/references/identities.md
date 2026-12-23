@@ -177,12 +177,14 @@ Use the matching HTML autocomplete field token:
 | `postal-code` | Postcode |
 | `country`, `country-name` | Two-letter code or separately saved name |
 | `tel`, `email` | Phone number and email address |
+| `tel-national` | National significant digits from the saved `tel`. Requires `--format national --calling-code CODE`. |
 
 Text inputs, compatible email and telephone inputs, and a street-address
 textarea can receive values. Single-select country and region controls
 require a unique enabled option whose value matches the stored text exactly.
-An absent saved value or missing or conflicting autocomplete token refuses,
-unless you give an explicit field purpose (below).
+An absent saved value or a conflicting token always refuses. A missing
+autocomplete token can take an explicit field purpose (below), except for
+`tel-national`.
 The broker also refuses a hidden, unfocused, covered, ambiguous, or changed
 field. A cover means one that takes pointer events at the field centre; from
 0.61.4 no route refuses a click-through cover (`pointer-events: none`)
@@ -285,8 +287,36 @@ akdbx pin-identity-target --route extension --page-id PAGE_ID --frame-id FRAME_I
 
 ### Phone number next to a country picker
 
-When the page has a separate country-code dropdown, the phone input wants the
-number without the country code, or the full number with it. Fill with
+Check the selected calling code and which part of the number the page asks
+for. The broker does not inspect or change the picker. Confirm the phone's
+country before supplying a code, especially for a saved number with a trunk
+`0`. Never read the saved number or the filled field to do this.
+
+**National field.** For a focused `tel` or `text` input marked
+`autocomplete="tel-national"` (0.101.1+), require
+`identity_tel_national_protocol: 1` and `national` in `identity_tel_formats`
+in `status`. Use the same field on both commands. For example, with +44
+selected and a UK phone number, use the current IDs, URLs and selector.
+
+```bash
+akdbx pin-identity-target --route cdp --page-id PAGE_ID --frame-id FRAME_ID \
+  --top-url EXACT_HTTPS_URL --frame-url EXACT_HTTPS_FIELD_DOCUMENT_URL \
+  --selector '#phone' --field tel-national
+akdbx search-identities 'Home shipping' --exact --group 'Personal'
+akdbx fill-identity --field tel-national --format national --calling-code 44 \
+  --target TARGET_FROM_PIN -- HANDLE_FROM_SEARCH
+```
+
+The pin needs the actual token. Omit `--field-purpose`, `--allow-autocomplete-off`
+and all split-digit options. The fill requires both options shown. It uses
+the saved `tel` and never falls back to the raw or international number.
+Use `--notify-page` only when the page needs events and the possible effects
+are authorized. If the result is uncertain, check non-secret page state
+before any further action. Use a fresh pin and handle for each fill.
+The extension route needs fill extension 0.30.3 or later. CDP and Android
+Chrome need no extension. App controls and the popup cannot use this field.
+
+**Whole phone field.** For `--field tel`, choose the format the page expects,
 `--format national` or (from 0.36.1) `--format international`. Require
 `identity_tel_formats` in `status` to contain the format you use:
 
@@ -327,7 +357,7 @@ akdbx fill-identity --field tel --format international --calling-code 44 \
 - A `(0)` marker, letters or an extension refuse: the broker cannot split
   the number safely. If a fill refuses, ask the user to update the identity's
   phone number in international form with `update-identity --fields tel`.
-- A refusal never shows the number. `--format` applies only to `--field tel`.
+- A refusal never shows the number. Only `--field tel` accepts both formats.
 
 ### Missing digits of the phone number in split boxes (0.55.0)
 
@@ -406,6 +436,7 @@ partner field of the same form, section and address part (`shipping` or
 the select rules, the style guard, the hit test, exact page URLs and only
 frames of the top origin. It sends the `input` and `change` events of
 `--notify-page`. It has no `--field-purpose` and no `--format`: a field
-without a matching token stays empty, and a phone number fills as saved.
+without a matching token stays empty. A `tel` field fills as saved. A
+`tel-national` field stays empty because the popup has no calling code.
 A field outside the visible part of the page stays empty. Details:
 [user-click workflow](extension.md#user-click-workflow).

@@ -658,6 +658,8 @@
   function probe(purpose = null) {
     const focus = lastFocus;
     if (!focus || focus.el !== document.activeElement || !shown(focus.el)) return null;
+    // Only an identity pin with a calling code can fill a national phone field.
+    if (tokens(focus.el).includes("tel-national")) return null;
     let first = null;
     if (purpose !== null) {
       // The user's choice names the field they were asked about: one use, the same element
@@ -699,7 +701,10 @@
       const partner = first.role === "password"
         ? inputs.slice(0, index).reverse().find(text)
         : inputs.slice(index + 1).find(el => isLoginPassword(el));
-      if (partner) fields.push({el: partner, role: first.role === "password" ? "username" : "password"});
+      // Check the chosen partner so a national phone input cannot redirect a login to an earlier text field.
+      if (partner && !tokens(partner).includes("tel-national")) {
+        fields.push({el: partner, role: first.role === "password" ? "username" : "password"});
+      }
     } else {
       for (const el of inputs) {
         const other = el === focus.el ? null : role(el);

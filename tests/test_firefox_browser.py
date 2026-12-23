@@ -213,6 +213,9 @@ def fixture_markup(path):
             return markup
     if path == '/address':
         return ADDRESS_FORM
+    if path == '/phone':
+        return ('<select id=country><option value="+1">+1</option></select>'
+                '<input id=phone type=tel inputmode=tel autocomplete=tel-national>')
     if path == '/webauthn':
         return WEBAUTHN
     if path == '/fields':
@@ -677,6 +680,25 @@ def test_firefox_card_delivery(firefox_lab, processor):
     receipt = fill_card(lab, pin)
     assert receipt == dict(ok=True, filled='cc-number', card_delivery=DELIVERY)
     assert field_digest(lab.driver, field) == hashlib.sha256(CARD['number'].encode()).hexdigest()
+
+
+def test_firefox_tel_national_delivers_only_the_national_number(firefox_lab):
+    from test_extension_route import SplitPhoneEntry
+    lab = firefox_lab
+    lab.broker.vault.entries.append(SplitPhoneEntry(title='Mobile', uuid='test-mobile'))
+    target, _ = navigate(lab, 'phone')
+    lab.driver.find_element('id', 'phone').click()
+    request = dict(action='pin-identity-target', identity_protocol=1, selector='#phone', **target)
+    assert not lab.broker.dispatch(dict(request, field='tel', field_purpose='tel'))['ok']
+    pin = lab.broker.dispatch(dict(request, field='tel-national'))
+    assert pin['ok'], pin
+    entry, = lab.broker.dispatch(dict(action='search-identities', identity_protocol=1, query='Mobile'))['entries']
+    receipt = lab.broker.dispatch(dict(action='fill-identity', identity_protocol=1, handle=entry['handle'],
+                                       target=pin['target'], field='tel-national', format='national', calling_code='1',
+                                       start_deadline=lab.broker.clock() + 4))
+    assert receipt == dict(ok=True, filled='tel-national', identity_delivery=DELIVERY)
+    assert field_digest(lab.driver, 'phone') == hashlib.sha256(b'5550100128').hexdigest()
+    assert field_digest(lab.driver, 'country') == hashlib.sha256(b'+1').hexdigest()
 
 
 def test_firefox_identity_page_events(firefox_lab):

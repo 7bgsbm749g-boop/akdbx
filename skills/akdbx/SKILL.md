@@ -880,8 +880,13 @@ only for the fields the task needs: pass them with `--fields` (for example
 `pin-identity-target` and `fill-identity` fill one field at a time. A field
 with no autocomplete hint (or only `on`) needs `--field-purpose FIELD` after
 you verify its purpose on the page (`autocomplete="off"` also needs
-`--allow-autocomplete-off`); a hint for another detail still refuses. A phone
-input next to a separate country picker takes `fill-identity --format national
+`--allow-autocomplete-off`); a hint for another detail still refuses.
+For `autocomplete="tel-national"` (0.101.1+, `identity_tel_national_protocol: 1`),
+confirm the selected calling code and the phone's country. Use `--field tel-national`
+on both pin and fill, omit `--field-purpose` and supply `--format national
+--calling-code CODE` on the fill (e.g. `44` for +44). This uses the saved
+`tel`. Only the extension route needs fill extension 0.30.3 or later.
+An ordinary `tel` input next to a separate country picker takes `fill-identity --format national
 --calling-code CODE` (digits without the code or trunk `0`) or, from 0.36.1,
 `--format international --calling-code CODE` (`+` code and number). A saved
 `07...` number needs `--calling-code`; some countries refuse it

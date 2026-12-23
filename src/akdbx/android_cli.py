@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import android_lifecycle, android_setup, page_lifetime
+from .identities import supports_tel_national
 from .mobile import DEVICE, parse_code, short_code
 from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
                            WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, load_devices)
@@ -87,7 +88,8 @@ def add_parser(commands):
     pin.add_argument('--field', required=True,
                      help='a field value from android inspect: the password field (login, password), the username '
                           'field (username), code field (totp or sms), or selected card, identity or read field. Tap a page field first')
-    pin.add_argument('--purpose', help='card or identity field name, such as cc-number or email')
+    pin.add_argument('--purpose', help='card or identity field name, such as cc-number or email. '
+                                      'tel-national requires a Chrome input with that autocomplete token')
     pin.add_argument('--username-field', help='field value of the username field; login mode only')
     pin.add_argument('--page', help='page value from android inspect, to choose one web page when an app '
                                     'shows several focused pages in its web view')
@@ -285,6 +287,8 @@ def _request(args, request, leases):
                 or caps['android_fill_protocol'] != PROTOCOL or caps.get('android_fill_delivery') != DELIVERY):
             print(json.dumps({'ok': False, 'error': 'broker lacks Android fill protocol 1; update akdbx; request not sent'}))
             return 1
+        if command == 'pin' and args.purpose == 'tel-national' and not supports_tel_national(caps):
+            raise AndroidError('broker lacks tel-national identity protocol 1; request not sent')
         managed = caps.get('android_managed_devices', {}).get(getattr(args, 'device', None))
         if managed and (command == 'inspect' or not caps.get('locked')):
             device = load_devices(android_setup.config_path()).get(args.device)

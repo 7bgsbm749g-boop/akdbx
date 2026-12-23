@@ -1,6 +1,6 @@
 """Identity delivery through the card transport with focused fields and explicit processor opt-in."""
 from .browser_card import BrowserCards, CardTargetError, PIN_SCRIPT
-from .identities import FILL_FIELDS, PHONE_DIGIT_BOXES
+from .identities import PHONE_DIGIT_BOXES, WEB_FILL_FIELDS
 
 DELIVERY = 'cdp-identity-element-v1'
 
@@ -139,7 +139,7 @@ def digit_spec(request):
 class BrowserIdentities(BrowserCards):
     kind = 'identity'
     delivery = DELIVERY
-    fields = FILL_FIELDS
+    fields = WEB_FILL_FIELDS
 
     def _pin_variant(self, request):
         digit = digit_spec(request)

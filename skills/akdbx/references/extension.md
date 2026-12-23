@@ -460,6 +460,9 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
 - Identity pins with `--field-purpose` (0.35.1) need fill extension 0.7.0 or
   newer. An older extension gets no such pin: rebuild and reload it
   (`version_status` in `extension_browsers`).
+- A [national phone field](identities.md#phone-number-next-to-a-country-picker)
+  needs fill extension 0.30.3 or newer and akdbx 0.101.1 or newer.
+  The broker refuses the pin before contacting an older extension.
 - Card pins with `--field-purpose`, including expiry dropdown buttons
   (0.54.0+), need fill extension 0.18.0 or newer. An older extension gets no
   such pin.
@@ -521,7 +524,7 @@ focused field itself must stay the page's active element. So, as for
   joined with line breaks, and a single-line input refuses a multi-line
   address. A select needs exactly one enabled option with the saved value; a
   country select also takes the one option whose shown name is the saved
-  name. A phone number fills as saved: for a separate country picker, use
+  name. The popup fills `tel` as saved and skips `tel-national`. For a separate country picker, use
   the agent route with `fill-identity --format` and `--calling-code`.
 - Events: the popup sends bubbling `input` and `change` events on each field,
   as `fill-identity --notify-page` does, and checks after them that each

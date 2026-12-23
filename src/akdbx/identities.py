@@ -28,6 +28,10 @@ FIELDS = {
     'email': 'Email address',
 }
 FILL_FIELDS = (*FIELDS, 'street-address')
+# Only a DOM pin can verify this token. It is neither a saved field nor a
+# popup role: a popup fill has no calling code or format.
+WEB_FILL_FIELDS = (*FILL_FIELDS, 'tel-national')
+TEL_NATIONAL_PROTOCOL = 1
 FIELD_LIMIT = 256
 COMMANDS = {'create-identity', 'update-identity', 'search-identities', 'pin-identity-target', 'fill-identity'}
 REFUSED = 'identity operation refused; check label, group and vault readiness'
@@ -90,7 +94,13 @@ TRUNK_ZERO = {
 def capabilities():
     return dict(identity_fields_protocol=FIELDS_PROTOCOL, identity_update_protocol=UPDATE_PROTOCOL,
                 identity_field_purpose_protocol=FIELD_PURPOSE_PROTOCOL, identity_tel_formats=list(TEL_FORMATS),
+                identity_tel_national_protocol=TEL_NATIONAL_PROTOCOL,
                 identity_notify_page=True, identity_phone_digit_protocol=PHONE_DIGIT_PROTOCOL)
+
+
+def supports_tel_national(caps):
+    version = caps.get('identity_tel_national_protocol')
+    return type(version) is int and version == TEL_NATIONAL_PROTOCOL
 
 
 def calling_code(digits):
@@ -313,7 +323,12 @@ class IdentityManager:
                             or request['field'] != pin['field'] or not ready()):
                         return failure(kind='identity')
                     boxes = pin_digit_boxes(pin)
-                    if boxes is None:
+                    if pin['field'] == 'tel-national':
+                        # The pin and fill must agree before the saved tel is read.
+                        if boxes is not None or request.get('format') != 'national' or expected_code is None:
+                            return failure(kind='identity')
+                        value = national_number(_value_for(entry, 'tel'), expected_code)
+                    elif boxes is None:
                         value = formatted(_value_for(entry, request['field']), request['field'],
                                           request.get('format'), expected_code)
                     elif request['field'] != 'tel' or {'format', 'calling_code'} & set(request):

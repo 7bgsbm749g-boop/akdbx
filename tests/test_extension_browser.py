@@ -211,7 +211,7 @@ PAGES = {
                '</select><input id="phone" type="tel" name="phoneNumber" style="width:200px;height:30px">'
                '<input id="phone-on" type="tel" autocomplete="on"><input id="phone-off" type="tel" autocomplete="off">'
                '<input id="phone-email" type="text" autocomplete="email"><input id="phone-national" type="tel" '
-               'autocomplete="tel-national"></form>' + DIGEST),
+               'inputmode="tel" autocomplete="tel-national"></form>' + DIGEST),
     '/drawer': DRAWER_PAGE,
     '/card-hintless': HINTLESS + DIGEST,
     '/framed-visible': LOGIN_FRAME.format(''),
@@ -1626,6 +1626,39 @@ def test_an_identity_field_without_an_autocomplete_hint_fills_with_an_explicit_p
     assert lab.digest('phone') == EMPTY
     assert lab.digest('phone-email') == EMPTY and lab.digest('phone-national') == EMPTY
     assert not any(e['trusted'] for e in lab.evaluate('syntheticEvents'))
+
+
+def test_tel_national_rechecks_the_token_and_fills_only_national_digits_on_the_extension_route(harness):
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/phone')
+    options = dict(field='tel-national', format='national', calling_code='44')
+    refused = card_failure(kind='identity')
+    for selector, reason in (('#phone', 'token-missing'), ('#phone-on', 'token-missing'),
+                             ('#phone-off', 'token-off'), ('#phone-email', 'token-conflict')):
+        assert identity_pin(harness, url, selector, field='tel-national') == named(reason, 'identity')
+
+    def pin():
+        return identity_pin(harness, url, '#phone-national', field='tel-national')['target']
+
+    target = pin()
+    assert identity_fill(broker, target, field='tel-national') == refused
+    assert identity_fill(broker, target, **options) == refused
+    target = pin()
+    lab.evaluate("document.getElementById('phone-national').autocomplete = 'tel'")
+    assert identity_fill(broker, target, **options) == refused
+    assert lab.digest('phone-national') == EMPTY
+    lab.evaluate("document.getElementById('phone-national').autocomplete = 'tel-national'")
+    # A pin that would send the whole saved number also refuses a switch in the other direction.
+    raw = identity_pin(harness, url, '#phone', field_purpose='tel')['target']
+    lab.evaluate("document.getElementById('phone').autocomplete = 'tel-national'")
+    assert identity_fill(broker, raw) == refused and lab.digest('phone') == EMPTY
+    for notify in ({}, dict(notify_page=True)):
+        assert identity_fill(broker, pin(), **options, **notify) == dict(
+            ok=True, filled='tel-national', identity_delivery=route.DELIVERY)
+        assert lab.digest('phone-national') == sha(PHONE_NATIONAL)
+    assert lab.evaluate('syntheticEvents') == [dict(field='phone-national', trusted=False)]
+    assert lab.evaluate("document.getElementById('country').value") == '+44'
+    assert all(lab.digest(field) == EMPTY for field in ('phone', 'phone-on', 'phone-off', 'phone-email'))
 
 
 def digit_boxes(known):

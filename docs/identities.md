@@ -36,7 +36,23 @@ and the national number, and both formats accept a saved national number
 with a trunk `0` (`07...`) when `--calling-code` names a country whose trunk
 `0` is never part of the number (`TRUNK_ZERO`, from Google libphonenumber
 metadata; `tools/trunk_zero_table.py` prints it). Other countries, such as
-Italy, refuse instead of guessing. From 0.36.3 (fill extension 0.7.2), card
+Italy, refuse instead of guessing.
+
+From 0.101.1, use `--field tel-national` on both the pin and the fill for a
+focused `tel` or `text` input marked `autocomplete="tel-national"`. Check the
+selected country and the phone's country first. For a +44 picker, use
+`fill-identity --field tel-national --format national --calling-code 44`.
+The broker reads the saved `tel` and sends only the national significant
+digits. It requires both options and checks the code of a saved international
+number. It cannot check the picker or infer the country of a trunk-prefixed
+number. A `tel` pin still refuses this token. No purpose override is available.
+
+Check for `identity_tel_national_protocol: 1` in `status`. The extension
+route needs fill extension 0.30.3 or later. CDP and Android Chrome can use
+this field without an extension. Native controls and the toolbar popup
+cannot fill it.
+
+From 0.36.3 (fill extension 0.7.2), card
 and identity pins on the extension route (Firefox requires fill extension 0.11.1+) accept an ancestor `clip-path: inset(...)` (only `px` or
 `%` lengths, no `round`) when the field's whole border box lies inside the
 inset rectangle and nothing from that ancestor up scales, rotates, zooms,
