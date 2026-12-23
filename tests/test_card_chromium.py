@@ -744,7 +744,10 @@ def test_birth_date_pins_bind_one_focused_numeric_part_or_one_date(chrome, deplo
       <input id="day" type="number" aria-label="Day" min="1" max="31">
       <input id="month" type="number" aria-label="Month" min="1" max="12" autocomplete="off">
       <input id="year" type="number" aria-label="Year" autocomplete="section-me billing BDAY-YEAR">
-      </fieldset><input id="full" type="date" autocomplete="bday"><input id="other"></form>`;
+      </fieldset><input id="full" type="date" autocomplete="bday">
+      <div role="group" aria-label="Date"><div><span id="text-label" hidden>Date Day</span>
+        <input id="textDay" type="text" role="spinbutton" aria-labelledby="text-label">
+      </div></div><input id="other"></form>`;
       window.changes = [];
       for (const event of ['input','change','keydown','paste','submit'])
         document.addEventListener(event, e => changes.push([event, e.target.id]));
@@ -775,6 +778,7 @@ def test_birth_date_pins_bind_one_focused_numeric_part_or_one_date(chrome, deplo
             ('day', 'bday-day', ['--field-purpose', 'bday-day']),
             ('month', 'bday-month', ['--field-purpose', 'bday-month', '--allow-autocomplete-off']),
             ('year', 'bday-year', []), ('full', 'bday', []),
+            ('textDay', 'bday-day', ['--field-purpose', 'bday-day']),
         ]:
             evaluate(chrome, f"document.getElementById('{element}').focus()")
             target = command('pin-identity-target', '--route', 'cdp', '--page-id', chrome.page, '--frame-id', chrome.frame,
@@ -783,8 +787,8 @@ def test_birth_date_pins_bind_one_focused_numeric_part_or_one_date(chrome, deplo
             receipt = command('fill-identity', '--field', field, '--target', target, '--notify-page', '--', handle())
             assert receipt == dict(ok=True, filled=field, identity_delivery='cdp-identity-element-v1')
         assert evaluate(chrome, """day.valueAsNumber === 9 && month.valueAsNumber === 3 &&
-          year.valueAsNumber === 1987 && full.value === '1987-03-09' && other.value === ''""")
-        assert evaluate(chrome, 'changes') == [[event, name] for name in ('day', 'month', 'year', 'full')
+          year.valueAsNumber === 1987 && full.value === '1987-03-09' && textDay.value === '09' && other.value === ''""")
+        assert evaluate(chrome, 'changes') == [[event, name] for name in ('day', 'month', 'year', 'full', 'textDay')
                                                 for event in ('input', 'change')]
         assert not typer.events and all(line['outcome'] == 'filled' for line in command('fill-log')['lines'])
 
@@ -971,6 +975,88 @@ def test_birth_date_requires_actual_plain_text_on_external_references(chrome, la
         'autocomplete="bday-day" aria-labelledby="ref">') + ";document.getElementById('part').focus()")
     assert run("""globalThis.__akdbxContent.pin('identity',{selector:'#part',field:'bday-day'},
                location.href,location.href)""") is None
+
+
+def test_birth_date_text_spinbuttons_require_one_referenced_part(chrome):
+    run = content_world(chrome)
+    run("""globalThis.api = globalThis.__akdbxContent;
+      globalThis.setup = () => {
+        document.body.innerHTML = '<fieldset><legend>Date of birth</legend>' +
+          '<span hidden id="prefix">Date</span><span hidden id="unit">Day</span>' +
+          '<div role="group" aria-labelledby="prefix"><div><input id="part" type="text" ' +
+          'role="spinbutton" aria-labelledby="prefix unit" placeholder="DD">' +
+          '<span hidden id="next">Month</span><input id="other" type="text" role="spinbutton" ' +
+          'aria-labelledby="prefix next" placeholder="MM"></div></div></fieldset>';
+        for (const id of ['prefix', 'unit', 'part']) globalThis[id] = document.getElementById(id);
+        globalThis.group = part.closest('[role=group]');
+        globalThis.edits = 0;
+        part.oninput = part.onchange = () => edits++;
+        part.focus();
+      };
+      globalThis.pin = (extra = {}) => api.pin('identity', {
+        selector:'input[type="text"][role="spinbutton"][aria-labelledby]:focus',
+        field:'bday-day', field_purpose:'bday-day', ...extra}, location.href, location.href);
+      globalThis.write = () => api.fill(key, 'identity', {value:'09',notify_page:true}, 30000);
+      setup()""")
+    assert run('pin({field_purpose:undefined})') is None
+    for change in (
+        "part.setAttribute('aria-labelledby','prefix')", "part.setAttribute('aria-labelledby','unit unit')",
+        "part.autocomplete='bday-day'; part.setAttribute('aria-labelledby','unit unit')",
+        "part.autocomplete='bday-day'; prefix.textContent='Day'",
+        "part.setAttribute('aria-labelledby','prefix unit next')", "part.setAttribute('aria-labelledby','unit prefix')",
+        "unit.textContent='Day Month'", "unit.textContent='Month'", "unit.textContent='Day of payment'",
+        "prefix.textContent='Expiration date'", "prefix.textContent='Appointment date'",
+        "group.setAttribute('aria-label','Date of birth')", "part.setAttribute('aria-label','Month')",
+        "part.setAttribute('aria-label','Day')", "part.title='Year'", "part.placeholder='MM'",
+        "unit.innerHTML='<span>Day</span>'", "unit.after(unit.cloneNode(true))",
+        "part.insertAdjacentHTML('beforebegin','<label for=part>Day</label>')",
+        "document.querySelector('legend').textContent='Expiry date'",
+        "document.querySelector('legend').textContent='Valid through'",
+        "part.autocomplete='bday-day'; document.querySelector('legend').textContent='Expiration date'",
+        "part.autocomplete='bday-day'; document.querySelector('legend').textContent='Expiry date (required)'",
+        "part.autocomplete='bday-day'; document.querySelector('legend').textContent='Appointment date (required)'",
+        "group.setAttribute('aria-label','Date')", "group.setAttribute('aria-labelledby','missing')",
+        "part.autocomplete='cc-exp-month'", "part.autocomplete='off'", "part.type='number'",
+        "part.setAttribute('aria-valuenow','0')", "part.setAttribute('aria-valuetext','1')",
+        "part.setAttribute('aria-valuetext','MM')", "part.value='1'", "part.value='DD'",
+        "part.setAttribute('aria-valuetext','Empty'); part.value='1'",
+        "part.readOnly=true", "group.setAttribute('aria-hidden','true')",
+    ):
+        run('setup();' + change)
+        assert run('pin()') is None, change
+    for change in (
+        "unit.textContent='Month'", "prefix.textContent='Valid until'", "part.value='1'",
+        "part.setAttribute('aria-valuetext','Empty')", "part.setAttribute('aria-valuenow','1')",
+        "group.setAttribute('aria-labelledby','unit')", "group.hidden=true",
+        "document.getElementById('other').focus()",
+        "document.querySelector('legend').textContent='Expiry date'",
+        "part.replaceWith(part.cloneNode()); document.getElementById('part').focus()",
+    ):
+        assert run('setup(); (async()=>!!(globalThis.key=await pin()))()')
+        run(change)
+        assert run('write()') == 'refused', change
+        assert run("edits===0 && document.getElementById('part').value!=='09' && document.getElementById('other').value===''")
+    for shape in (
+        "part.setAttribute('aria-valuetext','Empty')",
+        "unit.outerHTML='<label id=unit for=part>Day</label>'",
+        "unit.textContent='Date Day'; part.setAttribute('aria-labelledby','unit')",
+        "part.setAttribute('aria-labelledby','unit'); part.setAttribute('aria-valuetext','DD')",
+        "group.setAttribute('aria-labelledby',''); group.setAttribute('aria-label','Date of birth')",
+    ):
+        run('setup();' + shape)
+        assert run('(async()=>!!(globalThis.key=await pin()))()'), shape
+        assert run('write()') == 'filled'
+        assert run("edits===2 && part.value==='09'")
+        assert run('pin()') is None
+    # Preserve unambiguous token-based fields inside or outside a named group.
+    for shape in (
+        "document.querySelector('legend').textContent='Date of birth (required)'",
+        "unit.textContent='Jour'; part.setAttribute('aria-labelledby','unit'); part.placeholder=''",
+        "group.removeAttribute('role'); document.querySelector('legend').remove()",
+    ):
+        run("setup(); part.autocomplete='bday-day';" + shape)
+        assert run('(async()=>!!(globalThis.key=await pin({field_purpose:undefined})))()'), shape
+        assert run('write()') == 'filled'
 
 
 def test_birth_date_empty_pattern_refuses_before_any_event(chrome):

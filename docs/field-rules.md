@@ -84,6 +84,16 @@ label can take its name from its `title`. The pin checks the closest named
 unnamed wrappers and refuses if the search needs more than eight groups.
 Other headings and CSS-generated text are outside this check.
 
+From 0.102.4, a text input with `role="spinbutton"` can share a group
+label of **Date**. Its `aria-labelledby` references must name just Day,
+Month or Year, optionally preceded by Date. For example, two plain text
+references can form **Date Day**. The date label alone does not identify
+the part or the purpose. Verify the visible date of birth heading and use
+the corresponding token or verified purpose. The pin checks past the
+generic group for an enclosing named group or fieldset. A second independent
+label, a title or a conflicting group stops the fill. A placeholder such as
+`DD` is a hint only. Literal text in the input counts as an existing value.
+
 An editable `span` or `div` with `role="spinbutton"`, numeric input mode
 and an unambiguous accessible part label needs an explicit purpose and
 `--notify-page`. The field must be empty or show its own placeholder.

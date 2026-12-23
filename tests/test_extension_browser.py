@@ -1681,6 +1681,48 @@ def test_birth_date_pins_recheck_the_selected_part_on_the_extension_route(harnes
         dict(field=name, trusted=False) for name in ('day', 'month', 'year', 'full')]
 
 
+PAGES['/date-parts'] = '''<!doctype html><form><h2>Date of birth</h2>
+  <span hidden id="date-name">Date</span>
+  <div role="group" aria-labelledby="date-name"><div>
+    <span hidden id="d">Day</span><span hidden id="m">Month</span><span hidden id="y">Year</span>
+    <input id="day" type="text" role="spinbutton" aria-labelledby="date-name d" placeholder="DD">
+    <input id="month" type="text" role="spinbutton" aria-labelledby="date-name m" placeholder="MM">
+    <input id="year" type="text" role="spinbutton" aria-labelledby="date-name y" placeholder="YYYY">
+  </div></div></form>''' + DIGEST
+
+
+def test_birth_date_text_spinbuttons_bind_the_focused_named_part(harness):
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/date-parts')
+    selector = 'input[type="text"][role="spinbutton"][aria-labelledby]:focus'
+
+    def pin(field, **options):
+        listing = harness.frames(url)
+        return broker.dispatch(dict(action='pin-identity-target', identity_protocol=1, page_id=listing['page_id'],
+                                    frame_id=listing['main_frame_id'], top_url=url, selector=selector,
+                                    field=field, route='extension', **options))
+
+    harness.focus('day')
+    assert pin('bday-day') == named('token-missing', 'identity')
+    assert pin('bday-month', field_purpose='bday-month') == named('field-kind', 'identity')
+    pinned = pin('bday-day', field_purpose='bday-day')
+    assert pinned['ok']
+    lab.evaluate("document.getElementById('date-name').textContent='Expiry date'")
+    assert identity_fill(broker, pinned['target'], field='bday-day', notify_page=True) == card_failure(kind='identity')
+    assert lab.digest('day') == EMPTY and lab.evaluate('syntheticEvents') == []
+    lab.navigate('/date-parts')
+    for name, expected in [('day', '09'), ('month', '03'), ('year', '1987')]:
+        harness.focus(name)
+        field = 'bday-' + name
+        target = pin(field, field_purpose=field)['target']
+        assert identity_fill(broker, target, field=field, notify_page=True) == dict(
+            ok=True, filled=field, identity_delivery=route.DELIVERY)
+        assert lab.digest(name) == sha(expected)
+        assert not pin(field, field_purpose=field)['ok']
+    assert lab.evaluate('syntheticEvents') == [
+        dict(field=name, trusted=False) for name in ('day', 'month', 'year')]
+
+
 PAGES['/segments'] = '''<!doctype html><span id="label">Date of birth</span>
   <div role="group" aria-labelledby="label">
     <span id="day" role="spinbutton" contenteditable="true" inputmode="numeric" aria-label="Day, "

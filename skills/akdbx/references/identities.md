@@ -348,6 +348,15 @@ For CDP use `--route cdp` for both discovery and pinning, and add
 `--frame-url-file "$frame_file"` on the pin. Use the appropriate
 `--browser-slot` on a broker with browser slots.
 
+From 0.102.4 (fill extension 0.32.3), a group called Date can contain
+native text inputs named Date Day, Date Month and Date Year. First check
+that the visible heading says Date of birth. The generic group cannot
+prove that. For these inputs use the pin above with
+`--selector 'input[type="text"][role="spinbutton"][aria-labelledby]:focus'`.
+The references must identify one part in plain text. A separate title or
+another independent label stops the fill. Use a fresh pin for each focused
+part. Leave an occupied input alone, even if it appears to show a hint.
+
 Some forms use editable numeric `role="spinbutton"` segments. These need
 a matching `--field-purpose`, an unambiguous accessible label, an empty segment or
 its own `DD`, `MM` or `YYYY` placeholder, and a stable selector such as
