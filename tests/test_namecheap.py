@@ -117,7 +117,9 @@ def test_failure_receipts_are_fixed_and_logged(api, status, data):
     assert broker.dispatch(dict(action='fill-log'))['lines'][0]['outcome'] == 'uncertain'
 
 
-@pytest.mark.parametrize('pin,reason', [(True, 'key-ambiguous'), (False, 'ip-layout'), (True, 'page-reload')])
+@pytest.mark.parametrize('pin,reason', [
+    (True, 'key-ambiguous'), (True, 'key-label-ambiguous'), (False, 'ip-layout'), (True, 'page-reload'),
+])
 def test_only_fixed_page_diagnostics_cross_both_boundaries(monkeypatch, capsys, pin, reason):
     from types import SimpleNamespace
     from akdbx.extension_route import ExtensionRefusal

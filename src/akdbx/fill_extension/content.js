@@ -140,7 +140,16 @@
     const all = new Set(matches);
     // The key's field follows the label wrapper. For controls keep the
     // innermost heading, so an empty wrapper never widens the panel.
-    if (pattern === keyTitle) return matches.filter(el => !all.has(el.parentElement));
+    if (pattern === keyTitle) return matches.filter(el => {
+      // A formatting element can interrupt the chain of matching wrappers.
+      // Collapse the same label only, never siblings or separate fields.
+      let parent = el.parentElement;
+      while (parent?.matches("em,i,small,mark,u") && !parent.hasAttribute("role") &&
+             parent.childElementCount === 1 && parent.textContent.trim() === el.textContent.trim()) {
+        parent = parent.parentElement;
+      }
+      return !all.has(parent);
+    });
     for (const el of matches) all.delete(el.parentElement);
     return [...all];
   }
@@ -154,7 +163,7 @@
       !el.childElementCount && inlineKey.test(el.textContent.trim()) && dashboardVisible(el) &&
       inlineKey.test(el.innerText.trim()));
     if (!titles.length && !inline.length) return {reason: "key-label-missing"};
-    if (titles.length + inline.length !== 1) return {reason: "key-ambiguous"};
+    if (titles.length + inline.length !== 1) return {reason: "key-label-ambiguous"};
     let node = inline[0];
     if (!node) {
       const anchor = titles[0];
@@ -217,7 +226,21 @@
     const boundary = "section,fieldset,article,dialog,[role=dialog],[role=region]";
     const labelledDialog = dialogs[0]?.contains(heading) && heading.id &&
       dialogs[0].getAttribute("aria-labelledby") === heading.id && document.getElementById(heading.id) === heading;
-    const section = labelledDialog ? dialogs[0] : (heading?.closest("h1,h2,h3,h4,h5,h6,[role=heading]") || heading)?.parentElement;
+    const title = heading?.closest("h1,h2,h3,h4,h5,h6,[role=heading]") || heading;
+    const section = labelledDialog ? dialogs[0] : title?.parentElement;
+    // A header can separate Edit from the heading that names its section.
+    // Bind only the adjacent button, never the whole parent.
+    const panelEdit = () => {
+      if (listPage || dialogs.length || !section?.matches("header") || !title.id || /\s/.test(title.id)) return null;
+      const panel = section.parentElement, button = section.nextElementSibling;
+      if (!panel?.matches("section,[role=region]") || panel.getAttribute("aria-labelledby") !== title.id ||
+          panel.hasAttribute("aria-label") || !listTitle.test(dashboardLabel(section.innerText)) ||
+          !button?.matches("button[type=button]:not([aria-label],[aria-labelledby],[aria-controls],[form])")) return null;
+      if ([...panel.childNodes].some(n => n !== section && n !== button &&
+          (n.nodeType === Node.ELEMENT_NODE || n.nodeType === Node.TEXT_NODE && n.textContent.trim()))) return null;
+      return [...document.querySelectorAll("[id]")].filter(el => el.id === title.id).length === 1 ? button : null;
+    };
+    const editButton = panelEdit();
     const inSection = el => section && section !== document.body && section.contains(el) &&
       el.closest(boundary) === heading.closest(boundary);
     // A dedicated list can put its toolbar, table and form outside the title wrapper.
@@ -249,7 +272,7 @@
     const matches = new Map(), controls = {};
     for (const el of document.querySelectorAll("a,button,[role=button],input,textarea")) {
       if (!dashboardVisible(el) || el.matches(":disabled,[aria-disabled=true]")) continue;
-      const directEdit = !dialogs.length && !listPage && el instanceof HTMLAnchorElement &&
+      const directEdit = el === editButton || !dialogs.length && !listPage && el instanceof HTMLAnchorElement &&
         [dashboard + "/whitelisted-ips", dashboard + "/whitelisted-ips/"].includes(el.href);
       if (!inSection(el) && !inList(el) && !directEdit) continue;
       let role;
@@ -1209,7 +1232,7 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    namecheapLayout: 2, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    namecheapLayout: 3, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,
