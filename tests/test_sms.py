@@ -1,8 +1,10 @@
 """Phone verification texts: extraction, sources, inbox, HTTPS intake and fills."""
+import errno
 import json
 import re
 import os
 import stat
+import sys
 import threading
 import time
 from http.client import HTTPSConnection
@@ -221,7 +223,7 @@ def test_shortcut_state_allows_a_full_length_filename(tmp_path):
     assert not SmsInbox(inbox.path).sources
 
 
-@pytest.mark.skipif(os.name == 'nt', reason='POSIX lock names are derived from the state filename')
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX state file locking')
 def test_equivalent_state_names_share_a_writer_lock(tmp_path):
     inbox = SmsInbox(tmp_path / 'Téléphone.json')
     token = inbox.add_source('iphone', 'shortcut')
@@ -241,16 +243,126 @@ def test_equivalent_state_names_share_a_writer_lock(tmp_path):
     assert SmsInbox(alias).source_for(rotated) is not None
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX filesystem encoding')
+def test_state_filename_only_needs_to_encode_as_spelled(tmp_path, monkeypatch):
+    def latin1(path):
+        value = os.fspath(path)
+        return value if isinstance(value, bytes) else value.encode('latin-1', 'surrogateescape')
+
+    inbox = SmsInbox(tmp_path / 'Téléphone.json')
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'fsencode', latin1)
+        token = inbox.add_source('iphone', 'shortcut')
+        inbox.receive(token, '', '')
+        saved = SmsInbox(inbox.path)
+        assert saved.source_for(token).last_received == inbox.source_for(token).last_received
+        rotated = saved.add_source('iphone', 'shortcut', replace=True)
+    assert SmsInbox(inbox.path).source_for(rotated) is not None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX state file locking')
+def test_independent_state_files_allow_lock_like_names(tmp_path):
+    first = SmsInbox(tmp_path / '.sms-sources.lock')
+    second = SmsInbox(tmp_path / 'second.json')
+    one = first.add_source('iphone', 'shortcut')
+    with first._state_writer():
+        two = second.add_source('other', 'webhook')
+        assert second.remove_source('other')
+    assert SmsInbox(first.path).source_for(one) is not None
+    assert SmsInbox(second.path).source_for(two) is None
+    assert set(tmp_path.iterdir()) == {first.path, second.path}
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX state file locking')
+def test_state_writer_refuses_a_file_replaced_between_open_and_lock(inbox, monkeypatch):
+    import fcntl
+
+    original = inbox.add_source('iphone', 'shortcut')
+    other = SmsInbox(inbox.path)
+    before = inbox.path.stat()
+    stat_path = os.stat
+    flock = fcntl.flock
+
+    def cached_stat(path, *args, **kwargs):
+        if path == inbox.path.name and kwargs.get('dir_fd') is not None:
+            return before
+        return stat_path(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        def replace_before_lock(fd, flags):
+            patch.setattr(fcntl, 'flock', flock)
+            other.add_source('second', 'webhook')
+            flock(fd, flags)
+            # A network client can still have the old directory entry cached.
+            patch.setattr(os, 'stat', cached_stat)
+
+        patch.setattr(fcntl, 'flock', replace_before_lock)
+        with pytest.raises(SmsError, match='not saved'):
+            inbox.add_source('third', 'shortcut')
+    saved = SmsInbox(inbox.path)
+    assert set(saved.sources) == {'iphone', 'second'}
+    assert saved.source_for(original) is not None
+    assert 'third' not in inbox.sources
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX first publication')
+@pytest.mark.parametrize('no_links', [False, True] if sys.platform == 'linux' else [False])
+def test_first_state_save_cannot_replace_a_competing_creation(inbox, monkeypatch, no_links):
+    other = SmsInbox(inbox.path)
+    write = inbox._write_state
+    winners = []
+
+    def win_first(*args, **kwargs):
+        winners.append(other.add_source('second', 'webhook'))
+        write(*args, **kwargs)
+
+    def unsupported(*args, **kwargs):
+        raise PermissionError(errno.EPERM, 'no hard links')
+
+    if no_links:
+        monkeypatch.setattr(os, 'link', unsupported)
+    monkeypatch.setattr(inbox, '_write_state', win_first)
+    with pytest.raises(SmsError, match='not saved'):
+        inbox.add_source('iphone', 'shortcut')
+    assert not inbox.sources and len(winners) == 1
+    saved = SmsInbox(inbox.path)
+    assert set(saved.sources) == {'second'} and saved.source_for(winners[0]) is not None
+    assert list(inbox.path.parent.iterdir()) == [inbox.path]
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX first publication')
+@pytest.mark.parametrize('error', [errno.EIO, errno.EOPNOTSUPP] if sys.platform == 'linux' else [errno.EIO])
+def test_failed_first_state_save_leaves_no_empty_registry(inbox, monkeypatch, error):
+    def fail(*args, **kwargs):
+        raise OSError(error, 'publication interrupted')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'link', fail)
+        if error == errno.EOPNOTSUPP:
+            import ctypes
+            patch.setattr(ctypes, 'CDLL', lambda *args, **kwargs: SimpleNamespace())
+        with pytest.raises(SmsError, match='not saved'):
+            inbox.add_source('iphone', 'shortcut')
+    assert not inbox.sources and not list(inbox.path.parent.iterdir())
+    assert not SmsInbox(inbox.path).sources
+    inbox.path.touch(mode=0o600)
+    with pytest.raises(ValueError, match='invalid SMS source state'):
+        SmsInbox(inbox.path)
+    with pytest.raises(SmsError, match='not saved'):
+        inbox.add_source('iphone', 'shortcut')
+    assert inbox.path.read_bytes() == b''
+
+
 def test_receipt_and_source_edits_cannot_replace_each_others_writes(inbox, monkeypatch):
     token = inbox.add_source('iphone', 'shortcut')
     editor = SmsInbox(inbox.path)
     writing, resume = threading.Event(), threading.Event()
     write_state = inbox._write_state
 
-    def pause_before_replace(state):
+    def pause_before_replace(state, **kwargs):
         writing.set()
         assert resume.wait(5)
-        write_state(state)
+        write_state(state, **kwargs)
 
     monkeypatch.setattr(inbox, '_write_state', pause_before_replace)
     thread = threading.Thread(target=inbox.receive, args=(token, '', 'Your test code is 482913'))
@@ -291,11 +403,11 @@ def test_configuration_change_can_finish_while_a_receipt_still_reaches_the_inbox
     editor = SmsInbox(inbox.path)
     write_state = editor._write_state
 
-    def deliver_during_edit(state):
+    def deliver_during_edit(state, **kwargs):
         before = inbox.path.read_bytes()
         assert inbox.receive(token, '', 'Your test code is 482913') == 'kept'
         assert inbox.path.read_bytes() == before
-        write_state(state)
+        write_state(state, **kwargs)
 
     monkeypatch.setattr(editor, '_write_state', deliver_during_edit)
     assert editor.remove_source('iphone')
@@ -308,7 +420,7 @@ def test_a_receipt_timestamp_write_failure_does_not_lose_a_code(inbox, monkeypat
     calls = []
     inbox.on_text = lambda *args: calls.append(args)
 
-    def fail(state):
+    def fail(state, **kwargs):
         calls.append('write')
         raise OSError('private write detail')
 

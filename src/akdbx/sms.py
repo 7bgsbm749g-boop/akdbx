@@ -15,6 +15,7 @@ command returns a code, a token or a message body.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
@@ -23,6 +24,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import threading
 import time
 import unicodedata
@@ -1079,6 +1081,26 @@ class Setup:
     start_count: int
 
 
+def _publish_new_state(directory: int, temporary: str, name: str) -> None:
+    """Publish the complete registry only if the destination is still absent."""
+    try:
+        os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+    except OSError as exc:
+        # Some Linux volumes support no-replace rename but not hard links.
+        if sys.platform != 'linux' or exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS):
+            raise
+        import ctypes
+        rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+        if rename is None:
+            raise
+        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        rename.restype = ctypes.c_int
+        RENAME_NOREPLACE = 1
+        if rename(directory, os.fsencode(temporary), directory, os.fsencode(name), RENAME_NOREPLACE):
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error))
+
+
 class SmsInbox:
     """Sources (durable, hashed tokens) and received codes (memory only)."""
 
@@ -1127,18 +1149,37 @@ class SmsInbox:
             return windows_security.read_private_optional(self.path, limit=STATE_LIMIT)
         if not os.path.lexists(self.path):
             return None  # Nothing saved yet: create and check no folder until a save.
+        with self._posix_state(write=False) as (raw, _):
+            return raw
+
+    @contextmanager
+    def _posix_state(self, *, write: bool):
+        """Keep the checked directory and, for an update, the locked file open through publication."""
         directory = self._directory()
+        access = os.O_RDWR if write else os.O_RDONLY
         try:
             try:
-                fd = os.open(self.path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                fd = os.open(self.path.name, access | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             except FileNotFoundError:
-                return None
+                fd = None
+            if fd is None:
+                yield None, directory
+                return
             try:
                 info = os.fstat(fd)
                 if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                         or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > STATE_LIMIT):
                     raise ValueError('invalid SMS source state')
-                return os.read(fd, STATE_LIMIT + 1)
+                if write:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    # A writer may have replaced the file between open and lock.
+                    # Check the locked file first. NFS can still cache the old name.
+                    locked = os.fstat(fd)
+                    entry = os.stat(self.path.name, dir_fd=directory, follow_symlinks=False)
+                    if not locked.st_nlink or not os.path.samestat(locked, entry):
+                        raise ValueError('SMS source state changed')
+                yield os.read(fd, STATE_LIMIT + 1), directory
             finally:
                 os.close(fd)
         finally:
@@ -1169,7 +1210,7 @@ class SmsInbox:
 
     @contextmanager
     def _state_writer(self):
-        """Hold a stable lock across a read and atomic replacement, even across processes."""
+        """Read the current registry under its writer lock, or prepare a first save."""
         assert self.path is not None
         if os.name == 'nt':
             import pywintypes
@@ -1185,32 +1226,19 @@ class SmsInbox:
                 win32file.LockFileEx(lock, win32con.LOCKFILE_EXCLUSIVE_LOCK | win32con.LOCKFILE_FAIL_IMMEDIATELY,
                                      1, 0, overlap)
                 try:
-                    yield
+                    yield self._read(), None
                 finally:
                     win32file.UnlockFileEx(lock, 1, 0, overlap)
             return
-        from .runtime import acquire_lifecycle_lock
-        directory = self._directory()
-        try:
-            # Equivalent spellings can name one file on a case-insensitive volume.
-            # Hash the folded name because it may already use the filename limit.
-            name = unicodedata.normalize('NFD', self.path.name).casefold()
-            key = hashlib.sha256(os.fsencode(name)).hexdigest()
-            lock = acquire_lifecycle_lock(directory, 'sms-' + key)
-        finally:
-            os.close(directory)
-        try:
-            yield
-        finally:
-            os.close(lock)
+        with self._posix_state(write=True) as state:
+            yield state
 
     def _save(self, name: str, previous: Source | None) -> None:
         """Apply one change to the current file without reverting another writer's edits."""
         if self.path is None:
             return
         current = self.sources.get(name)
-        with self._state_writer():
-            raw = self._read()
+        with self._state_writer() as (raw, directory):
             state = json.loads(raw) if raw is not None else dict(version=1, sources=[])
             rows = state['sources']
             if state.get('version') != 1 or not isinstance(rows, list):
@@ -1243,9 +1271,9 @@ class SmsInbox:
                     if (source and source.token_sha256 == record['token_sha256'] and source.last_received
                             and source.last_received > (record.get('last_received') or '')):
                         record['last_received'] = source.last_received
-            self._write_state(state)
+            self._write_state(state, directory=directory, create=raw is None)
 
-    def _write_state(self, state: dict) -> None:
+    def _write_state(self, state: dict, *, directory: int | None, create: bool) -> None:
         data = json.dumps(state, sort_keys=True).encode()
         if len(data) > STATE_LIMIT:
             raise ValueError('invalid SMS source state')
@@ -1254,22 +1282,24 @@ class SmsInbox:
             windows_security.ensure_private_directory(self.path.parent)
             windows_security.replace_private(self.path, data)
             return
-        directory = self._directory()
+        assert directory is not None
         name = '.sms-sources-' + uuid.uuid4().hex
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
         try:
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(name, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
+            if create:
+                _publish_new_state(directory, name, self.path.name)
+            else:
+                os.replace(name, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
             os.fsync(directory)
         finally:
             try:
                 os.unlink(name, dir_fd=directory)
             except FileNotFoundError:
                 pass
-            os.close(directory)
 
     # Sources -----------------------------------------------------------
 

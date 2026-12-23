@@ -113,6 +113,14 @@ Each source has its own random 256-bit token in its webhook URL
 name, kind and timestamps in a private file (mode 0600). Use
 `serve --sms-sources` to set the path. By default the file is beside
 `--notification-state` or in the per-user state folder.
+
+On Linux and macOS the broker locks the file itself. Different names can
+refer to the same file. For the first save, the filesystem must support a
+hard link or, on Linux, a rename that refuses to overwrite an existing file.
+If another writer changes the file first, check the source list and retry
+the edit. If the broker cannot save a receipt time, it still processes the
+text. After a restart the saved time can be out of date.
+
 A request needs the exact Host of the origin
 and no `Origin` header, so a web page cannot post texts. Each source accepts
 at most 20 texts a minute.

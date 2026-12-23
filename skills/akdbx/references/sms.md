@@ -259,6 +259,11 @@ before the click needs a new popup.
 - The webhook token in the URL is the only credential. akdbx stores only its
   SHA-256 hash, in a private file (`--sms-sources`, default beside
   `--notification-state` or in the per-user state folder).
+- On Linux and macOS the broker locks the source file itself because different
+  names can point to the same file. The first save needs hard links or a Linux
+  rename that refuses to overwrite an existing file. If another writer wins,
+  check the saved sources before retrying an edit. A failed timestamp save
+  leaves text processing active. After restart the saved time can be old.
 - The broker keeps only texts with exactly one verification code, in memory.
   When two numbers can be the code, it does not choose: it drops the text.
   It also drops a text that gives its code in letters or in a form other
