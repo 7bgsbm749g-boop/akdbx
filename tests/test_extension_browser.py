@@ -3711,14 +3711,16 @@ def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
     for change in [
         wrap,
         wrap + 'box.append(box.querySelector("button"))',
-        'box.querySelector("h3").remove()',
-        'box.querySelector("h3").outerHTML = "<div>Add IP</div><p>Enter the details.</p>"',
+        'box.querySelector("h3").outerHTML = "<header>Add IP <button>×</button></header><p>Enter the details.</p>"',
+        'box.querySelector("h3").innerHTML = "<b>Add</b> IP address <button>Close</button>"',
+        'box.outerHTML = "<aside>" + box.outerHTML + "</aside>"',
         'backdrop.append(box)',
         'document.body.append(backdrop)',
         'document.querySelector("main").append(box.parentElement)',
         'ip.setAttribute("aria-label", "IP Address"); ip.value = "192.0.2.3"',
-        'ip.placeholder = "0.0.0.0"; ip.after(document.createElement("button"))',
+        'ip.placeholder = "0.0.0.0"; ip.insertAdjacentHTML("afterend", "<button>Use my IP</button>")',
         'ip.parentElement.previousSibling.id = "l"; ip.setAttribute("aria-labelledby", "l")',
+        'box.append(ip.parentElement.parentElement); ip.parentElement.previousSibling.innerHTML = "<label for=ip>IP <b>Address</b></label>"',
         # Saved rows with their own buttons, also when one stays uncovered.
         f'document.querySelector("tbody").innerHTML += {json.dumps(row * 2)}',
         f'document.querySelector("tbody").innerHTML += {json.dumps(row)};'
@@ -3734,37 +3736,58 @@ def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
     assert set(controls(wrap + 'box.insertAdjacentHTML("beforeend", "<form></form>");'
                         'box.lastChild.append(box.querySelector("button"))')['controls']) == form - {'save'}
 
-    title = 'box.querySelector("h3").outerHTML = "<div>Edit IP</div>"'
+    # Only the controls in view count. The rest of the form can be scrolled or covered.
+    low = 'box.style.cssText += "top:auto;bottom:-130px"; name.style.marginBottom = "80px";'
+    result = controls(low)
+    assert set(result['controls']) == {'description'} and result['ip_entered']
+    cover_ip = ('ip.parentElement.style.position = "relative";'
+                'ip.insertAdjacentHTML("afterend", "<i style=position:absolute;inset:0></i>");')
+    edit = f'document.querySelector("tbody").innerHTML += {json.dumps(row * 2)};'
+    for change in [cover_ip, cover_ip + edit, cover_ip + 'document.querySelector("main").append(box.parentElement)']:
+        assert set(controls(change)['controls']) == form - {'ip'}
+    rename = 'name.parentElement.previousSibling.textContent = "Other";'
+
     for reason, changes in {
         # Another form, or one that names another action.
         'ip-dialog-unsupported': ['box.querySelector("h3").textContent = "Edit IP"',
                                   'box.querySelector("h3").style.pointerEvents = "none"; box.querySelector("h3").textContent = "Edit IP"',
-                                  'box.insertAdjacentHTML("beforeend", "<h4>Billing</h4>")', title],
+                                  'box.insertAdjacentHTML("beforeend", "<h4>Billing</h4>")',
+                                  'box.querySelector("h3").outerHTML = "<div>Edit IP</div>"',
+                                  'box.querySelector("h3").outerHTML = "<button>Edit IP</button>"',
+                                  'box.querySelector("h3").remove()',
+                                  'box.querySelector("h3").remove(); name.before("Edit IP"); name.placeholder = "Name"',
+                                  'box.innerHTML = "<div>Edit IP</div><input placeholder=IP><button>Save Changes</button>"'],
         'ip-controls-ambiguous': ['name.parentElement.previousSibling.textContent = "IP Address"',
                                   'box.after(box.cloneNode(true)); box.nextSibling.style.top = "450px"'],
         'ip-form-unrecognized': ['ip.parentElement.previousSibling.textContent = "Address or host"',
                                  'ip.parentElement.append("Use IPv4")',
-                                 'ip.setAttribute("aria-label", "Server")'],
-        'ip-controls-unavailable': ['box.style.top = "auto"; box.style.bottom = "-130px"; name.style.marginBottom = "80px"'],
+                                 'ip.setAttribute("aria-label", "Server")',
+                                 'ip.id = ""; ip.setAttribute("aria-labelledby", "a b");'
+                                 'ip.parentElement.previousSibling.innerHTML = "<i id=a>IP address</i> <i id=b>to remove</i>"'],
+        'ip-controls-unavailable': [low + rename],
+        'ip-controls-obscured': [rename + cover_ip + 'box.querySelector("button").remove(); box.querySelector("[type=password]").remove()'],
         'ip-dialog-hidden': ['box.setAttribute("aria-hidden", "true")'],
         'ip-dialog-frame': ['box.innerHTML = "<iframe></iframe>"',
                             'box.outerHTML = "<iframe style=\'position:fixed;inset:0;z-index:12\'></iframe>"'],
         # Something else covers the list, or the form is not in front of it.
         'ip-overlay-unrecognized': ['box.remove()',
                                     'box.style.zIndex = 9',
-                                    'backdrop.style.cssText += "inset:auto;left:0;top:0;width:150px;height:140px"',
-                                    'box.outerHTML = "<nav>" + box.outerHTML + "</nav>"'],
-        'ip-controls-obscured': ['ip.parentElement.style.position = "relative"; ip.insertAdjacentHTML("afterend",'
-                                 '"<i style=position:absolute;inset:0></i>")'],
+                                    'backdrop.style.cssText += "inset:auto;left:0;top:0;width:150px;height:140px"'],
     }.items():
         for change in changes:
             assert controls(change) == dict(ok=False, reason=reason), change
     assert set(controls('backdrop.remove()')['controls']) == {'add_ip'}
+    # A banner over Add IP is not a form. The list's own button stays usable.
+    assert set(controls('box.remove(); backdrop.style.cssText += "inset:auto;left:0;top:0;width:100%;height:120px";'
+                        'document.querySelector("main").insertAdjacentHTML("beforeend",'
+                        '"<button style=position:fixed;bottom:0>Edit</button>")')['controls']) == {'edit'}
 
     # A declared dialog. A label drawn over its own field passes the click on to the field.
     dialog = """document.body.innerHTML = `<main><h1>Whitelisted IPs</h1><button>Add IP</button></main>
         <div role=dialog style="position:fixed;inset:0;background:white"><h2>Add IP</h2><form><div style="position:relative">
         <input id=ip><label for=ip style="position:absolute;inset:0">IP Address</label></div></form></div>`;"""
     assert set(controls(dialog)['controls']) == {'ip'}
+    assert controls(dialog + 'document.querySelector("label").innerHTML = "<span tabindex=0 style=position:absolute;inset:0></span>IP Address"') == dict(
+        ok=False, reason='ip-dialog-obscured')
     assert controls(dialog + 'document.querySelector("form").insertAdjacentHTML("afterend", "<i style=position:fixed;inset:0></i>")') == dict(
         ok=False, reason='ip-dialog-obscured')

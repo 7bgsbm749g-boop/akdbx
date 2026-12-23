@@ -2752,6 +2752,23 @@ def test_only_discovered_checkout_frames_accept_a_digest(monkeypatch):
         assert not card_pin(broker, channel, 'CARD')['ok']
 
 
+@pytest.mark.parametrize('version,address,asks', [
+    ('0.32.4', True, False), ('0.32.4', False, True), ('0.32.5', True, True), ('0.32.3', False, False)])
+def test_namecheap_ip_check_needs_the_overlay_support(monkeypatch, version, address, asks):
+    from akdbx import namecheap
+    broker = make_broker()
+    channel, extension = attach(broker, {4: [Document('TOP', namecheap.DASHBOARD)]})
+    calls = []
+    monkeypatch.setattr(channel, 'supports', lambda needs: version_tuple(version) >= needs)
+    monkeypatch.setattr(channel, 'seal', lambda *a: 'sealed')
+    monkeypatch.setattr(channel, 'checked_call', lambda op, *a, **k: calls.append(op) or {})
+    monkeypatch.setattr(channel, 'open', lambda *a: None)
+    request = dict(page_id=channel.id + '.4', frame_id='A' * 32, top_url=namecheap.DASHBOARD)
+    with pytest.raises(route.ExtensionError):
+        broker.extension.namecheap_controls(dict(request, client_ip='192.0.2.1') if address else request)
+    assert calls == ['namecheap-page'] * asks
+
+
 def test_namecheap_field_name_still_allows_ordinary_capture_and_replacement(capture_broker):
     from akdbx import namecheap
     broker = capture_broker

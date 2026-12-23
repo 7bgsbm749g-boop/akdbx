@@ -223,16 +223,18 @@ control or a false `ip_listed` as unconfirmed. Never infer that an IP is absent.
 * After one click on `add_ip`, wait about 4 seconds for the form to open, then
   run the same check again. The form can be a dialog, or an overlay that
   declares no dialog role (akdbx 0.102.7 or newer for the CLI and the broker). An
-  overlay must lie in front of the covered Add IP button and hold exactly one
-  IP field. Ignore `ip_listed` while the form is open.
-  `save` can be missing until the fields are filled. Stop if it is still missing then.
-* Codes for an open form: `ip-dialog-frame` means a frame lies in front of the
-  list. `ip-dialog-hidden` means the page marks the fields in front as hidden.
+  overlay must lie in front of the covered Add IP button, show the title Add
+  IP and hold exactly one IP field. Ignore `ip_listed` while the form is open.
+  Only controls in view are returned. If `save` is missing after the fields are
+  filled, scroll inside the form and repeat the check. Stop if it is still missing.
+* If the check returns `add_ip` again, or one of these codes, wait a few seconds
+  and repeat the same check once. Then stop. Do not click `add_ip` again.
+  `ip-dialog-frame` means a frame lies in front of the list.
+  `ip-dialog-hidden` means the page marks the fields in front as hidden.
   `ip-dialog-unsupported` means the form is not confirmed as Add IP.
   `ip-dialog-obscured` means something covers the controls of a dialog.
   `ip-overlay-unrecognized` means something covers the Add IP button and no
-  form was found in front. If one of them comes back, wait a few seconds and
-  repeat the same check once. Then stop. Do not click `add_ip` again.
+  usable form field was found in front.
 * `ip-form-unrecognized` means a form or text field is there, but the extension
   could not bind it to an IP address label. `ip-controls-obscured` means a control in the viewport
   failed the hit test. Stop in both cases. Do not guess a point or submit.
@@ -247,7 +249,7 @@ control or a false `ip_listed` as unconfirmed. Never infer that an IP is absent.
 * Coordinates are centres in viewport CSS pixels. Use a known viewport origin
   and scale, such as full screen at 100% zoom and 1:1 display scale. Never
   guess a browser offset. Recheck after scrolling and before each action.
-  The extension checks the IP heading’s own panel or one Add IP dialog.
+  The extension checks the IP heading’s own panel, one Add IP dialog or one Add IP overlay.
   On API Access it can also locate an Edit button immediately after a header
   if the section explicitly identifies that header’s unique title.
   It cannot infer associations across panels. Missing or duplicate controls
