@@ -246,6 +246,91 @@
     return keyTarget(url).selector ?? null;
   }
 
+  const fieldLabels = el => [el.placeholder, el.getAttribute("aria-label"), ...Array.from(el.labels || [], l => l.innerText)]
+    .filter(Boolean);
+  const isTextField = el => el.matches("input,textarea") && ["text", "tel", "textarea"].includes(el.type) && !el.readOnly;
+  // undefined: not one of the named controls. null: a field with two meanings.
+  function dashboardRole(el, texts) {
+    if (el.matches("input,textarea") && !el.matches("input[type=button],input[type=submit]")) {
+      if (el.type === "password" && !el.readOnly) return "password";
+      if (!isTextField(el)) return undefined;
+      const labels = texts.map(dashboardLabel);
+      const ip = labels.some(s => /^(?:enter )?(?:ipv4|ip)(?: address)?$/.test(s));
+      const description = labels.some(s => /^(?:description|ip description|name)(?: \(optional\))?$/.test(s));
+      return ip && description ? null : ip ? "ip" : description ? "description" : undefined;
+    }
+    const name = dashboardLabel(el instanceof HTMLInputElement ? el.value : el.innerText || el.getAttribute("aria-label") || "");
+    if (name === "edit") return "edit";
+    if (/^\+? ?add ip(?: address)?$/.test(name)) return "add_ip";
+    return name === "save changes" ? "save" : undefined;
+  }
+
+  // The element at the centre of el, and that point in whole viewport pixels.
+  function dashboardHit(el) {
+    const r = el.getBoundingClientRect(), x = Math.floor(r.left + r.width / 2), y = Math.floor(r.top + r.height / 2);
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+    const top = document.elementFromPoint(x, y);
+    return {x, y, top, front: el.contains(top)};
+  }
+
+  // Something covers the list's one Add IP button. When it is the Add IP form in an overlay that declares no dialog
+  // role, find the form by what is in front, never by its class names. The overlay must be positioned, must hold the
+  // covering element or lie over an empty backdrop, and must have exactly one IP field and no other form's heading.
+  function overlayControls(add, heading, ip) {
+    const covered = {reason: "ip-controls-obscured"};
+    const cover = add && dashboardHit(add)?.top;
+    if (!cover || cover.contains(add)) return covered;
+    const backdrop = !cover.childElementCount && !cover.textContent.trim() && !cover.matches("iframe,input,textarea,select,button,a");
+    // The largest wrapper of el without the list's own button or heading, if it is in front of the list.
+    const overlayOf = el => {
+      if (!dashboardHit(el)?.front || el.closest("nav,aside,footer,[role=navigation]")) return null;
+      let layer = el, positioned = false;
+      while (layer.parentElement && !layer.parentElement.contains(add) && !layer.parentElement.contains(heading)) {
+        layer = layer.parentElement;
+        positioned ||= ["fixed", "absolute"].includes(getComputedStyle(layer).position);
+      }
+      return positioned && (backdrop || layer.contains(cover)) ? layer : null;
+    };
+    // A visible label with no markup link names a field only when the nearest wrapper with any text holds
+    // that text and this one control.
+    const texts = el => {
+      const linked = fieldLabels(el);
+      if (linked.length || el.hasAttribute("aria-labelledby")) return linked;
+      for (let row = el.parentElement; row?.querySelectorAll("input,textarea,select,button,a,[role=button]").length === 1;
+           row = row.parentElement) {
+        if (row.innerText.trim()) return [row.innerText];
+      }
+      return [];
+    };
+    const fields = [...document.querySelectorAll("input,textarea,iframe")].filter(overlayOf);
+    const found = fields.filter(el => dashboardVisible(el) && !el.matches(":disabled") && dashboardRole(el, texts(el)) === "ip");
+    if (found.length > 1) return {reason: "ip-controls-ambiguous"};
+    if (!found.length) {
+      if (fields.some(el => el instanceof HTMLIFrameElement)) return {reason: "ip-dialog-frame"};
+      if (fields.some(el => !dashboardVisible(el))) return {reason: "ip-dialog-hidden"};
+      return fields.some(isTextField) ? {reason: "ip-form-unrecognized"} : covered;
+    }
+    const layer = overlayOf(found[0]);
+    // A heading that the overlay itself covers belongs to the page behind it.
+    if ([...layer.querySelectorAll("h1,h2,h3,h4,h5,h6,legend,[role=heading]")].some(el => {
+      const at = dashboardHit(el);
+      return dashboardVisible(el) && el.innerText.trim() && (!at || at.front) && !/^add ip(?: address)?$/.test(dashboardLabel(el.innerText));
+    })) return {reason: "ip-dialog-unsupported"};
+    const matches = new Map(), controls = {};
+    for (const el of layer.querySelectorAll("a,button,[role=button],input,textarea")) {
+      if (!dashboardVisible(el) || el.matches(":disabled,[aria-disabled=true]")) continue;
+      const role = dashboardRole(el, el.matches("input,textarea") ? texts(el) : []);
+      if (["ip", "description", "password", "save"].includes(role)) matches.set(role, matches.has(role) ? null : el);
+    }
+    if (!matches.get("ip")) return {reason: "ip-controls-ambiguous"};
+    for (const [role, el] of matches) {
+      if (!el || (el.form || el.closest("form")) !== found[0].form) continue;
+      const at = dashboardHit(el);
+      if (at?.front) controls[role] = {x: at.x, y: at.y, focused: el === document.activeElement};
+    }
+    return {controls, ip_listed: false, ip_entered: found[0].value.trim() === ip};
+  }
+
   // Only named controls in the IP section. Never return labels, input values or arbitrary DOM attributes.
   function namecheapControls(url, ip) {
     if (!onDashboard(url)) return {reason: "page-inactive"};
@@ -304,13 +389,13 @@
     let obscured = false;
     const point = (el, control = false) => {
       if (!dashboardVisible(el)) return null;
-      const r = el.getBoundingClientRect(), x = Math.floor(r.left + r.width / 2), y = Math.floor(r.top + r.height / 2);
-      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
-      if (!el.contains(document.elementFromPoint(x, y))) {
+      const at = dashboardHit(el);
+      if (!at) return null;
+      if (!at.front) {
         if (control) obscured = true;
         return null;
       }
-      return {x, y, focused: el === document.activeElement};
+      return {x: at.x, y: at.y, focused: el === document.activeElement};
     };
     const matches = new Map(), controls = {};
     for (const el of document.querySelectorAll("a,button,[role=button],input,textarea")) {
@@ -318,22 +403,7 @@
       const directEdit = el === editButton || !dialogs.length && !listPage && el instanceof HTMLAnchorElement &&
         [dashboard + "/whitelisted-ips", dashboard + "/whitelisted-ips/"].includes(el.href);
       if (!inSection(el) && !inList(el) && !directEdit) continue;
-      let role;
-      if (el.matches("input,textarea") && !el.matches("input[type=button],input[type=submit]")) {
-        if (el.readOnly) continue;
-        const labels = [el.placeholder, el.getAttribute("aria-label"), ...Array.from(el.labels || [], l => l.innerText)]
-          .filter(Boolean).map(dashboardLabel);
-        if (el.type === "password") role = "password";
-        else if (["text", "tel", "textarea"].includes(el.type)) {
-          if (labels.some(s => /^(?:enter )?(?:ipv4|ip)(?: address)?$/.test(s))) role = "ip";
-          if (labels.some(s => /^(?:description|ip description|name)(?: \(optional\))?$/.test(s))) role = role ? null : "description";
-        }
-      } else {
-        const name = dashboardLabel(el instanceof HTMLInputElement ? el.value : el.innerText || el.getAttribute("aria-label") || "");
-        if (name === "edit") role = "edit";
-        if (/^\+? ?add ip(?: address)?$/.test(name)) role = "add_ip";
-        if (name === "save changes") role = "save";
-      }
+      const role = dashboardRole(el, fieldLabels(el));
       const owner = el.form || el.closest("form");
       if (role === "edit" && !directEdit && !inSection(el)) continue;
       if (role === "add_ip" && !inSection(el) && !inList(el)) continue;
@@ -370,9 +440,11 @@
     }
     if (!Object.keys(controls).length && rows !== 1) {
       if (rows > 1 || [...matches.values()].includes(null)) return {reason: "ip-controls-ambiguous"};
+      const over = obscured ? overlayControls(listPage && !dialogs.length ? matches.get("add_ip") : null, heading, ip) : null;
+      if (over && over.reason !== "ip-controls-obscured") return over;
       // An unbound form never reached the hit test. Scrolling cannot bind it.
       if (!matches.has("ip") && dependent.some(role => matches.has(role))) return {reason: "ip-form-unrecognized"};
-      if (obscured) return {reason: "ip-controls-obscured"};
+      if (over) return over;
       if (matches.size) return {reason: "ip-controls-unavailable"};
       return {reason: heading ? "ip-layout" : "ip-panel-missing"};
     }
@@ -1279,7 +1351,7 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    namecheapLayout: 4, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    namecheapLayout: 5, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,

@@ -164,7 +164,7 @@ must not edit the sink file or helper to reach a new destination.
 ## Namecheap API Access (0.102.5)
 
 Use this route for an existing production key. It needs an unlocked broker,
-the current paired fill extension (0.32.4 or newer) and a verified Namecheap
+the current paired fill extension (0.32.5 or newer) and a verified Namecheap
 login whose saved username is the API username. Check `akdbx status` for
 `paired: true` and `version_status: current`. After pairing, search again.
 Check the signed-in account before opening API Access. The login must already
@@ -220,6 +220,13 @@ control or a false `ip_listed` as unconfirmed. Never infer that an IP is absent.
   and version. Get fresh frame IDs after each change.
 * For `key-offscreen` or `ip-controls-unavailable`, check the viewport with
   desktop scrolling and repeat the same check. Do not guess coordinates.
+* The Add IP form can open in an overlay that declares no dialog role. Run the
+  same check again after one click on `add_ip`. The result then holds only the
+  controls of that form. The overlay must lie in front of the covered Add IP
+  button and hold exactly one IP field. `ip_listed` is always false while it is open.
+  `ip-dialog-frame` means the overlay holds a frame. `ip-dialog-hidden` means
+  the page marks its fields as hidden. `ip-dialog-unsupported` means a heading
+  names something other than Add IP. Stop for all three.
 * `ip-form-unrecognized` means the extension could not bind form controls to
   an IP address field. `ip-controls-obscured` means a control in the viewport
   failed the hit test. Stop in both cases. Do not guess a point or submit.

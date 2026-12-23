@@ -3680,3 +3680,62 @@ def test_namecheap_key_metadata_and_ip_diagnostics(harness):
     assert broker.dispatch(request) == dict(ok=False, reason='ip-controls-unavailable')
     render('form', 'document.body.appendChild(document.createElement("div")).style.cssText = "position:fixed;inset:0;z-index:100"')
     assert broker.dispatch(request) == dict(ok=False, reason='ip-controls-obscured')
+
+
+def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
+    from akdbx import namecheap
+
+    overlay = json.loads(Path(__file__).with_name('namecheap_pages.json').read_text())['overlay']
+    lab, broker = harness.lab, harness.broker
+    lab.origin = namecheap.ORIGIN
+    url = lab.navigate('/settings/tools/apiaccess/whitelisted-ips')
+    listing = harness.frames(url)
+    request = dict(action='namecheap-page', page_id=listing['page_id'], frame_id=listing['main_frame_id'], top_url=url,
+                   client_ip='192.0.2.1')
+
+    def controls(change=''):
+        lab.evaluate('(() => {document.body.innerHTML = ' + json.dumps(overlay) + ';'
+                     'const [box, backdrop, ip, name] = ["box", "backdrop", "ip", "name"].map(id => document.getElementById(id));'
+                     + change + '; return true})()')
+        return broker.dispatch(request)
+
+    form = {'ip', 'description', 'password', 'save'}
+    result = controls()
+    assert result['ok'] and set(result['controls']) == form, result
+    assert result['ip_entered'] and not result['ip_listed']
+    for role, selector in [('ip', '#ip'), ('description', '#name'), ('password', 'input[type=password]'), ('save', '#box button')]:
+        spot = result['controls'][role]
+        assert lab.evaluate(f'document.elementFromPoint({spot["x"]}, {spot["y"]}) === document.querySelector("{selector}")')
+    for change in [
+        'box.innerHTML = "<form>" + box.innerHTML + "</form>"',
+        'box.querySelector("h3").remove()',
+        'backdrop.append(box)',
+        'document.body.append(backdrop)',
+        'document.querySelector("main").append(box.parentElement)',
+        'ip.setAttribute("aria-label", "IP Address"); ip.value = "192.0.2.3"',
+    ]:
+        result = controls(change)
+        assert result['ok'] and set(result['controls']) == form, (change, result)
+        assert result['ip_entered'] is ('192.0.2.3' not in change)
+
+    for reason, changes in {
+        # Another form, or one that names another action.
+        'ip-dialog-unsupported': ['box.querySelector("h3").textContent = "Edit IP"',
+                                  'box.insertAdjacentHTML("beforeend", "<h4>Billing</h4>")'],
+        'ip-controls-ambiguous': ['name.parentElement.previousSibling.textContent = "IP Address"',
+                                  'box.after(box.cloneNode(true)); box.nextSibling.style.top = "450px"'],
+        'ip-form-unrecognized': ['ip.parentElement.previousSibling.textContent = "Address or host"',
+                                 'ip.parentElement.append("Use IPv4")',
+                                 'ip.setAttribute("aria-label", "Server")'],
+        'ip-dialog-hidden': ['box.setAttribute("aria-hidden", "true")'],
+        'ip-dialog-frame': ['box.innerHTML = "<iframe></iframe>"'],
+        # Something else covers the list, or the form is not in front of it.
+        'ip-controls-obscured': ['box.remove()',
+                                 'box.style.zIndex = 9',
+                                 'document.body.append(backdrop); backdrop.textContent = "Session expired"',
+                                 'document.body.append(backdrop); backdrop.innerHTML = "<button>Stay signed in</button>"',
+                                 'box.outerHTML = "<nav>" + box.outerHTML + "</nav>"'],
+    }.items():
+        for change in changes:
+            assert controls(change) == dict(ok=False, reason=reason), change
+    assert set(controls('backdrop.remove()')['controls']) == {'add_ip'}
