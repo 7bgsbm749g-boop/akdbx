@@ -76,15 +76,19 @@ Check the visible purpose even with a matching token. A token can identify
 a native input with a localized label. The broker cannot interpret all
 languages. It refuses conflicting part names and English expiry or
 validity cues such as `Valid through`. This can also refuse a legitimate
-date field that uses the word `valid`.
+date field that uses the word `valid`. The pin checks the closest named
+`fieldset` or `role="group"` and checks it again at delivery. It skips
+unnamed wrappers and refuses if the search needs more than eight groups.
+Other headings and CSS-generated text are outside this check.
 
 An editable `span` or `div` with `role="spinbutton"`, numeric input mode
 and an unambiguous accessible part label needs an explicit purpose and
 `--notify-page`. The field must be empty or show its own placeholder.
 The placeholder alone cannot label an editable segment. Use the segment's
 own `aria-label` or an `aria-labelledby` reference to plain text. A
-self-reference can include the segment's own label. Other referenced
-text must have no separate ARIA name because it can override the text.
+self-reference can include the segment's own label. Other references must
+point to plain text with no child elements or separate ARIA name. These
+checks cannot reproduce every name a screen reader can compute.
 The pin sends one
 cancelable `beforeinput` event containing only that part. The widget must
 consume the event and report the same number in its visible text and
@@ -122,6 +126,8 @@ For a date of birth, a shape keeps only fixed control terms in the type,
 role, input mode and autocomplete attributes. It omits free text from
 the target and surrounding controls because a label can repeat a date.
 The CLI checks for birth date protocol 1 before requesting this capture.
+It also filters the attributes in replies from older brokers when
+capturing other fields, since the same form can include a birth date.
 
 When a rule refuses a field that it should take, the fix is a change to the
 general rule with the field's structure as its test, never a branch for one
@@ -155,7 +161,10 @@ the user's approved processor list is not read, so a frame on it counts as
 unlisted. A free-text attribute containing an email address or any digit
 is replaced with `[redacted]`, including on other controls in the same form.
 This protects short date parts when capturing an unrelated field. The
-capture keeps numeric lengths, tab order and standard address-line tokens.
+capture keeps numeric lengths, tab order and standard `address-line` and
+`address-level` tokens. A section name with digits becomes `section-redacted`.
+Numeric patterns and IDs lose detail. For replay, a reviewed fixture can
+supply its own target ID to `render` if the original ID was redacted.
 Names, ids and labels can still carry page text,
 so a person reads every shape before it becomes a fixture: keep the raw capture
 in the evidence store, remove anything personal, and commit only the reviewed

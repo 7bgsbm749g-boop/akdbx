@@ -18,10 +18,11 @@ read it; raw captures belong in the evidence store, not in Git.
 from __future__ import annotations
 
 import json
+import re
 from urllib.parse import urlsplit
 
 from . import browser_slots, card_hit_test, card_processor
-from .field_rules import DIAGNOSE
+from .field_rules import DIAGNOSE, IDENTITY_FIELDS
 from .identities import BDAY_FIELDS
 
 PROTOCOL = 1
@@ -39,13 +40,6 @@ SCRIPT = r"""(selector, frameURL, birth) => {
   // The document the broker checked, in the same call that reads it: a page that navigated meanwhile is not read.
   if (location.href !== frameURL) return {changed: true, top: window === window.top};
   const ATTRIBUTES = __ATTRIBUTES__, STYLES = __STYLES__;
-  // An unrelated pin can share a form with a date widget. Keep numeric
-  // lengths and tab order, but no digits from free text, even a single day.
-  function clean(name, value) {
-    if (['maxlength','tabindex'].includes(name) && /^-?[0-9]{1,5}$/.test(value)) return value;
-    const free = name === 'autocomplete' ? value.replace(/\baddress-line[123]\b/gi, '') : value;
-    return /@|\p{Decimal_Number}/u.test(free) ? '[redacted]' : value.slice(0, 128);
-  }
   function node(el) {
     const attributes = {};
     for (const a of Array.from(el.attributes).slice(0, 64)) {
@@ -54,7 +48,8 @@ SCRIPT = r"""(selector, frameURL, birth) => {
       if (birth && !(['type','role','inputmode','autocomplete'].includes(a.name) &&
           /^(date|number|text|tel|hidden|spinbutton|textbox|group|numeric|on|off|bday(-day|-month|-year)?)$/i.test(a.value)))
         continue;
-      if (ATTRIBUTES.includes(a.name)) attributes[a.name] = clean(a.name, a.value);
+      // Truncation can remove the character that identifies a private label.
+      if (ATTRIBUTES.includes(a.name)) attributes[a.name] = a.value.length > 128 ? '[redacted]' : a.value;
     }
     const s = getComputedStyle(el), r = el.getBoundingClientRect(), style = {};
     for (const p of STYLES) style[p] = s.getPropertyValue(p).slice(0, 128);
@@ -80,6 +75,38 @@ SCRIPT = r"""(selector, frameURL, birth) => {
 
 class ShapeError(Exception):
     pass
+
+
+def _attribute(name, value):
+    # A date widget can repeat even a single day in a neighbouring control's
+    # attributes. Only structural numbers and fixed field tokens survive.
+    if '@' in value:
+        return '[redacted]'
+    if not re.search(r'\d', value) or name in ('maxlength', 'tabindex') and re.fullmatch(r'-?[0-9]{1,5}', value):
+        return value
+    if name == 'autocomplete':
+        tokens = re.findall(r'[^\t\n\f\r ]+', value)
+        if tokens[0].lower().startswith('section-') and re.search(r'\d', tokens[0]):
+            tokens[0] = 'section-redacted'
+        if all(not re.search(r'\d', token) or token.lower() in IDENTITY_FIELDS for token in tokens):
+            return ' '.join(tokens)
+    return '[redacted]'
+
+
+def sanitize(shape):
+    """Filter attributes before returning a shape and before printing a legacy broker's reply."""
+    if shape is None:
+        return True
+    if not isinstance(shape, dict) or any(not isinstance(shape.get(k, []), list) for k in ('ancestors', 'form')):
+        return False
+    for node in (shape.get('target'), shape.get('hit'), *shape.get('ancestors', []), *shape.get('form', [])):
+        if node is None or node == 'target':
+            continue
+        if not isinstance(node, dict) or not isinstance(node.get('attributes'), dict):
+            return False
+        node['attributes'] = {name: _attribute(name, value) for name, value in node['attributes'].items()
+                              if name in ATTRIBUTES and isinstance(value, str)}
+    return True
 
 
 class _Unread(Exception):
@@ -294,6 +321,8 @@ def capture(cards, request):
             shape = None
     finally:
         cdp.close()
+    if not sanitize(shape):
+        raise ShapeError()
     return dict(ok=True, shape=shape, reasons=list(dict.fromkeys(found))[:32],
                 frame_origin=_origin(request['frame_url']), top_origin=_origin(request['top_url']))
 

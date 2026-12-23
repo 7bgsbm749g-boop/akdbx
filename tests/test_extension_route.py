@@ -2512,7 +2512,7 @@ def test_birth_date_pins_seal_only_the_selected_part_for_a_current_paired_extens
         receipts.append(result)
         return result
 
-    for channel.version in (None, '0.30.3.15776', OTHER_BUILD):
+    for channel.version in (None, '0.30.3.15776', '0.31.0', '0.31.0.22672', OTHER_BUILD):
         assert not pin()['ok']
     channel.version = BUILT
     assert pin(phone_digit=1, of_last=4) == pin(field_purpose='bday-month') == refused

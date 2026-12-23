@@ -35,7 +35,7 @@ from . import isolate_cli, site_access_cli
 from . import client_trust, memory_guard, restart_handoff
 from . import ssh_agent, ssh_cli
 from . import codename_cli
-from . import processor_cli, reasons
+from . import page_shape, processor_cli, reasons
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES as FILL_ROUTES
 from .sink_helper import SinkError
@@ -2036,7 +2036,7 @@ def _command(args, *, blank_entry: bool) -> int:
             return 2
     if args.command == 'capture-page-shape' and response.get('ok') and (
             set(response) != {'ok', 'shape', 'reasons', 'frame_origin', 'top_origin'}
-            or not (response['shape'] is None or isinstance(response['shape'], dict))
+            or not page_shape.sanitize(response['shape'])
             or not isinstance(response['reasons'], list)
             or not all(r in reasons.REASONS for r in response['reasons'])):
         print('page shape rejected: unexpected broker response', file=sys.stderr)

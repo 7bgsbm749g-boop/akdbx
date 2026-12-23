@@ -123,7 +123,7 @@ FIELD_PURPOSE_VERSION = (0, 7, 0)
 PHONE_DIGIT_VERSION = (0, 20, 0)
 # The first build with the national phone field rule.
 TEL_NATIONAL_VERSION = (0, 30, 3)
-BDAY_VERSION = (0, 31, 0)
+BDAY_VERSION = (0, 32, 0)
 # Card pins with an explicit field purpose, and ARIA expiry dropdowns (pin-card-target --field-purpose).
 CARD_PURPOSE_VERSION = (0, 18, 0)
 # Card pins in a frame of another origin (the merchant's site or a listed processor):

@@ -478,10 +478,43 @@ def test_a_page_shape_keeps_structure_and_reasons_and_never_a_value(chrome):
 def test_a_page_shape_of_a_contact_field_hides_dates_on_other_controls(chrome):
     evaluate(chrome, """document.body.innerHTML = '<form><input id="phone" type="tel" autocomplete="tel">' +
         '<input type="number" aria-label="Day" data-testid="day-09">' +
-        '<input autocomplete="bday" aria-label="1987-03-09"></form>'; phone.focus()""")
+        '<input autocomplete="bday" aria-label="1987-03-09"></form>';
+        phone.setAttribute('name', 'private-prefix-' + 'x'.repeat(128) + '@example.test'); phone.focus()""")
     reply = capture(chrome, selector='#phone', kind='identity', field='tel')
     assert reply['ok'] and reply['shape']['target']['attributes']['autocomplete'] == 'tel'
-    assert all(private not in json.dumps(reply) for private in ('day-09', '1987-03-09'))
+    assert all(private not in json.dumps(reply) for private in ('day-09', '1987-03-09', 'private-prefix'))
+
+
+@pytest.mark.parametrize('token', ['address-level1', 'address-level2', 'address-line3', 'section-1 shipping postal-code'])
+def test_page_shape_replays_address_tokens_without_numeric_section_names(chrome, token):
+    from page_shape_render import render
+    request = dict(kind='identity', field=token.split()[-1], selector='#where')
+    evaluate(chrome, f"""document.body.innerHTML = '<form><input id="where" autocomplete="{token}"></form>';
+        document.getElementById('where').focus()""")
+    reply = capture(chrome, **request)
+    assert reply['ok'] and reply['reasons'] == []
+    assert reply['shape']['target']['attributes']['autocomplete'] == token.replace('section-1', 'section-redacted')
+    evaluate(chrome, 'document.body.innerHTML=' + json.dumps(render(reply['shape'])) +
+             ";document.getElementById('where').focus()")
+    assert shape_pin(chrome, request)['ok']
+
+
+@pytest.mark.parametrize('target_id, reason', [('s2', 'token-conflict'), ('codeEntry-0', 'field-place')])
+def test_page_shape_replay_can_use_a_reviewed_id_without_disclosing_it(chrome, target_id, reason):
+    from page_shape_render import load, render
+    if target_id == 's2':
+        fixture = load(Path(__file__).parent / 'page_shapes' / 'identity-tel-national.json')
+        page, request = render(fixture['shape']), fixture['request']
+    else:
+        page = PHONE_DIGITS
+        request = dict(kind='identity', field='tel', selector='#codeEntry-0', phone_digit=1, of_last=4)
+    focus = ';document.getElementById(' + json.dumps(target_id) + ')?.focus()'
+    evaluate(chrome, 'document.body.innerHTML=' + json.dumps(page) + focus)
+    shape = capture(chrome, **request)['shape']
+    assert shape['target']['attributes']['id'] == '[redacted]'
+    evaluate(chrome, 'document.body.innerHTML=' + json.dumps(render(shape, target_id=target_id)) + focus)
+    assert shape['target']['attributes']['id'] == '[redacted]'
+    assert shape_pin(chrome, request).get('reason') == reason
 
 
 @pytest.mark.parametrize('mutation,reason', [
@@ -874,6 +907,29 @@ def test_birth_date_parts_require_unambiguous_purpose_and_unchanged_empty_fields
     assert run("write('09',true)") == 'refused'
     assert run('(async()=>!!(globalThis.key=await pin()))()')
     assert run("write('09')") == 'filled' and run("part.value === '09'")
+
+
+@pytest.mark.parametrize('change', ['reference', 'legend', 'group'])
+def test_birth_date_binding_rechecks_referenced_text_and_named_group_through_wrappers(chrome, change):
+    run = content_world(chrome)
+    run("""globalThis.api = globalThis.__akdbxContent;
+      document.body.innerHTML = '<fieldset><legend>Date of birth</legend><div role="group">' +
+        '<span id="which">Day</span><input type="number" id="part" aria-labelledby="which" ' +
+        'autocomplete="bday-day"></div></fieldset>';
+      globalThis.part = document.getElementById('part');
+      globalThis.pin = () => api.pin('identity', {selector:'#part',field:'bday-day'},location.href,location.href);
+      part.focus()""")
+    if change == 'group':
+        run("""document.querySelector('legend').remove();
+            document.querySelector('fieldset').setAttribute('aria-label','Date of birth')""")
+    assert run('(async()=>!!(globalThis.key=await pin()))()')
+    run({
+        'reference': """document.getElementById('which').innerHTML='<span hidden>Day</span><img alt="Month">'""",
+        'legend': "document.querySelector('legend').textContent='Expiration date'",
+        'group': "document.querySelector('fieldset').setAttribute('aria-label','Valid through')",
+    }[change])
+    assert run("api.fill(key,'identity',{value:'09',notify_page:true},30000)") == 'refused'
+    assert run("part.value === ''") and run('pin()') is None
 
 
 def test_native_birth_date_probe_uses_the_same_step_base_as_the_cleared_input(chrome):

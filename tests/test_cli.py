@@ -791,6 +791,37 @@ def test_page_shape_cli_sends_the_pin_arguments_and_checks_the_reply(monkeypatch
         assert captured.err == 'page shape rejected: unexpected broker response\n'
 
 
+@pytest.mark.parametrize('kind, field', [('identity', 'tel'), ('card', 'cc-number')])
+def test_page_shape_cli_redacts_mixed_forms_from_older_brokers(monkeypatch, capsys, kind, field):
+    monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)
+    actions = []
+
+    def request(path, payload, **kwargs):
+        actions.append(payload['action'])
+        if payload['action'] == 'ping':
+            return dict(ok=True, page_shape_protocol=1)
+        shape = dict(matches=1, target={'attributes': {'id': 'part-09', 'autocomplete': field}},
+                     ancestors=[{'attributes': {'aria-label': '1987-03-09'}}],
+                     form=[{'attributes': {'data-testid': 'day-09', 'autocomplete': 'section-3 address-level1'}}],
+                     hit={'attributes': {'name': 'month-０３'}})
+        return dict(ok=True, shape=shape, reasons=[], frame_origin='https://example.test',
+                    top_origin='https://example.test')
+
+    monkeypatch.setattr(cli, 'request', request)
+    assert cli.main(['capture-page-shape', '--page-id', 'page', '--frame-id', 'frame',
+                     '--top-url', 'https://example.test/pay', '--frame-url', 'https://example.test/pay',
+                     '--selector', '#part-09', '--kind', kind, '--field', field]) == 0
+    assert actions == ['capture-page-shape']
+    output = capsys.readouterr()
+    assert not output.err
+    shape = json.loads(output.out)['shape']
+    assert all(n['attributes'][a] == '[redacted]' for n, a in [
+        (shape['target'], 'id'), (shape['ancestors'][0], 'aria-label'), (shape['form'][0], 'data-testid'),
+        (shape['hit'], 'name')])
+    assert shape['target']['attributes']['autocomplete'] == field
+    assert shape['form'][0]['attributes']['autocomplete'] == 'section-redacted address-level1'
+
+
 @pytest.mark.parametrize('protocol', [None, True, '1', 0, 1])
 def test_birth_date_shape_needs_a_broker_that_protects_the_date(monkeypatch, capsys, protocol):
     monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)

@@ -882,11 +882,11 @@ only for the fields the task needs: pass them with `--fields` (for example
 with no autocomplete hint (or only `on`) needs `--field-purpose FIELD` after
 you verify its purpose on the page (`autocomplete="off"` also needs
 `--allow-autocomplete-off`); a hint for another detail still refuses.
-For a [date of birth](references/identities.md#date-of-birth-01012), request
+For a [date of birth](references/identities.md#date-of-birth-01021), request
 only `--fields bday` on the private page. Check `identity_bday_protocol: 1`.
 Use `bday` for one date input or one fresh pin and handle per labelled
 `bday-day`, `bday-month` or `bday-year` field. Use CDP or the paired fill
-extension 0.31.0 or later. Never infer a part from the order of the boxes.
+extension 0.32.0 or later. Never infer a part from the order of the boxes.
 For `autocomplete="tel-national"` (0.101.1+, `identity_tel_national_protocol: 1`),
 confirm the selected calling code and the phone's country. Use `--field tel-national`
 on both pin and fill, omit `--field-purpose` and supply `--format national

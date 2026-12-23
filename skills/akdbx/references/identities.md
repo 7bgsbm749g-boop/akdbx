@@ -289,10 +289,10 @@ akdbx pin-identity-target --route extension --page-id PAGE_ID --frame-id FRAME_I
   shows `version_status: "current"`); the broker refuses a purpose pin to an
   older extension.
 
-### Date of birth (0.101.2)
+### Date of birth (0.102.1)
 
 Use `akdbx status` to check `identity_bday_protocol: 1`. Use the desktop
-CDP route or a current paired fill extension (0.31.0 or later). The
+CDP route or a current paired fill extension (0.32.0 or later). The
 extension works with DevTools off. Use the page's own HTTPS origin. The
 toolbar popup, native apps, Android and `--address-processor` cannot fill
 these fields.
@@ -324,6 +324,8 @@ inputs take integers. Text and telephone inputs take two digits for day
 and month and four for year. Do not infer a part from position, size or
 the spinbutton role alone. Verify the visible purpose even with a matching
 token. Stop if a label describes a different date or period of validity.
+The broker rechecks the nearest named fieldset or group. It cannot
+interpret other headings or every language. Verify the page yourself.
 
 For example, focus the verified Day input. Keep the exact page URL in an
 owned mode-0600 file. Use the current frame ID from the listing. Use
@@ -350,8 +352,9 @@ Some forms use editable numeric `role="spinbutton"` segments. These need
 a matching `--field-purpose`, an unambiguous accessible label, an empty segment or
 its own `DD`, `MM` or `YYYY` placeholder, and a stable selector such as
 `[role="spinbutton"][aria-label^="day" i]`. Focus the segment first.
-The segment can name itself or reference plain text. A placeholder alone
-or a reference to text with another ARIA name cannot identify a part.
+The segment can name itself or reference plain text. An external label
+must have no child elements or separate ARIA name. A placeholder alone
+cannot identify a part.
 Use `--notify-page` on the fill only when the site's edit handlers are
 authorized to run. A segment receives one `beforeinput` event for that
 part. The widget must consume it and show the same number in its text

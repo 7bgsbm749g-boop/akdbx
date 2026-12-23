@@ -19,9 +19,13 @@ def _open(node, extra=''):
     return f'<{node["tag"]}{attributes} style="{_style(node, extra)}">'
 
 
-def render(shape):
+def render(shape, *, target_id=None):
     """HTML for the target in its ancestors (outermost first) with its form's other controls beside it."""
     target = shape['target']
+    # A reviewed fixture may supply the ID needed by its selector. Raw
+    # captures omit digit-bearing IDs even when the selector names them.
+    if target_id and target['attributes'].get('id') == '[redacted]':
+        target = dict(target, attributes=dict(target['attributes'], id=target_id))
     size = f';width:{max(target["rect"][2], 1)}px;height:{max(target["rect"][3], 1)}px'
     inner = _open(target, size) + ('' if target['tag'] in VOID else f'</{target["tag"]}>')
     inner = ''.join(_open(n) + ('' if n['tag'] in VOID else f'</{n["tag"]}>') for n in shape['form']

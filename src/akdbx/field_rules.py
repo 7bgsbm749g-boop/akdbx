@@ -108,10 +108,8 @@ FIELD_RULES = r'''(() => {
         if (!labels[0]) return null;
         labels.push(labels[0]);
       } else {
-        // A referenced name must come from its text. A second naming
-        // mechanism can give that text a different accessible meaning.
-        if (ref.matches('[aria-label],[aria-labelledby]') ||
-            ref.querySelector('[aria-label],[aria-labelledby]')) return null;
+        // Descendants can hide text or supply another part via alt text.
+        if (ref.childElementCount || ref.matches('[aria-label],[aria-labelledby]')) return null;
         labels.push(ref.textContent);
       }
     }
@@ -126,14 +124,23 @@ FIELD_RULES = r'''(() => {
     if (!fits(el, 'identity', field) || role && role !== 'textbox' && !(role === 'spinbutton' && field !== 'bday') ||
         el.closest('[aria-hidden="true" i],[aria-disabled="true" i],[aria-readonly="true" i],[hidden],[disabled],[readonly]'))
       return null;
-    const group = el.closest('fieldset,[role=group]');
-    const labels = birthLabels(el), context = group ? birthLabels(group) : [];
-    if (!labels || !context || el.labels?.length > 8) return null;
+    const labels = birthLabels(el);
+    if (!labels || el.labels?.length > 8) return null;
     // Only native inputs can take a name from a placeholder. A generic
     // editable segment needs its own accessible part label.
     if (el instanceof HTMLInputElement)
       labels.push(...Array.from(el.labels || [], label => label.textContent), attr('placeholder'));
-    if (group instanceof HTMLFieldSetElement) context.push(group.querySelector(':scope > legend')?.textContent);
+    // A presentation wrapper can sit between the part and the named date
+    // group. Bind the nearest name without interpreting unrelated headings.
+    const groups = 'fieldset,[role=group]';
+    let context = [];
+    for (let group = el.closest(groups), n = 0; group; group = group.parentElement?.closest(groups)) {
+      if (++n > 8) return null;
+      context = birthLabels(group);
+      if (!context) return null;
+      if (group instanceof HTMLFieldSetElement) context.push(group.querySelector(':scope > legend')?.textContent);
+      if (context.some(label => label?.trim())) break;
+    }
     // Do not guess where a period of validity starts or ends. Reject
     // the cue itself, even alongside a matching autocomplete token.
     if ([...labels, ...context].some(label => label &&
