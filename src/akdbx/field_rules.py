@@ -121,7 +121,7 @@ FIELD_RULES = r'''(() => {
     }
     return null;
   }
-  return Object.freeze({CARD, IDENTITY, fits, tokens, purpose, token, shown, detail});
+  return Object.freeze({CARD, IDENTITY, fits, tokens, named, purpose, token, shown, detail});
 })()'''.replace('__CARD_FIELDS__', repr(list(CARD_FIELDS))).replace(
     '__IDENTITY_FIELDS__', repr(list(IDENTITY_FIELDS)))
 

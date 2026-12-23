@@ -649,6 +649,16 @@
     return Boolean(found && found.kind === "login" && found.role === "password");
   }
 
+  // A guessed username may have no hint. An explicit hint must name a login identifier.
+  function usernamePartner(el) {
+    const list = RULES.tokens(el);
+    if (!list) return false;
+    if (!list.length || list.length === 1 && ["on", "off"].includes(list[0])) return true;
+    if (RULES.named(list, "username", "username") === null) return true;
+    if (list[list.length - 1] === "webauthn") list.pop();
+    return RULES.named(list, "identity", "email") === null;
+  }
+
   function sameScope(focused, el) {
     return focused.form ? el.form === focused.form : !el.form;
   }
@@ -701,8 +711,8 @@
       const partner = first.role === "password"
         ? inputs.slice(0, index).reverse().find(text)
         : inputs.slice(index + 1).find(el => isLoginPassword(el));
-      // Check the chosen partner so a national phone input cannot redirect a login to an earlier text field.
-      if (partner && !tokens(partner).includes("tel-national")) {
+      // Check the nearest candidate in place. Skipping a conflict could fill an unrelated earlier field.
+      if (partner && (first.role === "password" ? usernamePartner(partner) : !tokens(partner).includes("tel-national"))) {
         fields.push({el: partner, role: first.role === "password" ? "username" : "password"});
       }
     } else {

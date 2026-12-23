@@ -485,8 +485,10 @@ The user clicks into a field, then opens akdbx with the toolbar button, the
 The popup asks the broker which entries match the focused field's frame and
 shows metadata only (title, username, card brand and last four digits, or an
 address label). The fill happens only after a trusted click in the popup.
-Logins fill the focused field and its partner field in the same form; cards
-and addresses fill the recognised visible fields of the same form. Hidden,
+Logins fill the focused field and its partner field in the same form.
+From fill extension 0.30.3, a password's partner can have no hint, `on`,
+`off`, or a username or email hint. A conflicting hint leaves that field
+empty. Cards and addresses fill the recognised visible fields of the same form. Hidden,
 disabled and detached fields never receive a value.
 
 Addresses (fill extension 0.15.0 or later) use the agent identity pin's own

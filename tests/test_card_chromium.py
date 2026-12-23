@@ -746,8 +746,17 @@ def test_the_popup_never_guesses_a_tel_national_input_is_a_username(chrome):
     run = content_world(chrome)
     assert run("document.getElementById('phone').focus(); globalThis.__akdbxContent.probe()?.roles") is None
     assert run("document.getElementById('pw').focus(); globalThis.__akdbxContent.probe().roles") == ['password']
-    run("""document.getElementById('phone').insertAdjacentHTML('beforebegin', '<input autocomplete="name">')""")
+    run("""document.getElementById('phone').insertAdjacentHTML('beforebegin',
+        '<input id="before" autocomplete="name">')""")
     assert run('globalThis.__akdbxContent.probe().roles') == ['password']
+    run("document.getElementById('phone').type = 'tel'")
+    assert run('globalThis.__akdbxContent.probe().roles') == ['password']
+    for hint in ('', 'on', 'off', 'username', 'section-login username webauthn', 'email', 'work email webauthn'):
+        run(f"document.getElementById('before').autocomplete = '{hint}'")
+        assert run('globalThis.__akdbxContent.probe().roles') == ['password', 'username']
+    for hint in ('name', 'email tel-national', 'tel-national username', 'cc-number', 'one-time-code'):
+        run(f"document.getElementById('before').setAttribute('autocomplete', '{hint}')")
+        assert run('globalThis.__akdbxContent.probe().roles') == ['password']
 
 
 def test_tel_national_checks_the_exact_token_type_and_digits_in_the_content_script(chrome):
