@@ -118,7 +118,7 @@ cannot identify the automation that ran.
 
 ## Interpret an empty wait
 
-Check that both the CLI and the broker are 0.102.4 or later and that
+Check that both the CLI and the broker are 0.102.5 or later and that
 broker status reports `sms_wait_diagnostics: true`.
 When supported, an empty `sms-wait` for a shortcut with
 `--source NAME` and `--since UNIX_TIME` or `--recent SECONDS` includes
