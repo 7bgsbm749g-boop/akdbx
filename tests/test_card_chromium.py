@@ -464,7 +464,9 @@ def test_a_page_shape_keeps_structure_and_reasons_and_never_a_value(chrome):
       number.setAttribute('aria-valuenow', '9'); number.setAttribute('aria-valuetext', 'September');""")
     response = capture(chrome)
     assert response['ok'] and response['reasons'] == ['field-hidden'], response
-    text = json.dumps(response)
+    # The random port can contain the same digits as the test card.
+    assert response['top_origin'] == response['frame_origin'] == 'https://' + urlsplit(chrome.url).netloc
+    text = json.dumps({k: v for k, v in response.items() if k not in ('top_origin', 'frame_origin')})
     for private in ('4111', 'jane@example.com', '123456789', 'data-private', 'aria-value', 'September'):
         assert private not in text
     target = response['shape']['target']
@@ -499,22 +501,44 @@ def test_page_shape_replays_address_tokens_without_numeric_section_names(chrome,
     assert shape_pin(chrome, request)['ok']
 
 
-@pytest.mark.parametrize('target_id, reason', [('s2', 'token-conflict'), ('codeEntry-0', 'field-place')])
-def test_page_shape_replay_can_use_a_reviewed_id_without_disclosing_it(chrome, target_id, reason):
+@pytest.mark.parametrize('target_id', ['s2', 'codeEntry-0', 'codeEntry-1'])
+def test_page_shape_replay_can_use_a_reviewed_id_without_disclosing_it(chrome, target_id):
     from page_shape_render import load, render
     if target_id == 's2':
         fixture = load(Path(__file__).parent / 'page_shapes' / 'identity-tel-national.json')
         page, request = render(fixture['shape']), fixture['request']
+        expected, position = fixture['reasons'], None
     else:
         page = PHONE_DIGITS
-        request = dict(kind='identity', field='tel', selector='#codeEntry-0', phone_digit=1, of_last=4)
+        expected, position = [], int(target_id[-1])
+        request = dict(kind='identity', field='tel', selector='#' + target_id, phone_digit=position + 1, of_last=4)
     focus = ';document.getElementById(' + json.dumps(target_id) + ')?.focus()'
     evaluate(chrome, 'document.body.innerHTML=' + json.dumps(page) + focus)
-    shape = capture(chrome, **request)['shape']
+    reply = capture(chrome, **request)
+    assert reply['reasons'] == expected
+    shape = reply['shape']
     assert shape['target']['attributes']['id'] == '[redacted]'
-    evaluate(chrome, 'document.body.innerHTML=' + json.dumps(render(shape, target_id=target_id)) + focus)
+    page = render(shape, target_id=target_id, target_index=position)
+    evaluate(chrome, 'document.body.innerHTML=' + json.dumps(page) + focus)
     assert shape['target']['attributes']['id'] == '[redacted]'
-    assert shape_pin(chrome, request).get('reason') == reason
+    pin = shape_pin(chrome, request)
+    assert pin['ok'] == (not reply['reasons'])
+    assert ([] if pin['ok'] else [pin.get('reason')]) == reply['reasons'][:1]
+
+
+def test_page_shape_keeps_the_style_refusal_without_any_resource_url(chrome):
+    from page_shape_render import render
+    evaluate(chrome, """document.body.innerHTML='<form><input id="tel" autocomplete="tel"><input id="other"></form>';
+        document.getElementById('other').style.maskImage='url("#private-1987-03-09")';
+        document.getElementById('tel').style.filter='url("#private-filter")';
+        document.getElementById('tel').focus()""")
+    request = dict(selector='#tel', kind='identity', field='tel')
+    reply = capture(chrome, **request)
+    assert reply['reasons'] == ['field-style']
+    assert all(marker not in json.dumps(reply) for marker in ('private-', 'url('))
+    evaluate(chrome, 'document.body.innerHTML=' + json.dumps(render(reply['shape'])) +
+             ";document.getElementById('tel').focus()")
+    assert shape_pin(chrome, request).get('reason') == 'field-style'
 
 
 @pytest.mark.parametrize('mutation,reason', [
@@ -909,7 +933,7 @@ def test_birth_date_parts_require_unambiguous_purpose_and_unchanged_empty_fields
     assert run("write('09')") == 'filled' and run("part.value === '09'")
 
 
-@pytest.mark.parametrize('change', ['reference', 'legend', 'group'])
+@pytest.mark.parametrize('change', ['reference', 'legend', 'group', 'spaced-role', 'title'])
 def test_birth_date_binding_rechecks_referenced_text_and_named_group_through_wrappers(chrome, change):
     run = content_world(chrome)
     run("""globalThis.api = globalThis.__akdbxContent;
@@ -922,14 +946,43 @@ def test_birth_date_binding_rechecks_referenced_text_and_named_group_through_wra
     if change == 'group':
         run("""document.querySelector('legend').remove();
             document.querySelector('fieldset').setAttribute('aria-label','Date of birth')""")
+    if change == 'spaced-role':
+        run("""part.parentElement.setAttribute('role','group ');
+            part.parentElement.setAttribute('aria-label','Date of birth')""")
+    if change == 'title':
+        run("part.removeAttribute('aria-labelledby');part.title='Day'")
     assert run('(async()=>!!(globalThis.key=await pin()))()')
     run({
         'reference': """document.getElementById('which').innerHTML='<span hidden>Day</span><img alt="Month">'""",
         'legend': "document.querySelector('legend').textContent='Expiration date'",
         'group': "document.querySelector('fieldset').setAttribute('aria-label','Valid through')",
+        'spaced-role': "part.parentElement.setAttribute('aria-label','Expiration date')",
+        'title': "part.title='Month'",
     }[change])
     assert run("api.fill(key,'identity',{value:'09',notify_page:true},30000)") == 'refused'
     assert run("part.value === ''") and run('pin()') is None
+
+
+@pytest.mark.parametrize('label', ['<img id="ref" alt="Day">', '<span id="ref" title="Day"> </span>',
+                                   '<textarea id="ref">Day</textarea>'])
+def test_birth_date_requires_actual_plain_text_on_external_references(chrome, label):
+    run = content_world(chrome)
+    run("document.body.innerHTML=" + json.dumps(label + '<input type="number" id="part" '
+        'autocomplete="bday-day" aria-labelledby="ref">') + ";document.getElementById('part').focus()")
+    assert run("""globalThis.__akdbxContent.pin('identity',{selector:'#part',field:'bday-day'},
+               location.href,location.href)""") is None
+
+
+def test_birth_date_empty_pattern_refuses_before_any_event(chrome):
+    run = content_world(chrome)
+    run("""globalThis.api=globalThis.__akdbxContent;
+        document.body.innerHTML='<input type="text" id="part" autocomplete="bday-day" pattern="">';
+        globalThis.part=document.getElementById('part');
+        globalThis.count=0;part.oninput=()=>count++;part.focus()""")
+    assert run("""(async()=>!!(globalThis.key=await api.pin('identity',{selector:'#part',field:'bday-day'},
+               location.href,location.href)))()""")
+    assert run("api.fill(key,'identity',{value:'09',notify_page:true},30000)") == 'refused'
+    assert run("count===0 && part.value===''")
 
 
 def test_native_birth_date_probe_uses_the_same_step_base_as_the_cleared_input(chrome):
@@ -1015,6 +1068,8 @@ def test_editable_birth_segments_need_one_confirmed_beforeinput_and_never_paint_
         "part.removeAttribute('aria-label'); part.setAttribute('aria-labelledby','name'); part.setAttribute('placeholder','DD')",
         "part.removeAttribute('aria-label'); part.setAttribute('aria-labelledby','which'); "
         "part.insertAdjacentHTML('beforebegin','<span id=\"which\" aria-label=\"Month\">Day</span>')",
+        "part.setAttribute('aria-labelledby','part icon'); "
+        "part.insertAdjacentHTML('beforebegin','<img id=\"icon\" alt=\"Month\">')",
         "part.parentElement.contentEditable='true'", "part.parentElement.style.opacity=0",
     ):
         assert run('setup();' + change + ';write()') == 'no-pin', change

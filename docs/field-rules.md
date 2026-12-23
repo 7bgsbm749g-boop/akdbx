@@ -66,6 +66,8 @@ constraints again at delivery. A different part, a conflicting token, an
 expiry label, an existing value or a partially entered number or date
 stops the fill. A cleared native input can still have a default value
 that determines which steps are valid. The pin checks that value too.
+On a text or telephone input an empty `pattern` rules out every
+nonempty value. The pin tests this constraint before writing.
 
 For a missing hint or `on`, verify the date of birth label and supply a
 matching `--field-purpose`. For `off`, also supply `--allow-autocomplete-off`.
@@ -76,7 +78,8 @@ Check the visible purpose even with a matching token. A token can identify
 a native input with a localized label. The broker cannot interpret all
 languages. It refuses conflicting part names and English expiry or
 validity cues such as `Valid through`. This can also refuse a legitimate
-date field that uses the word `valid`. The pin checks the closest named
+date field that uses the word `valid`. A native input with no other
+label can take its name from its `title`. The pin checks the closest named
 `fieldset` or `role="group"` and checks it again at delivery. It skips
 unnamed wrappers and refuses if the search needs more than eight groups.
 Other headings and CSS-generated text are outside this check.
@@ -87,7 +90,8 @@ and an unambiguous accessible part label needs an explicit purpose and
 The placeholder alone cannot label an editable segment. Use the segment's
 own `aria-label` or an `aria-labelledby` reference to plain text. A
 self-reference can include the segment's own label. Other references must
-point to plain text with no child elements or separate ARIA name. These
+point to nonempty plain text with no child elements or separate ARIA name.
+An image or a form control cannot supply this text. These
 checks cannot reproduce every name a screen reader can compute.
 The pin sends one
 cancelable `beforeinput` event containing only that part. The widget must
@@ -164,7 +168,10 @@ This protects short date parts when capturing an unrelated field. The
 capture keeps numeric lengths, tab order and standard `address-line` and
 `address-level` tokens. A section name with digits becomes `section-redacted`.
 Numeric patterns and IDs lose detail. For replay, a reviewed fixture can
-supply its own target ID to `render` if the original ID was redacted.
+supply its own target ID to `render` if the original ID was redacted, and
+the position of the target among the other controls for a digit challenge.
+Computed styles that contain a URL are redacted. Fixture replay uses local
+effects to reproduce the style refusal without loading the resource.
 Names, ids and labels can still carry page text,
 so a person reads every shape before it becomes a fixture: keep the raw capture
 in the evidence store, remove anything personal, and commit only the reviewed

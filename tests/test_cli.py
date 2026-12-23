@@ -803,7 +803,8 @@ def test_page_shape_cli_redacts_mixed_forms_from_older_brokers(monkeypatch, caps
         shape = dict(matches=1, target={'attributes': {'id': 'part-09', 'autocomplete': field}},
                      ancestors=[{'attributes': {'aria-label': '1987-03-09'}}],
                      form=[{'attributes': {'data-testid': 'day-09', 'autocomplete': 'section-3 address-level1'}}],
-                     hit={'attributes': {'name': 'month-０３'}})
+                     hit={'attributes': {'name': 'month-０３'},
+                          'style': {'clip-path': 'url("#private-09")', 'width': '92px'}})
         return dict(ok=True, shape=shape, reasons=[], frame_origin='https://example.test',
                     top_origin='https://example.test')
 
@@ -820,6 +821,8 @@ def test_page_shape_cli_redacts_mixed_forms_from_older_brokers(monkeypatch, caps
         (shape['hit'], 'name')])
     assert shape['target']['attributes']['autocomplete'] == field
     assert shape['form'][0]['attributes']['autocomplete'] == 'section-redacted address-level1'
+    assert 'private-' not in output.out and 'url(' not in output.out
+    assert shape['hit']['style']['width'] == '92px'
 
 
 @pytest.mark.parametrize('protocol', [None, True, '1', 0, 1])

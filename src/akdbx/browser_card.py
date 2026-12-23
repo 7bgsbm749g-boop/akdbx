@@ -294,7 +294,7 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
     probe.min = el.getAttribute('aria-valuemin') || '';
     probe.max = el.getAttribute('aria-valuemax') || '';
     if (!probe.validity.valid) return null;
-    if (el.pattern && ['tel','text'].includes(type)) {
+    if (el.hasAttribute('pattern') && ['tel','text'].includes(type)) {
       probe.type = type;
       probe.pattern = el.pattern;
       if (probe.validity.patternMismatch) return null;

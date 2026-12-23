@@ -108,8 +108,10 @@ FIELD_RULES = r'''(() => {
         if (!labels[0]) return null;
         labels.push(labels[0]);
       } else {
-        // Descendants can hide text or supply another part via alt text.
-        if (ref.childElementCount || ref.matches('[aria-label],[aria-labelledby]')) return null;
+        // Only a plain text label can stand on its own. An image, a form
+        // control or a descendant can supply a different accessible name.
+        if (ref.childElementCount || 'value' in ref || ref.isContentEditable || !ref.textContent.trim() ||
+            ref.matches('[aria-label],[aria-labelledby],[alt]')) return null;
         labels.push(ref.textContent);
       }
     }
@@ -128,11 +130,14 @@ FIELD_RULES = r'''(() => {
     if (!labels || el.labels?.length > 8) return null;
     // Only native inputs can take a name from a placeholder. A generic
     // editable segment needs its own accessible part label.
-    if (el instanceof HTMLInputElement)
-      labels.push(...Array.from(el.labels || [], label => label.textContent), attr('placeholder'));
+    if (el instanceof HTMLInputElement) {
+      labels.push(...Array.from(el.labels || [], label => label.textContent));
+      if (!labels.some(label => label?.trim())) labels.push(attr('title'));
+      labels.push(attr('placeholder'));
+    }
     // A presentation wrapper can sit between the part and the named date
     // group. Bind the nearest name without interpreting unrelated headings.
-    const groups = 'fieldset,[role=group]';
+    const groups = 'fieldset,[role~=group i]';
     let context = [];
     for (let group = el.closest(groups), n = 0; group; group = group.parentElement?.closest(groups)) {
       if (++n > 8) return null;

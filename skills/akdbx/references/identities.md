@@ -352,9 +352,9 @@ Some forms use editable numeric `role="spinbutton"` segments. These need
 a matching `--field-purpose`, an unambiguous accessible label, an empty segment or
 its own `DD`, `MM` or `YYYY` placeholder, and a stable selector such as
 `[role="spinbutton"][aria-label^="day" i]`. Focus the segment first.
-The segment can name itself or reference plain text. An external label
-must have no child elements or separate ARIA name. A placeholder alone
-cannot identify a part.
+The segment can name itself or reference nonempty plain text. An external
+label must have no child elements or separate ARIA name. An image, a form
+control or a placeholder alone cannot identify a part.
 Use `--notify-page` on the fill only when the site's edit handlers are
 authorized to run. A segment receives one `beforeinput` event for that
 part. The widget must consume it and show the same number in its text

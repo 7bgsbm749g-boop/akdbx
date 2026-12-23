@@ -94,7 +94,7 @@ def _attribute(name, value):
 
 
 def sanitize(shape):
-    """Filter attributes before returning a shape and before printing a legacy broker's reply."""
+    """Filter each node before returning a shape and before printing a legacy broker's reply."""
     if shape is None:
         return True
     if not isinstance(shape, dict) or any(not isinstance(shape.get(k, []), list) for k in ('ancestors', 'form')):
@@ -106,6 +106,13 @@ def sanitize(shape):
             return False
         node['attributes'] = {name: _attribute(name, value) for name, value in node['attributes'].items()
                               if name in ATTRIBUTES and isinstance(value, str)}
+        # A computed filter, clip or mask URL can contain a private query
+        # even when none of the element's attributes contain that text.
+        if 'style' in node:
+            if not isinstance(node['style'], dict):
+                return False
+            node['style'] = {name: '[redacted]' if 'url(' in value.lower() else value
+                             for name, value in node['style'].items() if name in STYLES and isinstance(value, str)}
     return True
 
 
