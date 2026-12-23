@@ -82,7 +82,17 @@ The pin is single use and expires after 30 seconds. It refuses unless:
   (no child elements), and not a password, textarea, select or editable element;
 - its rendered text, trimmed of surrounding blanks, is one non-empty token of at
   most 4096 characters with no space, line break, control or invisible character;
+- the text is on screen and uncovered. From 0.102.8 (fill extension 0.32.6) one
+  line may be cut off at its end by its box: the pin needs the start of the
+  line, at least eight font sizes wide, and reads the whole value;
 - it is a text read pin: a QR read pin (`--qr`) is for `capture-totp --qr` only.
+
+**A key shortened in the middle ("start…end", 0.102.8).** Such a page draws two
+cut-off copies and lays a see-through full copy over them for selection. Pin
+the leaf that draws the start: the first of the shortened copies, whose box
+starts at the left edge of the field. A leaf is on the wrong layer when its
+colour is transparent or a `clip-path` hides it. Compare the receipt's
+`length` with the length of the site's keys.
 
 ## 2. Capture into an explicit entry
 

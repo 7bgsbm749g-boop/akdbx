@@ -172,6 +172,12 @@ PAGES = {
         <table><tr><th>IP Address</th><th>Description</th></tr>
         <tr><td>192.0.2.1</td><td>192.0.2.2</td></tr></table></section>""",
     '/secret': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<p>Copy it now.</p><code id="secret" tabindex="0">{SECRET}</code>',
+    # A long key shortened in the middle, with a see-through full copy over it for selection.
+    '/secret-shortened': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<a role="button" tabindex="0" style="display:block;'
+                          'position:relative;width:320px;white-space:nowrap"><span aria-hidden="true" style="display:flex;'
+                          f'pointer-events:none"><span id="secret" style="width:150px;overflow:hidden">{SECRET}</span>…'
+                          f'<span style="width:150px;overflow:hidden;direction:rtl">{SECRET}</span></span><span style="position:'
+                          f'absolute;inset:0;overflow:hidden;color:transparent">{SECRET}</span></a>'),
     # A setup key in an element that is not focusable (GitHub shows its key in a <div>): the
     # extension's read pin focuses it itself (fill extension 0.25.0). Two matches and an opaque cover refuse.
     '/secret-plain': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<p>Copy it now.</p><div id="secret">{SECRET}</div>',
@@ -1387,6 +1393,15 @@ def test_secret_capture_reads_the_focused_secret_through_the_extension(harness):
     assert harness.broker.dispatch(dict(action='fill', handle=search(harness.broker), mode='password',
                                         target=pin['target'], target_protocol=1))['ok'] is False
     assert harness.broker.extension.take(pin['target'], 'read') is None
+
+
+def test_secret_capture_reads_all_of_a_key_that_the_page_shortens(harness):
+    lab = harness.lab
+    url = lab.navigate('/secret-shortened')
+    harness.focus('secret')
+    pin = read_pin(harness, url)
+    assert pin['ok'], pin
+    assert read_value(harness, pin) == sha(SECRET)
 
 
 def test_secret_capture_refuses_selected_and_changed_secrets(harness):

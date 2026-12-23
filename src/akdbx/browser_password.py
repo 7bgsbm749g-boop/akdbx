@@ -387,18 +387,56 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
       shown(r);
   };
   // The text itself must be on screen and hit-test to the element at its
-  // start, centre and end, in an opaque colour: clipping, covers, indents
+  // start, centre and end, in an opaque colour: a clipped start, covers, indents
   // and pointer-transparent tricks then refuse rather than read unseen text.
   // A Range is measured only; the document selection is never changed.
+  const opaque = value => !/^(?:transparent|rgba\([^)]*,\s*0(?:\.0*)?\))$/.test(value.trim());
+  // A see-through layer that holds exactly the same text, laid over shortened
+  // text so that a person can select all of it, does not cover the text.
+  const sameTextLayer = e => {
+    if (isInput || !(e instanceof HTMLElement) || e instanceof HTMLInputElement || e.childElementCount || innerText.call(e) !== innerText.call(element)) return false;
+    const s = getComputedStyle(e), unpainted = p => ['none', 'normal'].includes(getComputedStyle(e, p).content);
+    return !opaque(s.color) && !opaque(s.webkitTextFillColor || s.color) && !opaque(s.backgroundColor) && s.backgroundImage === 'none' &&
+      (s.backdropFilter || 'none') === 'none' && unpainted('::before') && unpainted('::after');
+  };
   const hit = (x, y) => {
     const found = document.elementFromPoint(x, y);
-    return found === element || !isInput && element.contains(found);
+    return found === element || !isInput && element.contains(found) || sameTextLayer(found);
   };
-  const opaque = value => !/^(?:transparent|rgba\([^)]*,\s*0(?:\.0*)?\))$/.test(value.trim());
   // The last whole pixel at the end of a text box. Chromium hit-tests a box only
   // up to round(right) - 1: with a fractional right edge below .5 (an inline
   // <code> or <span> whose box ends with the text), right - 1 falls outside it.
   const end = t => Math.round(t.right) - 1.5;
+  // One line of left-to-right text that a box with hidden or scrolled overflow
+  // cuts off at its end, as pages show a long key in a short field. The part on
+  // screen must hold the start of the line, be at least eight font sizes wide
+  // and hit-test to the element all along. null: no box cuts the text off at its
+  // end, so the full check applies. A cut at the start or by the window's edge,
+  // a second line and a clip-path keep refusing.
+  const cutOff = rects => {
+    if (!rects.length) return null;
+    // text-overflow: ellipsis gives the whole line and its shown part, from one start.
+    const t = rects.reduce((a, b) => b.right > a.right ? b : a);
+    if (!rects.every(q => Math.abs(q.left - t.left) < 1 && Math.abs(q.top - t.top) < 1 && Math.abs(q.bottom - t.bottom) < 1)) return null;
+    let left = 0, top = 0, right = Infinity, bottom = innerHeight;
+    for (let e = element; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+      const s = getComputedStyle(e), b = e.getBoundingClientRect(), clips = v => ['hidden', 'clip', 'auto', 'scroll'].includes(v);
+      if (['inline', 'contents'].includes(s.display)) continue;
+      if (clips(s.overflowX)) {
+        left = Math.max(left, b.left + e.clientLeft);
+        right = Math.min(right, b.left + e.clientLeft + e.clientWidth);
+      }
+      if (clips(s.overflowY)) {
+        top = Math.max(top, b.top + e.clientTop);
+        bottom = Math.min(bottom, b.top + e.clientTop + e.clientHeight);
+      }
+    }
+    if (t.right <= right + 1) return null;
+    const s = getComputedStyle(element), from = t.left + 1, to = Math.round(right) - 1.5;
+    return s.direction === 'ltr' && s.writingMode === 'horizontal-tb' && right <= innerWidth && t.height > 0 &&
+      t.left >= left - 1 && t.top >= top - 1 && t.bottom <= bottom + 1 && to - from >= 8 * parseFloat(s.fontSize) &&
+      Array.from({length: 9}, (_, i) => from + (to - from) * i / 8).every(x => hit(x, t.top + t.height / 2));
+  };
   const shown = r => {
     const s = getComputedStyle(element);
     if (!opaque(s.color) || !opaque(s.webkitTextFillColor || s.color) || parseFloat(s.fontSize) < 4 ||
@@ -408,6 +446,8 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
       const range = document.createRange();
       range.selectNodeContents(element);
       rects = [...range.getClientRects()];
+      const cut = cutOff(rects);
+      if (cut !== null) return cut;
     }
     return rects.length > 0 && rects.every(t => t.width > 0 && t.height > 0 && t.left >= 0 && t.top >= 0 &&
       t.right <= innerWidth && t.bottom <= innerHeight && t.left >= r.left - 1 && t.right <= r.right + 1 &&

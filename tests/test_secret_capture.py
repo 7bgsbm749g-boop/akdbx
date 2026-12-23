@@ -43,6 +43,22 @@ SECRET_PAGE = STYLE + f'''<p>Copy it now. You will not see it again.</p>
 <code id=clipped style="clip-path:inset(50%)">{VALUE}</code>
 <code id=indented style="overflow:hidden;text-indent:-9999px">{VALUE}</code>
 <code id=halfclip style="clip-path:inset(0 0 0 60%)">{VALUE}</code>
+<div style="width:180px;overflow:hidden"><code id=cutoff style="white-space:nowrap;width:max-content">{VALUE}</code></div>
+<code id=cutself style="white-space:nowrap;width:180px;overflow:hidden;text-overflow:ellipsis">{VALUE}</code>
+<div style="width:180px;overflow:hidden"><code id=cutstart style="white-space:nowrap;width:max-content;margin-left:-60px">{VALUE}</code></div>
+<div style="overflow:hidden;width:200vw"><code id=cutwindow style="white-space:nowrap;margin-left:calc(100vw - 180px)">{VALUE}</code></div>
+<div style="width:40px;overflow:hidden"><code id=cutshort style="white-space:nowrap;width:max-content">{VALUE}</code></div>
+<div style="width:180px;overflow:hidden;position:relative"><code id=cutcovered style="white-space:nowrap;width:max-content">{VALUE}</code>
+<div style="position:absolute;top:0;bottom:0;left:60px;width:40px;background:#fff"></div></div>
+<div id=middle style="position:relative;width:320px;white-space:nowrap"><span aria-hidden=true style="display:flex;margin:0;pointer-events:none">
+<span class=start style="margin:0;width:150px;overflow:hidden">{VALUE}</span><span style="margin:0">…</span><span style="margin:0;width:150px;overflow:hidden;direction:rtl">{VALUE}</span></span>
+<span style="margin:0;position:absolute;inset:0;overflow:hidden;color:transparent">{VALUE}</span></div>
+<div id=middleother style="position:relative;width:320px;white-space:nowrap"><span aria-hidden=true style="display:flex;margin:0;pointer-events:none">
+<span class=start style="margin:0;width:150px;overflow:hidden">{VALUE}</span><span style="margin:0">…</span><span style="margin:0;width:150px;overflow:hidden;direction:rtl">{VALUE}</span></span>
+<span style="margin:0;position:absolute;inset:0;overflow:hidden;color:transparent">{OTHER}</span></div>
+<div id=middlepainted style="position:relative;width:320px;white-space:nowrap"><span aria-hidden=true style="display:flex;margin:0;pointer-events:none">
+<span class=start style="margin:0;width:150px;overflow:hidden">{VALUE}</span><span style="margin:0">…</span><span style="margin:0;width:150px;overflow:hidden;direction:rtl">{VALUE}</span></span>
+<span style="margin:0;position:absolute;inset:0;overflow:hidden;color:transparent;background:#fff">{VALUE}</span></div>
 <code id=clear style="color:transparent">{VALUE}</code>
 <code id=tiny style="font-size:0.5px">{VALUE}</code>
 <input id=masked readonly style="-webkit-text-security:disc" value="{VALUE}">'''
@@ -142,7 +158,8 @@ def clean(*responses):
     return True
 
 
-@pytest.mark.parametrize('selector,how', [('#secret', 'focus'), ('#twin', 'focus'), ('#tok', 'focus')])
+@pytest.mark.parametrize('selector,how', [('#secret', 'focus'), ('#twin', 'focus'), ('#tok', 'focus'),
+                                          ('#cutoff', 'focus'), ('#cutself', 'focus'), ('#middle .start', 'focus')])
 def test_capture_saves_protected_field_and_returns_receipt_only(env, selector, how, caplog, capsys):
     caplog.set_level(logging.DEBUG)
     fid = open_page(env)
@@ -195,7 +212,7 @@ def test_capture_into_existing_entry_requires_exact_metadata_origin_and_replace(
 
 @pytest.mark.parametrize('selector', ['#multi', '#spaced', '#empty', '#invisible', '#transparent', '#wrapper', '#writable',
                                       '#covered', '#clipped', '#indented', '#halfclip', '#clear', '#tiny', '#masked',
-                                      '.dup', '#pw', '#missing'])
+                                      '#cutstart', '#cutwindow', '#cutshort', '#middleother .start', '#middlepainted .start', '#cutcovered', '.dup', '#pw', '#missing'])
 def test_unsafe_elements_refuse_at_pin(env, selector):
     fid = open_page(env)
     point(env, fid, selector if selector not in ('.dup', '#missing') else '#secret')
