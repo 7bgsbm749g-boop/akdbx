@@ -3751,6 +3751,8 @@ def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
     in_list = (wrap + 'document.getElementById("ip").setAttribute("aria-label", "IP Address");'
                'document.querySelector("main").append(box.parentElement);')
     assert set(controls(in_list)['controls']) == form
+    banner = ('box.remove(); backdrop.style.cssText += "inset:auto;left:0;top:0;width:100%;height:120px";'
+              'document.querySelector("main").insertAdjacentHTML("beforeend", "<button style=position:fixed;bottom:0>Edit</button>");')
     password_only = 'box.innerHTML = "<h3>Add IP</h3><div>Password</div><input type=password>";'
 
     for reason, changes in {
@@ -3762,9 +3764,12 @@ def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
                                   'box.querySelector("h3").outerHTML = "<button>Edit IP</button>"',
                                   'box.querySelector("h3").remove()',
                                   'box.querySelector("h3").remove(); name.before("Edit IP"); name.placeholder = "Name"',
-                                  'box.innerHTML = "<div>Edit IP</div><input placeholder=IP><button>Save Changes</button>"',
+                                  'box.innerHTML = "<div>Edit IP</div><div><input placeholder=IP></div><input placeholder=Name>"',
                                   in_list + 'box.querySelector("h3").outerHTML = "<div>Edit IP</div>"',
                                   in_list + 'box.querySelector("h3").remove()',
+                                  # The title belongs to a panel behind the one with the fields.
+                                  'box.querySelector("h3").insertAdjacentHTML("afterend",'
+                                  '"<b style=position:absolute;left:0;top:0;width:100%;height:60px>Edit IP</b>")',
                                   'box.querySelector("h3").innerHTML = "<b>Add</b> IP address <button>Close</button>"',
                                   'box.querySelector("h3").innerHTML = "Add IP <a href=#>range</a>"',
                                   'box.querySelector("h3").outerHTML = "<div>Edit IP</div><p>For a new address use <b>Add IP</b>.</p>"',
@@ -3778,6 +3783,13 @@ def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
                                  'ip.insertAdjacentHTML("afterend", "<button>to remove</button>")',
                                  'ip.insertAdjacentHTML("afterend", "<i aria-hidden=true>to remove</i>")',
                                  password_only,
+                                 'ip.disabled = true',
+                                 # A placeholder does not override the label or the row.
+                                 'ip.placeholder = "IP Address"; ip.parentElement.previousSibling.textContent = "IP Address to remove"',
+                                 'ip.placeholder = "IP Address"; ip.parentElement.previousSibling.innerHTML = "<label for=ip>IP Address to remove</label>"',
+                                 # A field in a banner over Add IP, with a usable Edit button.
+                                 banner + 'backdrop.innerHTML = "<input>"',
+                                 banner + 'backdrop.innerHTML = "<input type=password>"',
                                  'ip.setAttribute("aria-label", "Server")',
                                  'ip.id = ""; ip.setAttribute("aria-labelledby", "a b");'
                                  'ip.parentElement.previousSibling.innerHTML = "<i id=a>IP address</i> <i id=b>to remove</i>"'],
@@ -3787,19 +3799,23 @@ def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
                                  cover_ip + 'document.querySelector("main").append(box.parentElement)'],
         'ip-dialog-hidden': ['box.setAttribute("aria-hidden", "true")'],
         'ip-dialog-frame': ['box.innerHTML = "<iframe></iframe>"',
-                            'box.outerHTML = "<iframe style=\'position:fixed;inset:0;z-index:12\'></iframe>"'],
+                            'box.outerHTML = "<iframe style=\'position:fixed;inset:0;z-index:12\'></iframe>"',
+                            banner + 'backdrop.innerHTML = "<iframe style=width:100%;height:100%></iframe>"'],
         # Something else covers the list, or the form is not in front of it.
         'ip-overlay-unrecognized': ['box.remove()',
                                     'box.style.zIndex = 9',
+                                    # The list's own rules match these forms, but nothing confirms the overlay.
+                                    in_list + 'box.querySelector("h3").outerHTML = "<div>Edit IP</div>";'
+                                    'box.style.position = "relative"; box.parentElement.style.cssText = ""',
+                                    in_list + 'box.querySelector("h3").outerHTML = "<div>Edit IP</div>";'
+                                    'document.body.insertAdjacentHTML("beforeend", "<i style=position:fixed;left:0;top:0;width:150px;height:140px;z-index:99></i>")',
                                     'backdrop.style.cssText += "inset:auto;left:0;top:0;width:150px;height:140px"'],
     }.items():
         for change in changes:
             assert controls(change) == dict(ok=False, reason=reason), change
     assert set(controls('backdrop.remove()')['controls']) == {'add_ip'}
     # A banner over Add IP is not a form. The list's own button stays usable.
-    assert set(controls('box.remove(); backdrop.style.cssText += "inset:auto;left:0;top:0;width:100%;height:120px";'
-                        'document.querySelector("main").insertAdjacentHTML("beforeend",'
-                        '"<button style=position:fixed;bottom:0>Edit</button>")')['controls']) == {'edit'}
+    assert set(controls(banner)['controls']) == {'edit'}
 
     # A declared dialog. A label drawn over its own field passes the click on to the field.
     dialog = """document.body.innerHTML = `<main><h1>Whitelisted IPs</h1><button>Add IP</button></main>

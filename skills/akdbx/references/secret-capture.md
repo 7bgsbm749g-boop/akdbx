@@ -226,7 +226,8 @@ control or a false `ip_listed` as unconfirmed. Never infer that an IP is absent.
   overlay must lie in front of the covered Add IP button, start with the title
   Add IP and hold exactly one IP field, which must itself be in front. Ignore
   `ip_listed` while the form is open. Only controls in view are returned. Stop
-  if `save` is missing after the fields are filled.
+  if a form is returned without `ip`, or if `save` is missing after the fields
+  are filled.
 * If the check returns `add_ip` again, or one of these codes, wait a few seconds
   and repeat the same check once. Then stop. Do not click `add_ip` again.
   `ip-dialog-frame` means a frame lies in front of the list.
@@ -237,8 +238,8 @@ control or a false `ip_listed` as unconfirmed. Never infer that an IP is absent.
   has a recognized IP address label.
   `ip-overlay-unrecognized` means something covers the Add IP button and no IP
   form was confirmed in front.
-* `ip-controls-obscured` means a control in the viewport failed the hit test.
-  Stop. Do not guess a point or submit.
+  `ip-controls-obscured` means a control in the viewport failed the hit test.
+  Do not guess a point or submit.
 * `key-label-ambiguous` means multiple possible labels or labelled lines.
   `key-ambiguous` means conflicting values or field associations.
   `key-field-layout` means the adjacent field contains unsupported content.

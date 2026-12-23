@@ -275,8 +275,8 @@
       !label.contains(top.closest("a,button,input,select,textarea,summary,[role],[tabindex],[contenteditable]")))};
   }
 
-  // The text nodes in el that show a word on screen, also in buttons and in aria-hidden parts: any of them can
-  // change what a label means. The text in a textarea is its value.
+  // The text nodes in el whose own element is rendered and that hold a word, also in buttons and in aria-hidden
+  // parts: any of them can change what a label means. The text in a textarea is its value.
   function dashboardWords(el) {
     const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), words = [];
     while (text.nextNode()) {
@@ -305,16 +305,17 @@
       }
       return layer && (layer.contains(cover) || document.elementsFromPoint(at.x, at.y).includes(cover)) ? layer : null;
     };
-    // A field without a linked label is named by the nearest wrapper with any words, if it is the only field there.
+    // The first name that a field has: its linked text, the words of the nearest wrapper with any if it is the only
+    // field there, or its placeholder. A later one never overrides an earlier one that says something else.
     const texts = el => {
       const refs = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).map(id => id && document.getElementById(id));
-      const linked = [refs.filter(Boolean).map(ref => ref.innerText).join(" "), el.getAttribute("aria-label"),
-                      ...Array.from(el.labels || [], l => l.innerText)].filter(Boolean);
-      if (linked.length) return [...linked, el.placeholder].filter(Boolean);
+      const linked = refs.filter(Boolean).map(ref => ref.innerText).join(" ") || el.getAttribute("aria-label") ||
+        Array.from(el.labels || [], l => l.innerText).join(" ");
+      if (linked) return [linked];
       let row = el.parentElement;
       while (row && !dashboardText(row)) row = row.parentElement;
       const alone = row?.querySelectorAll("input:not([type=hidden]),textarea,select").length === 1;
-      return [el.placeholder, alone && dashboardText(row)].filter(Boolean);
+      return [alone ? dashboardText(row) : el.placeholder];
     };
     const usable = el => dashboardVisible(el) && !el.matches(":disabled,[aria-disabled=true]");
     const inFront = [...document.querySelectorAll("input,textarea,iframe")].filter(overlayOf);
@@ -331,7 +332,7 @@
     const title = el => /^add ip(?: address)?$/.test(dashboardText(el));
     let named = dashboardWords(layer).find(node => !node.parentElement.closest("a,button,[role=button]"))?.parentElement;
     while (named && named !== layer && !title(named)) named = named.parentElement;
-    if (!named || named === layer ||
+    if (!named || named === layer || dashboardHit(named)?.front === false ||
         ![...layer.querySelectorAll("h1,h2,h3,h4,h5,h6,legend,[role=heading]")].every(el => !dashboardText(el) || title(el))) {
       return {reason: "ip-dialog-unsupported"};
     }
@@ -464,9 +465,10 @@
     const covered = addButtons.filter(el => dashboardHit(el)?.front === false);
     const over = listPage && rows !== 1 && covered.length === 1 ? overlayControls(covered[0], heading, ip) : null;
     if (over?.controls) return over;
-    // A refused form is final, also when the list's own rules match its fields. Without any form the list's own
-    // Edit button stays usable.
-    if (over && (!Object.keys(controls).length || over.reason !== "ip-overlay-unrecognized")) return over;
+    // A refusal is final, also when the list's own rules match the fields of a form. Only the list's own Edit button
+    // stays usable, and only while no field or frame lies in front.
+    const listed = Object.keys(controls);
+    if (over && !(over.reason === "ip-overlay-unrecognized" && listed.length && listed.every(role => role === "edit"))) return over;
     if (!Object.keys(controls).length && rows !== 1) {
       if (rows > 1 || [...matches.values()].includes(null)) return {reason: "ip-controls-ambiguous"};
       // An unbound form never reached the hit test. Scrolling cannot bind it.
