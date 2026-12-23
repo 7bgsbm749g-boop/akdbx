@@ -1,4 +1,5 @@
 """Only synthetic account data and an in-memory HTTPS transport."""
+import http.client
 import json
 import ssl
 from urllib.parse import parse_qs
@@ -16,6 +17,35 @@ XML = b'''<?xml version="1.0" encoding="UTF-8"?>
 <CommandResponse Type="namecheap.domains.getList">
 <DomainGetListResult><Domain Name="synthetic.invalid"/></DomainGetListResult>
 <Paging><TotalItems>1</TotalItems></Paging></CommandResponse></ApiResponse>'''
+
+# The reply structure of a public SDK test sample, with a lower-case command name:
+# https://github.com/namecheap/go-namecheap-sdk/blob/master/namecheaptest/fixtures/domains_getList.xml
+SAMPLE = b'''<?xml version="1.0" encoding="utf-8"?>
+<ApiResponse Status="OK" xmlns="http://api.namecheap.com/xml.response">
+\t<Errors />
+\t<Warnings />
+\t<RequestedCommand>namecheap.domains.getlist</RequestedCommand>
+\t<CommandResponse Type="namecheap.domains.getList">
+\t\t<DomainGetListResult>
+\t\t\t<Domain ID="1" Name="one.invalid" User="user" Created="06/02/2021" Expires="06/02/2022" IsExpired="false" />
+\t\t\t<Domain ID="2" Name="two.invalid" User="user" Created="06/02/2021" Expires="06/02/2022" IsExpired="false" />
+\t\t</DomainGetListResult>
+\t\t<Paging>
+\t\t\t<TotalItems>2</TotalItems>
+\t\t\t<CurrentPage>1</CurrentPage>
+\t\t\t<PageSize>20</PageSize>
+\t\t</Paging>
+\t</CommandResponse>
+\t<Server>SERVER</Server>
+\t<GMTTimeDifference>--4:00</GMTTimeDifference>
+\t<ExecutionTime>0.011</ExecutionTime>
+</ApiResponse>'''
+
+
+def api_error(errors, status=b'ERROR'):
+    return (b'<?xml version="1.0" encoding="utf-8"?>\n<ApiResponse Status="' + status
+            + b'" xmlns="http://api.namecheap.com/xml.response">\n  <Errors>' + errors
+            + b'</Errors>\n  <Warnings />\n  <RequestedCommand />\n</ApiResponse>')
 
 
 def test_page_cli_withholds_unexpected_reply(monkeypatch, capsys):
@@ -56,8 +86,8 @@ def api(monkeypatch):
             return self
 
         def read(self, size):
-            if self.data is None:
-                raise ValueError(KEY)
+            if isinstance(self.data, Exception):
+                raise self.data
             return self.data[:size]
 
         def close(self):
@@ -80,7 +110,16 @@ def test_domains_count_and_one_use(api, monkeypatch, capsys):
     assert all(s not in json.dumps(log) for s in [IP, KEY, 'SyntheticLogin', 'synthetic.invalid'])
 
 
-@pytest.mark.parametrize('problem', ['origin', 'owner', 'protected', 'marker', 'field', 'ip', 'command', 'budget'])
+@pytest.mark.parametrize('data', [
+    SAMPLE, SAMPLE.replace(b'getlist', b'getList'), SAMPLE.replace(b'"namecheap.domains.getList"', b'"namecheap.domains.getlist"')])
+def test_command_name_is_compared_without_case(api, data):
+    broker, _, _, transport, _, req = api
+    transport.data = data
+    assert broker.dispatch(req) == dict(ok=True, total=2)
+
+
+@pytest.mark.parametrize('problem', [
+    'origin', 'owner', 'protected', 'marker', 'field', 'ip', 'command', 'handle', 'disconnected', 'budget'])
 def test_refuses_before_transport(api, problem, monkeypatch):
     broker, entry, fields, _, calls, req = api
     if problem == 'origin':
@@ -97,24 +136,79 @@ def test_refuses_before_transport(api, problem, monkeypatch):
         req['client_ip'] += '&Command=extra'
     elif problem == 'command':
         req['command'] = 'extra'
-    else:
+    elif problem == 'handle':
+        broker._resolve(req['handle'])
+    elif problem == 'budget':
         monkeypatch.setattr(broker.fill_approvals, 'hold', lambda action, entry: (None, dict(ok=False)))
-    assert not broker.dispatch(req)['ok']
+    result = broker.dispatch(req, delivery_ready=lambda: problem != 'disconnected')
+    if problem == 'budget':
+        assert result == dict(ok=False)
+    else:
+        login = problem in {'origin', 'owner', 'protected', 'marker', 'field'}
+        assert result == dict(ok=False, error='Namecheap request refused or unavailable',
+                              reason='api-login' if login else 'api-not-sent')
     assert not calls
 
 
-@pytest.mark.parametrize('status, data', [
-    (302, XML), (500, KEY.encode()), (200, None), (200, b'invalid'), (200, XML.replace(b'OK', b'ERROR')),
-    (200, XML.replace(b'getList', b'other')), (200, XML + b' ' * nc.MAX_BODY),
-    (200, XML.replace(b'<Errors/>', b'<Errors><Error>private</Error></Errors>')),
-    (200, XML.replace(b'<ApiResponse', b'<!DOCTYPE test><ApiResponse')),
+@pytest.mark.parametrize('status, data, failure', [
+    (302, XML, dict(reason='api-http-status', http_status=302)),
+    (500, KEY.encode(), dict(reason='api-http-status', http_status=500)),
+    (200, TimeoutError(KEY), dict(reason='api-timeout')),
+    (200, ssl.SSLError(KEY), dict(reason='api-network')),
+    (200, http.client.IncompleteRead(KEY.encode()), dict(reason='api-network')),
+    (200, RuntimeError(KEY), {}),
+    (200, b'invalid', dict(reason='api-reply-format')),
+    (200, b'\xff' + XML, dict(reason='api-reply-format')),
+    (200, XML + b' ' * nc.MAX_BODY, dict(reason='api-reply-format')),
+    (200, XML.replace(b'<ApiResponse', b'<!DOCTYPE test><ApiResponse'), dict(reason='api-reply-format')),
+    (200, XML.replace(b'xml.response', b'other'), dict(reason='api-reply-format')),
+    (200, api_error(b'<Error Number="1010101">private</Error>'), dict(reason='api-error', error_number=1010101)),
+    (200, api_error(b'<Error Number="1">private</Error><Error Number="2"/>'), dict(reason='api-error', error_number=1)),
+    (200, api_error(b'<Error Number="1010101">private</Error>', b'OK'), dict(reason='api-error', error_number=1010101)),
+    (200, api_error(b'<Error Number="' + KEY.encode() + b'"/>'), dict(reason='api-error')),
+    (200, api_error(b'<Error Number="1234567890"/>'), dict(reason='api-error')),
+    (200, api_error(b'<Error>private</Error>'), dict(reason='api-error')),
+    (200, api_error(b''), dict(reason='api-error')),
+    (200, XML.replace(b'getList', b'other'), dict(reason='api-reply-command')),
+    (200, SAMPLE.replace(b'getlist', b'getlists'), dict(reason='api-reply-command')),
+    (200, SAMPLE.replace(b'"namecheap.domains.getList"', b'"namecheap.domains.check"'), dict(reason='api-reply-command')),
+    (200, SAMPLE.replace(b'<RequestedCommand>namecheap.domains.getlist</RequestedCommand>', b''),
+     dict(reason='api-reply-command')),
+    (200, XML.replace(b'<TotalItems>1<', b'<TotalItems>private<'), dict(reason='api-reply-total')),
+    (200, XML.replace(b'<TotalItems>1</TotalItems>', b''), dict(reason='api-reply-total')),
 ])
-def test_failure_receipts_are_fixed_and_logged(api, status, data):
+def test_failure_reasons_are_fixed_and_logged(api, monkeypatch, capsys, status, data, failure):
     broker, _, _, transport, calls, req = api
     transport.status, transport.data = status, data
-    assert broker.dispatch(req) == dict(ok=False, error='Namecheap request unconfirmed', delivery='uncertain')
+    replies = []
+
+    def route(socket, payload, **kw):
+        replies.append(broker.dispatch(payload))
+        return replies[-1]
+
+    monkeypatch.setattr(cli, 'request', route)
+    assert cli.main(['namecheap-domains', '--client-ip', IP, '--', req['handle']]) == 1
+    assert replies == [dict(ok=False, error='Namecheap request unconfirmed', delivery='uncertain', **failure)]
+    output = capsys.readouterr()
+    shown = json.loads(output.out)
+    assert shown == dict(ok=False, **failure) if failure else set(shown) == {'ok', 'error'}
+    assert not any(text in output.out + output.err for text in (KEY, 'private', IP, 'SyntheticLogin'))
     assert calls == ['/xml.response']
     assert broker.dispatch(dict(action='fill-log'))['lines'][0]['outcome'] == 'uncertain'
+
+
+@pytest.mark.parametrize('failure', [
+    dict(reason=KEY), dict(reason=[KEY]), dict(reason='api-error', extra=KEY), dict(reason='api-error', error_number=KEY),
+    dict(reason='api-error', error_number=10**9), dict(reason='api-error', error_number=True),
+    dict(reason='api-timeout', error_number=1), dict(reason='api-http-status', error_number=1), dict(reason='ip-layout'),
+    dict(error=KEY),
+])
+def test_domains_cli_withholds_unexpected_failure(monkeypatch, capsys, failure):
+    monkeypatch.setattr(cli, 'request', lambda *a, **kw: dict(dict(ok=False, error='x', delivery='uncertain'), **failure))
+    assert cli.main(['namecheap-domains', '--client-ip', IP, '--', 'handle']) == 1
+    output = capsys.readouterr()
+    assert set(json.loads(output.out)) == {'ok', 'error'}
+    assert KEY not in output.out + output.err
 
 
 @pytest.mark.parametrize('pin,reason', [
