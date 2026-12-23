@@ -174,7 +174,9 @@
     if (titles.length !== 1 || dialogs.length > 1) return null;
     const heading = titles[0];
     const boundary = "section,fieldset,article,dialog,[role=dialog],[role=region]";
-    const section = (heading.closest("h1,h2,h3,h4,h5,h6,[role=heading]") || heading).parentElement;
+    const labelledDialog = dialogs[0]?.contains(heading) && heading.id &&
+      dialogs[0].getAttribute("aria-labelledby") === heading.id && document.getElementById(heading.id) === heading;
+    const section = labelledDialog ? dialogs[0] : (heading.closest("h1,h2,h3,h4,h5,h6,[role=heading]") || heading).parentElement;
     if (!section || section === document.body) return null;
     const inSection = el => section.contains(el) && el.closest(boundary) === heading.closest(boundary);
     const point = el => {

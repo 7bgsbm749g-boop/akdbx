@@ -3375,6 +3375,11 @@ def test_namecheap_unrelated_controls_and_masked_key(harness):
         </div>`); true""")
     controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
     assert set(controls['controls']) == {'ip', 'password', 'save'}
+    lab.evaluate("""const dialog = document.querySelector('[role=dialog]');
+        dialog.setAttribute('aria-labelledby', 'ip-title');
+        dialog.querySelector('h2').outerHTML = '<header><h2 id="ip-title">Add IP</h2></header>'; true""")
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
+    assert set(controls['controls']) == {'ip', 'password', 'save'}
     lab.evaluate("""document.body.innerHTML = `<section><div><h2>API Key</h2><button>Edit</button></div>
         <div><h2>Whitelisted IPs</h2><button>Add IP</button><button form="other">Edit</button>
         <table><tr><th>IP Address</th><th>Description</th></tr><tr><td>192.0.2.2</td><td>
