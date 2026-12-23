@@ -215,6 +215,8 @@ jobs:
             tests/test_sms.py::test_independent_state_files_allow_lock_like_names \
             tests/test_sms.py::test_state_writer_refuses_a_file_replaced_between_open_and_lock \
             tests/test_sms.py::test_successful_state_save_needs_no_cleanup \
+            tests/test_sms.py::test_published_state_stays_active_when_finishing_the_save_fails \
+            tests/test_sms.py::test_failed_file_sync_preserves_the_active_registration \
             tests/test_sms.py::test_failed_first_state_save_leaves_no_empty_registry \
             tests/test_sms.py::test_receipt_and_source_edits_cannot_replace_each_others_writes \
             tests/test_sms.py::test_configuration_change_can_finish_while_a_receipt_still_reaches_the_inbox \

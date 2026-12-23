@@ -268,6 +268,9 @@ before the click needs a new popup.
   `akdbx sms-sources` and retry only if needed. Listing sources alone reads
   the in-memory copy. A failed timestamp save leaves text processing active.
   After a restart the saved time can be old.
+- If the broker warns that a source change may not survive a system crash,
+  the change is active. Check storage and verify after a restart. Repeating
+  a rotation issues a new URL.
 - The broker keeps only texts with exactly one verification code, in memory.
   When two numbers can be the code, it does not choose: it drops the text.
   It also drops a text that gives its code in letters or in a form other

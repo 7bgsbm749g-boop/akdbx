@@ -5,6 +5,7 @@ import os
 import stat
 import threading
 import time
+from contextlib import contextmanager
 from http.client import HTTPSConnection
 from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
@@ -330,6 +331,68 @@ def test_successful_state_save_needs_no_cleanup(inbox, monkeypatch, edit):
             assert not box.sources
         else:
             assert box.source_for(current) is not None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX atomic replacement')
+@pytest.mark.parametrize('failure', ['directory_sync', 'close'])
+@pytest.mark.parametrize('edit', ['create', 'rotate', 'remove'])
+def test_published_state_stays_active_when_finishing_the_save_fails(inbox, monkeypatch, capsys, edit, failure):
+    if edit != 'create':
+        original = inbox.add_source('iphone', 'shortcut')
+        setup = inbox.new_setup('iphone', original)
+    sync = os.fsync
+    writer = inbox._state_writer
+
+    def fail_directory_sync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError('private sync detail')
+        sync(fd)
+
+    @contextmanager
+    def fail_close():
+        with writer() as state:
+            yield state
+        raise OSError('private close detail')
+
+    with monkeypatch.context() as patch:
+        if failure == 'directory_sync':
+            patch.setattr(os, 'fsync', fail_directory_sync)
+        else:
+            patch.setattr(inbox, '_state_writer', fail_close)
+        if edit == 'remove':
+            assert inbox.remove_source('iphone')
+        else:
+            current = inbox.add_source('iphone', 'shortcut', replace=edit == 'rotate')
+
+    assert capsys.readouterr() == ('', 'SMS source change is active but may not survive a system crash.\n')
+    if edit != 'create':
+        assert inbox.setup(setup) is None
+    for box in (inbox, SmsInbox(inbox.path)):
+        if edit != 'create':
+            assert box.source_for(original) is None
+        if edit == 'remove':
+            assert not box.sources
+        else:
+            assert box.source_for(current) is not None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX atomic replacement')
+def test_failed_file_sync_preserves_the_active_registration(inbox, monkeypatch, capsys):
+    original = inbox.add_source('iphone', 'shortcut')
+    setup = inbox.new_setup('iphone', original)
+
+    def fail(fd):
+        raise OSError('private write detail')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'fsync', fail)
+        with pytest.raises(SmsError, match='not saved'):
+            inbox.add_source('iphone', 'shortcut', replace=True)
+    assert capsys.readouterr() == ('', '')
+    assert inbox.setup(setup) is not None
+    assert inbox.source_for(original) is not None
+    assert SmsInbox(inbox.path).source_for(original) is not None
+    assert list(inbox.path.parent.iterdir()) == [inbox.path]
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX atomic replacement')

@@ -124,6 +124,10 @@ only one broker uses it. Restart that broker to reload the file. Then run
 `akdbx sms-sources` and retry the edit only if you still need it. Listing
 sources alone shows the broker's in-memory copy.
 
+If the broker warns that a change may not survive a system crash, the
+change is already active. Check the storage and verify the source after
+a restart before you rely on it. Repeating a rotation issues a new URL.
+
 If the broker cannot save a receipt time, it still processes the text.
 After a restart the saved time can be out of date.
 

@@ -23,11 +23,12 @@ import os
 import re
 import secrets
 import stat
+import sys
 import threading
 import time
 import unicodedata
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1216,7 +1217,8 @@ class SmsInbox:
         if self.path is None:
             return
         current = self.sources.get(name)
-        with self._state_writer() as (raw, directory):
+        with ExitStack() as writer:
+            raw, directory = writer.enter_context(self._state_writer())
             state = json.loads(raw) if raw is not None else dict(version=1, sources=[])
             rows = state['sources']
             if state.get('version') != 1 or not isinstance(rows, list):
@@ -1250,6 +1252,16 @@ class SmsInbox:
                             and source.last_received > (record.get('last_received') or '')):
                         record['last_received'] = source.last_received
             self._write_state(state, directory=directory)
+            # Replacement made the change visible. A sync or close error
+            # cannot roll it back, so keep the same registration in memory.
+            try:
+                with writer.pop_all():
+                    if directory is not None:
+                        os.fsync(directory)
+            except Exception:
+                if current is not previous:  # Receipt timestamps are best effort.
+                    with suppress(Exception):
+                        print('SMS source change is active but may not survive a system crash.', file=sys.stderr)
 
     def _write_state(self, state: dict, *, directory: int | None) -> None:
         data = json.dumps(state, sort_keys=True).encode()
@@ -1276,7 +1288,6 @@ class SmsInbox:
             except OSError:
                 pass
             raise
-        os.fsync(directory)
 
     # Sources -----------------------------------------------------------
 
