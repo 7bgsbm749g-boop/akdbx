@@ -191,8 +191,8 @@ within 30 seconds. The extension looks for one visible 32-digit hexadecimal
 value beside an English API Key label and applies the usual focus and
 visibility checks. It cannot focus a read-only input for you. A masked,
 ambiguous or unsupported key must stay uncaptured. Do not probe for it.
-This field requires the special pin and an existing entry. Replacement is
-disabled. Check for a saved field before any retry.
+API use requires the special pin and an existing entry. A generic capture
+cannot enable API use or replace the bound key. Check for a saved field before any retry.
 
 ### Check one approved IPv4 address
 
@@ -214,7 +214,7 @@ verified tab. Stop if the tab or account is uncertain.
   `focused` on `ip` and `description` before typing each non-secret value.
   Require `ip_entered: true` for the intended address before using `save`.
   If a password is required, focus `password`, check its focus, then use
-  `akdbx pin-password-target --route extension --top-url "$URL" --page-id PAGE_ID --frame-id MAIN_FRAME_ID --mode password --selector 'input[type=password]:focus'`
+  `akdbx pin-password-target --route extension --top-url "$URL" --page-id PAGE_ID --frame-id MAIN_FRAME_ID --mode password --password-purpose current-password --selector 'input[type=password]:focus'`
   and `akdbx fill --mode password --target TARGET -- HANDLE` with a fresh
   login handle. Never type the password. Stop on a failed pin or fill.
 * After saving, reopen the list and require `ip_listed: true` for one visible

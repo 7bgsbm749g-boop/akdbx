@@ -2676,3 +2676,22 @@ def test_only_discovered_checkout_frames_accept_a_digest(monkeypatch):
     for bad in (dict(url_sha256='wrong'), dict(url=origin + '/path'), dict(url='http://example.com')):
         chain[-1] = leaf | bad
         assert not card_pin(broker, channel, 'CARD')['ok']
+
+
+def test_namecheap_field_name_still_allows_ordinary_capture_and_replacement(capture_broker):
+    from akdbx import namecheap
+    broker = capture_broker
+    channel, extension = attach(broker, {4: [Document('TOP', SECRET_SITE)]})
+    extension.secret = SECRET
+    pin = read_pin(broker, channel, 4, 'TOP', SECRET_SITE)
+    receipt = capture(broker, pin['target'], field=namecheap.FIELD)
+    assert receipt['ok']
+    handle = broker.dispatch(dict(action='search', query='Synthetic API'))['entries'][0]['handle']
+    extension.secret = SECRET + 'new'
+    pin = read_pin(broker, channel, 4, 'TOP', SECRET_SITE)
+    result = broker.dispatch(dict(action='capture-secret', capture_protocol=1, target=pin['target'],
+                                  field=namecheap.FIELD, handle=handle, replace=True, metadata=receipt['metadata']))
+    assert result['ok']
+    entry = broker.vault.entries[0]
+    assert entry.get_custom_property(namecheap.FIELD) == SECRET + 'new'
+    assert entry.get_custom_property(namecheap.OWNER) is None

@@ -132,17 +132,22 @@
     const candidates = new Set();
     for (const title of document.querySelectorAll("label,dt,th,td,span,div,p,b,strong,h2,h3,h4,h5")) {
       if (title.childElementCount || !/^(?:your |namecheap )?api key$/.test(dashboardLabel(title.textContent)) || !dashboardVisible(title)) continue;
-      const before = candidates.size;
-      let scope = title.parentElement;
-      for (let depth = 0; depth < 3 && scope && scope !== document.body; ++depth, scope = scope.parentElement) {
-        const nearby = scope.querySelectorAll("code,pre,span,div,p,td,dd,b,strong,samp,input[readonly]");
-        if (nearby.length > 40 || scope.querySelector("form,table") && !scope.matches("form,table")) break;
-        for (const el of nearby) {
-          if (el.childElementCount || !dashboardVisible(el) || el.closest("a,button,[contenteditable]")) continue;
-          const text = el instanceof HTMLInputElement ? el.type === "text" && el.readOnly ? el.value : "" : el.innerText;
-          if (/^[a-f0-9]{32}$/i.test(text.trim())) candidates.add(el);
+      // A wrapped title may occupy the first cell of the row. Never search outside that row.
+      const wrapper = title.parentElement;
+      const anchor = !title.nextElementSibling && wrapper.matches("span,div,td,th") &&
+        wrapper.childElementCount === 1 && dashboardLabel(wrapper.innerText) === dashboardLabel(title.innerText) ? wrapper : title;
+      const field = anchor.nextElementSibling;
+      if (!field || field.matches("section,form,table,article,fieldset")) return null;
+      const selector = "code,pre,span,div,p,td,dd,b,strong,samp,input[readonly]";
+      const nearby = anchor.parentElement.querySelectorAll(selector);
+      if (nearby.length > 40) return null;
+      for (const el of nearby) {
+        if (el.childElementCount || !dashboardVisible(el) || el.closest("a,button,[contenteditable]")) continue;
+        const text = el instanceof HTMLInputElement ? el.type === "text" && el.readOnly ? el.value : "" : el.innerText;
+        if (/^[a-f0-9]{32}$/i.test(text.trim())) {
+          if (!field.contains(el)) return null;
+          candidates.add(el);
         }
-        if (candidates.size > before) break;
       }
     }
     if (candidates.size !== 1) return null;
@@ -158,18 +163,18 @@
   // Only named controls in the IP section. Never return labels, input values or arbitrary DOM attributes.
   function namecheapControls(url, ip) {
     if (!onDashboard(url)) return null;
-    const listPage = url.startsWith(dashboard + "/whitelisted-ips");
     const headings = [...document.querySelectorAll("h1,h2,h3,h4,h5,h6,dt,span,strong,label,div,p,th,td")]
       .filter(el => !el.childElementCount && /^(?:whitelisted ips?|ip whitelist|whitelisted ip addresses|allowed ips?)$/
         .test(dashboardLabel(el.textContent)) && dashboardVisible(el));
-    const inSection = el => {
-      if (listPage) return true;
-      let scope = el.parentElement;
-      for (let i = 0; i < 5 && scope && scope !== document.body; ++i, scope = scope.parentElement) {
-        if (headings.some(h => scope.contains(h))) return true;
-      }
-      return false;
-    };
+    const dialogs = [...document.querySelectorAll("dialog,[role=dialog]")].filter(dashboardVisible);
+    const titles = dialogs.length ? [...document.querySelectorAll("dialog h1,dialog h2,dialog h3,[role=dialog] :is(h1,h2,h3,h4,[role=heading])")]
+      .filter(el => dashboardVisible(el) && /^add ip(?: address)?$/.test(dashboardLabel(el.innerText))) : headings;
+    if (titles.length !== 1 || dialogs.length > 1) return null;
+    const heading = titles[0];
+    const boundary = "section,fieldset,article,dialog,[role=dialog],[role=region]";
+    const section = heading.closest(boundary) || heading.parentElement;
+    if (!section || section === document.body) return null;
+    const inSection = el => section.contains(el) && el.closest(boundary) === heading.closest(boundary);
     const point = el => {
       if (!dashboardVisible(el)) return null;
       const r = el.getBoundingClientRect(), x = Math.floor(r.left + r.width / 2), y = Math.floor(r.top + r.height / 2);
@@ -195,9 +200,14 @@
         if (/^\+? ?add ip(?: address)?$/.test(name)) role = "add_ip";
         if (name === "save changes") role = "save";
       }
+      if (["edit", "add_ip"].includes(role) && (dialogs.length || el.closest("form") !== heading.closest("form"))) continue;
       if (role) matches.set(role, matches.has(role) ? null : el);
     }
     for (const [role, el] of matches) {
+      if (["password", "description", "save"].includes(role)) {
+        const address = matches.get("ip");
+        if (!address || !el || (el.form || el.closest("form")) !== address.form) continue;
+      }
       const pos = el && point(el);
       if (pos) controls[role] = pos;
     }
@@ -205,11 +215,14 @@
     // Only a saved row in the IP column counts, never the edit field, a description or a current-IP hint.
     let rows = 0;
     for (const cell of document.querySelectorAll("td,[role=cell]")) {
-      if (!inSection(cell) || !point(cell) || cell.innerText.trim() !== ip || cell.querySelector("input,textarea")) continue;
+      if (dialogs.length || !inSection(cell) || !point(cell) || cell.innerText.trim() !== ip || cell.querySelector("input,textarea")) continue;
       const table = cell.closest("table,[role=table]");
       const headers = table && table.querySelectorAll("th,[role=columnheader]");
+      if (!headers?.length || table.querySelector("table,[role=table],[colspan],[rowspan],[aria-colspan],[aria-rowspan]") ||
+          headers.length !== cell.parentElement.children.length || headers.length !== headers[0].parentElement.children.length ||
+          ![...headers].every(h => h.parentElement === headers[0].parentElement)) continue;
       const index = Array.prototype.indexOf.call(cell.parentElement.children, cell);
-      if (headers && headers[index] && /^(?:ip|ipv4)(?: address)?$/.test(dashboardLabel(headers[index].innerText))) ++rows;
+      if (headers[index] && /^(?:ip|ipv4)(?: address)?$/.test(dashboardLabel(headers[index].innerText))) ++rows;
     }
     return {controls, ip_listed: rows === 1, ip_entered};
   }

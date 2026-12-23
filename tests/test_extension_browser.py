@@ -3317,6 +3317,12 @@ def test_namecheap_dashboard(harness, tmp_path, template):
     lab.evaluate('document.querySelector("input").value = "192.0.2.2"')
     controls = broker.dispatch(dict(page, client_ip='192.0.2.2'))
     assert not controls['ip_listed'] and controls['ip_entered']
+    lab.evaluate('document.querySelector("input[type=password]").focus()')
+    password = dict(page, action='pin-password-target', password_protocol=1, mode='password',
+                    selector='input[type=password]:focus', route='extension', password_purpose='current-password')
+    assert broker.dispatch(password)['ok']
+    lab.evaluate('document.querySelector("input[type=password]").autocomplete = "new-password"')
+    assert not broker.dispatch(password)['ok']
     lab.evaluate('document.querySelector("button").after(document.querySelector("button").cloneNode(true))')
     assert 'edit' not in broker.dispatch(dict(page, client_ip='192.0.2.1'))['controls']
     assert not broker.dispatch(dict(page, client_ip='192.0.2.1', extra=True))['ok']
@@ -3341,3 +3347,31 @@ def test_namecheap_dashboard(harness, tmp_path, template):
     assert saved.get_custom_property(namecheap.FIELD) == 'abcd1234' * 4
     assert saved.is_custom_property_protected(namecheap.OWNER)
     assert saved.get_custom_property(namecheap.OWNER) == saved.username and saved.password == entry.password
+    generic = read_pin(harness, url, selector='#key')
+    handle = broker.dispatch(dict(action='search', query='Synthetic site'))['entries'][0]['handle']
+    assert not broker.dispatch(dict(action='capture-secret', target=generic['target'], capture_protocol=1,
+                                    metadata=info, handle=handle, field=namecheap.FIELD, replace=True))['ok']
+
+
+def test_namecheap_unrelated_controls_and_masked_key(harness):
+    from akdbx import namecheap
+    lab, broker = harness.lab, harness.broker
+    lab.origin = namecheap.ORIGIN
+    url = lab.navigate('/settings/tools/apiaccess/')
+    listing = harness.frames(url)
+    page = dict(action='namecheap-page', page_id=listing['page_id'], frame_id=listing['main_frame_id'], top_url=url)
+    lab.evaluate("""document.body.innerHTML = `<div><section><label>API Key</label><span>****</span></section>
+        <section><code>${'abcd1234'.repeat(4)}</code></section>
+        <form><input type=password><button>Save Changes</button></form>
+        <section><h2>Whitelisted IPs</h2><form><input placeholder="IP Address"></form>
+        <table><tr><th colspan=2>Description</th><th>IP Address</th></tr>
+        <tr><td>A</td><td>192.0.2.1</td><td>192.0.2.2</td></tr></table></section></div>`; true""")
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
+    assert set(controls['controls']) == {'ip'}
+    assert not controls['ip_listed']
+    assert not broker.dispatch(dict(page, pin_key=True))['ok']
+    lab.evaluate("""document.body.insertAdjacentHTML('beforeend', `<div role="dialog"><h2>Add IP</h2>
+        <form><input placeholder="IP Address"><input type=password><button>Save Changes</button></form>
+        </div>`); true""")
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
+    assert set(controls['controls']) == {'ip', 'password', 'save'}
