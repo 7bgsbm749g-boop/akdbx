@@ -36,7 +36,7 @@ def shortened(name, start=VALUE, tail=VALUE, layer=VALUE, outer='', row='', box=
 
 CUT = 'white-space:nowrap;width:180px;overflow:hidden'
 SECRET_PAGE = STYLE + f'''<p>Copy it now. You will not see it again.</p>
-<code id=secret tabindex=0>
+<code id=secret tabindex=0 style="overflow-wrap:anywhere">
    {VALUE}
 </code>
 <input id=tok readonly value="{VALUE}">
@@ -258,18 +258,22 @@ def test_capture_into_existing_entry_requires_exact_metadata_origin_and_replace(
     assert result['ok'] is False and 'nothing saved' in result['error'] and env.path.read_bytes() == before
 
 
-@pytest.mark.parametrize('selector', ['#multi', '#spaced', '#empty', '#invisible', '#transparent', '#wrapper', '#writable',
-                                      '#covered', '#clipped', '#indented', '#halfclip', '#clear', '#tiny', '#masked',
-                                      '#cutoff', '#cutself', '#split', '#preview', '#bullets', '#clearmodern', '#clearnone', '#firstletter',
-                                      *(f'#{s} .start' for s in ('otherlayer', 'splitlayer', 'painted', 'shadowed', 'textshadow', 'bordered', 'borderimage', 'ignored', 'image',
-                                                                 'blurred', 'outlined', 'stroked', 'struck', 'before', 'wraptext', 'contained', 'lazy', 'rtl', 'lines',
-                                                                 'between', 'patch', 'short', 'scaled', 'window')),
-                                      '#startcut b', '.dup', '#pw', '#missing'])
-def test_unsafe_elements_refuse_at_pin(env, selector):
-    fid = open_page(env)
-    point(env, fid, selector if selector not in ('.dup', '#missing') else '#secret')
-    assert pin(env, fid, selector) == failure()
-    assert stored(env) == (None, None)
+UNSAFE = ['#multi', '#spaced', '#empty', '#invisible', '#transparent', '#wrapper', '#writable',
+          '#covered', '#clipped', '#indented', '#halfclip', '#clear', '#tiny', '#masked',
+          '#cutoff', '#cutself', '#split', '#preview', '#bullets', '#clearmodern', '#clearnone', '#firstletter',
+          *(f'#{s} .start' for s in ('otherlayer', 'splitlayer', 'painted', 'shadowed', 'textshadow', 'bordered', 'borderimage', 'ignored', 'image',
+                                     'blurred', 'outlined', 'stroked', 'struck', 'before', 'wraptext', 'contained', 'lazy', 'rtl', 'lines',
+                                     'between', 'patch', 'short', 'scaled', 'window')),
+          '#startcut b', '.dup', '#pw', '#missing']
+
+
+def test_unsafe_elements_refuse_at_pin(env):
+    fid, wrong = open_page(env), []  # One browser for all: each start takes seconds.
+    for selector in UNSAFE:
+        point(env, fid, selector if selector not in ('.dup', '#missing') else '#secret')
+        if pin(env, fid, selector) != failure():
+            wrong.append(selector)
+    assert wrong == [] and stored(env) == (None, None)
 
 
 def test_a_modal_dialog_is_not_cut_off_by_the_box_around_it(env):
