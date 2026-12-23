@@ -377,7 +377,7 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
     const value = raw.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
     if (!value || value.length > 4096) return null;
     if (/[\s\p{C}\p{Z}]/u.test(value) && !grouped(value)) return null;
-    if (/[…•]/.test(value)) return null;  // A preview that the page itself shortened or masked.
+    if (/…|•|\.{3}|\*{3}/.test(value)) return null;  // A preview that the page itself shortened or masked.
     return value;
   };
   const visible = () => {
@@ -392,63 +392,54 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
   // and pointer-transparent tricks then refuse rather than read unseen text.
   // A Range is measured only; the document selection is never changed.
   const opaque = value => !/^(?:transparent|rgba\([^)]*,\s*0(?:\.0*)?\)|.*\/\s*0(?:\.0*)?\))$/.test(value.trim());
-  // A see-through layer that holds exactly the same text, laid over shortened
-  // text so that a person can select all of it, does not cover the text. The
-  // layer and its boxes up to the common ancestor must paint nothing. It takes
-  // the hit test, so a clip-path on the text under it does not show here; pages
-  // set one that hides nothing, and its computed value does not tell.
-  const sameTextLayer = e => {
-    if (isInput || !(e instanceof HTMLElement) || e instanceof HTMLInputElement || e.childElementCount || innerText.call(e) !== innerText.call(element)) return false;
-    const c = getComputedStyle(e);
-    if (opaque(c.color) || opaque(c.webkitTextFillColor || c.color)) return false;
-    for (let box = e; !box.contains(element); box = box.parentElement) {
-      const s = getComputedStyle(box), empty = p => ['none', 'normal'].includes(getComputedStyle(box, p).content);
-      if (opaque(s.backgroundColor) || s.backgroundImage !== 'none' || s.boxShadow !== 'none' ||
-          (s.backdropFilter || 'none') !== 'none' || !empty('::before') || !empty('::after')) return false;
-    }
-    return true;
+  const painted = value => value !== 'none' && (value.match(/[a-z-]+\([^)]*\)/g) || [value]).some(opaque);  // A shadow list
+  // Pages show a long key shortened and lay a see-through layer with the whole
+  // key over it, so that a person can select all of it. Such a layer takes the
+  // hit test and proves that the element holds the whole key: it must hold
+  // exactly the same text. It and its boxes up to the common ancestor must paint
+  // nothing, and nothing else may lie between it and the element. A clip-path on
+  // the text under it does not show here; pages set one that hides nothing, and
+  // its computed value does not tell.
+  const seeThrough = box => {
+    const s = getComputedStyle(box), empty = p => ['none', 'normal'].includes(getComputedStyle(box, p).content);
+    return !opaque(s.backgroundColor) && s.backgroundImage === 'none' && (s.backdropFilter || 'none') === 'none' &&
+      !painted(s.boxShadow) && !painted(s.textShadow) && s.outlineStyle === 'none' && !(parseFloat(s.webkitTextStrokeWidth) > 0) &&
+      !['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(s[`border${k}Width`]) > 0 && opaque(s[`border${k}Color`])) &&
+      empty('::before') && empty('::after');
+  };
+  const underLayer = (x, y) => {
+    const stack = document.elementsFromPoint(x, y), layer = stack[0];
+    if (!(layer instanceof HTMLElement) || layer instanceof HTMLInputElement || layer.childElementCount ||
+        layer.contains(element) || innerText.call(layer) !== innerText.call(element)) return false;
+    const c = getComputedStyle(layer), under = stack.findIndex(e => e.contains(element));
+    return !opaque(c.color) && !opaque(c.webkitTextFillColor || c.color) && under > 0 &&
+      stack.slice(0, under).every(e => e.contains(layer) && seeThrough(e));
   };
   const hit = (x, y) => {
     const found = document.elementFromPoint(x, y);
-    return found === element || !isInput && element.contains(found) || sameTextLayer(found);
+    return found === element || !isInput && element.contains(found);
   };
   // The last whole pixel at the end of a text box. Chromium hit-tests a box only
   // up to round(right) - 1: with a fractional right edge below .5 (an inline
   // <code> or <span> whose box ends with the text), right - 1 falls outside it.
   const end = t => Math.round(t.right) - 1.5;
-  // "start…end" can be one value split in two boxes, or the whole value in both.
-  // Text that touches the cut, after an ellipsis if there is one, must then be
-  // the end of the value: otherwise the element holds only a part of it.
-  const wholeAtCut = (edge, y, size) => {
-    const value = innerText.call(element).trim(), range = document.createRange(), texts = [];
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      if (element.contains(n) || !n.data.trim()) continue;
-      range.selectNodeContents(n);
-      const t = range.getBoundingClientRect(), e = n.parentElement;
-      // A right-to-left box keeps the end of the text at its right edge and cuts off or leaves free its left.
-      const left = getComputedStyle(e).direction === 'rtl' ? e.getBoundingClientRect().left : t.left;
-      if (t.width > 0 && t.top < y && t.bottom > y) texts.push({left, right: t.right, tail: n.data.trim().replace(/^[.…·•*]+/, '')});
-    }
-    const touching = x => texts.filter(t => t.left > x - 2 && t.left < x + size / 2);
-    const dots = touching(edge).find(t => !t.tail);
-    return touching(dots ? dots.right : edge).every(t => value.endsWith(t.tail));
-  };
-  // One line of left-to-right text that a box with hidden or scrolled overflow
-  // cuts off at its end, as pages show a long key in a short field. The part on
-  // screen must hold the start of the line, be at least eight font sizes wide
-  // and hit-test to the element all along. A cut at the start or by the window's
-  // edge, a second line and a clip-path refuse.
-  const cutOff = rects => {
+  // One line of left-to-right text under a see-through layer, whole or cut off
+  // at its end by a box with hidden or scrolled overflow. The part on screen must
+  // hold the start of the line, be at least eight font sizes wide if it is cut
+  // off, end before the window's edge and lie under the layer all along. Without
+  // such a layer cut-off text refuses: a page can also split one key between two
+  // boxes, and the box with the start looks the same as one with the whole key.
+  const layered = rects => {
     // Text nodes, and the shown part under text-overflow: ellipsis, have their own rectangles.
     const t = rects[0], start = Math.min(...rects.map(q => q.left)), stop = Math.max(...rects.map(q => q.right));
     if (!t || !rects.every(q => Math.abs(q.top - t.top) < 1 && Math.abs(q.bottom - t.bottom) < 1)) return false;
-    const style = getComputedStyle(element), size = parseFloat(style.fontSize);
-    let left = 0, top = 0, right = Infinity, bottom = innerHeight, absolute = false;
+    const style = getComputedStyle(element);
+    let size = 0, left = 0, top = 0, right = Infinity, bottom = innerHeight;
     for (let e = element; e && e !== document.body && e !== document.documentElement; e = e.assignedSlot || e.parentElement || e.getRootNode().host) {
       const s = getComputedStyle(e), b = e.getBoundingClientRect(), clips = v => ['hidden', 'clip', 'auto', 'scroll'].includes(v);
-      if (['inline', 'contents'].includes(s.display) || absolute && s.position === 'static') continue;
+      if (['inline', 'contents'].includes(s.display)) continue;
       const x = b.width / e.offsetWidth || 1, y = b.height / e.offsetHeight || 1;  // CSS zoom and scale
+      size = size || parseFloat(style.fontSize) * x;
       if (clips(s.overflowX)) {
         left = Math.max(left, b.left + e.clientLeft * x);
         right = Math.min(right, b.left + (e.clientLeft + e.clientWidth) * x);
@@ -457,14 +448,12 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
         top = Math.max(top, b.top + e.clientTop * y);
         bottom = Math.min(bottom, b.top + (e.clientTop + e.clientHeight) * y);
       }
-      // Boxes outside the containing block do not clip.
-      if (s.position === 'fixed' || e.matches(':modal, :popover-open')) break;
-      absolute = s.position === 'absolute';
+      if (s.position === 'fixed' || e.matches(':modal, :popover-open')) break;  // Boxes outside it do not clip.
     }
-    const from = start + 1, to = Math.round(right) - 1.5, y = t.top + t.height / 2;
-    return stop > right + 1 && right <= innerWidth && style.direction === 'ltr' && style.writingMode === 'horizontal-tb' &&
-      t.height > 0 && start >= left - 1 && t.top >= top - size / 4 && t.bottom <= bottom + size / 4 && to - from >= 8 * size &&
-      Array.from({length: 9}, (_, i) => from + (to - from) * i / 8).every(x => hit(x, y)) && wholeAtCut(right, y, size);
+    const cut = stop > right + 1, edge = Math.min(stop, right), from = start + 1, to = Math.round(edge) - 1.5, y = t.top + t.height / 2;
+    return style.direction === 'ltr' && style.writingMode === 'horizontal-tb' && t.height > 0 && start >= left - 1 && edge <= innerWidth &&
+      t.top >= top - size / 4 && t.bottom <= bottom + size / 4 && to > from && (!cut || to - from >= 8 * size) &&
+      Array.from({length: 9}, (_, i) => from + (to - from) * i / 8).every(x => underLayer(x, y));
   };
   const shown = r => {
     const s = getComputedStyle(element);
@@ -479,7 +468,7 @@ READ_CAPTURE = r'''(function(selector, url, frameOrigin, extract = null) {
     return rects.length > 0 && rects.every(t => t.width > 0 && t.height > 0 && t.left >= 0 && t.top >= 0 &&
       t.right <= innerWidth && t.bottom <= innerHeight && t.left >= r.left - 1 && t.right <= r.right + 1 &&
       t.top >= r.top - 1 && t.bottom <= r.bottom + 1 &&
-      [t.left + 1, t.left + t.width / 2, end(t)].every(x => hit(x, t.top + t.height / 2))) || !isInput && cutOff(rects);
+      [t.left + 1, t.left + t.width / 2, end(t)].every(x => hit(x, t.top + t.height / 2))) || !isInput && layered(rects);
   };
   // Focus only, with no active selection anywhere: on X11 a selection is
   // published to PRIMARY.
