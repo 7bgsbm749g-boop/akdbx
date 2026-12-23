@@ -48,7 +48,8 @@ FIELD_RULES = r'''(() => {
     if (kind === 'card') return input ? ['text','tel','password'].includes(type) :
       select && ['cc-exp-month','cc-exp-year'].includes(field);
     if (kind === 'identity') return input ? type === 'text' || type === 'email' && field === 'email' ||
-      type === 'tel' && field === 'tel' : select ? ['country','country-name','address-level1'].includes(field) :
+      type === 'tel' && ['tel','tel-national'].includes(field) :
+      select ? ['country','country-name','address-level1'].includes(field) :
       el instanceof HTMLTextAreaElement && field === 'street-address';
     if (kind === 'code') return input &&
       (field === 'one-time-code' ? ['text','tel','number','password'] : ['text','url']).includes(type);
@@ -65,7 +66,7 @@ FIELD_RULES = r'''(() => {
     const rest = list.slice();
     if (rest[0]?.startsWith('section-')) rest.shift();
     if (kind === 'card' ? rest[0] === 'billing' : ['shipping','billing'].includes(rest[0])) rest.shift();
-    if (kind === 'identity' && ['tel','email'].includes(field) && CONTACT.includes(rest[0])) rest.shift();
+    if (kind === 'identity' && ['tel','tel-national','email'].includes(field) && CONTACT.includes(rest[0])) rest.shift();
     if (['username','password'].includes(kind) && rest[rest.length - 1] === 'webauthn') rest.pop();
     if (rest.length !== 1) return 'token-conflict';
     const wanted = kind === 'username' ? ['username'] : kind === 'password' ?
@@ -83,6 +84,8 @@ FIELD_RULES = r'''(() => {
     if (kind === 'code') return null;  // A code field takes any autocomplete value.
     const list = tokens(el);
     if (list === null) return 'token-conflict';
+    // A national phone pin always needs the field's own token, even with an attested purpose.
+    if (kind === 'identity' && field === 'tel-national') attested = false;
     if (list.length === 0 || list.length === 1 && list[0] === 'on') return attested ? null : 'token-missing';
     if (list.length === 1 && list[0] === 'off') return attested && allowOff === true ? null : 'token-off';
     // A name on card is also marked with the generic full-name token.
@@ -118,7 +121,7 @@ FIELD_RULES = r'''(() => {
     }
     return null;
   }
-  return Object.freeze({CARD, IDENTITY, fits, tokens, purpose, token, shown, detail});
+  return Object.freeze({CARD, IDENTITY, fits, tokens, named, purpose, token, shown, detail});
 })()'''.replace('__CARD_FIELDS__', repr(list(CARD_FIELDS))).replace(
     '__IDENTITY_FIELDS__', repr(list(IDENTITY_FIELDS)))
 

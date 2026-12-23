@@ -25,7 +25,10 @@ optional address group, an optional contact kind for a phone or email, then
 the detail. A named purpose is the agent's statement, after it checked the
 page, that the field takes this detail (`--field-purpose`); in the popup it is
 the user's choice. A purpose never overrides a token that names another
-detail.
+detail. A `tel-national` pin requires its own token on a `tel` or `text` input
+even when the page has a separate country picker. Missing hints, `on`, `off`
+and other phone tokens all refuse. Only a [national phone fill](identities.md)
+with an explicit calling code can use this pin. The popup skips it.
 
 The card, identity and code pins also run the style guard
 (`card_processor.styleChain`: transforms, clips, filters and masks on every

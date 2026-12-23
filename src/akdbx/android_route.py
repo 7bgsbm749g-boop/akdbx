@@ -1654,7 +1654,7 @@ class AndroidTargets:
         if mode not in MODES:
             raise AndroidError('unsupported Android pin mode')
         from .cards import FILL_FIELDS as CARD_FIELDS
-        from .identities import FILL_FIELDS as IDENTITY_FIELDS
+        from .identities import WEB_FILL_FIELDS as IDENTITY_FIELDS
         if mode in ('card', 'identity'):
             if request.get('purpose') not in (CARD_FIELDS if mode == 'card' else IDENTITY_FIELDS):
                 raise AndroidError('select a supported field with --purpose')
@@ -1672,6 +1672,8 @@ class AndroidTargets:
             if page_key is not None:
                 raise AndroidError('--page is for an app web view; Chrome chooses the page by its address bar')
             return self._chrome_pin(request, mode, device, adb, context)
+        if request.get('purpose') == 'tel-national':
+            raise AndroidError('tel-national requires a Chrome page with the matching autocomplete token')
         if context['package'] == CHROME_PACKAGE:
             raise AndroidError('Chrome is not in a tab or Custom Tab, or is not signed by Google')
         if (context['package'] == GMS_PACKAGE and context['activity'] == GMS_SIGN_IN_ACTIVITY

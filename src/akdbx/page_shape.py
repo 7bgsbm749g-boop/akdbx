@@ -199,6 +199,7 @@ def capture(cards, request):
             or any(not isinstance(request.get(k), str) or not 0 < len(request[k]) <= 4096
                    for k in ('page_id', 'frame_id', 'selector', 'field', 'top_url', 'frame_url'))
             or 'field_purpose' in request and request['field_purpose'] != request['field']
+            or 'field_purpose' in request and request['kind'] == 'identity' and request['field'] == 'tel-national'
             or 'allow_autocomplete_off' in request and (request['allow_autocomplete_off'] is not True
                                                         or 'field_purpose' not in request)):
         raise ShapeError()

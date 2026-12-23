@@ -388,6 +388,8 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
   fill(value, maxAgeMs, notifyPage) {
     if (performance.now() - pinnedAt >= Math.min(30000, maxAgeMs) || !valid()) return 'refused';
     if (aria) return choose(value, maxAgeMs);
+    if (identity && field === 'tel-national' &&
+        (typeof value !== 'string' || !/^[0-9]{4,14}$/.test(value))) return 'refused';
     if (identity && input && value.includes('\n')) return 'refused';
     if ((input || textarea) && el.maxLength >= 0 && value.length > el.maxLength) return 'refused';
     let actual = value, option;
@@ -435,13 +437,14 @@ def field_purpose(kind, request):
     """The pin's explicit field purpose and autocomplete-off flag, checked.
 
     ``field_purpose`` must name the pinned field; ``allow_autocomplete_off``
-    must be ``True`` and needs ``field_purpose``. Identity pins take them; a
+    must be ``True`` and needs ``field_purpose``. Identity pins except tel-national take them. A
     card pin takes them for ``CARD_PURPOSE_FIELDS`` only, in any accepted frame.
     """
     purpose, allow_off = request.get('field_purpose', False), request.get('allow_autocomplete_off', False)
     card = kind == 'card' and purpose in CARD_PURPOSE_FIELDS
     if ('field_purpose' in request or 'allow_autocomplete_off' in request) and (
             kind != 'identity' and not card
+            or request.get('field') == 'tel-national'
             or 'field_purpose' in request and request['field_purpose'] != request.get('field')
             or 'allow_autocomplete_off' in request and (request['allow_autocomplete_off'] is not True
                                                         or 'field_purpose' not in request)):

@@ -460,6 +460,9 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
 - Identity pins with `--field-purpose` (0.35.1) need fill extension 0.7.0 or
   newer. An older extension gets no such pin: rebuild and reload it
   (`version_status` in `extension_browsers`).
+- A [national phone field](identities.md#phone-number-next-to-a-country-picker)
+  needs fill extension 0.30.3 or newer and akdbx 0.101.1 or newer.
+  The broker refuses the pin before contacting an older extension.
 - Card pins with `--field-purpose`, including expiry dropdown buttons
   (0.54.0+), need fill extension 0.18.0 or newer. An older extension gets no
   such pin.
@@ -482,8 +485,10 @@ The user clicks into a field, then opens akdbx with the toolbar button, the
 The popup asks the broker which entries match the focused field's frame and
 shows metadata only (title, username, card brand and last four digits, or an
 address label). The fill happens only after a trusted click in the popup.
-Logins fill the focused field and its partner field in the same form; cards
-and addresses fill the recognised visible fields of the same form. Hidden,
+Logins fill the focused field and its partner field in the same form.
+From fill extension 0.30.3, a password's partner can have no hint, `on`,
+`off`, or a username or email hint. A conflicting hint leaves that field
+empty. Cards and addresses fill the recognised visible fields of the same form. Hidden,
 disabled and detached fields never receive a value.
 
 Addresses (fill extension 0.15.0 or later) use the agent identity pin's own
@@ -521,7 +526,7 @@ focused field itself must stay the page's active element. So, as for
   joined with line breaks, and a single-line input refuses a multi-line
   address. A select needs exactly one enabled option with the saved value; a
   country select also takes the one option whose shown name is the saved
-  name. A phone number fills as saved: for a separate country picker, use
+  name. The popup fills `tel` as saved and skips `tel-national`. For a separate country picker, use
   the agent route with `fill-identity --format` and `--calling-code`.
 - Events: the popup sends bubbling `input` and `change` events on each field,
   as `fill-identity --notify-page` does, and checks after them that each

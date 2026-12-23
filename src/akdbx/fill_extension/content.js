@@ -649,6 +649,16 @@
     return Boolean(found && found.kind === "login" && found.role === "password");
   }
 
+  // A guessed username may have no hint. An explicit hint must name a login identifier.
+  function usernamePartner(el) {
+    const list = RULES.tokens(el);
+    if (!list) return false;
+    if (!list.length || list.length === 1 && ["on", "off"].includes(list[0])) return true;
+    if (RULES.named(list, "username", "username") === null) return true;
+    if (list[list.length - 1] === "webauthn") list.pop();
+    return RULES.named(list, "identity", "email") === null;
+  }
+
   function sameScope(focused, el) {
     return focused.form ? el.form === focused.form : !el.form;
   }
@@ -658,6 +668,8 @@
   function probe(purpose = null) {
     const focus = lastFocus;
     if (!focus || focus.el !== document.activeElement || !shown(focus.el)) return null;
+    // Only an identity pin with a calling code can fill a national phone field.
+    if (tokens(focus.el).includes("tel-national")) return null;
     let first = null;
     if (purpose !== null) {
       // The user's choice names the field they were asked about: one use, the same element
@@ -699,7 +711,10 @@
       const partner = first.role === "password"
         ? inputs.slice(0, index).reverse().find(text)
         : inputs.slice(index + 1).find(el => isLoginPassword(el));
-      if (partner) fields.push({el: partner, role: first.role === "password" ? "username" : "password"});
+      // Check the nearest candidate in place. Skipping a conflict could fill an unrelated earlier field.
+      if (partner && (first.role === "password" ? usernamePartner(partner) : !tokens(partner).includes("tel-national"))) {
+        fields.push({el: partner, role: first.role === "password" ? "username" : "password"});
+      }
     } else {
       for (const el of inputs) {
         const other = el === focus.el ? null : role(el);

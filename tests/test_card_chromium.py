@@ -665,6 +665,66 @@ def test_every_page_shape_fixture_is_free_of_values_and_reproduces_its_reason(ch
         assert response['ok'] is False and response.get('reason') == fixture['reasons'][0], (path.name, response)
 
 
+def test_tel_national_requires_a_distinct_pin_and_delivers_only_national_digits(chrome, tmp_path, capsys, caplog):
+    from page_shape_render import load, render
+    from test_identities import SyntheticPhone
+
+    fixture = load(Path(__file__).parent / 'page_shapes' / 'identity-tel-national.json')
+    evaluate(chrome, 'document.body.innerHTML = ' + json.dumps(render(fixture['shape'])) + ';s2.focus()')
+    assert capture(chrome, **fixture['request'])['reasons'] == ['token-conflict']
+    assert shape_pin(chrome, fixture['request']) == reasons.refusal('token-conflict', 'identity fill')
+    request = dict(kind='identity', field='tel-national', selector='#s2')
+    assert capture(chrome, **request)['reasons'] == []
+    override = dict(request, field_purpose='tel-national', allow_autocomplete_off=True)
+    assert shape_pin(chrome, override) == failure(kind='identity')
+    assert not capture(chrome, **override)['ok']
+    assert not chrome.broker.identity_targets.pins
+
+    phone = SyntheticPhone(uuid='mobile', title='Mobile', path=('Web', 'Mobile'))
+    phone.tel = '07000 000000'
+    chrome.broker.vault.entries.append(phone)
+    rpc = tmp_path / 'private' / 'national.sock'
+
+    def command(*args, code=0):
+        assert cli.main(['--socket', str(rpc), '--unlock-origin', 'https://node.example:9443', *args]) == code
+        output = capsys.readouterr()
+        for value in (phone.tel, '7000000000'):
+            assert value not in output.out + output.err + caplog.text
+        return json.loads(output.out)
+
+    def target():
+        return command('pin-identity-target', '--route', 'cdp', '--page-id', chrome.page, '--frame-id', chrome.frame,
+                       '--top-url', chrome.url, '--frame-url', chrome.url, '--selector', '#s2',
+                       '--field', 'tel-national')['target']
+
+    def deliver(token, *options, code=0):
+        handle = command('search-identities', 'Mobile', '--exact')['entries'][0]['handle']
+        return command('fill-identity', '--field', 'tel-national', '--format', 'national', '--calling-code', '44',
+                       *options, '--target', token, '--', handle, code=code)
+
+    with running_broker(rpc, chrome.broker):
+        token = target()
+        evaluate(chrome, "s2.autocomplete = 'tel'")
+        assert deliver(token, code=1) == failure(kind='identity')
+        assert evaluate(chrome, "s2.value === '' && events.length === 0")
+        evaluate(chrome, "s2.autocomplete = 'section-order shipping mobile TEL-NATIONAL'")
+        assert deliver(token, code=1) == failure(kind='identity')
+        token = target()
+        evaluate(chrome, "s2.replaceWith(s2.cloneNode()); s2.focus()")
+        assert deliver(token, code=1) == failure(kind='identity')
+        assert evaluate(chrome, "s2.value === '' && events.length === 0")
+        assert deliver(target(), '--notify-page') == dict(ok=True, filled='tel-national',
+                                                         identity_delivery='cdp-identity-element-v1')
+        assert evaluate(chrome, "s2.value === '7000000000' && events.join() === 's2'")
+        # A page handler that changes the field after the write makes delivery uncertain.
+        evaluate(chrome, "s2.value = ''; s2.oninput = () => { s2.value = '' }")
+        token = target()
+        assert deliver(token, '--notify-page', code=1) == failure(True, kind='identity')
+        assert deliver(token, '--notify-page', code=1) == failure(kind='identity')
+        assert evaluate(chrome, "events.join() === 's2,s2'")
+        log = command('fill-log')
+        assert [line['outcome'] for line in log['lines']] == ['filled', 'uncertain']
+
 
 def content_world(chrome):
     """The built fill extension's content script in an isolated world of the test page (no extension APIs)."""
@@ -678,6 +738,60 @@ def content_world(chrome):
         return result['result'].get('value')
     run(extension_host._content_script())
     return run
+
+
+def test_the_popup_never_guesses_a_tel_national_input_is_a_username(chrome):
+    evaluate(chrome, """document.body.innerHTML = '<form><input id="phone" type="text"'
+        + ' autocomplete="section-main mobile tel-national"><input id="pw" type="password"></form>'""")
+    run = content_world(chrome)
+    assert run("document.getElementById('phone').focus(); globalThis.__akdbxContent.probe()?.roles") is None
+    assert run("document.getElementById('pw').focus(); globalThis.__akdbxContent.probe().roles") == ['password']
+    run("""document.getElementById('phone').insertAdjacentHTML('beforebegin',
+        '<input id="before" autocomplete="name">')""")
+    assert run('globalThis.__akdbxContent.probe().roles') == ['password']
+    run("document.getElementById('phone').type = 'tel'")
+    assert run('globalThis.__akdbxContent.probe().roles') == ['password']
+    for hint in ('', 'on', 'off', 'username', 'section-login username webauthn', 'email', 'work email webauthn'):
+        run(f"document.getElementById('before').autocomplete = '{hint}'")
+        assert run('globalThis.__akdbxContent.probe().roles') == ['password', 'username']
+    for hint in ('name', 'email tel-national', 'tel-national username', 'cc-number', 'one-time-code'):
+        run(f"document.getElementById('before').setAttribute('autocomplete', '{hint}')")
+        assert run('globalThis.__akdbxContent.probe().roles') == ['password']
+
+
+def test_tel_national_checks_the_exact_token_type_and_digits_in_the_content_script(chrome):
+    evaluate(chrome, """document.body.innerHTML = '<form><input id="other" autocomplete="email">'
+        + '<input id="phone" type="tel" autocomplete="tel-national"></form>'""")
+    run = content_world(chrome)
+    run("""globalThis.api = globalThis.__akdbxContent;
+        globalThis.phone = document.getElementById('phone');
+        globalThis.args = (extra = {}) => ['identity', {selector:'#phone', field:'tel-national', ...extra},
+                                            location.href, location.href, false];
+        phone.focus()""")
+    assert run('api.probe()') is None
+    assert run("document.getElementById('other').focus(); api.probe().roles") == ['email']
+    run('phone.focus()')
+    for token in ('', 'on', 'off', 'tel', 'tel-country-code', 'tel-area-code', 'tel-local', 'tel-extension',
+                  'email', 'one-time-code', 'cc-number', 'unknown', 'tel-national webauthn', 'tel-national tel',
+                  'tel-national tel-national', 'mobile shipping tel-national', 'home work tel-national'):
+        run(f"phone.setAttribute('autocomplete', {json.dumps(token)})")
+        assert run("api.pin(...args({field_purpose:'tel-national', allow_autocomplete_off:true}))") is None, token
+        assert run("api.pin(...args())") is None, token
+    run("phone.autocomplete = 'tel-national'")
+    for kind in ('email', 'password', 'number', 'hidden'):
+        run(f"phone.type = '{kind}'; phone.focus()")
+        assert run("api.diagnose(...args())[0]") == 'field-kind'
+        assert run("api.pin(...args())") is None
+    run("""phone.type = 'text'; phone.focus(); phone.autocomplete = 'section-person billing home TEL-NATIONAL';
+        globalThis.write = async (value) => api.fill(await api.pin(...args()), 'identity', {value}, 30000)""")
+    for value in ('+44 7000 000000', '07000 000000', '12', '1' * 15, '１２３４', 123456):
+        assert run(f'write({json.dumps(value)})') == 'refused'
+    run('phone.maxLength = 9')
+    assert run("write('7000000000')") == 'refused'
+    assert run("phone.value === ''")
+    run('phone.maxLength = 10')
+    assert run("write('7000000000')") == 'filled'
+    assert run("phone.value === '7000000000' && document.getElementById('other').value === ''")
 
 
 @pytest.mark.parametrize('kind,field,selector,change,reason', [

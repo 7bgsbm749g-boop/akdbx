@@ -2485,6 +2485,63 @@ class SplitPhoneEntry(Entry):
         return {IDENTITY_MARKER: 'v1', property_key('tel'): '+1 (555) 010-0128'}.get(key)  # Synthetic only.
 
 
+def test_tel_national_requires_a_current_extension_and_explicit_format_before_sealing():
+    now = [100.0]
+    broker = make_broker([SplitPhoneEntry(title='Mobile')], now=now)
+    channel, extension = attach(broker, {5: [Document('TOP', TOP), Document('PAY', HABANERO, 'TOP')]})
+    national = dict(field='tel-national', format='national', calling_code='1')
+    refused = card_failure(kind='identity')
+
+    def pin(**extra):
+        request = dict(action='pin-identity-target', identity_protocol=1, page_id=f'{channel.id}.5',
+                       frame_id='TOP', top_url=TOP, selector='#phone', field='tel-national', route='extension')
+        return broker.dispatch(request | extra)
+
+    def handle():
+        return broker.dispatch(dict(action='search-identities', identity_protocol=1, query='Mobile'))['entries'][0]['handle']
+
+    def fill(target, selected, options):
+        return broker.dispatch(dict(action='fill-identity', identity_protocol=1, handle=selected,
+                                    target=target, start_deadline=now[0] + 4) | options)
+
+    checkout = dict(frame_id='PAY', frame_url=HABANERO, address_processor=True)
+    channel.version = '0.30.2.123'
+    assert pin() == pin(**checkout) == refused
+    channel.version = BUILT
+    assert pin(phone_digit=1, of_last=4) == pin(field_purpose='tel') == refused
+    assert pin(field_purpose='tel-national', allow_autocomplete_off=True) == refused
+    assert 'pin' not in extension.calls
+    assert not pin(frame_id='PAY', frame_url=HABANERO)['ok']
+    for options in (dict(field='tel-national'), dict(field='tel-national', format='national'),
+                    national | dict(format='international'), national | dict(calling_code='44'),
+                    national | dict(field='tel'), dict(field='tel'), dict(field='email'),
+                    national | dict(start_deadline=now[0]), national | dict(identity_protocol=True)):
+        target, selected = pin()['target'], handle()
+        assert fill(target, selected, options) == refused
+        assert not extension.pins and broker._peek(selected) is None
+        assert fill(target, handle(), national) == refused
+        assert fill(pin()['target'], selected, national) == refused
+    target = pin()['target']
+    now[0] += 30
+    assert fill(target, handle(), national) == refused
+    selected = handle()
+    now[0] += 300
+    assert fill(pin()['target'], selected, national) == refused
+    assert 'fill' not in extension.calls and not extension.pins
+    for options in ({}, checkout):
+        target = pin(**options)['target']
+        assert fill(target, handle(), national) == dict(ok=True, filled='tel-national', identity_delivery=route.DELIVERY)
+        assert fill(target, handle(), national) == refused
+    assert extension.filled == [dict(value='5550100128')] * 2
+    # A popup has no calling code. Even a requested role cannot release the saved phone as tel-national.
+    [row] = popup(broker, channel, 'match', kind='identity', **facts())['entries']
+    assert not popup(broker, channel, 'release', handle=row['handle'], roles=['tel-national'], formats={}, **facts())['ok']
+    target, selected = pin()['target'], handle()
+    broker.lock()
+    assert fill(target, selected, national)['error'] == 'vault locked'
+    assert not extension.pins and len(extension.filled) == 2
+
+
 def test_a_phone_digit_pin_goes_only_to_an_extension_that_applies_it():
     """Fill extension 0.20.0 and newer pin one box of a split phone-digit challenge; it gets the last digits sealed."""
     broker = make_broker([SplitPhoneEntry(title='Phone (mobile)')])
