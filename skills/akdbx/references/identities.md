@@ -322,7 +322,8 @@ and `--field bday` once. A single text input must accept `YYYY-MM-DD`.
 For separate controls use the part that the control itself names. Number
 inputs take integers. Text and telephone inputs take two digits for day
 and month and four for year. Do not infer a part from position, size or
-the spinbutton role alone.
+the spinbutton role alone. Verify the visible purpose even with a matching
+token. Stop if a label describes a different date or period of validity.
 
 For example, focus the verified Day input. Keep the exact page URL in an
 owned mode-0600 file. Use the current frame ID from the listing. Use
@@ -346,9 +347,11 @@ For CDP use `--route cdp` for both discovery and pinning, and add
 `--browser-slot` on a broker with browser slots.
 
 Some forms use editable numeric `role="spinbutton"` segments. These need
-a matching `--field-purpose`, an unambiguous label, an empty segment or
+a matching `--field-purpose`, an unambiguous accessible label, an empty segment or
 its own `DD`, `MM` or `YYYY` placeholder, and a stable selector such as
 `[role="spinbutton"][aria-label^="day" i]`. Focus the segment first.
+The segment can name itself or reference plain text. A placeholder alone
+or a reference to text with another ARIA name cannot identify a part.
 Use `--notify-page` on the fill only when the site's edit handlers are
 authorized to run. A segment receives one `beforeinput` event for that
 part. The widget must consume it and show the same number in its text

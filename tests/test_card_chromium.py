@@ -838,6 +838,8 @@ def test_birth_date_parts_require_unambiguous_purpose_and_unchanged_empty_fields
         "document.querySelector('legend').textContent='Expiration date'",
         "part.autocomplete='bday-day'; document.querySelector('legend').textContent='Expiration date'",
         "part.autocomplete='bday-day'; part.labels[0].textContent='Expiry date'",
+        "part.autocomplete='bday-day'; part.labels[0].textContent='Valid through'",
+        "part.autocomplete='bday-day'; document.querySelector('legend').textContent='Valid\\n  until'",
         "part.after(part.cloneNode())", "document.getElementById('other').focus()",
     ):
         run('setup();' + change)
@@ -955,11 +957,20 @@ def test_editable_birth_segments_need_one_confirmed_beforeinput_and_never_paint_
         "part.setAttribute('aria-labelledby','part missing')", "part.setAttribute('autocomplete','cc-exp')",
         "part.setAttribute('aria-labelledby','name')",
         "part.removeAttribute('aria-label'); part.setAttribute('aria-labelledby','name'); part.setAttribute('placeholder','DD')",
+        "part.removeAttribute('aria-label'); part.setAttribute('aria-labelledby','which'); "
+        "part.insertAdjacentHTML('beforebegin','<span id=\"which\" aria-label=\"Month\">Day</span>')",
         "part.parentElement.contentEditable='true'", "part.parentElement.style.opacity=0",
     ):
         assert run('setup();' + change + ';write()') == 'no-pin', change
         assert run('count') == 0
     assert run("setup();pin({field_purpose:undefined})") is None
+    run("""part.removeAttribute('aria-label'); part.setAttribute('aria-labelledby','which');
+        part.insertAdjacentHTML('beforebegin','<span id="which">Day</span>')""")
+    assert run("(async()=>!!(globalThis.key=await pin()))()")
+    run("document.getElementById('which').setAttribute('aria-label','Month')")
+    assert run("api.fill(key,'identity',{value:'09',notify_page:true},30000)") == 'refused'
+    assert run('count') == 0
+    run('setup()')
     assert run('write(false)') == 'refused' and run("count===0 && part.textContent==='dd'")
     assert run('write()') == 'uncertain' and run("count===1 && part.textContent==='dd'")
     assert run("setup();(async()=>!!(globalThis.key=await pin()))()")

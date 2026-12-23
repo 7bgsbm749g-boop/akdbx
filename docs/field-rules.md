@@ -72,10 +72,20 @@ matching `--field-purpose`. For `off`, also supply `--allow-autocomplete-off`.
 A split field without a token must identify the part, for example Day,
 Month or Year. Width and position cannot distinguish a day from a month.
 
+Check the visible purpose even with a matching token. A token can identify
+a native input with a localized label. The broker cannot interpret all
+languages. It refuses conflicting part names and English expiry or
+validity cues such as `Valid through`. This can also refuse a legitimate
+date field that uses the word `valid`.
+
 An editable `span` or `div` with `role="spinbutton"`, numeric input mode
 and an unambiguous accessible part label needs an explicit purpose and
 `--notify-page`. The field must be empty or show its own placeholder.
-The placeholder alone cannot label an editable segment. The pin sends one
+The placeholder alone cannot label an editable segment. Use the segment's
+own `aria-label` or an `aria-labelledby` reference to plain text. A
+self-reference can include the segment's own label. Other referenced
+text must have no separate ARIA name because it can override the text.
+The pin sends one
 cancelable `beforeinput` event containing only that part. The widget must
 consume the event and report the same number in its visible text and
 `aria-valuenow`. If `aria-valuetext` still announces an empty field, the

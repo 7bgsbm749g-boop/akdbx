@@ -103,9 +103,17 @@ FIELD_RULES = r'''(() => {
       if (matches.length !== 1) return null;
       // A segment can reference its own aria-label and the group's label.
       // Its changing text is a value and must never stand in for a label.
-      if (matches[0] !== el) labels.push(matches[0].textContent);
-      else if (!labels[0]) return null;
-      else labels.push(labels[0]);
+      const ref = matches[0];
+      if (ref === el) {
+        if (!labels[0]) return null;
+        labels.push(labels[0]);
+      } else {
+        // A referenced name must come from its text. A second naming
+        // mechanism can give that text a different accessible meaning.
+        if (ref.matches('[aria-label],[aria-labelledby]') ||
+            ref.querySelector('[aria-label],[aria-labelledby]')) return null;
+        labels.push(ref.textContent);
+      }
     }
     return labels;
   }
@@ -126,10 +134,10 @@ FIELD_RULES = r'''(() => {
     if (el instanceof HTMLInputElement)
       labels.push(...Array.from(el.labels || [], label => label.textContent), attr('placeholder'));
     if (group instanceof HTMLFieldSetElement) context.push(group.querySelector(':scope > legend')?.textContent);
-    // A birth token cannot override an explicit expiry label, on the
-    // control itself or on the date group that names all its parts.
+    // Do not guess where a period of validity starts or ends. Reject
+    // the cue itself, even alongside a matching autocomplete token.
     if ([...labels, ...context].some(label => label &&
-        (label.length > 256 || /\b(expir(y|ation|es?)|valid (thru|until))\b/i.test(label)))) return null;
+        (label.length > 256 || /\b(expir\w*|valid)\b/i.test(label)))) return null;
     const part = field === 'bday' ? 'date' : field.slice(5);
     const parts = {day:'day', dd:'day', month:'month', mm:'month', year:'year', yyyy:'year'};
     const named = el instanceof HTMLInputElement && token(el, 'identity', field) === null;
