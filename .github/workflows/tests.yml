@@ -19,6 +19,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    # macOS runners are scarce: every macOS job waits for this answer and is skipped without a macOS change.
+    name: Look for macOS changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.macos.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: macos
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: python3 tools/ci_macos.py
   android-provider:
     name: Android credential provider
     runs-on: ubuntu-24.04
@@ -45,10 +61,11 @@ jobs:
 
   firefox-extension-browser:
     name: Firefox ${{ matrix.firefox }} extension (${{ matrix.os }})
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15]
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["ubuntu-24.04", "windows-latest", "macos-15"]' || '["ubuntu-24.04", "windows-latest"]') }}
         firefox: ['161.0']
         include:
           - os: ubuntu-24.04
@@ -132,6 +149,8 @@ jobs:
           path: ${{ runner.temp }}/firefox.xml
   macos-broker:
     name: Native macOS broker
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -412,6 +431,8 @@ jobs:
     # Test folders are under $HOME: the CDP endpoint check refuses a profile below
     # a folder that other accounts can write.
     name: Chromium extension (macos-15)
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15
     timeout-minutes: 20
     env:
@@ -476,7 +497,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce here; the release install job still checks macOS.
+        # The release install job also checks macOS when the release has a macOS change.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -608,6 +629,8 @@ jobs:
     # A real broker in a hidden second account: the job adds an account and writes the trust file in
     # /private/etc/akdbx, which only a disposable runner may do.
     name: macOS broker in its own account
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
