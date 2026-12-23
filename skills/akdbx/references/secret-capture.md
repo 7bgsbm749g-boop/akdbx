@@ -82,7 +82,28 @@ The pin is single use and expires after 30 seconds. It refuses unless:
   (no child elements), and not a password, textarea, select or editable element;
 - its rendered text, trimmed of surrounding blanks, is one non-empty token of at
   most 4096 characters with no space, line break, control or invisible character;
+- the text is on screen and uncovered. From 0.102.8 (fill extension 0.32.6) one
+  line may be cut off at its end by its box, if a see-through layer with exactly
+  the same text lies over it: the pin needs the start of the line, at least eight
+  font sizes wide, and reads the whole value (CDP and extension; an Android pin
+  still refuses it);
+- the text is not a preview: a value with `…` or `•` refuses (0.102.8). A preview
+  written with other characters (`sk-...AbCd`, `sk_live_****AbCd`) is saved as
+  shown, because a real key can hold them: never pin a masked list row;
 - it is a text read pin: a QR read pin (`--qr`) is for `capture-totp --qr` only.
+
+**A key shortened in the middle ("start…end", 0.102.8).** Some pages draw two
+cut-off copies of the whole key and lay a see-through full copy over them for
+selection. Pin the leaf that draws the start: the first of the shortened copies,
+whose box starts at the left edge of the field. A leaf is on the wrong layer when
+its colour is transparent or a `clip-path` hides it.
+
+A cut-off key without that layer refuses, because the box can hold only a part of
+the key. Make the window wider or the page zoom smaller until the whole key is
+visible, then pin again. Pages can also split a key into two boxes that are both
+fully visible: the pin then saves only the box that you pinned. When a page draws
+the key in more than one box, compare the receipt's `length` with the known length
+of the site's keys before you use the saved value.
 
 ## 2. Capture into an explicit entry
 
