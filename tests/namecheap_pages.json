@@ -8,5 +8,6 @@
   "wrongForm": "<header><h1>Whitelisted IPs</h1></header><form><input placeholder='IP Address'></form><form><button>Save Changes</button><input type='password'></form>",
   "nested": "<section><div><em><span>API Key</span></em></div><code>1234abcd1234abcd1234abcd1234abcd</code></section><section aria-labelledby='ips'><header><h2 id='ips'><span>Whitelisted IPs</span></h2></header><button type='button'>Edit</button></section>",
   "updated": "<section><div>API Key</div><div><code>1234abcd1234abcd1234abcd1234abcd</code><small>Updated on Mar 12, 2024 at 08:30 AM (EST)</small><button type='button'>Reset</button></div></section>",
-  "unrecognized": "<header><h1>Whitelisted IPs</h1></header><main><form><input><input placeholder='Description'><button>Save Changes</button></form></main>"
+  "unrecognized": "<header><h1>Whitelisted IPs</h1></header><main><form><input><input placeholder='Description'><button>Save Changes</button></form></main>",
+  "overlay": "<main><h1>Whitelisted IPs</h1><button>Add IP</button><table><tr><th>IP Address</th></tr><tr><td>192.0.2.2</td></tr></table></main><div><div id='backdrop' style='position:fixed;inset:0;z-index:10'></div><div id='box' style='position:fixed;left:200px;top:150px;width:320px;z-index:11;background:white'><h3>Add IP</h3><div><div>Name</div><div><input id='name'></div></div><div><div>IP Address</div><div><input id='ip' value='192.0.2.1'></div></div><div><div>Password</div><input type='password'></div><button>Save Changes</button></div></div>"
 }

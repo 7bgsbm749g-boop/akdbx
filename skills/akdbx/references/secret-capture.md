@@ -161,10 +161,10 @@ socket-activated helper described in the repository's `docs/secret-sinks.md`.
 Adding or changing a sink needs the operator and a broker restart; an agent
 must not edit the sink file or helper to reach a new destination.
 
-## Namecheap API Access (0.102.5)
+## Namecheap API Access (0.102.7)
 
 Use this route for an existing production key. It needs an unlocked broker,
-the current paired fill extension (0.32.4 or newer) and a verified Namecheap
+the current paired fill extension (0.32.5 or newer) and a verified Namecheap
 login whose saved username is the API username. Check `akdbx status` for
 `paired: true` and `version_status: current`. After pairing, search again.
 Check the signed-in account before opening API Access. The login must already
@@ -220,9 +220,26 @@ control or a false `ip_listed` as unconfirmed. Never infer that an IP is absent.
   and version. Get fresh frame IDs after each change.
 * For `key-offscreen` or `ip-controls-unavailable`, check the viewport with
   desktop scrolling and repeat the same check. Do not guess coordinates.
-* `ip-form-unrecognized` means the extension could not bind form controls to
-  an IP address field. `ip-controls-obscured` means a control in the viewport
-  failed the hit test. Stop in both cases. Do not guess a point or submit.
+* After one click on `add_ip`, wait about 4 seconds for the form to open, then
+  run the same check again. The form can be a dialog, or an overlay that
+  declares no dialog role (akdbx 0.102.7 or newer for the CLI and the broker). An
+  overlay must lie in front of the covered Add IP button, start with the title
+  Add IP and hold exactly one IP field, which must itself be in front. Ignore
+  `ip_listed` while the form is open. Only controls in view are returned. Stop
+  if a form is returned without `ip`, or if `save` is missing after the fields
+  are filled.
+* If the check returns `add_ip` again, or one of these codes, wait a few seconds
+  and repeat the same check once. Then stop. Do not click `add_ip` again.
+  `ip-dialog-frame` means a frame lies in front of the list.
+  `ip-dialog-hidden` means the page marks the fields in front as hidden.
+  `ip-dialog-unsupported` means the form is not confirmed as Add IP.
+  `ip-dialog-obscured` means something covers the controls of a dialog.
+  `ip-form-unrecognized` means a form or field is there, but no enabled field
+  has a recognized IP address label.
+  `ip-overlay-unrecognized` means something covers the Add IP button and no IP
+  form was confirmed in front.
+  `ip-controls-obscured` means a control in the viewport failed the hit test.
+  Do not guess a point or submit.
 * `key-label-ambiguous` means multiple possible labels or labelled lines.
   `key-ambiguous` means conflicting values or field associations.
   `key-field-layout` means the adjacent field contains unsupported content.
@@ -234,7 +251,7 @@ control or a false `ip_listed` as unconfirmed. Never infer that an IP is absent.
 * Coordinates are centres in viewport CSS pixels. Use a known viewport origin
   and scale, such as full screen at 100% zoom and 1:1 display scale. Never
   guess a browser offset. Recheck after scrolling and before each action.
-  The extension checks the IP heading’s own panel or one Add IP dialog.
+  The extension checks the IP heading’s own panel, one Add IP dialog or one Add IP overlay.
   On API Access it can also locate an Edit button immediately after a header
   if the section explicitly identifies that header’s unique title.
   It cannot infer associations across panels. Missing or duplicate controls

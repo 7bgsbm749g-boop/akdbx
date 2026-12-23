@@ -120,6 +120,7 @@ def test_failure_receipts_are_fixed_and_logged(api, status, data):
 @pytest.mark.parametrize('pin,reason', [
     (True, 'key-ambiguous'), (True, 'key-label-ambiguous'), (False, 'ip-layout'), (True, 'page-reload'),
     (True, 'key-field-layout'), (False, 'ip-controls-obscured'), (False, 'ip-form-unrecognized'),
+    (False, 'ip-dialog-hidden'), (False, 'ip-dialog-frame'), (False, 'ip-dialog-obscured'), (False, 'ip-overlay-unrecognized'),
 ])
 def test_only_fixed_page_diagnostics_cross_both_boundaries(monkeypatch, capsys, pin, reason):
     from types import SimpleNamespace
