@@ -85,7 +85,7 @@ for that source in the specified window during the current broker run.
 | `none-observed` | No request was recorded in that window. Check that the phone received the text, the automation is on, the filter matches and the saved address is reachable. |
 | `empty` | The request had blank text. A manual run or a missing input variable can cause this. |
 | `missing-text` | The request lacked a usable text field. Check the JSON field name, type and variable. |
-| `invalid-request` | Check the POST body format and size. Use JSON for Shortcuts. |
+| `invalid-request` | The request was incomplete, timed out or had an invalid body. Try again. If this repeats, check the POST body format and size. Use JSON for Shortcuts. |
 | `too-long` | The text exceeded 2,048 characters. Send only the message content. |
 | `limited` | The source reached the rate limit. Wait a minute before another test. |
 | `no-code-word`, `no-code`, `several-codes` | Text arrived. The reader could not select a single supported code. |

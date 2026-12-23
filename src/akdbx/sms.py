@@ -1192,7 +1192,9 @@ class SmsInbox:
         from .runtime import acquire_lifecycle_lock
         directory = self._directory()
         try:
-            lock = acquire_lifecycle_lock(directory, self.path.name)
+            # The state filename itself can already use the whole POSIX name limit.
+            key = hashlib.sha256(os.fsencode(self.path.name)).hexdigest()
+            lock = acquire_lifecycle_lock(directory, 'sms-' + key)
         finally:
             os.close(directory)
         try:
@@ -1223,6 +1225,8 @@ class SmsInbox:
 
             if current is previous:
                 # A receipt may update only the timestamp of its own registration.
+                if not current.last_received or current.last_received <= (row.get('last_received') or ''):
+                    return
                 row['last_received'] = current.last_received
             else:
                 if current is None:

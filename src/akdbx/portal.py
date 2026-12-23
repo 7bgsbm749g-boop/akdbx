@@ -431,7 +431,7 @@ SCRIPT = r""""use strict";
     "empty": "A request arrived without message text. Play can run without Shortcut Input. Check the text variable and receive the sample from another phone.",
     "no-code-word": "The text had no verification word. Check that the text field uses the blue Message or Shortcut Input variable. Receive the sample again.",
     "missing-text": "A request arrived without a valid text field. Set the JSON field text to the Message or Shortcut Input variable.",
-    "invalid-request": "The request reached akdbx, but the body was invalid. Check that Get Contents of URL uses POST and a JSON body.",
+    "invalid-request": "The request reached akdbx but was incomplete, timed out or had an invalid body. Try again. If this repeats, check that Get Contents of URL uses POST and a JSON body.",
     "too-long": "The text was too long. Send only the message content in the text field.",
     "limited": "Too many requests reached akdbx. Wait a minute before you send another sample."
   };

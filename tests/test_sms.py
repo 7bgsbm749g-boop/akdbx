@@ -197,6 +197,30 @@ def test_receipt_cannot_restore_a_removed_source_or_overwrite_a_newer_configurat
     assert not inbox.path.exists()
 
 
+def test_delayed_receipt_keeps_the_newer_saved_time(inbox):
+    token = inbox.add_source('iphone', 'shortcut')
+    delayed = SmsInbox(inbox.path, wall_clock=lambda: inbox.wall_clock() - 5)
+    inbox.receive(token, '', '')
+    latest = inbox.source_for(token).last_received
+    assert delayed.receive(token, '', '') == 'dropped'
+    assert delayed.source_for(token).last_received < latest
+    assert SmsInbox(inbox.path).source_for(token).last_received == latest
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX state files use a shorter temporary name')
+def test_shortcut_state_allows_a_full_length_filename(tmp_path):
+    limit = os.pathconf(tmp_path, 'PC_NAME_MAX')
+    if not 128 <= limit <= 4096:
+        pytest.skip('no suitable filename limit on this filesystem')
+    inbox = SmsInbox(tmp_path / ('s' * limit))
+    token = inbox.add_source('iphone', 'shortcut')
+    inbox.receive(token, '', '')
+    saved = SmsInbox(inbox.path)
+    assert saved.source_for(token).last_received == inbox.source_for(token).last_received
+    saved.remove_source('iphone')
+    assert not SmsInbox(inbox.path).sources
+
+
 def test_receipt_and_source_edits_cannot_replace_each_others_writes(inbox, monkeypatch):
     token = inbox.add_source('iphone', 'shortcut')
     editor = SmsInbox(inbox.path)

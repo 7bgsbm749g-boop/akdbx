@@ -128,8 +128,9 @@ to a particular message. An older broker or an unscoped wait may omit it.
   filters, connection permission and reachability. A connected relay alone
   does not prove delivery.
 - `empty` means blank text. `missing-text` means a missing or unusable text
-  field. Check the input variable. `invalid-request` means to check POST and
-  the JSON body. `too-long` means the message exceeds 2,048 characters.
+  field. Check the input variable. `too-long` means the message exceeds 2,048 characters.
+- `invalid-request` can mean an incomplete request, a timeout or an invalid
+  body. Try again. If this repeats, check POST and the JSON body.
 - `limited` means the source reached its rate limit. Wait at least a minute
   before testing again.
 - `no-code-word`, `no-code` and `several-codes` mean the reader could not
