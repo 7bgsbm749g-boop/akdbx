@@ -1566,7 +1566,7 @@ class ExtensionHub:
 
     def namecheap_controls(self, request):
         channels, tab = self._channels_for(request)
-        if (len(channels) != 1 or tab is None or not channels[0].supports((0, 32, 4))
+        if (len(channels) != 1 or tab is None or not channels[0].supports((0, 32, 5))
                 or not DOCUMENT_ID.fullmatch(request['frame_id'])):
             raise ExtensionError()
         channel = channels[0]
