@@ -283,5 +283,24 @@ address. The broker sends one HTTPS POST to the production
 endpoint. Only the total count comes back. Check it against the expected
 account. No sink file is needed. The normal fill budget applies. If the
 broker requests approval, use `akdbx approve --handle=HANDLE` and follow the
-private approval instructions. On any other failure check pairing, entry,
-address and authorization. Never log a request body or raw API reply.
+private approval instructions. Never log a request body or raw API reply.
+
+A failure returns one fixed `reason` (akdbx 0.102.8 or newer for the CLI and
+the broker), and never text from the reply:
+
+* `api-not-sent` and `api-login` mean that nothing was sent. For `api-not-sent`,
+  search again and use a fresh handle. `api-login` means that the login does not
+  allow the dashboard origin, has a username that the API does not accept, or
+  holds no key captured for this username.
+* `api-timeout` and `api-network` mean that no complete reply came.
+  `api-http-status` gives a status other than 200 as `http_status`.
+* `api-error` means that Namecheap refused the call. `error_number` is its number
+  in the [error code list](https://www.namecheap.com/support/api/error-codes/).
+  It is missing if the reply has no usable number.
+* `api-reply-format`, `api-reply-command` and `api-reply-total` mean that a reply
+  came but was not recognized: not a Namecheap XML reply, not the reply to this
+  command, or without one valid total.
+
+Report the reason and its number. If no reason is returned, check `akdbx status`.
+Repeat the call once at most, and only after `api-not-sent`, `api-timeout` or
+`api-network`.
