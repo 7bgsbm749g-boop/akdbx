@@ -63,7 +63,9 @@ empty fields on the top page's origin. A complete date needs an HTML
 `date` input or an ISO date `text` input. A separate part can use a
 `number`, `text` or `tel` input. The pin checks the token, label and
 constraints again at delivery. A different part, a conflicting token, an
-existing value or a partially entered number or date stops the fill.
+expiry label, an existing value or a partially entered number or date
+stops the fill. A cleared native input can still have a default value
+that determines which steps are valid. The pin checks that value too.
 
 For a missing hint or `on`, verify the date of birth label and supply a
 matching `--field-purpose`. For `off`, also supply `--allow-autocomplete-off`.
@@ -71,11 +73,13 @@ A split field without a token must identify the part, for example Day,
 Month or Year. Width and position cannot distinguish a day from a month.
 
 An editable `span` or `div` with `role="spinbutton"`, numeric input mode
-and an unambiguous part label needs an explicit purpose and `--notify-page`.
-The field must be empty or show its own placeholder. The pin sends one
+and an unambiguous accessible part label needs an explicit purpose and
+`--notify-page`. The field must be empty or show its own placeholder.
+The placeholder alone cannot label an editable segment. The pin sends one
 cancelable `beforeinput` event containing only that part. The widget must
 consume the event and report the same number in its visible text and
-`aria-valuenow`. A display-only element or a hidden backing field cannot
+`aria-valuenow`. If `aria-valuetext` still announces an empty field, the
+result is uncertain. A display-only element or a hidden backing field cannot
 receive a date. The page may advance focus to a sibling segment or submit
 the form. If confirmation fails after dispatch, the result is uncertain.
 Never retry that fill automatically.
@@ -107,6 +111,7 @@ table, and only for these kinds.
 For a date of birth, a shape keeps only fixed control terms in the type,
 role, input mode and autocomplete attributes. It omits free text from
 the target and surrounding controls because a label can repeat a date.
+The CLI checks for birth date protocol 1 before requesting this capture.
 
 When a rule refuses a field that it should take, the fix is a change to the
 general rule with the field's structure as its test, never a branch for one
@@ -137,8 +142,11 @@ recorded. It prints the page's and the frame's origins, never a
 full URL, because a path or query can hold a private token. It never reads a
 value, reads no vault data and works while the vault is locked; while locked,
 the user's approved processor list is not read, so a frame on it counts as
-unlisted. An attribute value that looks like an email address or a long number
-is replaced with `[redacted]`. Names, ids and labels can still carry page text,
+unlisted. A free-text attribute containing an email address or any digit
+is replaced with `[redacted]`, including on other controls in the same form.
+This protects short date parts when capturing an unrelated field. The
+capture keeps numeric lengths, tab order and standard address-line tokens.
+Names, ids and labels can still carry page text,
 so a person reads every shape before it becomes a fixture: keep the raw capture
 in the evidence store, remove anything personal, and commit only the reviewed
 copy under `tests/page_shapes/` with a `request` and the expected `reasons`.

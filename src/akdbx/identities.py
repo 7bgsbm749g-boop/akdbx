@@ -110,6 +110,11 @@ def supports_tel_national(caps):
     return type(version) is int and version == TEL_NATIONAL_PROTOCOL
 
 
+def supports_bday(caps):
+    version = caps.get('identity_bday_protocol')
+    return type(version) is int and version == BDAY_PROTOCOL
+
+
 def calling_code(digits):
     """The country calling code at the start of an international number's digits."""
     if digits[:1] in {'1', '7'}:

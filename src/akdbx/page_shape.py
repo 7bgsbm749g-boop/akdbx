@@ -6,8 +6,8 @@ read, geometry, its ancestors, the other controls of its form, the hit test at
 its centre, and the named reasons (field_rules.DIAGNOSE) a pin would give. It
 never reads a value, and the only page text it keeps is a label attribute
 (``aria-label``). ARIA attributes that hold a value (``aria-valuenow``,
-``aria-valuetext``) are never kept, and attribute values that look like an
-email address or a long number are replaced. It returns origins, never a full
+``aria-valuetext``) are never kept. Free text with email addresses or
+numbers is redacted even on surrounding controls. It returns origins, never a full
 URL: a page or frame address can hold a private token. A page or frame that
 no longer shows the requested URL gives its reason and no shape. It runs on
 the CDP route only, reads no vault data and works while the vault is locked.
@@ -39,8 +39,13 @@ SCRIPT = r"""(selector, frameURL, birth) => {
   // The document the broker checked, in the same call that reads it: a page that navigated meanwhile is not read.
   if (location.href !== frameURL) return {changed: true, top: window === window.top};
   const ATTRIBUTES = __ATTRIBUTES__, STYLES = __STYLES__;
-  // A value that may be personal (an email address, a long number) is not kept.
-  const clean = value => /@|[0-9]{6,}/.test(value) ? '[redacted]' : value.slice(0, 128);
+  // An unrelated pin can share a form with a date widget. Keep numeric
+  // lengths and tab order, but no digits from free text, even a single day.
+  function clean(name, value) {
+    if (['maxlength','tabindex'].includes(name) && /^-?[0-9]{1,5}$/.test(value)) return value;
+    const free = name === 'autocomplete' ? value.replace(/\baddress-line[123]\b/gi, '') : value;
+    return /@|\p{Decimal_Number}/u.test(free) ? '[redacted]' : value.slice(0, 128);
+  }
   function node(el) {
     const attributes = {};
     for (const a of Array.from(el.attributes).slice(0, 64)) {
@@ -49,7 +54,7 @@ SCRIPT = r"""(selector, frameURL, birth) => {
       if (birth && !(['type','role','inputmode','autocomplete'].includes(a.name) &&
           /^(date|number|text|tel|hidden|spinbutton|textbox|group|numeric|on|off|bday(-day|-month|-year)?)$/i.test(a.value)))
         continue;
-      if (ATTRIBUTES.includes(a.name)) attributes[a.name] = clean(a.value);
+      if (ATTRIBUTES.includes(a.name)) attributes[a.name] = clean(a.name, a.value);
     }
     const s = getComputedStyle(el), r = el.getBoundingClientRect(), style = {};
     for (const p of STYLES) style[p] = s.getPropertyValue(p).slice(0, 128);
@@ -258,8 +263,7 @@ def capture(cards, request):
                 if 'exceptionDetails' in result:
                     raise ShapeError()
                 return result.get('result', {}).get('value')
-            shape = run(SCRIPT, [request['selector'], request['frame_url'],
-                                 kind == 'identity' and request['field'] in BDAY_FIELDS])
+            shape = run(SCRIPT, [request['selector'], request['frame_url'], request['field'] in BDAY_FIELDS])
             if not isinstance(shape, dict):
                 raise ShapeError()
             if shape.get('changed') is True:

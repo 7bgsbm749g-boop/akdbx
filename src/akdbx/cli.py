@@ -1731,6 +1731,14 @@ def _command(args, *, blank_entry: bool) -> int:
             if capabilities.get('ok') is not True or capabilities.get('generated_single_field') is not True:
                 print(json.dumps({'ok': False, 'error': 'broker lacks generated single-field support; require broker 0.31.0 or newer; generation not sent'}))
                 return 1
+        # Older shape brokers accept arbitrary field names and can return
+        # labels containing a date. Check before any browser handoff.
+        if args.command == 'capture-page-shape' and args.field in identity_cli.BDAY_FIELDS:
+            capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
+                                   expected_unlock_origin=args.unlock_origin)
+            if capabilities.get('ok') is not True or not identity_cli.supports_bday(capabilities):
+                print(json.dumps({'ok': False, 'error': 'broker lacks birth date identity protocol 1; capture not sent'}))
+                return 1
         if args.command == 'list-password-frames' or args.command == 'pin-password-target' and args.frame_origin is not None:
             capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
                                    expected_unlock_origin=args.unlock_origin)

@@ -263,11 +263,15 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
   // can have an empty value while the browser is editing an invalid number.
   const placeholder = segment && el.textContent;
   const valueText = birth && el.getAttribute('aria-valuetext');
+  const hint = {'bday-day':'dd','bday-month':'mm','bday-year':'yyyy'}[field];
+  const emptyHint = text => ['empty', hint].includes(text.trim().toLowerCase());
+  // For a cleared native input the value attribute can still set the
+  // step base. Bind that attribute only until the write starts.
+  const stepBase = birth && input ? el.getAttribute('value') : null;
   function empty() {
-    const hint = {'bday-day':'dd','bday-month':'mm','bday-year':'yyyy'}[field];
     if (el.hasAttribute('aria-valuenow') || el.getAttribute('aria-valuetext') !== valueText ||
-        valueText && !['empty', hint].includes(valueText.trim().toLowerCase())) return false;
-    if (!segment) return getter.call(el) === '' && !el.validity.badInput;
+        valueText && !emptyHint(valueText)) return false;
+    if (!segment) return getter.call(el) === '' && !el.validity.badInput && el.getAttribute('value') === stepBase;
     return el.textContent === placeholder && ['', hint].includes(placeholder.trim().toLowerCase());
   }
   if (birth && (crossOrigin || binding === null || !empty())) return null;
@@ -279,11 +283,17 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
     // Check native calendar/range/step constraints without writing into the page.
     const probe = doc.createElement('input');
     probe.type = field === 'bday' ? 'date' : 'number';
-    probe.min = el.min || el.getAttribute('aria-valuemin') || '';
-    probe.max = el.max || el.getAttribute('aria-valuemax') || '';
+    if (type === probe.type && stepBase !== null) probe.defaultValue = stepBase;
+    probe.min = el.min || '';
+    probe.max = el.max || '';
     probe.step = el.step || '';
     setter.call(probe, actual);
     if (getter.call(probe) !== actual || !probe.validity.valid || input && actual.length < el.minLength) return null;
+    // ARIA bounds do not establish a native step base.
+    probe.step = 'any';
+    probe.min = el.getAttribute('aria-valuemin') || '';
+    probe.max = el.getAttribute('aria-valuemax') || '';
+    if (!probe.validity.valid) return null;
     if (el.pattern && ['tel','text'].includes(type)) {
       probe.type = type;
       probe.pattern = el.pattern;
@@ -303,6 +313,8 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
     // The widget owns its state. Never paint the text or set an ARIA value.
     await pause();
     const shown = el.textContent.trim(), now = el.getAttribute('aria-valuenow');
+    const spoken = el.getAttribute('aria-valuetext');
+    if (spoken !== null && (!spoken.trim() || emptyHint(spoken))) return 'uncertain';
     const same = text => (text === value || text === String(Number(value)));
     return valid() && same(shown) && same(now) ? 'filled' : 'uncertain';
   }

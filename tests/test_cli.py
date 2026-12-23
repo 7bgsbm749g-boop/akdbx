@@ -791,6 +791,29 @@ def test_page_shape_cli_sends_the_pin_arguments_and_checks_the_reply(monkeypatch
         assert captured.err == 'page shape rejected: unexpected broker response\n'
 
 
+@pytest.mark.parametrize('protocol', [None, True, '1', 0, 1])
+def test_birth_date_shape_needs_a_broker_that_protects_the_date(monkeypatch, capsys, protocol):
+    monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)
+    actions = []
+
+    def request(path, payload, **kwargs):
+        actions.append(payload['action'])
+        if payload['action'] == 'ping':
+            return dict(ok=True, page_shape_protocol=1, identity_bday_protocol=protocol)
+        return dict(ok=True, shape={'matches': 1}, reasons=[], frame_origin='https://example.test',
+                    top_origin='https://example.test')
+
+    monkeypatch.setattr(cli, 'request', request)
+    code = cli.main(['capture-page-shape', '--page-id', 'page', '--frame-id', 'frame',
+                     '--top-url', 'https://example.test/pay', '--frame-url', 'https://example.test/pay',
+                     '--selector', '#day', '--kind', 'identity', '--field', 'bday-day'])
+    reply = json.loads(capsys.readouterr().out)
+    if type(protocol) is int and protocol == 1:
+        assert code == 0 and actions == ['ping', 'capture-page-shape'] and reply['ok']
+    else:
+        assert code == 1 and actions == ['ping'] and not reply['ok']
+
+
 @pytest.mark.parametrize('options, sent', [
     (['--kind', 'identity', '--field', 'tel', '--phone-digit', '2', '--of-last', '4'], dict(phone_digit=2, of_last=4)),
     (['--kind', 'identity', '--field', 'tel', '--phone-digit', '2'], None),

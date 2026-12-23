@@ -8,9 +8,9 @@ from urllib.parse import urlsplit
 from .browser_card import NOTIFY_PAGE_REFUSED, TTL, failure
 from .browser_identity import DELIVERY
 from . import browser_slots, devtools_handoff, fill_approvals, page_lifetime, page_url, reasons
-from .identities import (BDAY_FIELDS, BDAY_PROTOCOL, COMMANDS, FAILED, FIELD_PURPOSE_PROTOCOL, FIELDS_PROTOCOL,
-                         FILL_FIELDS, PHONE_DIGIT_BOXES, PHONE_DIGIT_PROTOCOL, REFUSED, SAVE_FIELDS, TEL_FORMATS, UPDATE_PROTOCOL,
-                         WEB_FILL_FIELDS, label_matches, supports_tel_national)
+from .identities import (BDAY_FIELDS, COMMANDS, FAILED, FIELD_PURPOSE_PROTOCOL, FIELDS_PROTOCOL, FILL_FIELDS,
+                         PHONE_DIGIT_BOXES, PHONE_DIGIT_PROTOCOL, REFUSED, SAVE_FIELDS, TEL_FORMATS, UPDATE_PROTOCOL,
+                         WEB_FILL_FIELDS, label_matches, supports_bday, supports_tel_national)
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES
 from .android_route import CHROME_DELIVERY as ANDROID_CHROME_DELIVERY, DELIVERY as ANDROID_DELIVERY, fill_reply
 from .native_fields import DELIVERY as NATIVE_DELIVERY
@@ -96,8 +96,7 @@ def field_list(text):
 def _option_refusal(args, caps):
     """Why the CLI refuses the pin or fill options before sending, or None."""
     if getattr(args, 'field', None) in BDAY_FIELDS or 'bday' in (getattr(args, 'fields', None) or ()):
-        version = caps.get('identity_bday_protocol')
-        if type(version) is not int or version != BDAY_PROTOCOL:
+        if not supports_bday(caps):
             return 'broker lacks birth date identity protocol 1'
         if getattr(args, 'address_processor', False):
             return '--address-processor cannot be used for a birth date'

@@ -105,6 +105,7 @@ FIELD_RULES = r'''(() => {
       // Its changing text is a value and must never stand in for a label.
       if (matches[0] !== el) labels.push(matches[0].textContent);
       else if (!labels[0]) return null;
+      else labels.push(labels[0]);
     }
     return labels;
   }
@@ -120,26 +121,36 @@ FIELD_RULES = r'''(() => {
     const group = el.closest('fieldset,[role=group]');
     const labels = birthLabels(el), context = group ? birthLabels(group) : [];
     if (!labels || !context || el.labels?.length > 8) return null;
-    labels.push(...Array.from(el.labels || [], label => label.textContent), attr('placeholder'));
+    // Only native inputs can take a name from a placeholder. A generic
+    // editable segment needs its own accessible part label.
+    if (el instanceof HTMLInputElement)
+      labels.push(...Array.from(el.labels || [], label => label.textContent), attr('placeholder'));
     if (group instanceof HTMLFieldSetElement) context.push(group.querySelector(':scope > legend')?.textContent);
+    // A birth token cannot override an explicit expiry label, on the
+    // control itself or on the date group that names all its parts.
+    if ([...labels, ...context].some(label => label &&
+        (label.length > 256 || /\b(expir(y|ation|es?)|valid (thru|until))\b/i.test(label)))) return null;
     const part = field === 'bday' ? 'date' : field.slice(5);
     const parts = {day:'day', dd:'day', month:'month', mm:'month', year:'year', yyyy:'year'};
     const named = el instanceof HTMLInputElement && token(el, 'identity', field) === null;
+    // On a segment aria-labelledby takes precedence. An aria-label must
+    // agree, but it can identify the part only if the references include it.
+    const referenced = !(el instanceof HTMLInputElement) && attr('aria-labelledby')?.trim();
     let identified = el.type === 'date';
-    for (const label of labels) {
+    for (const [index, label] of labels.entries()) {
       if (!label) continue;
-      if (label.length > 256) return null;
       const text = label.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[\s,*:]+$/, '');
       const detail = text.replace(/\b(date of birth|birth date|birthday|dob)\b/, '')
         .replace(/^birth | of birth$/g, '').replace(/^[ ,:-]+|[ ,:-]+$/g, '');
       if (!detail || detail === 'yyyy-mm-dd' && part === 'date') {
         if (part === 'date' && text) identified = true;
-      } else if (Object.hasOwn(parts, detail) && parts[detail] === part) identified = true;
-      else if (!named || /\b(day|month|year|dd|mm|yy|yyyy)\b/.test(text)) return null;
+      } else if (Object.hasOwn(parts, detail) && parts[detail] === part) {
+        if (!referenced || index > 0) identified = true;
+      } else if (!named || /\b(day|month|year|dd|mm|yy|yyyy)\b/.test(text)) return null;
     }
     if (!named && !identified) return null;
-    if (context.some(label => label && (label.length > 256 ||
-        !named && part !== 'date' && !/^(date of birth|birth date|birthday|dob)[\s:*]*$/i.test(label.trim())))) return null;
+    if (!named && part !== 'date' && context.some(label => label &&
+        !/^(date of birth|birth date|birthday|dob)[\s:*]*$/i.test(label.trim()))) return null;
     return JSON.stringify([labels, context, ...['id','name','role','aria-labelledby','contenteditable','inputmode',
       'min','max','step','aria-valuemin','aria-valuemax','minlength','maxlength','pattern'].map(attr)]);
   }
