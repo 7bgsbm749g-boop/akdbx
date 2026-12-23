@@ -114,12 +114,18 @@ name, kind and timestamps in a private file (mode 0600). Use
 `serve --sms-sources` to set the path. By default the file is beside
 `--notification-state` or in the per-user state folder.
 
-On Linux and macOS the broker locks the file itself. Different names can
-refer to the same file. For the first save, the filesystem must support a
-hard link or, on Linux, a rename that refuses to overwrite an existing file.
-If another writer changes the file first, check the source list and retry
-the edit. If the broker cannot save a receipt time, it still processes the
-text. After a restart the saved time can be out of date.
+Use a separate SMS source file for each active broker. On Linux and macOS
+the broker locks an existing file during an update. Sharing a file can
+still undo a saved change, especially if two brokers create it at the same
+time or a hard link keeps an older copy accessible.
+
+If an edit fails after another broker changed the file, first make sure
+only one broker uses it. Restart that broker to reload the file. Then run
+`akdbx sms-sources` and retry the edit only if you still need it. Listing
+sources alone shows the broker's in-memory copy.
+
+If the broker cannot save a receipt time, it still processes the text.
+After a restart the saved time can be out of date.
 
 A request needs the exact Host of the origin
 and no `Origin` header, so a web page cannot post texts. Each source accepts

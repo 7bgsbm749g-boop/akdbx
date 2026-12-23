@@ -15,7 +15,6 @@ command returns a code, a token or a message body.
 """
 from __future__ import annotations
 
-import errno
 import hashlib
 import hmac
 import json
@@ -24,7 +23,6 @@ import os
 import re
 import secrets
 import stat
-import sys
 import threading
 import time
 import unicodedata
@@ -1081,26 +1079,6 @@ class Setup:
     start_count: int
 
 
-def _publish_new_state(directory: int, temporary: str, name: str) -> None:
-    """Publish the complete registry only if the destination is still absent."""
-    try:
-        os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
-    except OSError as exc:
-        # Some Linux volumes support no-replace rename but not hard links.
-        if sys.platform != 'linux' or exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS):
-            raise
-        import ctypes
-        rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
-        if rename is None:
-            raise
-        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-        rename.restype = ctypes.c_int
-        RENAME_NOREPLACE = 1
-        if rename(directory, os.fsencode(temporary), directory, os.fsencode(name), RENAME_NOREPLACE):
-            error = ctypes.get_errno()
-            raise OSError(error, os.strerror(error))
-
-
 class SmsInbox:
     """Sources (durable, hashed tokens) and received codes (memory only)."""
 
@@ -1234,7 +1212,7 @@ class SmsInbox:
             yield state
 
     def _save(self, name: str, previous: Source | None) -> None:
-        """Apply one change to the current file without reverting another writer's edits."""
+        """Apply one change after checking the saved registration."""
         if self.path is None:
             return
         current = self.sources.get(name)
@@ -1271,9 +1249,9 @@ class SmsInbox:
                     if (source and source.token_sha256 == record['token_sha256'] and source.last_received
                             and source.last_received > (record.get('last_received') or '')):
                         record['last_received'] = source.last_received
-            self._write_state(state, directory=directory, create=raw is None)
+            self._write_state(state, directory=directory)
 
-    def _write_state(self, state: dict, *, directory: int | None, create: bool) -> None:
+    def _write_state(self, state: dict, *, directory: int | None) -> None:
         data = json.dumps(state, sort_keys=True).encode()
         if len(data) > STATE_LIMIT:
             raise ValueError('invalid SMS source state')
@@ -1290,16 +1268,15 @@ class SmsInbox:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            if create:
-                _publish_new_state(directory, name, self.path.name)
-            else:
-                os.replace(name, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
-            os.fsync(directory)
-        finally:
+            os.replace(name, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            # A successful replacement consumes the temporary name.
             try:
                 os.unlink(name, dir_fd=directory)
-            except FileNotFoundError:
+            except OSError:
                 pass
+            raise
+        os.fsync(directory)
 
     # Sources -----------------------------------------------------------
 

@@ -1,10 +1,8 @@
 """Phone verification texts: extraction, sources, inbox, HTTPS intake and fills."""
-import errno
 import json
 import re
 import os
 import stat
-import sys
 import threading
 import time
 from http.client import HTTPSConnection
@@ -305,42 +303,42 @@ def test_state_writer_refuses_a_file_replaced_between_open_and_lock(inbox, monke
     assert 'third' not in inbox.sources
 
 
-@pytest.mark.skipif(os.name == 'nt', reason='POSIX first publication')
-@pytest.mark.parametrize('no_links', [False, True] if sys.platform == 'linux' else [False])
-def test_first_state_save_cannot_replace_a_competing_creation(inbox, monkeypatch, no_links):
-    other = SmsInbox(inbox.path)
-    write = inbox._write_state
-    winners = []
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX atomic replacement')
+@pytest.mark.parametrize('edit', ['create', 'rotate', 'remove'])
+def test_successful_state_save_needs_no_cleanup(inbox, monkeypatch, edit):
+    original = inbox.add_source('iphone', 'shortcut') if edit != 'create' else None
+    attempts = []
 
-    def win_first(*args, **kwargs):
-        winners.append(other.add_source('second', 'webhook'))
-        write(*args, **kwargs)
-
-    def unsupported(*args, **kwargs):
-        raise PermissionError(errno.EPERM, 'no hard links')
-
-    if no_links:
-        monkeypatch.setattr(os, 'link', unsupported)
-    monkeypatch.setattr(inbox, '_write_state', win_first)
-    with pytest.raises(SmsError, match='not saved'):
-        inbox.add_source('iphone', 'shortcut')
-    assert not inbox.sources and len(winners) == 1
-    saved = SmsInbox(inbox.path)
-    assert set(saved.sources) == {'second'} and saved.source_for(winners[0]) is not None
-    assert list(inbox.path.parent.iterdir()) == [inbox.path]
-
-
-@pytest.mark.skipif(os.name == 'nt', reason='POSIX first publication')
-@pytest.mark.parametrize('error', [errno.EIO, errno.EOPNOTSUPP] if sys.platform == 'linux' else [errno.EIO])
-def test_failed_first_state_save_leaves_no_empty_registry(inbox, monkeypatch, error):
-    def fail(*args, **kwargs):
-        raise OSError(error, 'publication interrupted')
+    def fail_cleanup(*args, **kwargs):
+        attempts.append(True)
+        raise OSError('cleanup unavailable')
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, 'link', fail)
-        if error == errno.EOPNOTSUPP:
-            import ctypes
-            patch.setattr(ctypes, 'CDLL', lambda *args, **kwargs: SimpleNamespace())
+        patch.setattr(os, 'unlink', fail_cleanup)
+        if edit == 'remove':
+            assert inbox.remove_source('iphone')
+        else:
+            current = inbox.add_source('iphone', 'shortcut', replace=edit == 'rotate')
+
+    assert not attempts
+    assert list(inbox.path.parent.iterdir()) == [inbox.path]
+    assert inbox.path.stat().st_nlink == 1
+    for box in (inbox, SmsInbox(inbox.path)):
+        if original is not None:
+            assert box.source_for(original) is None
+        if edit == 'remove':
+            assert not box.sources
+        else:
+            assert box.source_for(current) is not None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX atomic replacement')
+def test_failed_first_state_save_leaves_no_empty_registry(inbox, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError('publication interrupted')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'replace', fail)
         with pytest.raises(SmsError, match='not saved'):
             inbox.add_source('iphone', 'shortcut')
     assert not inbox.sources and not list(inbox.path.parent.iterdir())
