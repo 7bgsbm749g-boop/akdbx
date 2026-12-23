@@ -3712,13 +3712,20 @@ def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
         wrap,
         wrap + 'box.append(box.querySelector("button"))',
         'box.querySelector("h3").outerHTML = "<header>Add IP <button>×</button></header><p>Enter the details.</p>"',
-        'box.querySelector("h3").innerHTML = "<b>Add</b> IP address <button>Close</button>"',
+        'box.querySelector("h3").innerHTML = "<b>Add</b> IP address <button>×</button>"',
+        'box.querySelector("h3").outerHTML = "<header><a href=#>Home</a><button>×</button></header><h1>Add IP</h1>"',
+        'box.querySelector("h3").insertAdjacentHTML("beforebegin", "<button><i aria-hidden=true>close</i></button>")',
+        # Words in buttons and links before the title are not weighed.
+        'box.querySelector("h3").insertAdjacentHTML("beforebegin", "<button>Edit IP</button>")',
+        'box.querySelector("h3").insertAdjacentHTML("beforebegin", "<a href=#>Edit IP</a>")',
+        'name.parentElement.previousSibling.textContent = "IP Name"',
+        'name.outerHTML = "<textarea id=name>Add a server</textarea>"',
         'box.outerHTML = "<aside>" + box.outerHTML + "</aside>"',
         'backdrop.append(box)',
         'document.body.append(backdrop)',
         'document.querySelector("main").append(box.parentElement)',
         'ip.setAttribute("aria-label", "IP Address"); ip.value = "192.0.2.3"',
-        'ip.placeholder = "0.0.0.0"; ip.insertAdjacentHTML("afterend", "<button>Use my IP</button>")',
+        'ip.placeholder = "0.0.0.0"; ip.insertAdjacentHTML("afterend", "<button>×</button>")',
         'ip.parentElement.previousSibling.id = "l"; ip.setAttribute("aria-labelledby", "l")',
         'box.append(ip.parentElement.parentElement); ip.parentElement.previousSibling.innerHTML = "<label for=ip>IP <b>Address</b></label>"',
         # Saved rows with their own buttons, also when one stays uncovered.
@@ -3736,16 +3743,15 @@ def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
     assert set(controls(wrap + 'box.insertAdjacentHTML("beforeend", "<form></form>");'
                         'box.lastChild.append(box.querySelector("button"))')['controls']) == form - {'save'}
 
-    # Only the controls in view count. The rest of the form can be scrolled or covered.
     low = 'box.style.cssText += "top:auto;bottom:-130px"; name.style.marginBottom = "80px";'
-    result = controls(low)
-    assert set(result['controls']) == {'description'} and result['ip_entered']
     cover_ip = ('ip.parentElement.style.position = "relative";'
                 'ip.insertAdjacentHTML("afterend", "<i style=position:absolute;inset:0></i>");')
     edit = f'document.querySelector("tbody").innerHTML += {json.dumps(row * 2)};'
-    for change in [cover_ip, cover_ip + edit, cover_ip + 'document.querySelector("main").append(box.parentElement)']:
-        assert set(controls(change)['controls']) == form - {'ip'}
-    rename = 'name.parentElement.previousSibling.textContent = "Other";'
+    # The list's own rules match the fields of this form too.
+    in_list = (wrap + 'document.getElementById("ip").setAttribute("aria-label", "IP Address");'
+               'document.querySelector("main").append(box.parentElement);')
+    assert set(controls(in_list)['controls']) == form
+    password_only = 'box.innerHTML = "<h3>Add IP</h3><div>Password</div><input type=password>";'
 
     for reason, changes in {
         # Another form, or one that names another action.
@@ -3756,16 +3762,29 @@ def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
                                   'box.querySelector("h3").outerHTML = "<button>Edit IP</button>"',
                                   'box.querySelector("h3").remove()',
                                   'box.querySelector("h3").remove(); name.before("Edit IP"); name.placeholder = "Name"',
-                                  'box.innerHTML = "<div>Edit IP</div><input placeholder=IP><button>Save Changes</button>"'],
+                                  'box.innerHTML = "<div>Edit IP</div><input placeholder=IP><button>Save Changes</button>"',
+                                  in_list + 'box.querySelector("h3").outerHTML = "<div>Edit IP</div>"',
+                                  in_list + 'box.querySelector("h3").remove()',
+                                  'box.querySelector("h3").innerHTML = "<b>Add</b> IP address <button>Close</button>"',
+                                  'box.querySelector("h3").innerHTML = "Add IP <a href=#>range</a>"',
+                                  'box.querySelector("h3").outerHTML = "<div>Edit IP</div><p>For a new address use <b>Add IP</b>.</p>"',
+                                  'box.querySelector("h3").outerHTML = "<div>Add IP range</div><p>For one address use <b>Add IP</b>.</p>"',
+                                  'box.querySelector("h3").outerHTML = "<div>Add IP</div><h3 aria-hidden=true>Edit IP</h3>"'],
         'ip-controls-ambiguous': ['name.parentElement.previousSibling.textContent = "IP Address"',
                                   'box.after(box.cloneNode(true)); box.nextSibling.style.top = "450px"'],
         'ip-form-unrecognized': ['ip.parentElement.previousSibling.textContent = "Address or host"',
                                  'ip.parentElement.append("Use IPv4")',
+                                 'ip.insertAdjacentHTML("afterend", "<button>Use my IP</button>")',
+                                 'ip.insertAdjacentHTML("afterend", "<button>to remove</button>")',
+                                 'ip.insertAdjacentHTML("afterend", "<i aria-hidden=true>to remove</i>")',
+                                 password_only,
                                  'ip.setAttribute("aria-label", "Server")',
                                  'ip.id = ""; ip.setAttribute("aria-labelledby", "a b");'
                                  'ip.parentElement.previousSibling.innerHTML = "<i id=a>IP address</i> <i id=b>to remove</i>"'],
-        'ip-controls-unavailable': [low + rename],
-        'ip-controls-obscured': [rename + cover_ip + 'box.querySelector("button").remove(); box.querySelector("[type=password]").remove()'],
+        'ip-controls-unavailable': [low],
+        # The rest of the form stays in front, or the fields of another panel do.
+        'ip-controls-obscured': [cover_ip, cover_ip + edit,
+                                 cover_ip + 'document.querySelector("main").append(box.parentElement)'],
         'ip-dialog-hidden': ['box.setAttribute("aria-hidden", "true")'],
         'ip-dialog-frame': ['box.innerHTML = "<iframe></iframe>"',
                             'box.outerHTML = "<iframe style=\'position:fixed;inset:0;z-index:12\'></iframe>"'],

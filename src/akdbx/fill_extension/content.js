@@ -122,8 +122,8 @@
         [dashboard + "/whitelisted-ips", dashboard + "/whitelisted-ips/"].includes(url));
   }
 
-  const dashboardVisible = el => el instanceof HTMLElement && !el.closest("[inert],[aria-hidden=true]") &&
-    el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) && el.getClientRects().length > 0;
+  const dashboardRendered = el => el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) && el.getClientRects().length > 0;
+  const dashboardVisible = el => el instanceof HTMLElement && !el.closest("[inert],[aria-hidden=true]") && dashboardRendered(el);
   const dashboardLabel = text => text.trim().toLowerCase().replace(/\s+/g, " ").replace(/[ *:]+$/, "");
 
   const uniqueDashboardId = node => node.id &&
@@ -256,7 +256,7 @@
       if (!isTextField(el)) return undefined;
       const labels = texts.map(dashboardLabel);
       const ip = labels.some(s => /^(?:enter )?(?:ipv4|ip)(?: address)?$/.test(s));
-      const description = labels.some(s => /^(?:description|ip description|name)(?: \(optional\))?$/.test(s));
+      const description = labels.some(s => /^(?:ip )?(?:description|name)(?: \(optional\))?$/.test(s));
       return ip && description ? null : ip ? "ip" : description ? "description" : undefined;
     }
     const name = dashboardLabel(el instanceof HTMLInputElement ? el.value : el.innerText || el.getAttribute("aria-label") || "");
@@ -275,18 +275,21 @@
       !label.contains(top.closest("a,button,input,select,textarea,summary,[role],[tabindex],[contenteditable]")))};
   }
 
-  // The visible words of el, without those of its buttons and links.
-  function dashboardText(el) {
+  // The text nodes in el that show a word on screen, also in buttons and in aria-hidden parts: any of them can
+  // change what a label means. The text in a textarea is its value.
+  function dashboardWords(el) {
     const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), words = [];
     while (text.nextNode()) {
       const {data, parentElement} = text.currentNode;
-      if (/[\p{L}\p{N}]/u.test(data) && dashboardVisible(parentElement) && !parentElement.closest("a,button,[role=button]")) words.push(data);
+      if (/[\p{L}\p{N}]/u.test(data) && !parentElement.closest("textarea") && dashboardRendered(parentElement)) words.push(text.currentNode);
     }
-    return dashboardLabel(words.join(" "));
+    return words;
   }
+  const dashboardText = el => dashboardLabel(dashboardWords(el).map(node => node.data).join(" "));
 
-  // Something covers the list's Add IP button. Accept it only as an overlay that shows the title Add IP and holds
-  // one IP field. The markup of other layouts cannot tell this form from another one, so they are refused.
+  // Something covers the list's Add IP button. Accept it only as an overlay whose first words are the title Add IP
+  // and whose one IP field is in front. Everything else is refused, because markup cannot tell what other words
+  // mean. For the same reason, words after the title, and in buttons and links before it, are not weighed.
   // Returns null when nothing usable covers the button.
   function overlayControls(add, heading, ip) {
     const cover = dashboardHit(add).top;
@@ -320,16 +323,20 @@
       .filter(el => usable(el) && dashboardRole(el, texts(el)) === "ip");
     if (found.length > 1) return {reason: "ip-controls-ambiguous"};
     if (!found.length) {
-      if (inFront.some(el => isTextField(el) && dashboardVisible(el))) return {reason: "ip-form-unrecognized"};
-      if (inFront.some(el => !dashboardVisible(el) && (isTextField(el) || el.type === "password"))) return {reason: "ip-dialog-hidden"};
+      const fields = inFront.filter(el => isTextField(el) || el.type === "password");
+      if (fields.length) return {reason: fields.some(dashboardVisible) ? "ip-form-unrecognized" : "ip-dialog-hidden"};
       return {reason: inFront.some(el => el.matches("iframe")) ? "ip-dialog-frame" : "ip-overlay-unrecognized"};
     }
     const field = found[0], layer = [...layers].find(el => el.contains(field));
     const title = el => /^add ip(?: address)?$/.test(dashboardText(el));
-    if (![...layer.querySelectorAll("*")].some(el => el.textContent.length <= 128 && dashboardVisible(el) && title(el)) ||
+    let named = dashboardWords(layer).find(node => !node.parentElement.closest("a,button,[role=button]"))?.parentElement;
+    while (named && named !== layer && !title(named)) named = named.parentElement;
+    if (!named || named === layer ||
         ![...layer.querySelectorAll("h1,h2,h3,h4,h5,h6,legend,[role=heading]")].every(el => !dashboardText(el) || title(el))) {
       return {reason: "ip-dialog-unsupported"};
     }
+    const spot = dashboardHit(field);
+    if (!spot?.front) return {reason: spot ? "ip-controls-obscured" : "ip-controls-unavailable"};
     const matches = new Map(), controls = {};
     for (const el of layer.querySelectorAll("a,button,[role=button],input,textarea")) {
       const role = usable(el) && dashboardRole(el, el.matches("input,textarea") ? texts(el) : []);
@@ -343,7 +350,6 @@
       const at = dashboardHit(el);
       if (at?.front) controls[role] = {x: at.x, y: at.y, focused: el === document.activeElement};
     }
-    if (!Object.keys(controls).length) return {reason: dashboardHit(field) ? "ip-controls-obscured" : "ip-controls-unavailable"};
     return {controls, ip_listed: false, ip_entered: field.value.trim() === ip};
   }
 
@@ -458,9 +464,9 @@
     const covered = addButtons.filter(el => dashboardHit(el)?.front === false);
     const over = listPage && rows !== 1 && covered.length === 1 ? overlayControls(covered[0], heading, ip) : null;
     if (over?.controls) return over;
-    // The list behind an open form can still show its own Edit button. Without any form that button stays usable.
-    const listed = Object.keys(controls);
-    if (over && (!listed.length || over.reason !== "ip-overlay-unrecognized" && listed.every(role => role === "edit"))) return over;
+    // A refused form is final, also when the list's own rules match its fields. Without any form the list's own
+    // Edit button stays usable.
+    if (over && (!Object.keys(controls).length || over.reason !== "ip-overlay-unrecognized")) return over;
     if (!Object.keys(controls).length && rows !== 1) {
       if (rows > 1 || [...matches.values()].includes(null)) return {reason: "ip-controls-ambiguous"};
       // An unbound form never reached the hit test. Scrolling cannot bind it.
