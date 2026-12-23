@@ -136,8 +136,10 @@
       const wrapper = title.parentElement;
       const anchor = !title.nextElementSibling && wrapper.matches("span,div,td,th") &&
         wrapper.childElementCount === 1 && dashboardLabel(wrapper.innerText) === dashboardLabel(title.innerText) ? wrapper : title;
-      const field = anchor.nextElementSibling;
-      if (!field || field.matches("section,form,table,article,fieldset")) return null;
+      let field = anchor.nextSibling;
+      while (field && (field.nodeType === Node.COMMENT_NODE ||
+             field.nodeType === Node.TEXT_NODE && !field.textContent.trim())) field = field.nextSibling;
+      if (!(field instanceof HTMLElement) || field.matches("section,form,table,article,fieldset")) return null;
       const selector = "code,pre,span,div,p,td,dd,b,strong,samp,input[readonly]";
       const nearby = anchor.parentElement.querySelectorAll(selector);
       if (nearby.length > 40) return null;
@@ -145,7 +147,7 @@
         if (el.childElementCount || !dashboardVisible(el) || el.closest("a,button,[contenteditable]")) continue;
         const text = el instanceof HTMLInputElement ? el.type === "text" && el.readOnly ? el.value : "" : el.innerText;
         if (/^[a-f0-9]{32}$/i.test(text.trim())) {
-          if (!field.contains(el)) return null;
+          if (!field.contains(el) || field !== el && field.textContent.trim() !== text.trim()) return null;
           candidates.add(el);
         }
       }
@@ -172,7 +174,7 @@
     if (titles.length !== 1 || dialogs.length > 1) return null;
     const heading = titles[0];
     const boundary = "section,fieldset,article,dialog,[role=dialog],[role=region]";
-    const section = heading.closest(boundary) || heading.parentElement;
+    const section = (heading.closest("h1,h2,h3,h4,h5,h6,[role=heading]") || heading).parentElement;
     if (!section || section === document.body) return null;
     const inSection = el => section.contains(el) && el.closest(boundary) === heading.closest(boundary);
     const point = el => {
@@ -200,7 +202,7 @@
         if (/^\+? ?add ip(?: address)?$/.test(name)) role = "add_ip";
         if (name === "save changes") role = "save";
       }
-      if (["edit", "add_ip"].includes(role) && (dialogs.length || el.closest("form") !== heading.closest("form"))) continue;
+      if (["edit", "add_ip"].includes(role) && (dialogs.length || (el.form || el.closest("form")) !== heading.closest("form"))) continue;
       if (role) matches.set(role, matches.has(role) ? null : el);
     }
     for (const [role, el] of matches) {
@@ -218,7 +220,8 @@
       if (dialogs.length || !inSection(cell) || !point(cell) || cell.innerText.trim() !== ip || cell.querySelector("input,textarea")) continue;
       const table = cell.closest("table,[role=table]");
       const headers = table && table.querySelectorAll("th,[role=columnheader]");
-      if (!headers?.length || table.querySelector("table,[role=table],[colspan],[rowspan],[aria-colspan],[aria-rowspan]") ||
+      if (!headers?.length || table.parentElement.closest("table,[role=table]") ||
+          table.querySelector("table,[role=table],[colspan],[rowspan],[aria-colspan],[aria-rowspan]") ||
           headers.length !== cell.parentElement.children.length || headers.length !== headers[0].parentElement.children.length ||
           ![...headers].every(h => h.parentElement === headers[0].parentElement)) continue;
       const index = Array.prototype.indexOf.call(cell.parentElement.children, cell);

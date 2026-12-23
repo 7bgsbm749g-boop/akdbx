@@ -3375,3 +3375,17 @@ def test_namecheap_unrelated_controls_and_masked_key(harness):
         </div>`); true""")
     controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
     assert set(controls['controls']) == {'ip', 'password', 'save'}
+    lab.evaluate("""document.body.innerHTML = `<section><div><h2>API Key</h2><button>Edit</button></div>
+        <div><h2>Whitelisted IPs</h2><button>Add IP</button><button form="other">Edit</button>
+        <table><tr><th>IP Address</th><th>Description</th></tr><tr><td>192.0.2.2</td><td>
+        <table><tr><th>IP Address</th></tr><tr><td>192.0.2.1</td></tr></table>
+        </td></tr></table></div></section><form id="other"></form>`; true""")
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
+    assert not controls['ip_listed']
+    assert set(controls['controls']) == {'add_ip'}
+    lab.evaluate('document.querySelector("button[form]").remove()')
+    assert set(broker.dispatch(dict(page, client_ip='192.0.2.1'))['controls']) == {'add_ip'}
+    for value in ['**** Request ID: <code>{}</code>', '<div>**** Request ID: <code>{}</code></div>']:
+        html = '<div><label>API Key:</label> ' + value.format('abcd1234' * 4) + '</div>'
+        lab.evaluate('document.body.innerHTML = ' + json.dumps(html) + '; true')
+        assert not broker.dispatch(dict(page, pin_key=True))['ok']

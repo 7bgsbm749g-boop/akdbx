@@ -209,7 +209,10 @@ verified tab. Stop if the tab or account is uncertain.
 * Coordinates are centres in viewport CSS pixels. Use a known viewport origin
   and scale, such as full screen at 100% zoom and 1:1 display scale. Never
   guess a browser offset. Recheck after scrolling and before each action.
-  Missing or duplicate controls give no usable point.
+  The extension checks the IP heading’s own panel or one Add IP dialog.
+  It cannot infer associations across panels. Missing or duplicate controls
+  give no usable point. A key must be the only value directly beside its
+  label. Mixed text, such as a mask followed by another ID, cannot identify it.
 * Only if authorized to add this address, use `edit`, then `add_ip`. Verify
   `focused` on `ip` and `description` before typing each non-secret value.
   Require `ip_entered: true` for the intended address before using `save`.
@@ -218,7 +221,9 @@ verified tab. Stop if the tab or account is uncertain.
   and `akdbx fill --mode password --target TARGET -- HANDLE` with a fresh
   login handle. Never type the password. Stop on a failed pin or fill.
 * After saving, reopen the list and require `ip_listed: true` for one visible
-  matching IP column cell. False means unconfirmed. It does not establish
+  matching IP column cell in a simple table with a single header row.
+  Nested tables and spanning cells cannot confirm an address. False means
+  unconfirmed. It does not establish
   absence. Do not submit again on that basis.
 
 ### Check the API from the approved host
