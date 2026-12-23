@@ -221,6 +221,26 @@ def test_shortcut_state_allows_a_full_length_filename(tmp_path):
     assert not SmsInbox(inbox.path).sources
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX lock names are derived from the state filename')
+def test_equivalent_state_names_share_a_writer_lock(tmp_path):
+    inbox = SmsInbox(tmp_path / 'Téléphone.json')
+    token = inbox.add_source('iphone', 'shortcut')
+    alias = tmp_path / 'TE\u0301LE\u0301PHONE.JSON'
+    if not alias.exists():
+        # On a case-sensitive volume, give both writers the same file up
+        # to the first replacement. No replacement should happen in the lock.
+        os.link(inbox.path, alias)
+    assert alias.samefile(inbox.path)
+    editor = SmsInbox(alias)
+    with inbox._state_writer():
+        with pytest.raises(SmsError, match='not saved'):
+            editor.add_source('iphone', 'shortcut', replace=True)
+    assert editor.source_for(token) is not None
+    assert SmsInbox(inbox.path).source_for(token) is not None
+    rotated = editor.add_source('iphone', 'shortcut', replace=True)
+    assert SmsInbox(alias).source_for(rotated) is not None
+
+
 def test_receipt_and_source_edits_cannot_replace_each_others_writes(inbox, monkeypatch):
     token = inbox.add_source('iphone', 'shortcut')
     editor = SmsInbox(inbox.path)

@@ -209,6 +209,7 @@ jobs:
             tests/test_notifications.py::test_verified_https_delivery_and_redirect_refusal \
             tests/test_sms.py::test_https_intake_from_a_shortcut_and_twilio \
             tests/test_sms.py::test_https_intake_refuses_wrong_token_host_origin_method_and_body \
+            tests/test_sms.py::test_equivalent_state_names_share_a_writer_lock \
             tests/test_web_unlock.py::test_tailscale_identity_and_one_time_web_unlock \
             tests/test_import_totp.py::test_host_install_is_explicit_and_refuses_overwrite \
             tests/test_import_totp.py::test_host_install_records_invoked_script_without_path_lookup \

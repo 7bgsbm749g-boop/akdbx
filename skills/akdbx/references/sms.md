@@ -118,11 +118,15 @@ cannot identify the automation that ran.
 
 ## Interpret an empty wait
 
-With `sms_wait_diagnostics: true`, an empty `sms-wait` for a shortcut with
+Check that both the CLI and the broker are 0.102.2 or later and that
+broker status reports `sms_wait_diagnostics: true`.
+When supported, an empty `sms-wait` for a shortcut with
 `--source NAME` and `--since UNIX_TIME` or `--recent SECONDS` includes
 `last_request`. It covers the latest request recorded for that source in the
 specified window during the current broker run. Do not attribute the result
-to a particular message. An older broker or an unscoped wait may omit it.
+to a particular message. An older CLI can show the broker flag without
+requesting diagnostics. An older broker or an unscoped wait may also omit
+`last_request`. Its absence gives no evidence about delivery.
 
 - `none-observed` means no such request was recorded. Check activation,
   filters, connection permission and reachability. A connected relay alone

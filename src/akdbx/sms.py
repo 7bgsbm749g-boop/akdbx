@@ -1192,8 +1192,10 @@ class SmsInbox:
         from .runtime import acquire_lifecycle_lock
         directory = self._directory()
         try:
-            # The state filename itself can already use the whole POSIX name limit.
-            key = hashlib.sha256(os.fsencode(self.path.name)).hexdigest()
+            # Equivalent spellings can name one file on a case-insensitive volume.
+            # Hash the folded name because it may already use the filename limit.
+            name = unicodedata.normalize('NFD', self.path.name).casefold()
+            key = hashlib.sha256(os.fsencode(name)).hexdigest()
             lock = acquire_lifecycle_lock(directory, 'sms-' + key)
         finally:
             os.close(directory)

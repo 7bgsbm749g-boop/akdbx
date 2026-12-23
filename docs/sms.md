@@ -74,7 +74,12 @@ automation ran or whether iOS has disabled one.
 
 ## When no code appears
 
-With `sms_wait_diagnostics: true` in broker status, use
+Use akdbx 0.102.2 or later for **both the CLI and the broker**. Check
+for `sms_wait_diagnostics: true` in broker status. An older CLI can show
+this flag but omit `last_request`. A missing field tells you nothing about
+delivery.
+
+To check forwarding without exposing message text, use
 `sms-wait --source NAME --since UNIX_TIME` with the time just before the
 request. You can also use `--recent SECONDS`. If there are no matching codes
 for an iPhone source, `last_request` describes the latest request recorded
