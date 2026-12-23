@@ -126,6 +126,9 @@
     el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) && el.getClientRects().length > 0;
   const dashboardLabel = text => text.trim().toLowerCase().replace(/\s+/g, " ").replace(/[ *:]+$/, "");
 
+  const uniqueDashboardId = node => node.id &&
+    [...document.querySelectorAll("[id]")].filter(el => el.id === node.id).length === 1;
+
   const keyTitle = /^(?:your |namecheap )?api key$/;
   const inlineKey = /^(?:your |namecheap )?api key[ \t]*:[ \t]*([a-f0-9]{32})$/i;
   const keyValue = text => inlineKey.exec(text.trim())?.[1] ?? text;
@@ -185,6 +188,17 @@
           node = el;
         }
       }
+      // Form values are absent from textContent. A masked control beside an
+      // identifier must not make the identifier look like the sole value.
+      if ([...field.querySelectorAll("input,textarea,select")].some(el => el !== node && dashboardVisible(el))) {
+        return {reason: "key-ambiguous"};
+      }
+      const labels = [...anchor.querySelectorAll("label[for]")];
+      const owner = anchor.closest("label[for]");
+      if (owner) labels.push(owner);
+      if (labels.length && (labels.length !== 1 || !node || labels[0].control !== node || !uniqueDashboardId(node))) {
+        return {reason: "key-ambiguous"};
+      }
     }
     if (!node || node.closest("a,button,[contenteditable]")) return {reason: "key-layout"};
     if (node instanceof HTMLInputElement && document.activeElement !== node) return {reason: "key-input-unfocused"};
@@ -235,10 +249,11 @@
       const panel = section.parentElement, button = section.nextElementSibling;
       if (!panel?.matches("section,[role=region]") || panel.getAttribute("aria-labelledby") !== title.id ||
           panel.hasAttribute("aria-label") || !listTitle.test(dashboardLabel(section.innerText)) ||
-          !button?.matches("button[type=button]:not([aria-label],[aria-labelledby],[aria-controls],[form])")) return null;
+          section.querySelector("[aria-label],[aria-labelledby]") ||
+          !button?.matches("button[type=button]:not([aria-label],[aria-labelledby],[aria-controls],[form],[popovertarget],[commandfor])")) return null;
       if ([...panel.childNodes].some(n => n !== section && n !== button &&
           (n.nodeType === Node.ELEMENT_NODE || n.nodeType === Node.TEXT_NODE && n.textContent.trim()))) return null;
-      return [...document.querySelectorAll("[id]")].filter(el => el.id === title.id).length === 1 ? button : null;
+      return uniqueDashboardId(title) ? button : null;
     };
     const editButton = panelEdit();
     const inSection = el => section && section !== document.body && section.contains(el) &&

@@ -3529,7 +3529,20 @@ def test_namecheap_nested_labels_and_separate_list(harness):
     lab.evaluate('document.querySelector("code").insertAdjacentHTML("afterend", "<code>" + "abcd1234".repeat(4) + "</code>"); true')
     assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
     for change in [
+        'key.querySelector("div").outerHTML = "<label for=other><em><span>API Key</span></em></label>"',
+        'key.querySelector("span").outerHTML = "<label for=other>API Key</label>"',
+        'key.querySelector("code").outerHTML = "<div><input readonly value=****>" + key.querySelector("code").outerHTML + "</div>"',
+    ]:
+        render('nested')
+        lab.evaluate('(() => {const key = document.querySelector("section"); ' + change +
+                     '; key.insertAdjacentHTML("afterend", "<input id=other readonly value=****>"); return true})()')
+        assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
+    for change in [
         'panel.removeAttribute("aria-labelledby")',
+        'panel.querySelector("h2").setAttribute("aria-label", "API Key")',
+        'panel.querySelector("h2").setAttribute("aria-labelledby", "other")',
+        'panel.querySelector("button").setAttribute("popovertarget", "other")',
+        'panel.querySelector("button").setAttribute("commandfor", "other")',
         'panel.insertAdjacentHTML("afterend", "<div id=ips>History</div>")',
         'panel.insertAdjacentHTML("beforeend", "<button type=button>Edit</button>")',
         'panel.querySelector("button").before("Other account settings")',
