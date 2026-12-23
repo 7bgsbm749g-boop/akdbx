@@ -306,7 +306,7 @@ account. No sink file is needed. The normal fill budget applies. If the
 broker requests approval, use `akdbx approve --handle=HANDLE` and follow the
 private approval instructions. Never log a request body or raw API reply.
 
-A failure returns one fixed `reason` (akdbx 0.102.8 or newer for the CLI and
+A failure returns one fixed `reason` (akdbx 0.102.9 or newer for the CLI and
 the broker), and never text from the reply:
 
 * `api-not-sent` and `api-login` mean that nothing was sent. For `api-not-sent`,
