@@ -236,10 +236,11 @@ def https_origin(url, *, limit=4096):
 
 def checkout_keys(kind, request, error):
     """Validate optional checkout pin fields before contacting a browser."""
+    from .identities import BDAY_FIELDS
     keys = set(request) & {'address_processor', 'frame_url_sha256'}
     if 'address_processor' in keys and (
             kind != 'identity' or request['address_processor'] is not True or not request.get('frame_url')
-            or 'phone_digit' in request or 'of_last' in request):
+            or 'phone_digit' in request or 'of_last' in request or request.get('field') in BDAY_FIELDS):
         raise error()
     if 'frame_url_sha256' in keys:
         digest, origin = request['frame_url_sha256'], request.get('frame_url')

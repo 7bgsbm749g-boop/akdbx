@@ -26,6 +26,7 @@ The purpose rule takes, in this order:
 from __future__ import annotations
 
 from .card_processor import STYLE_GUARD
+from .identities import BDAY_FIELDS
 
 PROTOCOL = 1
 
@@ -36,7 +37,7 @@ IDENTITY_FIELDS = ('name', 'given-name', 'additional-name', 'family-name', 'addr
 
 FIELD_RULES = r'''(() => {
   const attribute = Element.prototype.getAttribute;
-  const CARD = __CARD_FIELDS__, IDENTITY = __IDENTITY_FIELDS__;
+  const CARD = __CARD_FIELDS__, IDENTITY = __IDENTITY_FIELDS__, BDAY = __BDAY_FIELDS__;
   const CONTACT = ['home','work','mobile','fax','pager'];
   // The element type each detail needs. A custom dropdown (an ARIA combobox for
   // an expiry month or year) is checked by the card pin itself.
@@ -47,6 +48,8 @@ FIELD_RULES = r'''(() => {
     if (kind === 'password') return input && type === 'password';
     if (kind === 'card') return input ? ['text','tel','password'].includes(type) :
       select && ['cc-exp-month','cc-exp-year'].includes(field);
+    if (kind === 'identity' && BDAY.includes(field)) return input ?
+      (field === 'bday' ? ['date','text'] : ['number','text','tel']).includes(type) : birthSegment(el, field);
     if (kind === 'identity') return input ? type === 'text' || type === 'email' && field === 'email' ||
       type === 'tel' && ['tel','tel-national'].includes(field) :
       select ? ['country','country-name','address-level1'].includes(field) :
@@ -76,7 +79,100 @@ FIELD_RULES = r'''(() => {
   // kind: username, password, card, identity or code. attested: the purpose that
   // the agent or the user named (a password purpose names its token), or false.
   function purpose(el, kind, field, attested=false, allowOff=false) {
-    return fits(el, kind, field) ? token(el, kind, field, attested, allowOff) : 'field-kind';
+    if (!fits(el, kind, field)) return 'field-kind';
+    if (kind === 'identity' && BDAY.includes(field) && !(el instanceof HTMLInputElement) && !attested)
+      return 'token-missing';
+    const wrong = token(el, kind, field, attested, allowOff);
+    if (!wrong && kind === 'identity' && BDAY.includes(field) && birthBinding(el, field) === null) return 'field-kind';
+    return wrong;
+  }
+  // A segmented editor receives one beforeinput event. An ARIA role alone
+  // does not make a display, a hidden backing input or a wrapper editable.
+  function birthSegment(el, field) {
+    return field !== 'bday' && (el instanceof HTMLSpanElement || el instanceof HTMLDivElement) &&
+      el.getAttribute('role') === 'spinbutton' && el.inputMode === 'numeric' &&
+      el.hasAttribute('contenteditable') && el.isContentEditable && !el.parentElement?.isContentEditable &&
+      !el.childElementCount && !el.closest('button,a[href],label');
+  }
+  function birthLabels(el) {
+    const labels = [attribute.call(el, 'aria-label')];
+    const refs = (attribute.call(el, 'aria-labelledby') || '').match(/\S+/g) || [];
+    if (refs.length > 8) return null;
+    for (const id of refs) {
+      const matches = el.ownerDocument.querySelectorAll('#' + CSS.escape(id));
+      if (matches.length !== 1) return null;
+      // A segment can reference its own aria-label and the group's label.
+      // Its changing text is a value and must never stand in for a label.
+      const ref = matches[0];
+      if (ref === el) {
+        if (!labels[0]) return null;
+        labels.push(labels[0]);
+      } else {
+        // Only a plain text label can stand on its own. An image, a form
+        // control or a descendant can supply a different accessible name.
+        if (ref.childElementCount || 'value' in ref || ref.isContentEditable || !ref.textContent.trim() ||
+            ref.matches('[aria-label],[aria-labelledby],[alt]')) return null;
+        labels.push(ref.textContent);
+      }
+    }
+    return labels;
+  }
+  // Without a token the caller verifies that this is a birth date. A split
+  // field must still name its own part. Never infer it from position or width.
+  // Keep the evidence in the isolated world to detect a relabelled field.
+  function birthBinding(el, field) {
+    const attr = key => attribute.call(el, key);
+    const role = attr('role');
+    if (!fits(el, 'identity', field) || role && role !== 'textbox' && !(role === 'spinbutton' && field !== 'bday') ||
+        el.closest('[aria-hidden="true" i],[aria-disabled="true" i],[aria-readonly="true" i],[hidden],[disabled],[readonly]'))
+      return null;
+    const labels = birthLabels(el);
+    if (!labels || el.labels?.length > 8) return null;
+    // Only native inputs can take a name from a placeholder. A generic
+    // editable segment needs its own accessible part label.
+    if (el instanceof HTMLInputElement) {
+      labels.push(...Array.from(el.labels || [], label => label.textContent));
+      if (!labels.some(label => label?.trim())) labels.push(attr('title'));
+      labels.push(attr('placeholder'));
+    }
+    // A presentation wrapper can sit between the part and the named date
+    // group. Bind the nearest name without interpreting unrelated headings.
+    const groups = 'fieldset,[role~=group i]';
+    let context = [];
+    for (let group = el.closest(groups), n = 0; group; group = group.parentElement?.closest(groups)) {
+      if (++n > 8) return null;
+      context = birthLabels(group);
+      if (!context) return null;
+      if (group instanceof HTMLFieldSetElement) context.push(group.querySelector(':scope > legend')?.textContent);
+      if (context.some(label => label?.trim())) break;
+    }
+    // Do not guess where a period of validity starts or ends. Reject
+    // the cue itself, even alongside a matching autocomplete token.
+    if ([...labels, ...context].some(label => label &&
+        (label.length > 256 || /\b(expir\w*|valid)\b/i.test(label)))) return null;
+    const part = field === 'bday' ? 'date' : field.slice(5);
+    const parts = {day:'day', dd:'day', month:'month', mm:'month', year:'year', yyyy:'year'};
+    const named = el instanceof HTMLInputElement && token(el, 'identity', field) === null;
+    // On a segment aria-labelledby takes precedence. An aria-label must
+    // agree, but it can identify the part only if the references include it.
+    const referenced = !(el instanceof HTMLInputElement) && attr('aria-labelledby')?.trim();
+    let identified = el.type === 'date';
+    for (const [index, label] of labels.entries()) {
+      if (!label) continue;
+      const text = label.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[\s,*:]+$/, '');
+      const detail = text.replace(/\b(date of birth|birth date|birthday|dob)\b/, '')
+        .replace(/^birth | of birth$/g, '').replace(/^[ ,:-]+|[ ,:-]+$/g, '');
+      if (!detail || detail === 'yyyy-mm-dd' && part === 'date') {
+        if (part === 'date' && text) identified = true;
+      } else if (Object.hasOwn(parts, detail) && parts[detail] === part) {
+        if (!referenced || index > 0) identified = true;
+      } else if (!named || /\b(day|month|year|dd|mm|yy|yyyy)\b/.test(text)) return null;
+    }
+    if (!named && !identified) return null;
+    if (!named && part !== 'date' && context.some(label => label &&
+        !/^(date of birth|birth date|birthday|dob)[\s:*]*$/i.test(label.trim()))) return null;
+    return JSON.stringify([labels, context, ...['id','name','role','aria-labelledby','contenteditable','inputmode',
+      'min','max','step','aria-valuemin','aria-valuemax','minlength','maxlength','pattern'].map(attr)]);
   }
   // The autocomplete part of purpose(): also for a custom dropdown, whose element
   // type the card pin checks itself.
@@ -121,9 +217,9 @@ FIELD_RULES = r'''(() => {
     }
     return null;
   }
-  return Object.freeze({CARD, IDENTITY, fits, tokens, named, purpose, token, shown, detail});
+  return Object.freeze({CARD, IDENTITY, BDAY, birthBinding, birthSegment, fits, tokens, named, purpose, token, shown, detail});
 })()'''.replace('__CARD_FIELDS__', repr(list(CARD_FIELDS))).replace(
-    '__IDENTITY_FIELDS__', repr(list(IDENTITY_FIELDS)))
+    '__IDENTITY_FIELDS__', repr(list(IDENTITY_FIELDS))).replace('__BDAY_FIELDS__', repr(list(BDAY_FIELDS)))
 
 
 def inject(script: str) -> str:

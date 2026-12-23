@@ -381,7 +381,10 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   route. Use the top origin by default. With akdbx 0.78.0 and fill extension
   0.30.0 or later, a focused address field at a trusted checkout processor
   requires `--address-processor` and the exact `--frame-url` or
-  `--frame-url-file`. See [identity pins](identities.md#fill).
+  `--frame-url-file`. For [dates of birth](identities.md#date-of-birth-01021)
+  use a paired fill extension 0.32.0 or later and the top page's origin.
+  Each date part needs its own focused pin. The toolbar popup cannot fill it.
+  See [identity pins](identities.md#fill).
 - No focus (0.61.9+, fill extension 0.26.0, `extension_focus_refusal_min_version`):
   a `pin-password-target` pin in any mode (`password`, `username`, `login`,
   `totp`, `read`, `read --qr`) in a tab whose page has no focus or is hidden

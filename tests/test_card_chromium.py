@@ -464,7 +464,9 @@ def test_a_page_shape_keeps_structure_and_reasons_and_never_a_value(chrome):
       number.setAttribute('aria-valuenow', '9'); number.setAttribute('aria-valuetext', 'September');""")
     response = capture(chrome)
     assert response['ok'] and response['reasons'] == ['field-hidden'], response
-    text = json.dumps(response)
+    # The random port can contain the same digits as the test card.
+    assert response['top_origin'] == response['frame_origin'] == 'https://' + urlsplit(chrome.url).netloc
+    text = json.dumps({k: v for k, v in response.items() if k not in ('top_origin', 'frame_origin')})
     for private in ('4111', 'jane@example.com', '123456789', 'data-private', 'aria-value', 'September'):
         assert private not in text
     target = response['shape']['target']
@@ -473,6 +475,70 @@ def test_a_page_shape_keeps_structure_and_reasons_and_never_a_value(chrome):
     assert target['tag'] == 'input' and target['style']['opacity'] == '0'
     assert capture(chrome, kind='vault')['ok'] is False
     assert chrome.broker.card_targets.pins == {}
+
+
+def test_a_page_shape_of_a_contact_field_hides_dates_on_other_controls(chrome):
+    evaluate(chrome, """document.body.innerHTML = '<form><input id="phone" type="tel" autocomplete="tel">' +
+        '<input type="number" aria-label="Day" data-testid="day-09">' +
+        '<input autocomplete="bday" aria-label="1987-03-09"></form>';
+        phone.setAttribute('name', 'private-prefix-' + 'x'.repeat(128) + '@example.test'); phone.focus()""")
+    reply = capture(chrome, selector='#phone', kind='identity', field='tel')
+    assert reply['ok'] and reply['shape']['target']['attributes']['autocomplete'] == 'tel'
+    assert all(private not in json.dumps(reply) for private in ('day-09', '1987-03-09', 'private-prefix'))
+
+
+@pytest.mark.parametrize('token', ['address-level1', 'address-level2', 'address-line3', 'section-1 shipping postal-code'])
+def test_page_shape_replays_address_tokens_without_numeric_section_names(chrome, token):
+    from page_shape_render import render
+    request = dict(kind='identity', field=token.split()[-1], selector='#where')
+    evaluate(chrome, f"""document.body.innerHTML = '<form><input id="where" autocomplete="{token}"></form>';
+        document.getElementById('where').focus()""")
+    reply = capture(chrome, **request)
+    assert reply['ok'] and reply['reasons'] == []
+    assert reply['shape']['target']['attributes']['autocomplete'] == token.replace('section-1', 'section-redacted')
+    evaluate(chrome, 'document.body.innerHTML=' + json.dumps(render(reply['shape'])) +
+             ";document.getElementById('where').focus()")
+    assert shape_pin(chrome, request)['ok']
+
+
+@pytest.mark.parametrize('target_id', ['s2', 'codeEntry-0', 'codeEntry-1'])
+def test_page_shape_replay_can_use_a_reviewed_id_without_disclosing_it(chrome, target_id):
+    from page_shape_render import load, render
+    if target_id == 's2':
+        fixture = load(Path(__file__).parent / 'page_shapes' / 'identity-tel-national.json')
+        page, request = render(fixture['shape']), fixture['request']
+        expected, position = fixture['reasons'], None
+    else:
+        page = PHONE_DIGITS
+        expected, position = [], int(target_id[-1])
+        request = dict(kind='identity', field='tel', selector='#' + target_id, phone_digit=position + 1, of_last=4)
+    focus = ';document.getElementById(' + json.dumps(target_id) + ')?.focus()'
+    evaluate(chrome, 'document.body.innerHTML=' + json.dumps(page) + focus)
+    reply = capture(chrome, **request)
+    assert reply['reasons'] == expected
+    shape = reply['shape']
+    assert shape['target']['attributes']['id'] == '[redacted]'
+    page = render(shape, target_id=target_id, target_index=position)
+    evaluate(chrome, 'document.body.innerHTML=' + json.dumps(page) + focus)
+    assert shape['target']['attributes']['id'] == '[redacted]'
+    pin = shape_pin(chrome, request)
+    assert pin['ok'] == (not reply['reasons'])
+    assert ([] if pin['ok'] else [pin.get('reason')]) == reply['reasons'][:1]
+
+
+def test_page_shape_keeps_the_style_refusal_without_any_resource_url(chrome):
+    from page_shape_render import render
+    evaluate(chrome, """document.body.innerHTML='<form><input id="tel" autocomplete="tel"><input id="other"></form>';
+        document.getElementById('other').style.maskImage='url("#private-1987-03-09")';
+        document.getElementById('tel').style.filter='url("#private-filter")';
+        document.getElementById('tel').focus()""")
+    request = dict(selector='#tel', kind='identity', field='tel')
+    reply = capture(chrome, **request)
+    assert reply['reasons'] == ['field-style']
+    assert all(marker not in json.dumps(reply) for marker in ('private-', 'url('))
+    evaluate(chrome, 'document.body.innerHTML=' + json.dumps(render(reply['shape'])) +
+             ";document.getElementById('tel').focus()")
+    assert shape_pin(chrome, request).get('reason') == 'field-style'
 
 
 @pytest.mark.parametrize('mutation,reason', [
@@ -665,6 +731,64 @@ def test_every_page_shape_fixture_is_free_of_values_and_reproduces_its_reason(ch
         assert response['ok'] is False and response.get('reason') == fixture['reasons'][0], (path.name, response)
 
 
+def test_birth_date_pins_bind_one_focused_numeric_part_or_one_date(chrome, deployed, tmp_path, capsys, caplog):
+    from urllib.parse import urlencode
+    from test_identities import LABEL, private_path, saved_identity
+    from test_web_unlock import call
+    from test_writes import reopened
+
+    broker, typer, path, web = deployed
+    broker.identity_targets.profile = chrome.profile
+    rpc = tmp_path / 'private' / 'birth.sock'
+    evaluate(chrome, """document.body.innerHTML = `<form><fieldset><legend>Date of birth</legend>
+      <input id="day" type="number" aria-label="Day" min="1" max="31">
+      <input id="month" type="number" aria-label="Month" min="1" max="12" autocomplete="off">
+      <input id="year" type="number" aria-label="Year" autocomplete="section-me billing BDAY-YEAR">
+      </fieldset><input id="full" type="date" autocomplete="bday"><input id="other"></form>`;
+      window.changes = [];
+      for (const event of ['input','change','keydown','paste','submit'])
+        document.addEventListener(event, e => changes.push([event, e.target.id]));
+      day.focus()""")
+    initial = dict(kind='identity', selector='#day', field='bday-day', field_purpose='bday-day')
+    evaluate(chrome, "day.setAttribute('data-testid','day-09'); other.setAttribute('aria-label','1987-03-09')")
+    shape = capture(chrome, **initial)
+    assert shape['reasons'] == [] and shape['shape']['target']['attributes'] == {'type': 'number'}
+    assert '1987-03-09' not in json.dumps(shape) and 'day-09' not in json.dumps(shape)
+    assert shape_pin(chrome, initial)['ok']
+    chrome.broker.identity_targets.close()
+
+    def command(*args):
+        assert cli.main(['--socket', str(rpc), '--unlock-origin', 'https://node.example:9443', *args]) == 0
+        output = capsys.readouterr()
+        assert '1987-03-09' not in output.out + output.err + caplog.text
+        return json.loads(output.out)
+
+    def handle():
+        return command('search-identities', LABEL, '--exact', '--group', 'Web')['entries'][0]['handle']
+
+    with running_broker(rpc, broker):
+        saved_identity(broker, web, tel='+1 555 0100')
+        pending = command('update-identity', '--title', LABEL, '--group', 'Web', '--fields', 'bday', '--', handle())
+        assert call(web, 'POST', private_path(pending), urlencode(dict(bday='1987-03-09', confirmed='yes')))[0] == 200
+        broker.vault = reopened(path)
+        for element, field, options in [
+            ('day', 'bday-day', ['--field-purpose', 'bday-day']),
+            ('month', 'bday-month', ['--field-purpose', 'bday-month', '--allow-autocomplete-off']),
+            ('year', 'bday-year', []), ('full', 'bday', []),
+        ]:
+            evaluate(chrome, f"document.getElementById('{element}').focus()")
+            target = command('pin-identity-target', '--route', 'cdp', '--page-id', chrome.page, '--frame-id', chrome.frame,
+                             '--top-url', chrome.url, '--frame-url', chrome.url, '--selector', '#' + element,
+                             '--field', field, *options)['target']
+            receipt = command('fill-identity', '--field', field, '--target', target, '--notify-page', '--', handle())
+            assert receipt == dict(ok=True, filled=field, identity_delivery='cdp-identity-element-v1')
+        assert evaluate(chrome, """day.valueAsNumber === 9 && month.valueAsNumber === 3 &&
+          year.valueAsNumber === 1987 && full.value === '1987-03-09' && other.value === ''""")
+        assert evaluate(chrome, 'changes') == [[event, name] for name in ('day', 'month', 'year', 'full')
+                                                for event in ('input', 'change')]
+        assert not typer.events and all(line['outcome'] == 'filled' for line in command('fill-log')['lines'])
+
+
 def test_tel_national_requires_a_distinct_pin_and_delivers_only_national_digits(chrome, tmp_path, capsys, caplog):
     from page_shape_render import load, render
     from test_identities import SyntheticPhone
@@ -738,6 +862,265 @@ def content_world(chrome):
         return result['result'].get('value')
     run(extension_host._content_script())
     return run
+
+
+def test_birth_date_parts_require_unambiguous_purpose_and_unchanged_empty_fields(chrome):
+    run = content_world(chrome)
+    run("""globalThis.api = globalThis.__akdbxContent;
+      globalThis.setup = () => {
+        document.body.innerHTML = '<form><fieldset><legend>Date of birth</legend><label for="part">Day</label>' +
+          '<input type="number" id="part"><input id="other"></fieldset></form>';
+        globalThis.part = document.getElementById('part');
+        part.focus();
+      };
+      globalThis.pin = (extra = {}) => api.pin('identity',
+        {selector:'#part', field:'bday-day', field_purpose:'bday-day', ...extra}, location.href, location.href);
+      globalThis.write = (value, notify_page=false) => api.fill(key, 'identity', {value,notify_page}, 30000);
+      setup()""")
+    assert run("pin({field_purpose:undefined})") is None
+    assert run("pin({field:'bday-month',field_purpose:'bday-month'})") is None
+    assert run("pin({field:'bday',field_purpose:'bday'})") is None
+    for change in (
+        "part.type='hidden'", "part.type='date'", "part.type='email'", "part.type='password'",
+        "part.setAttribute('aria-label','Day or Month')", "part.placeholder='MM'", "part.value='4'",
+        "part.setAttribute('aria-labelledby','missing')", "part.setAttribute('role','button')",
+        "part.setAttribute('aria-valuenow','0')", "part.setAttribute('aria-valuetext','1')",
+        "part.parentElement.setAttribute('aria-disabled','true')",
+        "part.parentElement.setAttribute('aria-hidden','true')", "part.setAttribute('aria-readonly','true')",
+        "part.parentElement.style.opacity=0", "part.parentElement.hidden=true", "part.readOnly=true",
+        "part.parentElement.disabled=true", "part.labels[0].remove()", "part.autocomplete='off'",
+        "part.setAttribute('autocomplete','bday-day bday-month')", "part.autocomplete='cc-exp-month'",
+        "part.autocomplete='tel'", "part.autocomplete='bday'", "part.autocomplete='bday-year'",
+        "part.autocomplete='mobile bday-day'", "part.autocomplete='bday-day webauthn'",
+        "document.querySelector('legend').textContent='Expiration date'",
+        "part.autocomplete='bday-day'; document.querySelector('legend').textContent='Expiration date'",
+        "part.autocomplete='bday-day'; part.labels[0].textContent='Expiry date'",
+        "part.autocomplete='bday-day'; part.labels[0].textContent='Valid through'",
+        "part.autocomplete='bday-day'; document.querySelector('legend').textContent='Valid\\n  until'",
+        "part.after(part.cloneNode())", "document.getElementById('other').focus()",
+    ):
+        run('setup();' + change)
+        assert run('pin()') is None, change
+    for change in (
+        "part.value='4'", "part.type='text'", "part.setAttribute('aria-label','Month')",
+        "part.setAttribute('aria-valuenow','2')", "part.placeholder='DD'", "part.name='other'",
+        "part.max='31'", "part.autocomplete='bday-day'", "part.labels[0].textContent='Month'",
+        "part.setAttribute('role','spinbutton')", "part.parentElement.style.display='none'",
+        "part.replaceWith(part.cloneNode()); document.getElementById('part').focus()",
+        "document.querySelector('legend').textContent='Other date'", "document.getElementById('other').focus()",
+    ):
+        assert run('setup(); (async()=>!!(globalThis.key=await pin()))()')
+        run(change)
+        assert run("write('09',true)") == 'refused', change
+        assert run("write('09')") == 'refused'
+        assert run("part.value !== '9' && document.getElementById('other').value === ''")
+    for attributes, value in [
+        ('max="8"', '09'), ('min="10"', '09'), ('step="2"', '09'), ('', '00'), ('', '32'),
+        ('type="text" pattern="[0-5]"', '09'), ('type="text" maxlength="1"', '09'),
+        ('type="tel" minlength="3"', '09'), ('', '１'), ('', '3.2'), ('', '1987-03-09'),
+    ]:
+        run("""setup(); part.outerHTML='<input id="part" ' + """ + json.dumps(attributes) +
+            """ + '>'; globalThis.part=document.getElementById('part');part.focus()""")
+        assert run('(async()=>!!(globalThis.key=await pin()))()')
+        assert run(f'write({json.dumps(value)})') == 'refused' and run("part.value === ''")
+    run("""setup(); part.type='text'; part.labels[0].remove(); part.setAttribute('aria-labelledby','day-label');
+      part.insertAdjacentHTML('beforebegin','<span id="day-label">Day, Date of birth</span>');
+      part.focus(); part.addEventListener('input',()=>{part.value='';})""")
+    assert run('(async()=>!!(globalThis.key=await pin()))()')
+    assert run("write('09',true)") == 'uncertain'
+    assert run("write('09',true)") == 'refused'
+    assert run('(async()=>!!(globalThis.key=await pin()))()')
+    assert run("write('09')") == 'filled' and run("part.value === '09'")
+
+
+@pytest.mark.parametrize('change', ['reference', 'legend', 'group', 'spaced-role', 'title'])
+def test_birth_date_binding_rechecks_referenced_text_and_named_group_through_wrappers(chrome, change):
+    run = content_world(chrome)
+    run("""globalThis.api = globalThis.__akdbxContent;
+      document.body.innerHTML = '<fieldset><legend>Date of birth</legend><div role="group">' +
+        '<span id="which">Day</span><input type="number" id="part" aria-labelledby="which" ' +
+        'autocomplete="bday-day"></div></fieldset>';
+      globalThis.part = document.getElementById('part');
+      globalThis.pin = () => api.pin('identity', {selector:'#part',field:'bday-day'},location.href,location.href);
+      part.focus()""")
+    if change == 'group':
+        run("""document.querySelector('legend').remove();
+            document.querySelector('fieldset').setAttribute('aria-label','Date of birth')""")
+    if change == 'spaced-role':
+        run("""part.parentElement.setAttribute('role','group ');
+            part.parentElement.setAttribute('aria-label','Date of birth')""")
+    if change == 'title':
+        run("part.removeAttribute('aria-labelledby');part.title='Day'")
+    assert run('(async()=>!!(globalThis.key=await pin()))()')
+    run({
+        'reference': """document.getElementById('which').innerHTML='<span hidden>Day</span><img alt="Month">'""",
+        'legend': "document.querySelector('legend').textContent='Expiration date'",
+        'group': "document.querySelector('fieldset').setAttribute('aria-label','Valid through')",
+        'spaced-role': "part.parentElement.setAttribute('aria-label','Expiration date')",
+        'title': "part.title='Month'",
+    }[change])
+    assert run("api.fill(key,'identity',{value:'09',notify_page:true},30000)") == 'refused'
+    assert run("part.value === ''") and run('pin()') is None
+
+
+@pytest.mark.parametrize('label', ['<img id="ref" alt="Day">', '<span id="ref" title="Day"> </span>',
+                                   '<textarea id="ref">Day</textarea>'])
+def test_birth_date_requires_actual_plain_text_on_external_references(chrome, label):
+    run = content_world(chrome)
+    run("document.body.innerHTML=" + json.dumps(label + '<input type="number" id="part" '
+        'autocomplete="bday-day" aria-labelledby="ref">') + ";document.getElementById('part').focus()")
+    assert run("""globalThis.__akdbxContent.pin('identity',{selector:'#part',field:'bday-day'},
+               location.href,location.href)""") is None
+
+
+def test_birth_date_empty_pattern_refuses_before_any_event(chrome):
+    run = content_world(chrome)
+    run("""globalThis.api=globalThis.__akdbxContent;
+        document.body.innerHTML='<input type="text" id="part" autocomplete="bday-day" pattern="">';
+        globalThis.part=document.getElementById('part');
+        globalThis.count=0;part.oninput=()=>count++;part.focus()""")
+    assert run("""(async()=>!!(globalThis.key=await api.pin('identity',{selector:'#part',field:'bday-day'},
+               location.href,location.href)))()""")
+    assert run("api.fill(key,'identity',{value:'09',notify_page:true},30000)") == 'refused'
+    assert run("count===0 && part.value===''")
+
+
+def test_native_birth_date_probe_uses_the_same_step_base_as_the_cleared_input(chrome):
+    run = content_world(chrome)
+    run("""globalThis.api = globalThis.__akdbxContent;
+      globalThis.setup = async (field, type, base) => {
+        document.body.innerHTML = '<input id="part" step="2">';
+        globalThis.part = document.getElementById('part');
+        part.type=type; part.autocomplete=field; part.defaultValue=base; part.value=''; part.focus();
+        globalThis.count=0; part.oninput=()=>count++;
+        globalThis.key=await api.pin('identity',{selector:'#part',field},location.href,location.href);
+        return !!key;
+      };
+      globalThis.write = value => api.fill(key, 'identity', {value,notify_page:true},30000)""")
+    for field, kind, base, valid, invalid in [
+        ('bday-day', 'number', '1', '09', '08'),
+        ('bday', 'date', '1970-01-02', '2000-01-01', '2000-01-02'),
+    ]:
+        setup = f"setup('{field}','{kind}','{base}')"
+        assert run(setup)
+        assert run(f"write('{invalid}')") == 'refused'
+        assert run("part.value==='' && count===0")
+        assert run(setup)
+        assert run(f"write('{valid}')") == 'filled' and run('count===1 && part.validity.valid')
+        assert run(setup)
+        run("part.removeAttribute('value')")
+        assert run(f"write('{invalid}')") == 'refused' and run("part.value==='' && count===0")
+
+
+def test_birth_date_tokens_exclude_the_popup_and_honour_calendar_and_range_limits(chrome):
+    run = content_world(chrome)
+    run("""globalThis.api = globalThis.__akdbxContent;
+      document.body.innerHTML = '<form><input id="date"><input id="pw" type="password"></form>';
+      globalThis.el = document.getElementById('date');
+      globalThis.send = async (field, value) => {
+        const key = await api.pin('identity',{selector:'#date',field},location.href,location.href);
+        return key ? api.fill(key,'identity',{value},30000) : 'no-pin';
+      }""")
+    for field, invalid, valid in [('bday', '1900-02-29', '2000-02-29'), ('bday-month', '13', '12'),
+                                  ('bday-day', '32', '31'), ('bday-year', '0000', '1987')]:
+        run(f"el.value=''; el.autocomplete='section-person billing {field}'; el.focus()")
+        assert run('api.probe()') is None
+        assert run("document.getElementById('pw').focus(); api.probe().roles") == ['password']
+        assert run(f"el.focus(); send('{field}', '{invalid}')") == 'refused'
+        assert run(f"send('{field}', '{valid}')") == 'filled'
+        assert run(f"send('{field}', '{valid}')") == 'no-pin'
+    run("el.value=''; el.type='date'; el.autocomplete='bday'; el.max='1990-01-01'; el.focus()")
+    assert run("send('bday','1990-01-02')") == 'refused'
+    assert run("send('bday','1990-01-01')") == 'filled'
+    run("el.value=''; el.setAttribute('aria-label','Expiration date')")
+    assert run("send('bday','1990-01-01')") == 'no-pin'
+    run("el.setAttribute('aria-label','Geburtsdatum')")
+    assert run("send('bday','1990-01-01')") == 'filled'
+
+
+def test_editable_birth_segments_need_one_confirmed_beforeinput_and_never_paint_a_value(chrome):
+    run = content_world(chrome)
+    run("""globalThis.api = globalThis.__akdbxContent;
+      globalThis.setup = () => {
+        document.body.innerHTML = '<span id="name">Date of birth</span><div role="group" aria-labelledby="name">' +
+          '<span id="part" role="spinbutton" contenteditable="true" inputmode="numeric" aria-label="Day, "' +
+          ' aria-labelledby="part name" aria-valuemin="1" aria-valuemax="31">dd</span>' +
+          '<span id="next" role="spinbutton" tabindex="0">mm</span></div>';
+        globalThis.part = document.getElementById('part');
+        globalThis.count = 0;
+        part.addEventListener('beforeinput',()=>count++);
+        part.focus();
+      };
+      globalThis.pin = (extra = {}) => api.pin('identity',
+        {selector:'#part',field:'bday-day',field_purpose:'bday-day',...extra},location.href,location.href);
+      globalThis.write = async (notify_page=true) => {
+        const key = await pin();
+        return key ? api.fill(key,'identity',{value:'09',notify_page},30000) : 'no-pin';
+      }""")
+    for change in (
+        "part.contentEditable='false'", "part.inputMode='text'", "part.setAttribute('role','textbox')",
+        "part.textContent='2'", "part.textContent='mm'", "part.setAttribute('aria-valuenow','10')",
+        "part.setAttribute('aria-readonly','true')", "part.setAttribute('aria-hidden','true')",
+        "part.setAttribute('disabled','')", "part.setAttribute('aria-valuetext','3')",
+        "part.innerHTML='<span>dd</span>'", "part.setAttribute('aria-label','Month')",
+        "part.setAttribute('aria-labelledby','part missing')", "part.setAttribute('autocomplete','cc-exp')",
+        "part.setAttribute('aria-labelledby','name')",
+        "part.removeAttribute('aria-label'); part.setAttribute('aria-labelledby','name'); part.setAttribute('placeholder','DD')",
+        "part.removeAttribute('aria-label'); part.setAttribute('aria-labelledby','which'); "
+        "part.insertAdjacentHTML('beforebegin','<span id=\"which\" aria-label=\"Month\">Day</span>')",
+        "part.setAttribute('aria-labelledby','part icon'); "
+        "part.insertAdjacentHTML('beforebegin','<img id=\"icon\" alt=\"Month\">')",
+        "part.parentElement.contentEditable='true'", "part.parentElement.style.opacity=0",
+    ):
+        assert run('setup();' + change + ';write()') == 'no-pin', change
+        assert run('count') == 0
+    assert run("setup();pin({field_purpose:undefined})") is None
+    run("""part.removeAttribute('aria-label'); part.setAttribute('aria-labelledby','which');
+        part.insertAdjacentHTML('beforebegin','<span id="which">Day</span>')""")
+    assert run("(async()=>!!(globalThis.key=await pin()))()")
+    run("document.getElementById('which').setAttribute('aria-label','Month')")
+    assert run("api.fill(key,'identity',{value:'09',notify_page:true},30000)") == 'refused'
+    assert run('count') == 0
+    run('setup()')
+    assert run('write(false)') == 'refused' and run("count===0 && part.textContent==='dd'")
+    assert run('write()') == 'uncertain' and run("count===1 && part.textContent==='dd'")
+    assert run("setup();(async()=>!!(globalThis.key=await pin()))()")
+    run("part.textContent='6'")
+    assert run("api.fill(key,'identity',{value:'09',notify_page:true},30000)") == 'refused'
+    assert run('count') == 0
+    for effect in ("", "part.textContent='09'", "part.setAttribute('aria-valuenow','9')",
+                   "part.textContent='09'; part.setAttribute('aria-valuenow','8')",
+                   "part.textContent='09'; part.setAttribute('aria-valuenow','9'); part.hidden=true"):
+        run("setup(); part.onbeforeinput=e=>{e.preventDefault();" + effect + "}")
+        assert run("write()") == 'uncertain' and run('count') == 1
+    run("""setup();part.onbeforeinput=e=>{
+        if(e.target!==part || e.inputType!=='insertText' || e.data!=='09')return;
+        e.preventDefault(); part.textContent=e.data;
+        part.setAttribute('aria-valuenow',String(Number(e.data)));document.getElementById('next').focus();
+      }""")
+    assert run("write()") == 'filled' and run('count') == 1
+    assert run("part.focus();write()") == 'no-pin'
+
+
+def test_editable_birth_segment_cannot_confirm_a_value_while_announcing_empty(chrome):
+    run = content_world(chrome)
+    run("""globalThis.send = async text => {
+      document.body.innerHTML = '<span role="spinbutton" contenteditable="true" inputmode="numeric" ' +
+        'aria-label="Day" aria-valuetext="Empty">dd</span>';
+      const part = document.querySelector('span');
+      part.focus();
+      part.onbeforeinput = e => {
+        e.preventDefault(); part.textContent=e.data;
+        part.setAttribute('aria-valuenow', '9'); part.setAttribute('aria-valuetext',text);
+      };
+      const api = globalThis.__akdbxContent;
+      const key = await api.pin('identity',{selector:'span',field:'bday-day',field_purpose:'bday-day'},
+                                location.href,location.href);
+      return key ? api.fill(key,'identity',{value:'09',notify_page:true},30000) : 'no-pin';
+    }""")
+    assert run("send('Empty')") == 'uncertain'
+    assert run("send('DD')") == 'uncertain'
+    assert run("send('9th')") == 'filled'
 
 
 def test_the_popup_never_guesses_a_tel_national_input_is_a_username(chrome):

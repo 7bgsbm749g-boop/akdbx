@@ -3,8 +3,8 @@
 `create-identity --title LABEL --group EXISTING_GROUP` returns a private HTTPS
 save page for contact and postal details. The personal fields are protected
 custom strings on a standard KDBX entry. `--fields tel,email` (0.28.2) limits
-the page, and the stored fields, to the listed fields; without it the page
-shows all fields. `update-identity HANDLE --title --group --fields` (0.28.3)
+the page and the stored fields to the listed fields. The default page
+shows the contact and postal fields. `update-identity HANDLE --title --group --fields` (0.28.3)
 adds or changes the chosen fields of one existing identity, selected with a
 fresh `search-identities` handle; its page never shows the saved values, and
 the previous version stays in the entry history. From 0.52.1, the user may
@@ -73,3 +73,34 @@ when a disabled box of the group shows a digit that differs from the saved one
 route). See
 [identity workflows](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/identities.md) for
 supported fields, target discovery and example commands.
+
+## Date of birth
+
+From 0.102.1, use `--fields bday` with `update-identity` or `create-identity`.
+The user enters one date on a blank private page. The broker checks the
+calendar date, rejects future dates and saves one protected `YYYY-MM-DD`
+value. Updating an existing record preserves its other fields and its
+history. Search, write events and receipts omit the date.
+
+Check `identity_bday_protocol: 1` in `akdbx status`. Use CDP or a paired
+desktop fill extension 0.32.0 or later. Each pin must name one empty,
+focused field on the top page's HTTPS origin. The button in the browser
+toolbar, native apps, Android and payment processor frames cannot fill it.
+
+| HTML autocomplete token | Destination | What the broker sends |
+| --- | --- | --- |
+| `bday` | One native date input or an ISO date text input | The complete date |
+| `bday-day` | Day | Only the day |
+| `bday-month` | Month | Only the month |
+| `bday-year` | Year | Only the four-digit year |
+
+Use the same token on `pin-identity-target` and `fill-identity`. Each field
+needs a new pin and a new search handle. The browser receives only the
+requested part on a split form. Text and telephone inputs get two digits
+for day or month. Number inputs get the integer. A single native date input
+can expose several spinbuttons to assistive technology. Fill that input
+once with `bday`.
+
+See [field rules](field-rules.md#date-of-birth) for verified purposes and
+editable spinbuttons. The [agent instructions](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/identities.md#date-of-birth-01021)
+give the private save and fill commands.

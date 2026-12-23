@@ -1654,7 +1654,7 @@ class AndroidTargets:
         if mode not in MODES:
             raise AndroidError('unsupported Android pin mode')
         from .cards import FILL_FIELDS as CARD_FIELDS
-        from .identities import WEB_FILL_FIELDS as IDENTITY_FIELDS
+        from .identities import ANDROID_FILL_FIELDS as IDENTITY_FIELDS
         if mode in ('card', 'identity'):
             if request.get('purpose') not in (CARD_FIELDS if mode == 'card' else IDENTITY_FIELDS):
                 raise AndroidError('select a supported field with --purpose')

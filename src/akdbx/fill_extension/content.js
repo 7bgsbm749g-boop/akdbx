@@ -790,13 +790,17 @@
     return focused.form ? el.form === focused.form : !el.form;
   }
 
+  // These fields require a dedicated agent pin. Never guess a login partner.
+  function pinOnly(el) {
+    return tokens(el).some(token => token === "tel-national" || RULES.BDAY.includes(token));
+  }
+
   // purpose: a card detail the user chose in the popup for a field with no hint
   // of its own (cardChoices); without one, such a field answers its choices.
   function probe(purpose = null) {
     const focus = lastFocus;
     if (!focus || focus.el !== document.activeElement || !shown(focus.el)) return null;
-    // Only an identity pin with a calling code can fill a national phone field.
-    if (tokens(focus.el).includes("tel-national")) return null;
+    if (pinOnly(focus.el)) return null;
     let first = null;
     if (purpose !== null) {
       // The user's choice names the field they were asked about: one use, the same element
@@ -839,7 +843,7 @@
         ? inputs.slice(0, index).reverse().find(text)
         : inputs.slice(index + 1).find(el => isLoginPassword(el));
       // Check the nearest candidate in place. Skipping a conflict could fill an unrelated earlier field.
-      if (partner && (first.role === "password" ? usernamePartner(partner) : !tokens(partner).includes("tel-national"))) {
+      if (partner && (first.role === "password" ? usernamePartner(partner) : !pinOnly(partner))) {
         fields.push({el: partner, role: first.role === "password" ? "username" : "password"});
       }
     } else {
@@ -1123,6 +1127,7 @@
   }
 
   Object.defineProperty(globalThis, "__akdbxContent", {value: Object.freeze({
+    birthDates: true,
     checkTotp: (id, digits) => {
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));

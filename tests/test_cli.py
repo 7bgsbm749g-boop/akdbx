@@ -296,7 +296,7 @@ def test_serve_web_unlock_and_explicit_fill_without_approval(
             assert set(trust) == {"key_id", "origin", "seq"} and trust["seq"] == 1
             named = status.pop("broker_name")
             assert named["codename"] is None and named["shown"] == named["computer_name"]
-            assert status == {"ok": True, "locked": False, "version": "0.102.0", "lock_timeout_seconds": 3600, "lock_event_sources": {}, "unlock_notifications_supported": True, "unlock_notifications_protocol": 1, "unlock_notifications_until_unlock": True, "unlock_notifications_blocked_event": True, "unlock_link_protocol": 1, "unlock_link_max_failures": 3, "card_save_notifications_supported": True, "card_save_notifications_protocol": 1, "card_save_notifications_until_result": True, "write_notifications_supported": True, "write_notifications_protocol": 1, "write_notifications_until_result": True, "write_notification_kinds": ["password", "totp", "identity", "card", "url", "processor", "app"], "pairing_notifications_supported": True, "pairing_notifications_protocol": 1, "pairing_notifications_until_paired": True, "writes_available": True, "recovery_required": False, **expected_merge_capabilities(available=True), **expected_sso_capabilities(), **expected_passwordless_capabilities(), "cards_supported": True, "card_protocol": 1, "card_delivery": "cdp-card-element-v1", "card_browser_configured": False, "card_frame_protocol": 1, "card_frame_rule": "merchant-site-or-processor-origin-v1", "card_processor_origins": ["https://checkoutshopper-live.adyen.com", "https://js.stripe.com", "https://www.computop-paygate.com"], "card_field_purpose_protocol": 1, "card_edit_protocol": 1, "blank_entry_protocol": 1, "generated_entry_protocol": 1, "generated_single_field": True, "generated_additional_urls": True, "totp_supported": True, "totp_protocol": 1, "totp_import_supported": True, "totp_import_protocol": 1, **target_capabilities(), **expected_extension_capabilities(), **expected_ssh_capabilities()}
+            assert status == {"ok": True, "locked": False, "version": "0.102.1", "lock_timeout_seconds": 3600, "lock_event_sources": {}, "unlock_notifications_supported": True, "unlock_notifications_protocol": 1, "unlock_notifications_until_unlock": True, "unlock_notifications_blocked_event": True, "unlock_link_protocol": 1, "unlock_link_max_failures": 3, "card_save_notifications_supported": True, "card_save_notifications_protocol": 1, "card_save_notifications_until_result": True, "write_notifications_supported": True, "write_notifications_protocol": 1, "write_notifications_until_result": True, "write_notification_kinds": ["password", "totp", "identity", "card", "url", "processor", "app"], "pairing_notifications_supported": True, "pairing_notifications_protocol": 1, "pairing_notifications_until_paired": True, "writes_available": True, "recovery_required": False, **expected_merge_capabilities(available=True), **expected_sso_capabilities(), **expected_passwordless_capabilities(), "cards_supported": True, "card_protocol": 1, "card_delivery": "cdp-card-element-v1", "card_browser_configured": False, "card_frame_protocol": 1, "card_frame_rule": "merchant-site-or-processor-origin-v1", "card_processor_origins": ["https://checkoutshopper-live.adyen.com", "https://js.stripe.com", "https://www.computop-paygate.com"], "card_field_purpose_protocol": 1, "card_edit_protocol": 1, "blank_entry_protocol": 1, "generated_entry_protocol": 1, "generated_single_field": True, "generated_additional_urls": True, "totp_supported": True, "totp_protocol": 1, "totp_import_supported": True, "totp_import_protocol": 1, **target_capabilities(), **expected_extension_capabilities(), **expected_ssh_capabilities()}
             search = command("search", "example")
             assert typer.events == []  # Unlock/search must not trigger a fill.
             handle = search["entries"][0]["handle"]
@@ -789,6 +789,63 @@ def test_page_shape_cli_sends_the_pin_arguments_and_checks_the_reply(monkeypatch
     captured = capsys.readouterr()
     if code:
         assert captured.err == 'page shape rejected: unexpected broker response\n'
+
+
+@pytest.mark.parametrize('kind, field', [('identity', 'tel'), ('card', 'cc-number')])
+def test_page_shape_cli_redacts_mixed_forms_from_older_brokers(monkeypatch, capsys, kind, field):
+    monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)
+    actions = []
+
+    def request(path, payload, **kwargs):
+        actions.append(payload['action'])
+        if payload['action'] == 'ping':
+            return dict(ok=True, page_shape_protocol=1)
+        shape = dict(matches=1, target={'attributes': {'id': 'part-09', 'autocomplete': field}},
+                     ancestors=[{'attributes': {'aria-label': '1987-03-09'}}],
+                     form=[{'attributes': {'data-testid': 'day-09', 'autocomplete': 'section-3 address-level1'}}],
+                     hit={'attributes': {'name': 'month-０３'},
+                          'style': {'clip-path': 'url("#private-09")', 'width': '92px'}})
+        return dict(ok=True, shape=shape, reasons=[], frame_origin='https://example.test',
+                    top_origin='https://example.test')
+
+    monkeypatch.setattr(cli, 'request', request)
+    assert cli.main(['capture-page-shape', '--page-id', 'page', '--frame-id', 'frame',
+                     '--top-url', 'https://example.test/pay', '--frame-url', 'https://example.test/pay',
+                     '--selector', '#part-09', '--kind', kind, '--field', field]) == 0
+    assert actions == ['capture-page-shape']
+    output = capsys.readouterr()
+    assert not output.err
+    shape = json.loads(output.out)['shape']
+    assert all(n['attributes'][a] == '[redacted]' for n, a in [
+        (shape['target'], 'id'), (shape['ancestors'][0], 'aria-label'), (shape['form'][0], 'data-testid'),
+        (shape['hit'], 'name')])
+    assert shape['target']['attributes']['autocomplete'] == field
+    assert shape['form'][0]['attributes']['autocomplete'] == 'section-redacted address-level1'
+    assert 'private-' not in output.out and 'url(' not in output.out
+    assert shape['hit']['style']['width'] == '92px'
+
+
+@pytest.mark.parametrize('protocol', [None, True, '1', 0, 1])
+def test_birth_date_shape_needs_a_broker_that_protects_the_date(monkeypatch, capsys, protocol):
+    monkeypatch.delenv('AGENT_DESKTOP_SLOT', raising=False)
+    actions = []
+
+    def request(path, payload, **kwargs):
+        actions.append(payload['action'])
+        if payload['action'] == 'ping':
+            return dict(ok=True, page_shape_protocol=1, identity_bday_protocol=protocol)
+        return dict(ok=True, shape={'matches': 1}, reasons=[], frame_origin='https://example.test',
+                    top_origin='https://example.test')
+
+    monkeypatch.setattr(cli, 'request', request)
+    code = cli.main(['capture-page-shape', '--page-id', 'page', '--frame-id', 'frame',
+                     '--top-url', 'https://example.test/pay', '--frame-url', 'https://example.test/pay',
+                     '--selector', '#day', '--kind', 'identity', '--field', 'bday-day'])
+    reply = json.loads(capsys.readouterr().out)
+    if type(protocol) is int and protocol == 1:
+        assert code == 0 and actions == ['ping', 'capture-page-shape'] and reply['ok']
+    else:
+        assert code == 1 and actions == ['ping'] and not reply['ok']
 
 
 @pytest.mark.parametrize('options, sent', [

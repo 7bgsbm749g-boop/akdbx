@@ -79,6 +79,7 @@ PHONE_NATIONAL = '7000000000'
 class IdentityEntry(Entry):
     def get_custom_property(self, key):
         return {IDENTITY_MARKER: 'v1', identity_property('tel'): PHONE,
+                identity_property('bday'): '1987-03-09',
                 identity_property('email'): 'synthetic-only@example.test'}.get(key)
 
 
@@ -1633,6 +1634,84 @@ def test_an_identity_field_without_an_autocomplete_hint_fills_with_an_explicit_p
     assert lab.digest('phone') == EMPTY
     assert lab.digest('phone-email') == EMPTY and lab.digest('phone-national') == EMPTY
     assert not any(e['trusted'] for e in lab.evaluate('syntheticEvents'))
+
+
+PAGES['/birth'] = '''<!doctype html><form><fieldset><legend>Date of birth</legend>
+  <input id="day" aria-label="Day" type="number" min="1" max="31">
+  <input id="month" aria-label="Month" role="spinbutton" inputmode="numeric" maxlength="2" autocomplete="off">
+  <input id="year" aria-label="Year" type="number" autocomplete="bday-year">
+  </fieldset><input id="full" type="date" autocomplete="bday"><input id="other"></form>''' + DIGEST
+
+
+def test_birth_date_pins_recheck_the_selected_part_on_the_extension_route(harness):
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/birth')
+    refused = card_failure(kind='identity')
+
+    def day_pin():
+        return identity_pin(harness, url, '#day', field='bday-day', field_purpose='bday-day')
+
+    pinned = day_pin()
+    assert pinned['ok']
+    target = pinned['target']
+    assert identity_fill(broker, target, field='bday-month') == refused
+    assert identity_fill(broker, target, field='bday-day') == refused
+    assert not identity_pin(harness, url, '#day', field='bday-month', field_purpose='bday-month')['ok']
+    assert not identity_pin(harness, url, '#year', field='bday-day', field_purpose='bday-day')['ok']
+    for change in ("day.setAttribute('aria-label','Month')", "day.value = '4'", "day.style.opacity = '0'",
+                   "day.replaceWith(day.cloneNode()); day.focus()", "day.autocomplete = 'cc-exp-month'"):
+        target = day_pin()['target']
+        lab.evaluate(change)
+        assert identity_fill(broker, target, field='bday-day', notify_page=True) == refused
+        assert identity_fill(broker, target, field='bday-day') == refused
+        assert lab.digest('day') == (sha('4') if 'value' in change else EMPTY)
+        lab.navigate('/birth')
+    for element, field, expected, options in [
+        ('day', 'bday-day', '9', dict(field_purpose='bday-day')),
+        ('month', 'bday-month', '03', dict(field_purpose='bday-month', allow_autocomplete_off=True)),
+        ('year', 'bday-year', '1987', {}), ('full', 'bday', '1987-03-09', {}),
+    ]:
+        target = identity_pin(harness, url, '#' + element, field=field, **options)['target']
+        assert identity_fill(broker, target, field=field, notify_page=True) == dict(
+            ok=True, filled=field, identity_delivery=route.DELIVERY)
+        assert lab.digest(element) == sha(expected)
+        assert lab.digest('other') == EMPTY
+    assert lab.evaluate('syntheticEvents') == [
+        dict(field=name, trusted=False) for name in ('day', 'month', 'year', 'full')]
+
+
+PAGES['/segments'] = '''<!doctype html><span id="label">Date of birth</span>
+  <div role="group" aria-labelledby="label">
+    <span id="day" role="spinbutton" contenteditable="true" inputmode="numeric" aria-label="Day, "
+      aria-labelledby="day label" aria-valuemin="1" aria-valuemax="31" aria-valuetext="Empty">dd</span>
+    <span id="next" role="spinbutton" tabindex="0" aria-label="Month">mm</span>
+  </div><script>
+    window.edits = 0;
+    document.getElementById('day').addEventListener('beforeinput', event => {
+      edits++;
+      if (event.inputType !== 'insertText' || event.data !== '09') return;
+      event.preventDefault();
+      event.target.textContent = event.data;
+      event.target.setAttribute('aria-valuenow', String(Number(event.data)));
+      event.target.removeAttribute('aria-valuetext');
+      document.getElementById('next').focus();
+    });
+  </script>'''
+
+
+def test_paired_birth_segment_requires_notification_and_accepts_a_widget_focus_advance(harness):
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/segments')
+
+    def pin():
+        return identity_pin(harness, url, '#day', field='bday-day', field_purpose='bday-day')
+
+    assert identity_fill(broker, pin()['target'], field='bday-day') == card_failure(kind='identity')
+    assert lab.evaluate('edits === 0')
+    assert identity_fill(broker, pin()['target'], field='bday-day', notify_page=True) == dict(
+        ok=True, filled='bday-day', identity_delivery=route.DELIVERY)
+    assert lab.evaluate("edits === 1 && document.activeElement.id === 'next'")
+    assert not pin()['ok']
 
 
 def test_tel_national_rechecks_the_token_and_fills_only_national_digits_on_the_extension_route(harness):

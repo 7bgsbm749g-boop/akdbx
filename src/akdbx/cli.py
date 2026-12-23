@@ -35,7 +35,7 @@ from . import isolate_cli, site_access_cli
 from . import client_trust, memory_guard, restart_handoff
 from . import ssh_agent, ssh_cli
 from . import codename_cli
-from . import processor_cli, reasons
+from . import page_shape, processor_cli, reasons
 from .native_fields import DELIVERY as NATIVE_DELIVERY
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES as FILL_ROUTES
 from .sink_helper import SinkError
@@ -1731,6 +1731,14 @@ def _command(args, *, blank_entry: bool) -> int:
             if capabilities.get('ok') is not True or capabilities.get('generated_single_field') is not True:
                 print(json.dumps({'ok': False, 'error': 'broker lacks generated single-field support; require broker 0.31.0 or newer; generation not sent'}))
                 return 1
+        # Older shape brokers accept arbitrary field names and can return
+        # labels containing a date. Check before any browser handoff.
+        if args.command == 'capture-page-shape' and args.field in identity_cli.BDAY_FIELDS:
+            capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
+                                   expected_unlock_origin=args.unlock_origin)
+            if capabilities.get('ok') is not True or not identity_cli.supports_bday(capabilities):
+                print(json.dumps({'ok': False, 'error': 'broker lacks birth date identity protocol 1; capture not sent'}))
+                return 1
         if args.command == 'list-password-frames' or args.command == 'pin-password-target' and args.frame_origin is not None:
             capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
                                    expected_unlock_origin=args.unlock_origin)
@@ -2028,7 +2036,7 @@ def _command(args, *, blank_entry: bool) -> int:
             return 2
     if args.command == 'capture-page-shape' and response.get('ok') and (
             set(response) != {'ok', 'shape', 'reasons', 'frame_origin', 'top_origin'}
-            or not (response['shape'] is None or isinstance(response['shape'], dict))
+            or not page_shape.sanitize(response['shape'])
             or not isinstance(response['reasons'], list)
             or not all(r in reasons.REASONS for r in response['reasons'])):
         print('page shape rejected: unexpected broker response', file=sys.stderr)

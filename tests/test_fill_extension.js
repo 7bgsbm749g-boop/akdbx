@@ -244,6 +244,23 @@ test("a frame list or pin call to a worker older than the build on disk answers 
   assert.equal(port.disconnected, undefined);
 });
 
+test("a birth date pin requires a content script with the date field rules", async () => {
+  const url = "https://shop.example/account";
+  let calls = 0;
+  const content = {pin: () => { calls++; return "d".repeat(32); }, diagnose: () => []};
+  const {exports, chrome} = loadBackground({globals: {__akdbxContent: content}});
+  chrome.tabs.get = async () => ({id: 7, url, active: true, windowId: 1});
+  chrome.webNavigation.getAllFrames = async () => [{frameId: 0, documentId: "DOC", url}];
+  chrome.scripting.executeScript = async ({func, args}) => [{result: func && await func(...args)}];
+  const pin = field => exports.pin({tab_id: 7, document_id: "DOC", top_url: url, frame_url: null,
+    kind: "identity", spec: {selector: "#part", field, field_purpose: field}});
+  for (const field of ["bday", "bday-day", "bday-month", "bday-year"]) assert.equal((await pin(field)).ok, false);
+  assert.equal(calls, 0);
+  content.birthDates = true;
+  assert.equal((await pin("bday-day")).ok, true);
+  assert.equal(calls, 1);
+});
+
 test("a restarted service worker keeps its pairing key, so its code and pending link stay the same", async () => {
   const hello = async posted => {
     for (let i = 0; i < 50 && !posted.length; i++) await new Promise(resolve => setTimeout(resolve, 10));

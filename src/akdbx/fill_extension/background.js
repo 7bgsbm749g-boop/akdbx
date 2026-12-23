@@ -766,7 +766,12 @@ async function pin(message) {
     await inject(message.tab_id, message.document_id);
     if (qr) await injectDecoder(message.tab_id, message.document_id);
     pinId = await run(message.tab_id, message.document_id,
-      (kind, value, url, top, cross) => globalThis.__akdbxContent.pin(kind, value, url, top, cross),
+      (kind, value, url, top, cross) => {
+        // An open document can still hold an older isolated script.
+        const content = globalThis.__akdbxContent;
+        if (kind === "identity" && value.field.startsWith("bday") && content.birthDates !== true) return null;
+        return content.pin(kind, value, url, top, cross);
+      },
       [message.kind, spec, frameURL, message.top_url, crossOrigin]);
   } catch {
     pinId = null;
@@ -886,7 +891,7 @@ async function fill(message) {
     // Only the facts the broker authorized and sealed count, never the
     // relayed message: they must equal what this browser reports now.
     const chain = facts.kind !== "read" ? await currentFacts(message, facts) : null;
-    if (!chain) {
+    if (!chain || (facts.kind === "identity" && facts.spec.field.startsWith("bday") && await staleBuild())) {
       await release({...message, tab_id: facts.tab_id, document_id: facts.document_id});
       return {state: "refused"};
     }
