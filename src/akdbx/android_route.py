@@ -775,15 +775,7 @@ KEY_PROOF = r"""(function(guard, field, mode, url) {
     if (mode !== 'read') return [guard.geometry()];
     // The read guard's probes for text that is all on screen. Text cut off by its box
     // or under a layer with the same text passes that guard but refuses here.
-    let rects;
-    if (field instanceof HTMLInputElement) {
-      rects = [field.getBoundingClientRect()];
-    } else {
-      const range = document.createRange();
-      range.selectNodeContents(field);
-      rects = Array.from(range.getClientRects());
-      if (rects.length > 1 && !rects.at(-1).width && field.textContent.endsWith('\n')) rects.pop();  // As in the read guard.
-    }
+    const rects = guard.lines();
     if (rects.length > 16) return [];
     return rects.flatMap(r => [r.left + 1, r.left + r.width / 2, r.right - 1].map(x =>
       ({rootX: x + scrollX, rootY: r.top + r.height / 2 + scrollY})));

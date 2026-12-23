@@ -14,6 +14,7 @@ from pykeepass import PyKeePass
 
 import test_password_frames as frames_lab
 from akdbx import cli
+from akdbx.android_route import _structured_page_field
 from akdbx.broker import Broker, open_vault_with_password
 from akdbx.browser_password import DELIVERY
 from akdbx.target import X11Typer, failure, refusal
@@ -57,6 +58,9 @@ SECRET_PAGE = STYLE + f'''<p>Copy it now. You will not see it again.</p>
 <div style="display:flex;white-space:nowrap"><code id=split style="margin:0;{CUT}">{VALUE[:-6]}</code>{VALUE[-6:]}</div>
 <pre id=newline style="margin:2px;width:max-content">{VALUE}
 </pre>
+<pre id=endtag style="margin:2px;width:max-content">{VALUE}
+
+  </pre>
 <div style="width:60px;height:4px;overflow:hidden"><div style="position:fixed;left:270px;top:4px;z-index:9;white-space:nowrap"><code id=dialogkey>{VALUE}</code></div></div>
 {shortened('middle', row='clip-path:inset(0 clamp(0px, -1e7% + 1000px, 100%) 0 0)')}
 {shortened('ellipsis', box='width:150px;text-overflow:ellipsis')}
@@ -68,12 +72,16 @@ SECRET_PAGE = STYLE + f'''<p>Copy it now. You will not see it again.</p>
 {shortened('moved', outer='transform:translateX(4px)', see='box-shadow:0 0 #0000,0 0 #0000;outline:2px solid transparent')}
 <div style="position:relative;width:60px;height:4px;overflow:hidden"><div id=pop popover=manual style="position:absolute;inset:2400px auto auto 0;margin:0;border:0;padding:0">{shortened('popover')}</div></div><script>document.getElementById('pop').showPopover()</script>
 <div style="width:60px;height:4px;overflow:hidden">{shortened('dialogcut', outer='position:fixed;left:400px;top:40px;z-index:9')}</div>
+{shortened('underline', see='text-decoration:underline')}
+{shortened('clearwrap', layer=VALUE + '</span>WWWW<span>', wrap='color:transparent')}
 {shortened('otherlayer', layer=OTHER)}
 {shortened('splitlayer', start=VALUE[:-6], tail=VALUE[-6:])}
 {shortened('painted', wrap='background:#fff')}
 {shortened('shadowed', wrap='box-shadow:inset 0 0 0 99px #fff')}
 {shortened('textshadow', see='text-shadow:0 0 1px #000')}
-{shortened('bordered', wrap='border-top:20px solid #fff')}
+{shortened('bordered', see='border-right:4px solid #fff')}
+{shortened('borderimage', see='border-right:4px solid transparent;border-image:linear-gradient(#fff,#fff) 1 fill')}
+{shortened('ignored', wrap='pointer-events:none;background:#fff', see='pointer-events:auto')}
 {shortened('image', wrap='background-image:linear-gradient(#fff,#fff)')}
 {shortened('blurred', wrap='backdrop-filter:blur(9px)')}
 {shortened('outlined', see='outline:20px solid #fff')}
@@ -82,6 +90,7 @@ SECRET_PAGE = STYLE + f'''<p>Copy it now. You will not see it again.</p>
 {shortened('before')}
 {shortened('wraptext', layer=VALUE + '</span>WWWW<span>')}
 {shortened('contained', box='width:40px;overflow:visible;contain:paint')}
+{shortened('lazy', box='width:40px;overflow:visible;content-visibility:auto')}
 {shortened('rtl', outer='width:700px', box='width:max-content;direction:rtl')}
 {shortened('lines', outer='white-space:normal;overflow-wrap:anywhere', row='display:block')}
 {shortened('between', between='<div style="position:absolute;inset:0;background:#fff"></div>')}
@@ -195,9 +204,10 @@ def clean(*responses):
 
 
 @pytest.mark.parametrize('selector,how', [('#secret', 'focus'), ('#twin', 'focus'), ('#tok', 'focus'),
-                                          *((s, 'focus') for s in ('#newline', '#dialogkey', '#middle .start', '#ellipsis .start', '#parentcut b',
+                                          *((s, 'focus') for s in ('#newline', '#endtag', '#dialogkey', '#middle .start', '#ellipsis .start', '#parentcut b',
                                                                    '#wide .start', '#nodes .start', '#zoomed .start', '#tight .start',
-                                                                   '#moved .start', '#dialogcut .start', '#popover .start'))])
+                                                                   '#moved .start', '#dialogcut .start', '#popover .start', '#underline .start',
+                                                                   '#clearwrap .start'))])
 def test_capture_saves_protected_field_and_returns_receipt_only(env, selector, how, caplog, capsys):
     caplog.set_level(logging.DEBUG)
     fid = open_page(env)
@@ -251,8 +261,8 @@ def test_capture_into_existing_entry_requires_exact_metadata_origin_and_replace(
 @pytest.mark.parametrize('selector', ['#multi', '#spaced', '#empty', '#invisible', '#transparent', '#wrapper', '#writable',
                                       '#covered', '#clipped', '#indented', '#halfclip', '#clear', '#tiny', '#masked',
                                       '#cutoff', '#cutself', '#split', '#preview', '#bullets', '#clearmodern', '#clearnone', '#firstletter',
-                                      *(f'#{s} .start' for s in ('otherlayer', 'splitlayer', 'painted', 'shadowed', 'textshadow', 'bordered', 'image',
-                                                                 'blurred', 'outlined', 'stroked', 'struck', 'before', 'wraptext', 'contained', 'rtl', 'lines',
+                                      *(f'#{s} .start' for s in ('otherlayer', 'splitlayer', 'painted', 'shadowed', 'textshadow', 'bordered', 'borderimage', 'ignored', 'image',
+                                                                 'blurred', 'outlined', 'stroked', 'struck', 'before', 'wraptext', 'contained', 'lazy', 'rtl', 'lines',
                                                                  'between', 'patch', 'short', 'scaled', 'window')),
                                       '#startcut b', '.dup', '#pw', '#missing'])
 def test_unsafe_elements_refuse_at_pin(env, selector):
@@ -260,6 +270,23 @@ def test_unsafe_elements_refuse_at_pin(env, selector):
     point(env, fid, selector if selector not in ('.dup', '#missing') else '#secret')
     assert pin(env, fid, selector) == failure()
     assert stored(env) == (None, None)
+
+
+def test_a_modal_dialog_is_not_cut_off_by_the_box_around_it(env):
+    fid = open_page(env)
+    box = '<div style="position:relative;width:60px;height:4px;overflow:hidden"><dialog style="position:absolute;margin:0;border:0;padding:0">'
+    page = json.dumps(box + shortened('modal') + '</dialog></div>')
+    frame_eval(env, fid, f"document.body.insertAdjacentHTML('afterbegin', {page}); document.querySelector('dialog').showModal()")
+    point(env, fid, '#modal .start')
+    assert pin(env, fid, '#modal .start')['ok']
+
+
+@pytest.mark.parametrize('selector,count', [('#secret', 3), ('#newline', 3), ('#endtag', 3), ('#tok', 3), ('#middle .start', 3)])
+def test_android_probes_the_lines_of_the_read_guard(env, selector, count):
+    fid = open_page(env)
+    point(env, fid, selector)
+    script = _structured_page_field('read', selector, TOP, None)
+    assert frame_eval(env, fid, f'(p => {{ const n = p.points().length; p.dispose(); return n; }})({script})') == count
 
 
 def test_pin_requires_focus_on_the_element_and_refuses_text_selection(env):

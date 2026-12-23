@@ -257,8 +257,8 @@ text, which pages lay over a shortened key so that a person can select all of
 it. The layer and its boxes must have no visible text, background, border, outline,
 shadow, stroke, decoration or generated content, and nothing else that takes pointer
 events may lie between it and the text. Other ways to hide the text under the layer
-(a clip-path on it, a negative z-index, `::first-line`) are not seen; the saved text
-is still the whole text of the layer. Cut-off text without such a layer refuses,
+(for example a clip-path on it, a negative z-index, `::first-line`) are not seen;
+the saved text is still the whole text of the layer. Cut-off text without such a layer refuses,
 because the box can hold only the start of a key whose end is in the next box, and
 so does text cut off at its start or by the window's edge. A fully visible box is
 saved as it is, also when it holds only a part of the key.
