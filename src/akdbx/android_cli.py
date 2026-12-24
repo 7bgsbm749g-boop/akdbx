@@ -19,7 +19,7 @@ from . import android_lifecycle, android_remote, android_setup, page_lifetime
 from .identities import BDAY_FIELDS, supports_tel_national
 from .mobile import DEVICE, parse_code, short_code
 from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
-                           WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, load_devices)
+                           WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, _require_private_acl, load_devices)
 
 DELIVERIES = {DELIVERY, CHROME_DELIVERY, WEBVIEW_DELIVERY}
 APP_APPROVAL_PROTOCOL = 1
@@ -214,7 +214,7 @@ def pairing_status(request, code):
 PAIRING_URL = re.compile(r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}')
 REMOTE_ERRORS = {
     'unavailable': 'the screen changed, the area is at its end, or the phone could not do this; view it again (tap REF '
-                   'anyway works beside a clock, timer or progress bar, but not on an element whose own text changes)',
+                   'anyway works beside a clock, timer or progress bar, but not on an element whose own text or state changes)',
     'paused': 'another app is in front on the phone; ask the user to return to the app of the session',
     'protected': 'the app does not allow pictures of this screen; the user must do this step',
     'expired': 'the phone did not take the request in time; check the session',
@@ -242,7 +242,16 @@ def _create_private(path, flags):
         from . import windows_security
         # Without this, the file gets the access rights of its folder.
         return windows_security.create_private(path)
-    return os.open(path, flags, 0o600)
+    descriptor = os.open(path, flags, 0o600)
+    if sys.platform == 'darwin':
+        try:
+            # A folder can also give its access rights to new files. The file is still empty here.
+            _require_private_acl(descriptor, 'the folder of the --output file gives other accounts access to new '
+                                             'files (macOS ACL); use another folder')
+        except AndroidError:
+            os.close(descriptor)
+            raise
+    return descriptor
 
 
 def _remote_screen(request, code, key, output):
@@ -261,9 +270,9 @@ def _remote_screen(request, code, key, output):
         with open(temporary, 'xb', opener=_create_private) as file:
             file.write(image)
         os.replace(temporary, output)
-    except OSError:
-        raise AndroidError('the picture could not be saved; use an --output file in another folder '
-                           '(on Windows, on a local NTFS disk)') from None
+    except OSError as exc:
+        raise AndroidError(f'the picture could not be saved ({exc.strerror or exc}); view again with another --output '
+                           'file (on Windows, on a local NTFS disk)') from None
     finally:
         with contextlib.suppress(OSError):
             os.unlink(temporary)

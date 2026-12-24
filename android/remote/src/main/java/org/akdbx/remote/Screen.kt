@@ -57,8 +57,8 @@ internal class Screen(
         if (tap || scroll || visible && text.isNotEmpty() && text !in within) {
             if (elements.size < LIMIT) elements += Element(node, text, state, box, tap, scroll) else truncated = true
         }
-        // A part of it can show the characters.
-        if (password) return
+        // A PIN box can show its characters in parts. A text field has its label, its error and its buttons there.
+        if (password && !node.isEditable) return
         for (index in 0 until node.childCount) {
             if (remaining-- <= 0) {
                 // The rest was not read, so it can hold a password field.
