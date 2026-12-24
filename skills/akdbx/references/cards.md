@@ -276,10 +276,17 @@ is the checkout page where you met it. The receipt has `private_url` (path
 `/processor`) and nothing is written yet. Give the user the link, register
 `subscribe-write WRITE_HANDLE` (kind `processor`), and end the turn; never
 poll. The page shows the processor's registrable domain, its exact origin
-and the shop. Approve needs the master password, so you can never approve
+and the shop. Approve needs the vault passkey or master password, so you can never approve
 your own request. After `state: "saved"` pin and fill as for a listed
 processor. The approval is one line in the vault entry "akdbx: approved
-payment processors"; `akdbx processors list` shows both lists. A trusted user
+payment processors"; `akdbx processors list` shows both lists. From 0.98.0
+one approval covers the processor's whole site: every HTTPS host of the
+approved origin's registrable domain on the default port (an approval of
+`https://payments.example.com` also covers `https://hpp.example.com`). Do not
+ask the user to approve an origin that the list already covers;
+`processors approve` refuses it. An origin with a port is covered only by its
+own exact approval, and an approved origin with a port covers only itself; the
+built-in list stays exact. A trusted user
 can also send an approved origin to the built-in list (see
 [card processors](../../../docs/card-processors.md)); never send one unless
 the user asks.
@@ -293,7 +300,7 @@ There is no vendor input table: verify the field from its label, placeholder
 and form, as on any page. Hidden fields and decoys refuse.
 
 For a frame of another origin the merchant page's own isolated world checks the
-`<iframe>` owner ([frame checks](#frame-checks)). Two owner shapes pass, for
+`<iframe>` owner ([frame checks](#frame-checks)). Three owner shapes pass, for
 every frame:
 
 - the owner's `src` is the exact frame URL;
@@ -303,6 +310,24 @@ every frame:
   broker retains that form: a changed method, target or action, a second such
   form, a removed or moved form, or a changed iframe `name`, `src`, `srcdoc` or
   `sandbox` refuses the fill.
+- extension route only (akdbx 0.97.1, fill extension 0.30.1): the hosted card
+  page moved inside its iframe after it loaded (for example a Worldpay page
+  that loads at `…/integration/wpg/corporate?OrderKey=…` and redirects to its
+  `…/payment/start;jsessionid=…` session URL), so the owner's `src` no longer
+  names the frame's document. The owner's `src` must then be an HTTPS URL on
+  the same site (registrable domain) as the card frame's document (from akdbx
+  0.98.0, fill extension 0.30.2; before, the same exact origin): for example
+  a Worldpay page whose `src` is on `payments.worldpay.com` and whose session
+  page is on `hpp.worldpay.com`. The extension's owner probe (a fresh nonce
+  posted into each child window of the merchant page, which only the card
+  frame's window hears) must name exactly one `<iframe>` of the merchant
+  document. An `src` on another site, no `src`, a page that forwards a nonce,
+  or no single owner refuses with `frame-owner`. The broker still applies the
+  processor rules to the card frame's own document. The probe
+  listener starts at `document_start`, so a checkout that was open before the
+  extension loaded or updated refuses until it reloads: reload the payment
+  page, then list the frames and pin again. The CDP route keeps the exact-`src`
+  rule.
 
 A moved dialog (a two-dimensional translation of the frame or an ancestor) is
 accepted for every frame; rotation, scaling, perspective and covers refuse.

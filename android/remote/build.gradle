@@ -6,7 +6,6 @@ plugins {
 android {
     namespace 'org.akdbx.remote'
     compileSdk 35
-    sourceSets.main.java.srcDir '../shared/src/main/java'
     sourceSets.main.res.srcDir '../shared/src/main/res'
     defaultConfig {
         minSdk 34

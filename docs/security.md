@@ -2,8 +2,9 @@
 
 - The unlocked database and plaintext secrets stay in the foreground broker process.
 - The API has no reveal, clipboard, export, or arbitrary-field operation.
-- Search returns only title, username, URL, group, a random authenticated handle,
-  auth-method/passwordless flags, and TOTP-presence flags.
+- Search returns a random authenticated handle and login metadata, including
+  title, username, URL, group, additional HTTPS origins, Android app approvals
+  and sign-in method flags.
 - Handles expire after five minutes and are consumed on the first fill attempt.
 - The Unix socket and its directory are mode `0600` and `0700`. The CLI rejects
   symlinked or incorrectly owned runtime paths and verifies the server's Unix
@@ -72,6 +73,14 @@
   (`akdbx fill-session end`) checks the session's fills and the fills that named no session. It tells you
   about any fill that it did not ask for. This finds the misuse of fills by another program of your user
   after the fact; it does not stop it. Fills that you start in the extension popup are not in the log.
+  Each password, code or passkey sign-in that a paired Android phone receives is in the log, with the
+  route `android-phone` (0.89.0).
+- The fill budget (0.91.0, off until you set up an approval passkey with `akdbx approver enroll`): a fill
+  of an entry that was not filled in the last 30 days needs your approval with the passkey of your phone or
+  a security key, after 3 new entries in 24 hours. The broker checks the passkey's signature itself, so a
+  program that can only reach the broker's socket cannot fill the whole vault. With the broker in its own
+  account, no program of your user can change the passkey's record or the budget. See
+  [docs/fill-approvals.md](fill-approvals.md).
 
 This prevents accidental disclosure into chat, command output, logs, process arguments, and agent RPC responses. It does **not** fully protect against a malicious process running as your OS user: the broker's memory block on Linux and Windows stops it from reading the unlocked vault out of a running broker, and on macOS the debugging policy stops it unless a debugger is authorized (see the exceptions above); it can still read the encrypted vault file, record the master password when you type it on that computer, show a fake unlock page, or change the files that start the broker and wait for the next start. It also does not protect against a compromised target application, screen/key logging, or an agent that can redirect focus or inspect a filled web page. Browser password fills require a short-lived DOM target pin; see [the target contract](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/target-fill.md). The broker verifies the exact HTTPS page, main frame and retained editable password input. Window pins (X11, XWayland or HWND) refuse password/login delivery. Application acceptance remains a caller check; malicious pages and compromised local processes are outside this boundary. Python cannot guarantee memory zeroization.
 
@@ -79,7 +88,7 @@ This prevents accidental disclosure into chat, command output, logs, process arg
 
 Windows (0.79.0; the vault in place from 0.80.0, a Windows service from 0.81.0, `akdbx isolate` from 0.82.0, its SSH agent from 0.83.0, CDP pins from 0.84.0, secret sinks from 0.85.0, `--vault-place move` from 0.86.0): see [docs/windows.md](windows.md#broker-in-its-own-account-0790).
 
-macOS (0.87.0; set up by hand, `akdbx isolate` comes later): see [docs/macos.md](macos.md#broker-in-its-own-account-0870).
+macOS (0.87.0; `akdbx isolate` from 0.88.0, with a copy of the vault in the broker account; the vault in place with `--vault-place keep` from 0.92.0, CDP pins from 0.93.0): see [docs/macos.md](macos.md#broker-in-its-own-account-0870).
 
 A program that runs as your OS user can stop a broker of that user, change the files that start it, and start
 a fake broker that shows a fake unlock page. To stop this, run the broker in its own system account. Programs of
@@ -141,6 +150,26 @@ your user then cannot read its memory or its files, change its code or settings,
     stays beside the vault as `NAME.before-akdbx-undo-TIME.kdbx`. A new move keeps an earlier copy as
     `vault.previous-TIME` (and `key.previous-TIME`).
   - Pending unlock notifications are kept in the account's home, so they outlive a restart of the broker.
+  - A restart of the unit keeps the open vault and the paired browser extensions (0.99.0). At SIGTERM the broker
+    closes its socket, finishes the requests it took, locks, and gives the unlock keys (the master password and
+    the key material) and the digests of paired extension keys to systemd's file descriptor store (`FileDescriptorStoreMax=1`,
+    `KillMode=mixed`; isolate writes them in the unit). Only PID 1 and the broker account can reach that store, and
+    only root can change the unit or the install, so no program of your user can read the session or become the next
+    broker. The next broker removes the session from the store before it does anything else, and opens the vault
+    with it only when its own lock watch is running at most 10 seconds after the hand-off, the computer did not
+    sleep, no login session of yours is locked, no lock request came first, the idle time is not over, and the vault
+    and key file are the ones the old broker had open. The idle timer goes on from where it was. Otherwise it starts
+    locked. A lock request the broker receives after the hand-off (`akdbx lock`, the idle timer, a
+    lock event) takes it back out of the store; the old broker's lock watch runs until its servers are down, and
+    `akdbx lock` tries again while the unit stops or starts. `systemctl stop`, a failed unit that systemd does not
+    restart and a reboot drop it, and a broker that crashes gives nothing. It needs systemd 246 or later
+    (`BARRIER=1`); with an older systemd a restart locks, as before. While the new broker opens the vault,
+    `akdbx status` shows `"restoring": true`. A locked status is final only without it.
+    Between the old lock watch stopping and the new one starting, the broker can miss a lock signal or a screen
+    lock followed by an unlock. The vault can then stay open. This gap usually lasts one or two seconds. The
+    broker refuses a hand-off older than 10 seconds. A broker of your own account never gives or takes a session.
+    Run `sudo akdbx isolate` again after an update to 0.99.0 to write the new unit; the restart that this run makes
+    still locks.
   - The broker account has its own state: its own broker identity key and its own SMS sources (none at its first
     start: add them again). The browser extension trusts one broker key, so pair it again after the first run
     and after `--undo`: in its popup, **Reset broker trust…** when the address stays the same, or **Forget this
@@ -175,12 +204,14 @@ your user then cannot read its memory or its files, change its code or settings,
   WebSocket handshake itself, writes each value to Chrome directly and keeps every check of the CDP route. The pin
   keeps that connection until its fill. This works for `pin-password-target`, `list-password-frames`,
   `pin-card-target`, `pin-identity-target`, `pin-code-target` and `capture-page-shape`, with one profile or with
-  slots. `isolate` gives the broker the CDP profile that `akdbx setup` saved; the broker only names it. The
+  slots. `isolate` gives the broker the CDP profile that `--cdp-profile DIR` names (0.93.0; later runs keep it, and
+  `--no-cdp-profile` removes it), else the one that `akdbx setup` saved; the broker only names it. The
   profile checks run as you, so the profile and its `DevToolsActivePort` must be yours, not the broker account's.
   A folder above the profile may give the broker account write access with its ACL entry (`isolate` gives it the
   vault folder); a folder that any other user or a group can write still refuses. On Windows (0.84.0) the CLI
   lends the connection instead: it lets the broker account copy its socket handle for that request (see
-  [docs/windows.md](windows.md#broker-in-its-own-account-0790)).
+  [docs/windows.md](windows.md#broker-in-its-own-account-0790)). On macOS (0.93.0) it passes the socket as here;
+  the owner checks use Darwin's kernel TCP table (see [docs/macos.md](macos.md#broker-in-its-own-account-0870)).
 - The broker takes a passed socket only from you, only with one of those requests on the CDP route, and only one
   for each request. Before its first byte, it checks that the socket is a connected TCP socket between two
   loopback ends, and that the kernel names you as the owner of the other end. It closes a socket that no pin
@@ -209,7 +240,7 @@ field that the agent chose, and that field must be one the user can see.
 
 | Check | Route | What it stops | Can a page that targets it get past it? |
 | --- | --- | --- | --- |
-| DOM checks. Every pin: `display: none`, `visibility`, `opacity: 0`, zero size, off-screen, `inert`; focus (every pin except card pins); visible owners of child frames. Card, address and code pins: the style guard (filter, mask, clip, blend; only an ancestor `clip-path: inset()` that holds the whole field) and the `elementFromPoint` hit test at the field centre, through each parent frame. Read pins: the hit test at the start, centre and end of each line of the secret's text (of the box for a text input), or a 5 x 5 grid over a QR code. | CDP and extension | Hidden, transparent, zero-size, off-screen and inert targets; for card, address and code fields also clipped fields and an opaque cover that takes pointer events; a hidden login frame | Yes: a cover with a hole at the tested points, or a click-through cover. |
+| DOM checks. Every pin: `display: none`, `visibility`, `opacity: 0`, zero size, off-screen, `inert`; focus (every pin except card pins); visible owners of child frames. Card, address and code pins: the style guard (filter, mask, clip, blend; only an ancestor `clip-path: inset()` that holds the whole field) and the `elementFromPoint` hit test at the field centre, through each parent frame. Read pins: the hit test at the start, centre and end of each line of the secret's text (of the box for a text input; nine points along the shown part for one line under a see-through layer with the same text), or a 5 x 5 grid over a QR code. | CDP and extension | Hidden, transparent, zero-size, off-screen and inert targets; for card, address and code fields also clipped fields and an opaque cover that takes pointer events; a hidden login frame | Yes: a cover with a hole at the tested points, or a click-through cover. |
 | CDP native hit test (`DOM.getNodeForLocation`) for card, address and code fields, at the pin and before and after the write, in the browser's own coordinates through every frame | CDP | A cover that takes pointer events at the field centre, also over an out-of-process frame | Yes: a cover with a hole at the tested point, or a click-through cover. |
 | Click-through cover refusal (removed in 0.61.4) | CDP | An opaque `pointer-events: none` cover at the field centre | It refused real checkouts (Amazon draws each card input's outline as a click-through layer over the input), a cover with a hole beat it, the extension route never had it, and the page that holds the field gets the value anyway. |
 | `IntersectionObserver` v2 occlusion test (removed in 0.53.0) | Extension, Chromium, with Enhanced security | Any box over the element | It refused ordinary pages (5 of 9 test pages: a floating label, a copy button, a cookie banner elsewhere), Firefox has no such test, and it ran only beside the pixel check. |
@@ -219,6 +250,18 @@ Password pins have no style guard and no hit test, on both routes: a cover
 over a visible, focused password field does not stop its fill. Read pins
 (`capture-secret`, `capture-totp`) have no style guard. A cover over a secret
 does not change the text that akdbx saves: the page shows that text itself.
+From 0.102.8 a read pin also takes text that a box with hidden or scrolled
+overflow cuts off at its end, and saves the whole text, also the part that is
+not on screen. It does so only under a see-through layer with exactly the same
+text, which pages lay over a shortened key so that a person can select all of
+it. The layer and its boxes must have no visible text, background, border, outline,
+shadow, stroke, decoration or generated content, and nothing else that takes pointer
+events may lie between it and the text. Other ways to hide the text under the layer
+(for example a clip-path on it, a negative z-index, `::first-line`) are not seen;
+the saved text is still the whole text of the layer. Cut-off text without such a layer refuses,
+because the box can hold only the start of a key whose end is in the next box, and
+so does text cut off at its start or by the window's edge. A fully visible box is
+saved as it is, also when it holds only a part of the key.
 The toolbar popup's login, card and TOTP fills check that the focused field and
 its form partners are visible (no style guard, no hit test); its address and
 texted-code fills use the agent pin checks. Native field and Android pins have

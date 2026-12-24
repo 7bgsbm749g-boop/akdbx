@@ -6,7 +6,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Handler
@@ -20,10 +23,15 @@ import android.view.accessibility.AccessibilityNodeInfo as Node
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import org.akdbx.provider.BrokerLink
+import org.akdbx.remote.Screen.Companion.box
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.Base64
+import kotlin.math.roundToInt
 
-/** Only the foreground chooser creates a session. Rebinding never restores one. */
+/** Runs the session that the user allowed in [MainActivity]. Rebinding never restores one. */
 class AssistanceService : AccessibilityService() {
     companion object {
         var current: AssistanceService? = null
@@ -35,9 +43,7 @@ class AssistanceService : AccessibilityService() {
     private var session: Session? = null
     val active get() = session != null
     private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (active) stop()
-        }
+        override fun onReceive(context: Context, intent: Intent) = stop()
     }
 
     override fun onServiceConnected() {
@@ -47,17 +53,14 @@ class AssistanceService : AccessibilityService() {
 
     override fun onDestroy() {
         if (current === this) current = null
-        if (active) stop()
+        stop()
         runCatching { unregisterReceiver(screenOff) }
         super.onDestroy()
     }
 
-    override fun onInterrupt() { if (active) stop() }
+    override fun onInterrupt() = stop()
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        val running = session ?: return
-        if (event.packageName != packageName) running.checkApp()
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent) { session?.inFront() }
 
     fun stop() {
         val ended = session ?: return
@@ -65,180 +68,173 @@ class AssistanceService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         runCatching { windows.removeViewImmediate(ended.bar) }
         networking.execute { runCatching { ended.broker.endSession(ended.id) } }
-        disableSelf()
     }
 
-    internal fun begin(broker: BrokerLink, id: String, target: String) {
+    internal fun begin(broker: BrokerLink, id: String, seconds: Long, app: String, label: String) {
         check(!active && current === this)
-        val running = Session(broker, id, target)
+        val running = Session(broker, id, SystemClock.elapsedRealtime() + seconds * 1000, app, label)
         session = running
-        val params = WindowManager.LayoutParams(
+        windows.addView(running.bar, WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_SECURE,
+            // The agent's actions do not count as use of the phone: without this the display turns off.
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.OPAQUE
-        ).apply { gravity = Gravity.TOP }
-        running.show()
-        windows.addView(running.bar, params)
-        handler.postDelayed({ if (session === running) stop() }, 300_000)
-        handler.postDelayed({ running.next() }, 1500)
+        ).apply { gravity = Gravity.TOP })
+        handler.postDelayed({ running.next() }, 1000)
     }
 
-    private inner class Session(val broker: BrokerLink, val id: String, val target: String) {
+    private inner class Session(val broker: BrokerLink, val id: String, val ends: Long, val app: String, val label: String) {
+        private val state = TextView(this@AssistanceService).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+        }
         val bar = LinearLayout(this@AssistanceService).apply {
-            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.rgb(16, 18, 16))
-            setPadding(18, 12, 18, 8)
-        }
-        private val started = SystemClock.elapsedRealtime()
-        private var foreground = false
-        private var pending: String? = null
-        private var deciding = false
-        private val refresh = Runnable { next() }
-
-        fun checkApp(): Boolean {
-            if (session !== this) return false
-            val elapsed = SystemClock.elapsedRealtime() - started
-            if (elapsed >= 300_000 || !getSystemService(PowerManager::class.java).isInteractive ||
-                getSystemService(KeyguardManager::class.java).isKeyguardLocked || !bar.isShown) {
-                stop()
-                return false
-            }
-            if (rootInActiveWindow?.packageName == target) {
-                foreground = true
-                return true
-            }
-            if (foreground || elapsed >= 8000) stop()
-            return false
-        }
-
-        fun show(question: String? = null, answer: ((Boolean) -> Unit)? = null) {
-            bar.removeAllViews()
-            bar.addView(TextView(this@AssistanceService).apply {
-                text = "AKDBX Remote · $target\n" + (question ?: "Waiting for a request")
-                textSize = 15f
-                setTextColor(Color.WHITE)
+            setPadding(36, 8, 18, 8)
+            addView(state, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(Button(this@AssistanceService).apply {
+                text = getString(R.string.stop)
+                isAllCaps = false
+                filterTouchesWhenObscured = true
+                setOnClickListener { stop() }
             })
-            val row = LinearLayout(this@AssistanceService)
-            bar.addView(row)
-            fun option(title: String, delay: Boolean = false, run: () -> Unit) {
-                row.addView(Button(this@AssistanceService).apply {
-                    text = title
-                    isAllCaps = false
-                    filterTouchesWhenObscured = true
-                    // A touch already aimed at the underlying app must not accept a new prompt.
-                    if (delay) {
-                        isEnabled = false
-                        postDelayed({ isEnabled = true }, 800)
-                    }
-                    setOnClickListener { if (session === this@Session && isShown) run() }
-                }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        private var heard = SystemClock.elapsedRealtime()
+        private var last = ""
+        private var seen = mapOf<String, Element>()
+
+        /** The app's active window, or null while the session is paused. Ends the session when the phone locks. */
+        fun inFront(): Node? {
+            if (session !== this) return null
+            if (SystemClock.elapsedRealtime() >= ends || !getSystemService(PowerManager::class.java).isInteractive ||
+                getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+                stop()
+                return null
             }
-            option("Stop") { stop() }
-            if (answer != null) {
-                option("Decline") { answer(false) }
-                option("Allow once", delay = true) { answer(true) }
-            }
+            val root = rootInActiveWindow?.takeIf { it.packageName == app }
+            state.text = getString(if (root != null) R.string.visible else R.string.paused, label)
+            return root
         }
 
-        private fun send(body: JSONObject, done: (JSONObject) -> Unit) {
+        // One lost connection must not cost the user another approval: try again for a while.
+        private fun send(body: JSONObject, done: (JSONObject?) -> Unit) {
             body.put("session", id)
-            val sent = SystemClock.elapsedRealtime()
             networking.execute {
-                val reply = runCatching { broker.call(body) }.getOrNull()
+                val reply = runCatching { broker.call(body) }
                 handler.post {
                     if (session !== this) return@post
-                    if (reply == null || SystemClock.elapsedRealtime() - sent >= 10_000) stop()
-                    else if (checkApp()) runCatching { done(reply) }.onFailure { stop() }
+                    val error = reply.exceptionOrNull()
+                    if (error is IOException) {
+                        if (SystemClock.elapsedRealtime() - heard > 25_000) stop()
+                        else handler.postDelayed({ if (session === this) send(body, done) }, 1000)
+                    } else {
+                        if (error == null) heard = SystemClock.elapsedRealtime()
+                        done(reply.getOrNull())
+                    }
                 }
             }
         }
 
         fun next() {
-            if (session !== this || deciding) return
-            if (!checkApp()) {
-                if (session === this) handler.postDelayed(refresh, 300)
-                return
-            }
-            send(JSONObject().put("kind", "remote-next")) { response ->
-                if (deciding) return@send
-                val request = response.optJSONObject("request")
-                if (request == null) {
-                    if (pending != null) show()
-                    pending = null
-                } else if (pending != request.getString("id")) offer(request)
-                handler.postDelayed(refresh, 2000)
+            inFront()
+            if (session !== this) return
+            send(JSONObject().put("kind", "remote-next")) { reply ->
+                if (reply == null) return@send stop()
+                val request = reply.optJSONObject("request")
+                // The broker repeats a request until it has the result.
+                if (request != null && request.getString("id") != last) {
+                    last = request.getString("id")
+                    runCatching { run(last, request) }.onFailure { finish(last, "unavailable") }
+                }
+                handler.postDelayed({ next() }, 1000)
             }
         }
 
-        private fun offer(request: JSONObject) {
-            val key = request.getString("id")
-            val value = request.getString("value")
-            val action = when (request.getString("op")) {
-                "scroll" -> when (value) {
-                    "up" -> Node.AccessibilityAction.ACTION_SCROLL_UP.id
-                    "down" -> Node.AccessibilityAction.ACTION_SCROLL_DOWN.id
-                    else -> error("Unknown direction")
-                }
-                "tap" -> {
-                    require(value.matches(Regex("""[\p{L}\p{N}_][\p{L}\p{N}_ .,'&()+/?!-]{0,47}""")))
-                    Node.ACTION_CLICK
-                }
-                else -> error("Unknown request")
-            }
-            val tap = action == Node.ACTION_CLICK
-            val original = match(action, value)
-            val bounds = Rect().also { original?.getBoundsInScreen(it) }
-            pending = key
-            show(if (tap) "Tap “$value”?" else "Scroll $value?") { allow ->
-                if (pending != key || deciding || !checkApp()) return@show
-                deciding = true
-                handler.removeCallbacks(refresh)
-                show("Checking request…")
-                if (!allow) finish(key, "declined")
-                else if (original == null) finish(key, "unavailable")
-                else send(JSONObject().put("kind", "remote-approve").put("id", key)) { reply ->
-                    check(reply.getString("id") == key)
-                    val selected = match(action, value)
-                    val performed = selected != null && selected == original && selected.windowId == original.windowId &&
-                        Rect().also { selected.getBoundsInScreen(it) } == bounds && checkApp() && selected.performAction(action)
-                    finish(key, if (performed) "performed" else "unavailable")
-                }
-            }
+        private fun finish(key: String, result: String, screen: JSONObject? = null) {
+            // A refused result needs no answer: the next poll shows if the session is over.
+            send(JSONObject().put("kind", "remote-result").put("id", key).put("result", result).put("screen", screen)) {}
         }
 
-        private fun finish(key: String, result: String) {
-            send(JSONObject().put("kind", "remote-result").put("id", key).put("result", result)) {
-                pending = null
-                deciding = false
-                show()
-                next()
+        private fun run(key: String, request: JSONObject) {
+            clearCache()
+            val root = inFront() ?: return finish(key, "paused")
+            val element = if (request.isNull("ref")) null
+                else current(root, request.getString("ref")) ?: return finish(key, "unavailable")
+            val done = when (request.getString("op")) {
+                "view" -> return view(key, root)
+                "tap" -> element!!.tap && element.node.performAction(Node.ACTION_CLICK)
+                "scroll" -> {
+                    val down = request.getString("value") == "down"
+                    val area = element?.node ?: Screen(root, app).elements.map { it.node }
+                        .filter { it.isEnabled && it.isScrollable && Screen.scrollAction(it, down) != null }
+                        .maxByOrNull { it.box().run { width() * height() } }
+                    val action = area?.let { Screen.scrollAction(it, down) }
+                    action != null && area.performAction(action)
+                }
+                else -> false
             }
+            finish(key, if (done) "performed" else "unavailable")
         }
 
-        // No gesture injection, coordinates, editable fields or screen content in replies.
-        private fun match(action: Int, value: String): Node? {
-            val root = rootInActiveWindow ?: return null
-            if (root.packageName != target) return null
-            val queue = ArrayDeque<Node>()
-            queue.add(root)
-            var remaining = 400
-            var found: Node? = null
-            while (queue.isNotEmpty()) {
-                val node = queue.removeFirst()
-                if (node.packageName != target || node.windowId != root.windowId ||
-                    node.isPassword || node.isEditable || node.isAccessibilityDataSensitive) continue
-                if (node.isVisibleToUser && node.isEnabled && node.actionList.any { it.id == action } &&
-                    (if (action == Node.ACTION_CLICK) node.isClickable && node.text?.toString() == value
-                    else node.isScrollable)) {
-                    if (found != null) return null
-                    found = node
+        /** The element of the last view, only while it is still what the agent saw. */
+        private fun current(root: Node, ref: String): Element? = seen[ref]?.takeIf {
+            it.node.refresh() && it.node.windowId == root.windowId && Screen.shown(it.node, app) && it.node.isEnabled &&
+                it.node.box() == it.box && (!it.tap || Screen.label(it.node, app) == it.text)
+        }
+
+        private fun view(key: String, root: Node) {
+            seen = emptyMap()
+            val before = Screen(root, app)
+            takeScreenshotOfWindow(root.windowId, mainExecutor, object : TakeScreenshotCallback {
+                override fun onFailure(code: Int) {
+                    finish(key, if (code == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) "protected" else "unavailable")
                 }
-                if (node.childCount > remaining) return null
-                remaining -= node.childCount
-                for (index in 0 until node.childCount) node.getChild(index)?.let(queue::add)
-            }
-            return found
+
+                override fun onSuccess(shot: ScreenshotResult) {
+                    val image = shot.hardwareBuffer.use { buffer ->
+                        Bitmap.wrapHardwareBuffer(buffer, shot.colorSpace)?.copy(Bitmap.Config.ARGB_8888, true)
+                    }
+                    clearCache()
+                    val now = inFront()
+                    if (image == null || now == null) return finish(key, if (now == null) "paused" else "unavailable")
+                    if (now.windowId != root.windowId) return finish(key, "unavailable")
+                    runCatching {
+                        val after = Screen(now, app)
+                        val result = picture(image, now.box(), after, before.passwords + after.passwords)
+                        seen = after.elements.withIndex().associate { "${key.take(6)}-${it.index + 1}" to it.value }
+                        finish(key, "performed", result)
+                    }.onFailure { finish(key, "unavailable") }
+                }
+            })
+        }
+
+        private fun picture(shot: Bitmap, window: Rect, screen: Screen, hidden: List<Rect>): JSONObject {
+            // The picture of a dialog has an equal margin for its shadow on each side. Without this, the covers miss.
+            val margin = (shot.width - window.width()) / 2
+            require(margin >= 0 && shot.height - window.height() == shot.width - window.width())
+            val image = Bitmap.createBitmap(shot, margin, margin, window.width(), window.height())
+            val canvas = Canvas(image)
+            for (field in hidden) canvas.drawRect(Rect(field).apply { offset(-window.left, -window.top) }, Paint())
+            val scale = minOf(1f, 1600f / maxOf(image.width, image.height))
+            val small = Bitmap.createScaledBitmap(image, (image.width * scale).roundToInt(),
+                (image.height * scale).roundToInt(), true)
+            var quality = 85
+            var bytes: ByteArray
+            do {
+                bytes = ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
+                quality -= 15
+            } while (bytes.size > 500_000 && quality > 0)
+            fun edge(value: Int, limit: Int) = (value * scale).roundToInt().coerceIn(0, limit)
+            return JSONObject().put("width", small.width).put("height", small.height).put("truncated", screen.truncated)
+                .put("image", Base64.getEncoder().encodeToString(bytes))
+                .put("elements", JSONArray(screen.elements.map {
+                    JSONObject().put("text", it.text).put("tap", it.tap).put("scroll", it.scroll).put("box", JSONArray(listOf(
+                        edge(it.box.left - window.left, small.width), edge(it.box.top - window.top, small.height),
+                        edge(it.box.right - window.left, small.width), edge(it.box.bottom - window.top, small.height))))
+                }))
         }
     }
 }

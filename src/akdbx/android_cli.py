@@ -2,17 +2,22 @@
 
 Commands take no secret argument. Fill commands print only a receipt.
 """
+import argparse
+import base64
 import contextlib
 import json
 import os
 import subprocess
 import re
 import sys
+import tempfile
 import time
 
 from urllib.parse import urlsplit
 
 from . import android_lifecycle, android_remote, android_setup, page_lifetime
+from .identities import BDAY_FIELDS, supports_tel_national
+from .mobile import DEVICE, parse_code, short_code
 from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
                            WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, load_devices)
 
@@ -40,7 +45,8 @@ def _webview_page_arg(args, caps):
 COMMAND = 'android'
 FILL_ERROR = re.compile(r"(autofill (not started|outcome uncertain|failed)|vault locked|identity record|card record"
                         r"|passwordless record|captured secret record|save outcome uncertain|request failed"
-                        r"|mode must|unknown or expired handle|invalid handle)[^\n]{0,300}")
+                        r"|mode must|unknown or expired handle|invalid handle|fill budget reached"
+                        r"|the fill budget state cannot be read)[^\n]{0,300}")
 FILLS = {'fill', 'fill-totp', 'google-sign-in'}
 # Response budgets in seconds. The fill-start deadline stays 4 seconds; a fill
 # that started may take the helper's whole run (android_route.FILL_REPLY_TIMEOUT).
@@ -58,16 +64,30 @@ def add_parser(commands):
                      'it is never an argument, typed key, clipboard content or output.'))
     sub = android.add_subparsers(dest='android_command', required=True)
     android_setup.add_parsers(sub)
-    pair = sub.add_parser('pair', help='approve an Android credential provider on a private page')
-    pair.add_argument('code', help='public device code displayed by the Android app')
-    pair.add_argument('--register', action='store_true', help='allow new passkeys')
-    pair.add_argument('--passwords', action='store_true', help='allow passwords and authenticator codes')
-    sub.add_parser('remote-pair', help='pair AKDBX Remote for attended navigation only').add_argument('code')
-    remote = sub.add_parser('remote', help='request a tap or scroll in a session started on the phone')
-    remote.add_argument('code', help='device code shown by AKDBX Remote')
-    remote.add_argument('op', choices=['status', 'tap', 'scroll'])
-    remote.add_argument('value', nargs='?', help='request ID for status, public button label for tap, up or down for scroll')
-    sub.add_parser('unpair', help='revoke Android provider access').add_argument('code')
+    pair = sub.add_parser('pair', help='approve an Android credential provider on a private page',
+                          description='By default, request all permissions: use and create passkeys, receive '
+                                      'passwords and authenticator codes. Review them on the private approval page.')
+    pair.add_argument('code', help='public device code displayed by the Android app, such as ABCD-EFGH')
+    pair.add_argument('--register', action=argparse.BooleanOptionalAction, default=True,
+                      help='allow new passkeys (requires a writable vault)')
+    pair.add_argument('--passwords', action=argparse.BooleanOptionalAction, default=True,
+                      help='allow passwords and authenticator codes')
+    pair.add_argument('--site', action='append', default=[], metavar='SITE',
+                      help='allow only this site and its subdomains (an HTTPS origin or a host name; repeatable)')
+    pair.add_argument('--group', action='append', default=[], metavar='PATH',
+                      help='allow only entries in this vault group and its subgroups, e.g. Internet/Shopping '
+                           '(repeatable)')
+    sub.add_parser('remote-pair', help='pair AKDBX Remote, which shows an app to the agent; no vault access'
+                   ).add_argument('code', help='the 32-digit device code shown by AKDBX Remote')
+    remote = sub.add_parser('remote', help='view, tap and scroll in the app of a session allowed on the phone')
+    remote.add_argument('code', help='the 32-digit device code shown by AKDBX Remote')
+    remote.add_argument('op', choices=['status', 'view', 'tap', 'scroll'])
+    remote.add_argument('values', nargs='*', metavar='VALUE',
+                        help='tap: an element REF of the last view; scroll: up or down, then an optional REF; '
+                             'status: an optional request ID')
+    remote.add_argument('--output', metavar='FILE.jpg', help='view: the private file for the picture of the screen')
+    sub.add_parser('unpair', help='revoke Android provider or Remote access').add_argument('code')
+    sub.add_parser('pairing-status', help='check active Android provider rights and pending approval').add_argument('code')
     sub.add_parser('devices', help='list configured devices and whether each is reachable')
     inspect = sub.add_parser('inspect', help='read-only: the focused app, its verified site and its text fields')
     inspect.add_argument('--device', required=True, help='device name from android devices')
@@ -79,7 +99,8 @@ def add_parser(commands):
     pin.add_argument('--field', required=True,
                      help='a field value from android inspect: the password field (login, password), the username '
                           'field (username), code field (totp or sms), or selected card, identity or read field. Tap a page field first')
-    pin.add_argument('--purpose', help='card or identity field name, such as cc-number or email')
+    pin.add_argument('--purpose', help='card or identity field name, such as cc-number or email. '
+                                      'tel-national requires a Chrome input with that autocomplete token')
     pin.add_argument('--username-field', help='field value of the username field; login mode only')
     pin.add_argument('--page', help='page value from android inspect, to choose one web page when an app '
                                     'shows several focused pages in its web view')
@@ -88,7 +109,7 @@ def add_parser(commands):
                                          'native fields of apps other than Chrome and Google account sign-in'))
     approve = sub.add_parser('approve-app', help=(
         'ask the user to approve that the focused app (package and signing key) may receive one login in its '
-        'web view; prints a private page link for the user, who approves there with the master password'))
+        'web view; prints a private page link for the user, who approves there with the vault passkey or master password'))
     approve.add_argument('handle', help='fresh handle from akdbx search: the one login this app may receive')
     approve.add_argument('--device', required=True)
     page_lifetime.add_argument(approve)
@@ -177,40 +198,152 @@ def _approval_receipt(response):
             and _short(app['package']) and re.fullmatch('[0-9A-F]{64}', str(app['signer'])) is not None)
 
 
+def pairing_status(request, code):
+    result = request(dict(action='android-pairing-status', device=code))
+    if not DEVICE.fullmatch(code) and isinstance(result, dict) and result.get('ok') is False:
+        raise AndroidError('could not resolve the short code. Use Show full code on the phone or update the broker.')
+    fields = {'paired', 'pending', 'register', 'passwords'}
+    device = result.get('device') if isinstance(result, dict) else None
+    if (not isinstance(device, str) or not DEVICE.fullmatch(device) or result.get('ok') is not True
+            or code not in (device, short_code(device))
+            or set(result) != fields | {'ok', 'device'} or not all(type(result[k]) is bool for k in fields)):
+        raise AndroidError('broker did not confirm Android pairing status; update the broker and CLI')
+    return result
+
+
+PAIRING_URL = re.compile(r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}')
+REMOTE_ERRORS = {
+    'unavailable': 'the element is gone or changed, or the phone could not do this; view the screen again',
+    'paused': 'another app is in front on the phone; ask the user to return to the app of the session',
+    'protected': 'the app does not allow pictures of this screen; the user must do this step',
+    'expired': 'the phone did not take the request in time; check the session',
+    'uncertain': 'the phone took the request but sent no result; view the screen before you try again',
+}
+
+
+def _remote_request(request, code, op, **fields):
+    result = request(dict(action='android-remote', device=code, op=op, **fields))
+    if not isinstance(result, dict) or result.get('ok') is not True:
+        error = result.get('error') if isinstance(result, dict) else None
+        raise AndroidError(error[:300] if isinstance(error, str) else 'Remote request refused')
+    return result
+
+
+def _remote_state(request, code, key):
+    result = _remote_request(request, code, 'status', value=key)
+    if result.get('id') != key or result.get('state') not in android_remote.STATES:
+        raise AndroidError('invalid Remote result')
+    return result['state']
+
+
+def _remote_screen(request, code, key, output):
+    """Save the picture for the owner only; return the elements."""
+    parts, total = [], 1
+    while len(parts) < total:
+        result = _remote_request(request, code, 'screen', value=key, part=len(parts))
+        total = result['parts']
+        parts.append(result['data'])
+    screen = json.loads(''.join(parts))
+    image = base64.b64decode(screen.pop('image'), validate=True)
+    folder, name = os.path.split(os.path.abspath(output))
+    handle, temporary = tempfile.mkstemp(prefix='.' + name, dir=folder)
+    try:
+        with os.fdopen(handle, 'wb') as file:
+            file.write(image)
+        os.replace(temporary, output)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+    return dict(image=os.path.abspath(output), **screen)
+
+
+def _remote(args, request):
+    code, op, values = parse_code(args.code), args.op, args.values
+    if code is None or not DEVICE.fullmatch(code):
+        raise AndroidError('use the 32-digit device code shown by AKDBX Remote')
+    if len(values) > (0 if op == 'view' else 2 if op == 'scroll' else 1) or op in ('tap', 'scroll') and not values:
+        raise AndroidError('use view --output FILE.jpg, tap REF, scroll up|down [REF] or status [ID]')
+    if (op == 'view') != bool(args.output):
+        raise AndroidError('view, and only view, needs --output FILE.jpg')
+    if op == 'status':
+        if values:
+            print(json.dumps(dict(ok=True, id=values[0], state=_remote_state(request, code, values[0]))))
+            return 0
+        result = _remote_request(request, code, 'status')
+        print(json.dumps({name: result[name] for name in ('ok', 'online', 'busy', 'seconds_left')}))
+        return 0
+    ref = values[-1] if op == 'tap' or len(values) == 2 else None
+    key = _remote_request(request, code, op, value=values[0] if op == 'scroll' else None, ref=ref).get('id')
+    if not isinstance(key, str) or not android_remote.ID.fullmatch(key):
+        raise AndroidError('invalid Remote result')
+    # The broker settles each request within this time, also when the phone is gone.
+    deadline = time.monotonic() + android_remote.REQUEST_SECONDS + 5
+    while (state := _remote_state(request, code, key)) == 'pending' and time.monotonic() < deadline:
+        time.sleep(0.2)
+    if state != 'performed':
+        print(json.dumps(dict(ok=False, id=key, state=state, error=REMOTE_ERRORS.get(state, 'no result yet'))))
+        return 1
+    screen = _remote_screen(request, code, key, args.output) if op == 'view' else {}
+    print(json.dumps(dict(ok=True, id=key, state=state, **screen)))
+    return 0
+
+
 def run(args, request):
     command = args.android_command
     try:
-        if command in ('pair', 'unpair', 'remote-pair', 'remote'):
-            code = args.code.lower().replace(' ', '').replace('-', '')
-            if not re.fullmatch('[0-9a-f]{32}', code):
-                raise AndroidError('use the 32 hexadecimal digits shown by AKDBX')
-            if command == 'remote':
-                result = request(dict(action='android-remote', device=code, op=args.op, value=args.value))
-                if not isinstance(result, dict) or result.get('ok') is not True:
-                    raise AndroidError('Remote request refused. Check pairing, session, pending request and arguments.')
-                if args.op == 'status' and args.value is None:
-                    if type(result.get('online')) is not bool or type(result.get('busy')) is not bool:
-                        raise AndroidError('invalid Remote session status')
-                    reply = dict(ok=True, online=result['online'], busy=result['busy'])
-                else:
-                    key = result.get('id')
-                    if (not isinstance(key, str) or not re.fullmatch('[0-9a-f]{32}', key)
-                            or (args.op == 'status' and key != args.value)
-                            or result.get('state') not in android_remote.STATES):
-                        raise AndroidError('invalid Remote receipt')
-                    reply = dict(ok=True, id=key, state=result['state'])
-                print(json.dumps(reply))
+        if command == 'remote':
+            return _remote(args, request)
+        if command == 'remote-pair':
+            code = parse_code(args.code)
+            if code is None or not DEVICE.fullmatch(code):
+                raise AndroidError('use the 32-digit device code shown by AKDBX Remote')
+            result = request(dict(action='android-remote-pair', device=code))
+            if isinstance(result, dict) and result.get('ok') is False and isinstance(result.get('error'), str):
+                raise AndroidError(result['error'][:300])
+            if (not isinstance(result, dict) or result.get('ok') is not True or result.get('device') != code
+                    or not PAIRING_URL.fullmatch(str(result.get('pairing_url')))):
+                raise AndroidError('Remote pairing request failed. Update akdbx on the broker.')
+            print(json.dumps(dict(ok=True, device=code, pairing_url=result['pairing_url'])))
+            return 0
+        if command in ('pair', 'unpair', 'pairing-status'):
+            code = parse_code(args.code)
+            if code is None:
+                raise AndroidError('use the device code shown by AKDBX, such as ABCD-EFGH')
+            if command == 'pairing-status':
+                print(json.dumps(pairing_status(request, code)))
                 return 0
-            result = request(dict(action='android-' + command, device=code,
-                                  register=getattr(args, 'register', False), passwords=getattr(args, 'passwords', False)))
-            if (not isinstance(result, dict) or result.get('ok') is not True or result.get('device') != code or
-                    (command != 'unpair' and not re.fullmatch(
-                        r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}',
-                        str(result.get('pairing_url'))))):
+            short = not DEVICE.fullmatch(code)
+            payload = dict(action='android-' + command, device=code,
+                           register=getattr(args, 'register', False), passwords=getattr(args, 'passwords', False))
+            limits = {name: values for name, values in (('sites', getattr(args, 'site', [])),
+                                                         ('groups', getattr(args, 'group', []))) if values}
+            expected = {}
+            if limits:
+                from .mobile import pairing_limits
+                checked = pairing_limits(limits)
+                if isinstance(checked, str):
+                    raise AndroidError(checked)
+                expected = dict(sites=list(checked[0]), groups=list(checked[1]))
+            result = request({**payload, **limits})
+            if isinstance(result, dict) and result.get('ok') is False and isinstance(result.get('error'), str):
+                if short and '32 hexadecimal' in result['error']:
+                    raise AndroidError('this broker takes only the 32-digit device code; update akdbx on the broker')
+                raise AndroidError(result['error'][:300])
+            if isinstance(result, dict) and result.get('ok') is True and any(
+                    result.get(name) != expected[name] for name in limits):
+                # A broker before 0.90.0 ignores the limits: the phone would get every site and group.
+                raise AndroidError('this broker cannot limit a phone to sites or groups; update akdbx on the broker')
+            # A short code comes back with the device hash that the broker found for it.
+            if (not isinstance(result, dict) or result.get('ok') is not True
+                    or (result.get('code') != code or not isinstance(result.get('device'), str)
+                        or not DEVICE.fullmatch(result['device']) or short_code(result['device']) != code if short
+                        else result.get('device') != code) or
+                    (command == 'pair' and not PAIRING_URL.fullmatch(str(result.get('pairing_url'))))):
                 raise AndroidError('Android pairing request failed. Check the broker HTTPS listener and unlock block.')
-            reply = dict(ok=True, device=code)
-            if command != 'unpair':
+            reply = dict(ok=True, device=result['device'], **({'code': code} if short else {}))
+            if command == 'pair':
                 reply['pairing_url'] = result['pairing_url']
+                reply.update({name: result[name] for name in limits})
             print(json.dumps(reply))
             return 0
         if command == 'setup':
@@ -254,6 +387,10 @@ def _request(args, request, leases):
                 or caps['android_fill_protocol'] != PROTOCOL or caps.get('android_fill_delivery') != DELIVERY):
             print(json.dumps({'ok': False, 'error': 'broker lacks Android fill protocol 1; update akdbx; request not sent'}))
             return 1
+        if command == 'pin' and args.purpose == 'tel-national' and not supports_tel_national(caps):
+            raise AndroidError('broker lacks tel-national identity protocol 1; request not sent')
+        if command == 'pin' and args.purpose in BDAY_FIELDS:
+            raise AndroidError('birth date fields require a desktop browser; request not sent')
         managed = caps.get('android_managed_devices', {}).get(getattr(args, 'device', None))
         if managed and (command == 'inspect' or not caps.get('locked')):
             device = load_devices(android_setup.config_path()).get(args.device)

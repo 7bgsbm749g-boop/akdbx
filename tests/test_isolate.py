@@ -10,9 +10,11 @@ import hashlib
 import io
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
+import time
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -809,6 +811,61 @@ def test_without_a_saved_cdp_profile_the_broker_names_none(system):
     assert 'saved no CDP profile' in note
 
 
+def test_the_cdp_profile_option_comes_before_the_setup_answers_and_later_runs_keep_it(system):
+    saved, chosen = system.home / 'chrome-cdp', system.home / 'chrome-option'
+    _saved_setup(system, cdp_profile=str(saved), browsers=[])
+    assert _tailscale(system, cdp_profile=chosen).execute()['ok']
+    assert '"--password-browser-profile" "{}"'.format(chosen) in _execstart(system)
+    record = json.loads(system.record.read_text())
+    assert record['cdp_profile'] == str(chosen) and record['cdp_from_flag'] is True
+    assert record['default_route'] == 'cdp'
+    # A later run without the option keeps its profile, not the setup answer.
+    assert _tailscale(system).execute()['ok']
+    assert '"--password-browser-profile" "{}"'.format(chosen) in _execstart(system)
+    # --no-cdp-profile removes it, and later runs keep that too.
+    result = _tailscale(system, cdp_profile=False).execute()
+    execstart = _execstart(system)
+    assert 'browser-profile' not in execstart and '"--default-fill-route" "extension"' in execstart
+    assert any('--no-cdp-profile chose no CDP profile' in line for line in result['next'])
+    assert _tailscale(system).execute()['ok'] and 'browser-profile' not in _execstart(system)
+
+
+def _old_wheel(tmp_path, version):
+    import zipfile
+    path = tmp_path / 'old' / f'akdbx-{version}-py3-none-any.whl'
+    path.parent.mkdir()
+    with zipfile.ZipFile(path, 'w') as wheel:
+        wheel.writestr(f'akdbx-{version}.dist-info/METADATA', f'Metadata-Version: 2.1\nName: akdbx\nVersion: {version}\n')
+    return path
+
+
+def test_a_broker_without_the_chrome_connection_gets_the_extension_route(system, tmp_path):
+    """An older --wheel installs a broker that takes no Chrome connection: its pins use the extension route by
+    default, and the note says so, also in a dry run."""
+    profile = system.home / 'chrome-cdp'
+    _saved_setup(system, cdp_profile=str(profile), browsers=[])
+    wheel = _old_wheel(tmp_path, '0.76.0')
+    for dry in (True, False):
+        result = _tailscale(system, wheel=wheel, dry_run=dry).execute()
+        assert any(line.startswith('The installed broker 0.76.0 takes no Chrome connection')
+                   and 'akdbx 0.77.0 or newer' in line for line in result['next'])
+        assert not any(line.startswith('Pins use') for line in result['next'])
+    execstart = _execstart(system)
+    assert '"--default-fill-route" "extension"' in execstart and 'browser-profile' not in execstart
+    assert json.loads(system.record.read_text())['applied_routes'] == [None, 'extension']
+    # A broker that takes it names the routes at the next run.
+    result = _tailscale(system).execute()
+    assert '"--default-fill-route" "cdp"' in _execstart(system)
+    assert any(line.startswith('Pins use the CDP route by default') for line in result['next'])
+
+
+def test_the_cdp_profile_options_parse():
+    from akdbx import cli
+    assert cli.parser().parse_args(['isolate']).cdp_profile is None
+    assert cli.parser().parse_args(['isolate', '--cdp-profile', '/u/chrome']).cdp_profile == Path('/u/chrome')
+    assert cli.parser().parse_args(['isolate', '--no-cdp-profile']).cdp_profile is False
+
+
 def test_a_setup_file_that_cannot_be_read_keeps_the_last_cdp_route(system):
     profile = system.home / 'chrome-cdp'
     _saved_setup(system, cdp_profile=str(profile), browsers=[])
@@ -1100,15 +1157,29 @@ def test_a_refused_relay_url_is_not_kept_for_the_next_run(system):
     assert json.loads(system.record.read_text())['relay_url'] == 'https://relay.example.test'
 
 
-def test_a_relay_broker_that_moves_to_a_new_port_at_its_start_is_followed(system):
+@pytest.mark.parametrize('restored', [False, True])
+def test_a_relay_broker_that_moves_to_a_new_port_at_its_start_is_followed(system, restored):
     moved = 'https://abcdefghijkl.relay.test:8443'
-    system.runner.saved_origin = system.runner.expect_origin = moved
+    system.runner.saved_origin = moved
+    if restored:
+        # No unlock or pairing link in this reply, so status succeeds even with the old trust file.
+        system.runner.status = [dict(STATUS, locked=False, relay={'origin': moved})]
+    else:
+        system.runner.expect_origin = moved
     result = system.make(vault=system.vault, access='relay').execute()
     assert result['ok'] and result['origin'] == moved
     # A move at a later start (a reboot) needs another run, which writes the new origin.
     assert any('run this command again' in line for line in result['next'])
     assert json.loads(system.trust.read_text())['unlock_origin'] == moved
     assert json.loads(system.record.read_text())['origin'] == moved
+
+
+def test_an_unconfirmed_relay_origin_does_not_replace_the_trusted_one(system):
+    system.runner.saved_origin = system.runner.relay['origin']
+    system.runner.status = [dict(STATUS, locked=False, relay={'origin': 'https://other.relay.test'})]
+    with pytest.raises(Refusal, match='saved registration'):
+        system.make(vault=system.vault, access='relay').execute()
+    assert json.loads(system.trust.read_text())['unlock_origin'] == system.runner.saved_origin
 
 
 def test_a_change_back_to_tailscale_keeps_its_name_and_port(system):
@@ -1342,7 +1413,105 @@ print('OK')
 """
 
 
-def test_isolate_and_undo_on_a_real_system():
+# Root posts the master password to the broker's page socket, which only root (tailscaled) reaches.
+UNLOCK = """import socket, sys
+from http.client import HTTPConnection
+from urllib.parse import urlencode, urlsplit
+class Connection(HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(60); self.sock.connect(sys.argv[1])
+link = urlsplit(sys.stdin.read().strip())
+connection = Connection('localhost', timeout=60)
+fields = {'password': 'synthetic-master-password'}
+headers = {'Content-Type': 'application/x-www-form-urlencoded', 'Tailscale-User-Login': 'ci@example.test'}
+if link.path == '/extension/pair':
+    fields['confirmed'] = 'yes'
+    headers['Origin'] = 'https://' + link.netloc
+connection.request('POST', link.path + ('?' + link.query if link.query else ''),
+                   body=urlencode(fields), headers=headers)
+print(connection.getresponse().status)
+"""
+
+
+def _check_restart_keeps_the_session(src, user, capsys):
+    """Only a restart of the open unit keeps the vault and the extension pairing."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from akdbx import extension_route
+    from akdbx.protocol import receive_message, send_message
+
+    unit = f'akdbx-{user}.service'
+    key = ec.generate_private_key(ec.SECP256R1())
+    public = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+
+    def attach():
+        # Each connection represents a new native host for the same browser session.
+        with socket.socket(socket.AF_UNIX) as host:
+            host.settimeout(10)
+            host.connect(f'/run/akdbx-{user}/akdbx.sock')
+            send_message(host, dict(action='extension-attach', extension_protocol=extension_route.PROTOCOL,
+                                    extension_id=extension_route.EXTENSION_ID, browser='chrome',
+                                    public_key=extension_route.b64url(public)))
+            reply = receive_message(host)
+            assert reply['type'] == 'attached'
+            return reply['paired'], reply.get('pairing', {}).get('url')
+
+    def own(*argv):
+        result = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); '
+                                 'from akdbx.cli import main; sys.exit(main(sys.argv[2:]))', src, *argv],
+                                capture_output=True, text=True, timeout=120)
+        return json.loads(result.stdout or '{}') if argv[0] == 'status' else result
+
+    def wait(condition, seconds=60, message='broker'):
+        deadline = time.monotonic() + seconds
+        while True:
+            value = own('status')
+            if value.get('ok') and condition(value):
+                return value
+            assert time.monotonic() < deadline, (message, {k: value.get(k) for k in ('ok', 'locked', 'lock_event_sources')})
+            time.sleep(0.5)
+
+    def stays_locked(message):
+        # The broker shows "restoring" until a hand-off has opened the vault or given up; then a locked status
+        # is final. Watch a little longer as well.
+        wait(lambda v: not v.get('restoring'), 120, 'the restore did not end')
+        for _ in range(3):
+            assert own('status')['locked'], message
+            time.sleep(1)
+
+    def unlock(url):
+        result = subprocess.run(['sudo', '-n', sys.executable, '-I', '-c', UNLOCK, f'/run/akdbx-{user}/akdbx-unlock.sock'],
+                                input=url, capture_output=True, text=True, timeout=120)
+        assert result.stdout.strip() == '200', result.stderr[-2000:]
+        return wait(lambda v: not v['locked'])
+    unit_text = Path(f'/etc/systemd/system/{unit}').read_text()
+    assert 'FileDescriptorStoreMax=1' in unit_text and 'KillMode=mixed' in unit_text
+    paired, url = attach()
+    assert paired is False and url
+    unlocked = unlock(url)
+    assert attach()[0] is True
+    sources = unlocked['lock_event_sources']
+    _sudo('systemctl', 'restart', unit)
+    # The new broker starts locked and opens the vault once its own lock watch is ready.
+    wait(lambda v: not v['locked'], 30, f'the restart locked the vault; lock event sources before it: {sources}')
+    assert attach()[0] is True
+    _sudo('systemctl', 'stop', unit)
+    _sudo('journalctl', '--sync')
+    # On systemd 249, forward mode applies -n before --grep. Search back to the latest match.
+    timing = _sudo('journalctl', '-b', '-u', unit, '-o', 'cat', '--no-pager', '--reverse', '-n', '1',
+                   '--grep=^akdbx: restart capture to lock watch: [0-9]+ ms$')
+    with capsys.disabled():
+        print(timing.stdout.strip())
+    _sudo('systemctl', 'start', unit)
+    stays_locked('a stop and start kept the session')
+    assert attach()[0] is False
+    unlock(own('status')['unlock_url'])
+    assert own('lock').returncode == 0
+    _sudo('systemctl', 'restart', unit)
+    stays_locked('a restart after akdbx lock kept the session')
+
+
+def test_isolate_and_undo_on_a_real_system(capsys):
     if os.environ.get('AKDBX_TEST_ISOLATED') != '1' or not os.environ.get('AKDBX_TEST_WHEEL'):
         pytest.skip('needs passwordless sudo and a built wheel (CI: AKDBX_TEST_ISOLATED=1, AKDBX_TEST_WHEEL)')
     import pwd
@@ -1376,7 +1545,10 @@ def test_isolate_and_undo_on_a_real_system():
         assert result.returncode == 0 and summary['ok'], result.stdout + result.stderr
         return summary
     try:
-        summary = isolated('--vault', vault, '--no-keyfile', *tailscale, '--wheel', os.environ['AKDBX_TEST_WHEEL'])
+        # A runner whose /usr/bin/python3 is older than 3.11 names a root-owned newer one (later runs keep it).
+        python_choice = ['--python', os.environ['AKDBX_TEST_ISOLATE_PYTHON']] if os.environ.get('AKDBX_TEST_ISOLATE_PYTHON') else []
+        summary = isolated('--vault', vault, '--no-keyfile', *tailscale, '--wheel', os.environ['AKDBX_TEST_WHEEL'],
+                           *python_choice)
         status = summary['status']
         assert status['ok'] and status['locked'] and status['version'] == __version__
         broker = pwd.getpwnam(account)
@@ -1388,6 +1560,7 @@ def test_isolate_and_undo_on_a_real_system():
                              capture_output=True, text=True, timeout=60)
         value = json.loads(own.stdout)
         assert value['ok'] and value['locked'] and value['version'] == __version__, own.stdout + own.stderr
+        _check_restart_keeps_the_session(src, user, capsys)
         # The broker account saves the vault in place, as a real save does; the file then belongs to the account.
         check = _sudo('runuser', '-u', account, '--', python, '-I', '-c', SAVE, vault, uid)
         assert check.stdout.strip() == 'OK', check.stdout + check.stderr

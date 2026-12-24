@@ -3,7 +3,8 @@
 Each fill that an agent asks for over the broker socket (password, TOTP, card,
 identity, texted code, generated password, captured secret, Android sign-in)
 adds one line: when, which entry and site, the route, and whether it was
-filled. The line never holds a secret. An agent opens a fill session at the
+filled. A delivery to a paired Android phone (mobile.py) adds a line too, with
+no session. The line never holds a secret. An agent opens a fill session at the
 start of a task and names it on its fills (AKDBX_FILL_SESSION); at the end it
 reads the session's fills and the fills that named no session, and tells the
 user about any fill it did not ask for.
@@ -25,7 +26,7 @@ from .totp import https_origin
 
 PROTOCOL = 1
 LOGGED = frozenset({'fill', 'fill-totp', 'fill-generated', 'fill-card', 'fill-identity', 'fill-sms-code',
-                    'deliver-secret', 'android-google-sign-in'})
+                    'deliver-secret', 'namecheap-domains', 'android-google-sign-in'})
 COMMANDS = frozenset({'fill-session-start', 'fill-session-end', 'fill-log'})
 MAX_LINES = 2000
 MAX_SESSIONS = 200
@@ -35,7 +36,7 @@ MAX_TEXT = 100
 PAGE_BYTES = 48 * 1024
 # The mode of a fill whose request names none.
 DEFAULT_MODES = {'fill': 'login', 'fill-totp': 'totp', 'fill-sms-code': 'one-time-code',
-                 'sms-add-source': 'webhook-url', 'android-google-sign-in': 'sign-in'}
+                 'sms-add-source': 'webhook-url', 'android-google-sign-in': 'sign-in', 'namecheap-domains': 'domains.getList'}
 # Fixed error texts of handlers whose value may have been delivered.
 UNCERTAIN = ('outcome uncertain', 'unconfirmed', 'check the sink', 'nothing confirmed')
 SESSION_DROPPED = ('fill session dropped at the limit of 200 sessions; the fills since it started '
@@ -71,6 +72,8 @@ def _origin(value):
 
 
 def _route(action, response):
+    if action == 'namecheap-domains':
+        return 'https://api.namecheap.com'
     for key, value in sorted(response.items()):
         if key.endswith('_delivery') and isinstance(value, str) and len(value) <= 60:
             return value
@@ -87,6 +90,11 @@ def _outcome(response):
     if response.get('delivery') == 'uncertain' or isinstance(error, str) and any(text in error for text in UNCERTAIN):
         return 'uncertain'
     return None
+
+
+def delivered(response):
+    """True when a fill's reply says that a secret was, or may have been, delivered."""
+    return isinstance(response, dict) and _outcome(response) is not None
 
 
 def _mode(action, request, response, note):

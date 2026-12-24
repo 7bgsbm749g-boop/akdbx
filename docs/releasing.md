@@ -36,8 +36,9 @@ pull requests into it separately.
 
    With `AKDBX_RELAY_SOURCE`, the relay gets the certificate through its real
    ACME client from that repository's fake ACME and Cloudflare servers.
-2. Merge the pull request into `main` after all checks pass. Fast-forward
-   `master` to the same commit.
+2. Merge the pull request into `main` when GitHub's merge requirements are
+   met. Optional checks can finish after the merge. Fast-forward `master`
+   to the same commit.
 3. Tag the merge commit and push only the tag:
 
    ```sh
@@ -50,7 +51,7 @@ The `Release` workflow then:
 
 - refuses a tag that is not `vX.Y.Z`, that does not match both version
   strings, or whose commit is not on `main`;
-- runs the `Tests` (Linux, Windows and the native macOS broker), `Card safety`, `Password field
+- runs the `Tests` (Linux, Windows and, [for a macOS change](#macos-jobs), macOS), `Card safety`, `Password field
   safety` and `Private authenticator import` workflows on the tagged commit, except a workflow
   that CI already passed on exactly that code (`tools/release_ci.py`): the push run on `main`
   for the tagged commit, or the pull request run for the merged head whose test merge (read from
@@ -59,7 +60,7 @@ The `Release` workflow then:
   or timed-out workflow stops the release. Merge an up-to-date pull request and tag at once, and
   the release starts building in a minute;
 - builds one sdist and one universal wheel, writes `SHA256SUMS`, and installs
-  the wheel into clean Linux, Windows and macOS environments
+  the wheel into clean Linux and Windows environments, and macOS for a macOS change
   (`tools/check_install.sh`, which the `package` job of `Tests` also runs on Linux and
   Windows for every pull request, so an install failure shows before the tag);
 - installs that wheel once more and writes the generic browser extension
@@ -81,8 +82,18 @@ The `Release` workflow then:
 - publishes the release with the platform table from
   `.github/release-notes.md` and generated change notes.
 - builds the npm package around the same wheel
-  (`tools/build_npm_package.py`), installs it on Linux, Windows and macOS and
+  (`tools/build_npm_package.py`), installs it on the same systems and
   runs it, and after the GitHub release publishes it to npm with provenance.
+
+## macOS jobs
+
+GitHub's macOS runners are scarce, so the macOS jobs run only for a change that
+is specific to macOS (`tools/ci_macos.py`): a file in `src` or `tests` with
+`macos` in its name, or a line that names macOS or Darwin in `src`,
+`pyproject.toml` or `tools/check_install.sh`. A pull request is compared with
+its base branch, and a tag with the previous version tag. In other pull requests
+and releases these jobs are skipped, and nothing waits for them. A change to
+shared code that breaks only macOS is then not found until the next macOS change.
 
 ## npm
 

@@ -203,7 +203,7 @@ pairing. Pairing is the user's step:
    `ABCD-EFGH`, computed from its own public key, and an **Open the pairing
    page** button.
 2. The private page (`/extension/pair?token=...` on the unlock origin) shows
-   the same code and asks for the master password. When the broker is locked,
+   the same code. After checking the code, the user can select **Pair with a passkey** (0.101.0+) or enter the master password. When the broker is locked,
    the same entry also unlocks it.
 
 You can give the user the `extension_pairing` link from `status`, as you give
@@ -214,8 +214,10 @@ the pairing page for the user. After a successful pairing the page heading is
 Do not ask the user to say "paired". From 0.33.0, register a one-shot webhook
 with `subscribe-pairing --code CODE` (in T3: a webhook task bound to the
 current thread) and end the turn. The broker posts `akdbx.extension-paired`
-when that browser is paired and connected. Steps:
-[pairing notifications](pairing-notifications.md).
+when that browser is paired and connected. Follow the
+[pairing notifications](pairing-notifications.md) steps. Pairing does not
+renew search handles or pins. Verify the paired browser in `status`, then
+search again and verify the same account before pinning a field for a fill.
 
 ### Reconnects and what ends a pairing
 
@@ -243,7 +245,7 @@ user to use a new link. A vault that has only a key file and no master
 password cannot be paired from an unlocked broker; restart it locked and pair
 with the unlock.
 
-Failed master-password attempts on the pairing page count toward the unlock
+Failed authentication attempts on the pairing page count toward the unlock
 link's three (0.25.0+). After the third, the pairing page also refuses
 attempts, every pairing link made before stops working, and `status` reports
 `unlock_blocked: true`, even when the vault is unlocked. Follow the skill's
@@ -263,7 +265,10 @@ reload and no approval. This covers a relay port move, `akdbx relay rotate`,
   "origin": ..., "seq": ..., "key_id": ...}`; `seq` goes up by one each time
   the origin changes. It sends the statement in the `identity` field of its
   `attached` and `state` messages. `status` shows `extension_trust`
-  (`key_id`, `origin`, `seq`).
+  (`key_id`, `origin`, `seq`) and `broker_name` (`shown`: the computer name
+  or the user's `akdbx codename`, which the pairing and approval pages show
+  as "akdbx on NAME"; page text only, never a check; `computer_name` is
+  `null` with no host name).
 - **First use (fill extension 0.19.0, a generic build with no address).**
   With no saved trust, the popup shows the origin that the native host's
   signed statement names ("This extension does not trust a broker address
@@ -376,7 +381,10 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   route. Use the top origin by default. With akdbx 0.78.0 and fill extension
   0.30.0 or later, a focused address field at a trusted checkout processor
   requires `--address-processor` and the exact `--frame-url` or
-  `--frame-url-file`. See [identity pins](identities.md#fill).
+  `--frame-url-file`. For [dates of birth](identities.md#date-of-birth-01021)
+  use a paired fill extension 0.32.0 or later and the top page's origin.
+  Each date part needs its own focused pin. The toolbar popup cannot fill it.
+  See [identity pins](identities.md#fill).
 - No focus (0.61.9+, fill extension 0.26.0, `extension_focus_refusal_min_version`):
   a `pin-password-target` pin in any mode (`password`, `username`, `login`,
   `totp`, `read`, `read --qr`) in a tab whose page has no focus or is hidden
@@ -455,6 +463,9 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
 - Identity pins with `--field-purpose` (0.35.1) need fill extension 0.7.0 or
   newer. An older extension gets no such pin: rebuild and reload it
   (`version_status` in `extension_browsers`).
+- A [national phone field](identities.md#phone-number-next-to-a-country-picker)
+  needs fill extension 0.30.3 or newer and akdbx 0.101.1 or newer.
+  The broker refuses the pin before contacting an older extension.
 - Card pins with `--field-purpose`, including expiry dropdown buttons
   (0.54.0+), need fill extension 0.18.0 or newer. An older extension gets no
   such pin.
@@ -477,8 +488,10 @@ The user clicks into a field, then opens akdbx with the toolbar button, the
 The popup asks the broker which entries match the focused field's frame and
 shows metadata only (title, username, card brand and last four digits, or an
 address label). The fill happens only after a trusted click in the popup.
-Logins fill the focused field and its partner field in the same form; cards
-and addresses fill the recognised visible fields of the same form. Hidden,
+Logins fill the focused field and its partner field in the same form.
+From fill extension 0.30.3, a password's partner can have no hint, `on`,
+`off`, or a username or email hint. A conflicting hint leaves that field
+empty. Cards and addresses fill the recognised visible fields of the same form. Hidden,
 disabled and detached fields never receive a value.
 
 Addresses (fill extension 0.15.0 or later) use the agent identity pin's own
@@ -516,7 +529,7 @@ focused field itself must stay the page's active element. So, as for
   joined with line breaks, and a single-line input refuses a multi-line
   address. A select needs exactly one enabled option with the saved value; a
   country select also takes the one option whose shown name is the saved
-  name. A phone number fills as saved: for a separate country picker, use
+  name. The popup fills `tel` as saved and skips `tel-national`. For a separate country picker, use
   the agent route with `fill-identity --format` and `--calling-code`.
 - Events: the popup sends bubbling `input` and `change` events on each field,
   as `fill-identity --notify-page` does, and checks after them that each

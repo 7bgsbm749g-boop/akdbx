@@ -42,21 +42,24 @@ def handle_sms(handler, state) -> bool:
 
 
 def _setup_wait(handler, state) -> None:
-    """The setup page's live test: wait up to 8 seconds for the next text.
+    """The setup page's live test: wait up to 8 seconds for the next request.
 
-    The answer has only the text count and the last result (for example
-    'code' or 'no-code-word'), never text content.
+    Return a count, the latest result and filter names, and an optional
+    indication that the selected test passed. Never return text content.
     """
     handler.close_connection = True
     query = parse_qs(urlsplit(handler.path).query)
     key = query.get('token', [''])[0]
-    try:
-        after = int(query.get('after', [''])[0])
-    except ValueError:
-        after = None
     status = None
-    if handler.command == 'GET' and handler._identity_ok() and after is not None and 0 <= after < 2 ** 31:
-        status = state.broker.sms.setup_status(key, after, timeout=8)
+    if handler.command == 'GET' and handler._identity_ok():
+        after = query.get('after', [''])[0]
+        if after == 'now':
+            # Baseline for a new test step. Do not replay the previous request.
+            current = state.broker.sms.setup_status(key)
+            if current is not None:
+                status = dict(count=current['count'])
+        elif re.fullmatch('[0-9]{1,10}', after) and int(after) < 2 ** 31:
+            status = state.broker.sms.setup_status(key, int(after), timeout=8, test=query.get('test', [None])[0])
     if status is None:
         _json(handler, HTTPStatus.NOT_FOUND)
         return
@@ -99,6 +102,7 @@ def _inbound(handler, state, token: str) -> None:
             raise ValueError
         raw = read_body(handler, length)
         if len(raw) != length or handler._expired():
+            inbox.rejected_request(source)
             return
         kind = handler.headers.get('Content-Type', '').split(';')[0].strip().lower()
         if kind == 'application/json':
@@ -110,14 +114,17 @@ def _inbound(handler, state, token: str) -> None:
         else:
             raise ValueError
         text = _value(values, TEXT_FIELDS)
-        if text is None:
-            raise ValueError
         sender = _value(values, SENDER_FIELDS) or ''
     except Exception:
+        inbox.rejected_request(source)
         _json(handler, HTTPStatus.BAD_REQUEST)
         return
     finally:
         raw = b''
+    if text is None:
+        inbox.rejected_request(source, missing_text=True)
+        _json(handler, HTTPStatus.BAD_REQUEST)
+        return
     result = inbox.receive(token, sender, text)
     text = ''
     if result == 'unknown':
@@ -132,7 +139,6 @@ def _inbound(handler, state, token: str) -> None:
 
 
 # The URL box shows only on this step, so the URL is copied right before it is pasted.
-# The URL box shows only on this step, so the URL is copied right before it is pasted.
 URL_STEP = ('Tap the <strong>Webhook URL</strong> box below to copy it. Then tap the grey <strong>URL</strong> in '
             'the action and paste. The action now shows the <code>https://</code> address.')
 
@@ -144,25 +150,22 @@ URL_STEP = ('Tap the <strong>Webhook URL</strong> box below to copy it. Then tap
 # "pin" would also forward texts with words such as "shopping", so there is no
 # PIN automation. The broker's reader still decides which text holds a code.
 WORDS = ('code', 'OTP')
-# The test text of each word: only that word's automation forwards it.
+# Each sample matches one of the two recommended filters.
 SAMPLES = {'code': 'Your test code is 482913', 'OTP': 'Your OTP is 482913'}
 
 
 def _test_step(word: str) -> str:
-    return (f'Test it: ask someone to text you <code>{SAMPLES[word]}</code>, or send it to yourself. '
-            'The first time, iOS can ask for permission: tap <strong>Allow</strong>, then '
-            '<strong>Always Allow</strong>. This page shows when the code arrives.')
+    return (f'From another phone, send <code>{SAMPLES[word]}</code> to this iPhone. '
+            'If Shortcuts asks to connect, check the destination before you allow it.')
 
 
-TEST_STEP = _test_step('code')
-# The test page of a working iPhone source: one text, with either word. A
+# The test page of an existing iPhone source: one text, with either word. A
 # source set up before the OTP automation forwards only the first.
-ANY_TEST_STEP = (f'Test it: ask someone to text you <code>{SAMPLES["code"]}</code> (or <code>{SAMPLES["OTP"]}</code> '
-                 'to test the OTP automation), or send it to yourself. This page shows when the code arrives.')
+ANY_TEST_STEP = (f'From another phone, send <code>{SAMPLES["code"]}</code> to this iPhone. '
+                 f'To check the OTP filter instead, send <code>{SAMPLES["OTP"]}</code>.')
 # The filter word a setup test step accepts: the test passes only for a text
-# with that word and no other filter word, so it shows which automation
-# forwarded it. Any other test step (the test page of a working source)
-# accepts any text with a code.
+# with that word and no other filter word. The broker cannot see which
+# automation ran. The test-only page accepts any text with a code.
 STEP_WORDS = {_test_step(word): (word.casefold(),) for word in WORDS}
 
 
@@ -176,7 +179,8 @@ def _variable_steps(variable: str, where: str) -> tuple:
     return (
         'Tap <strong>Add new field</strong> and choose <strong>Text</strong>. Type <code>text</code> on the left.',
         f'In that row, tap the grey <strong>Text</strong> on the right. {where} The row now shows <code>text</code> '
-        f'and a blue <strong>{variable}</strong>. That sends the text of the message.',
+        f'and a blue <strong>{variable}</strong>. Choose <strong>Content</strong> if asked. '
+        'Use the variable so the value changes with each message.',
         'Optional, so the agent sees who sent the text: tap <strong>Add new field</strong>, choose '
         f'<strong>Text</strong> and type <code>from</code>. Fill its value the same way. Then tap the blue '
         f'<strong>{variable}</strong> in the <code>from</code> row and choose <strong>Sender</strong>.',
@@ -211,8 +215,7 @@ def _ios17(word: str) -> tuple:
         'Scroll the list and tap <strong>Message</strong>.',
         f'Tap <strong>Message Contains</strong>, type <code>{word}</code> and tap <strong>Done</strong>. Do not '
         'choose a sender.',
-        'Select <strong>Run Immediately</strong>. If you see <strong>Notify When Run</strong>, turn it off. Tap '
-        '<strong>Next</strong>.',
+        'Select <strong>Run Immediately</strong> and tap <strong>Next</strong>.',
         'Tap <strong>New Blank Automation</strong> (on some versions: <strong>Create New Shortcut</strong>).',
         'Tap <strong>Add Action</strong> or the <strong>Search</strong> bar, type <code>Get Contents of URL</code> '
         'and tap it.',
@@ -236,8 +239,8 @@ def _ios16(word: str) -> tuple:
         'Tap <strong>Show More</strong> in the action. Set <strong>Method</strong> to <strong>POST</strong>. Keep '
         '<strong>Request Body</strong> as <strong>JSON</strong> (the default).',
         *_variable_steps('Shortcut Input', 'Above the keyboard, tap <strong>Shortcut Input</strong>.'),
-        'Tap <strong>Next</strong>. Turn off <strong>Ask Before Running</strong> and tap <strong>Don\'t Ask</strong>. '
-        'Tap <strong>Done</strong>.',
+        'Tap <strong>Next</strong>. If you see <strong>Ask Before Running</strong>, turn it off and tap '
+        '<strong>Don\'t Ask</strong>. Tap <strong>Done</strong>.',
     )
 
 
@@ -248,6 +251,9 @@ def _automations(steps) -> tuple:
         if index:
             out.append(_second(word))
         out.extend(steps(word))
+        out.append(f'Reopen <strong>Automation</strong> in Shortcuts. Check that the saved '
+                   f'<strong>Message</strong> automation for <code>{word}</code> is turned on. '
+                   'The <strong>Play</strong> button can run without a message. Use the next step to test.')
         out.append(_test_step(word))
     return tuple(out)
 
@@ -326,7 +332,7 @@ URL_STEPS = frozenset({URL_STEP, TWILIO_STEPS[1], WEBHOOK_STEPS[0]})
 def _steps(steps, attrs: str = '') -> str:
     def marks(step):
         # A live test step names its test text and the filter words it accepts (none: any text with a code).
-        sample = re.search(r'<code>([^<]+)</code>', step) if step.startswith('Test it:') else None
+        sample = re.search(r'<code>([^<]+)</code>', step) if step in STEP_WORDS or step in TEST_STEPS.values() else None
         return ((' data-url' if step in URL_STEPS else '')
                 + (f' data-test="{html.escape(sample.group(1), quote=True)}"'
                    f' data-words="{" ".join(STEP_WORDS.get(step, ()))}"' if sample else ''))
@@ -346,19 +352,36 @@ def _version_list(major: int | None, chosen: str) -> str:
 DONE_MARK = ('<svg class="done-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'
              '<circle cx="12" cy="12" r="10.5" pathLength="1" transform="rotate(-90 12 12)"/>'
              '<path d="M7.2 12.4l3.2 3.2 6.4-6.8" pathLength="1"/></svg>')
-TARGET = {'shortcut': 'your iPhone', 'twilio': 'your Twilio number'}
+
+SHORTCUT_HELP = (
+    '<details class="sms-help"><summary>Check the Message automation</summary><ol>'
+    '<li>In <strong>Shortcuts</strong>, open <strong>Automation</strong>. Check that the saved rule is on. '
+    'On iOS 27, look under <strong>Turned On</strong>. Check that the filter matches the sample '
+    'and no sender is selected.</li>'
+    '<li>Turn off <strong>Confirm Before Run</strong> or select <strong>Run Immediately</strong>. '
+    'On older versions, tap the notification to run it.</li>'
+    '<li>Check <strong>Get Contents of URL</strong> uses your saved address, <strong>POST</strong> and '
+    '<strong>JSON</strong>. Set <code>text</code> to the <strong>Message</strong> or '
+    '<strong>Shortcut Input</strong> variable. Choose <strong>Content</strong> if available.</li>'
+    '<li>Save the changes and receive a new sample. If Shortcuts asks to connect, check the destination '
+    'before you allow it. Tapping <strong>Play</strong> does not test the trigger.</li>'
+    '</ol></details>')
 
 
 def _live_test(kind: str, wait_url: str, count: int) -> str:
     """The test step's live status and the finished screen (shown by the portal script)."""
-    target = TARGET.get(kind, 'this number')
+    shortcut = kind == 'shortcut'
+    target = 'your Twilio number' if kind == 'twilio' else 'this number'
+    passed = ('A code arrived from this source. Test each filter separately.' if shortcut else
+              f'Your agent can now fill in codes that are texted to {target}.')
     return (f'<div class="sms-test" data-wizard-test data-wait="{html.escape(wait_url, quote=True)}" '
-            f'data-count="{count}" hidden><span class="sms-test-dot" aria-hidden="true"></span>'
+            f'data-count="{count}"{" data-shortcut" if shortcut else ""} hidden>'
+            '<span class="sms-test-dot" aria-hidden="true"></span>'
             '<p class="sms-test-text" aria-live="polite">Waiting for your test text…</p></div>'
+            f'{SHORTCUT_HELP if shortcut else ""}'
             f'<div class="wizard-done" hidden>{DONE_MARK}<h2 class="wizard-done-title" tabindex="-1"></h2>'
-            f'<p class="wizard-done-text" data-passed="Your agent can now fill in '
-            f'codes that are texted to {target}." data-skipped="Send a test text later. Your agent can check that '
-            f'it arrived."></p><p class="wizard-done-close" hidden>You can close this page now.</p>'
+            f'<p class="wizard-done-text" data-passed="{passed}" data-skipped="Send a test text later. '
+            'Your agent can check that it arrived."></p><p class="wizard-done-close" hidden>You can close this page now.</p>'
             '<button type="button" class="wizard-next" data-wizard-close><span>Done</span></button></div>')
 
 
@@ -401,11 +424,13 @@ def _setup(handler, state) -> None:
     status = state.broker.sms.setup_status(token) or {'count': 0}
     test = _live_test(setup.kind, f'{ROUTE_SETUP_WAIT}?token={token}', status['count'])
     if setup.token is None:
-        # A test page for a working source: only the live test, no webhook URL.
+        # A test page for an existing source: only the live test, no webhook URL.
         step = TEST_STEPS.get(setup.kind, TEST_STEPS['webhook'])
-        body = ('<p data-wizard-first>Send a test text. This page shows when the code '
-                'arrives. The agent never sees the code.</p>'
-                f'<div class="wizard" data-wizard><p class="wizard-count" aria-live="polite" hidden></p>'
+        intro = ('Test with an incoming message. Tapping <strong>Play</strong> can send an empty request.'
+                 if setup.kind == 'shortcut' else 'Send a test text. This page shows when the code arrives.')
+        body = ('<div class="wizard" data-wizard>'
+                f'<p data-wizard-first>{intro} The agent never sees the code.</p>'
+                '<p class="wizard-count" aria-live="polite" hidden></p>'
                 f'{_steps((step,))}{test}' + WIZARD_NAV + '</div>')
         handler._send(HTTPStatus.OK, _page('Test SMS forwarding', body))
         return

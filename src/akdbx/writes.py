@@ -34,7 +34,9 @@ SSO_AUTH_METHODS = ('google', 'github', 'apple')
 # Notes text create-sso-entry writes; edit-entry --auth-method rewrites it only while it is unchanged.
 SSO_LABELS = {'google': 'Google SSO', 'github': 'GitHub SSO', 'apple': 'Apple SSO'}
 SSO_MARKER = 'akdbx.passwordless-sso'
-PASSWORDLESS_AUTH_METHODS = ('email_code',)
+# passkey (0.96.0): the site's only sign-in is a WebAuthn passkey that pin-passkey registers into this entry.
+PASSWORDLESS_AUTH_METHODS = ('email_code', 'passkey')
+PASSWORDLESS_LABELS = {'email_code': 'Email code', 'passkey': 'Passkey'}
 PASSWORDLESS_MARKER = 'akdbx.passwordless'
 AUTH_METHOD = 'akdbx.auth-method'
 
@@ -623,6 +625,14 @@ def group_for(vault, path, *, exclude_recycle_bin=False):
     return group
 
 
+def group_by_uuid(vault, uuid):
+    """The group with this uuid, if it is still a writable group outside the recycle bin."""
+    groups = vault.find_groups(uuid=uuid)
+    if len(groups) != 1 or _group_path(groups[0]) is None or _recycle_destination(groups[0], _recycle_bin(vault)[0]):
+        raise WriteError('destination group is missing or in the recycle bin')
+    return groups[0]
+
+
 def group_paths(vault, *, exclude_recycle_bin=False):
     """Existing groups that group_for resolves, in vault order. '' is the top level."""
     paths = [(_group_path(group), group) for group in vault.groups]
@@ -891,7 +901,7 @@ class WriteManager:
                 raise WriteError('duplicate site/account; select an existing entry')
             entry = _append_entry(candidate, group, values, '',
                                   notes=sso_note(method) if method in SSO_LABELS else
-                                  'Sign-in method: Email code. No separate site password.')
+                                  f'Sign-in method: {PASSWORDLESS_LABELS[method]}. No separate site password.')
             entry.set_custom_property(marker, 'v1')
             entry.set_custom_property(AUTH_METHOD, method)
 
@@ -1164,7 +1174,7 @@ class WriteManager:
     def stage_processor(self, request):
         """Stage one processor origin for the user's approval; nothing is written here."""
         from . import processor_list
-        from .card_processor import PROCESSOR_ORIGINS, https_origin as page_origin, processor_origin
+        from .card_processor import PROCESSOR_ORIGINS, approved_covers, https_origin as page_origin, processor_origin
         from .public_suffix import registrable_domain
         base = {'action', 'origin', 'shop', 'card_processor_approval_protocol'}
         if (not base <= set(request) <= base | {'valid_minutes'}
@@ -1190,6 +1200,8 @@ class WriteManager:
             raise WriteError(str(exc)) from None
         if origin in approved:
             raise WriteError('processor is already on your approved list')
+        if approved_covers(origin, approved):
+            raise WriteError("processor's site is already on your approved list; no approval needed")
         receipt = prepared_page(self.broker, 'processor', request,
                                 {'origin': origin, 'shop': shop, 'mode': 'approve'},
                                 link_generation=self._link_generation())

@@ -1,6 +1,6 @@
 """The broker side of the akdbx relay against an in-process fake relay (loopback only)."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import datetime
 import json
 import os
@@ -9,6 +9,7 @@ import re
 import socket
 import ssl
 import stat
+import sys
 import threading
 import time
 import tracemalloc
@@ -291,6 +292,37 @@ def test_serve_uses_the_saved_relay_and_unlocks_from_a_phone(fake, capsys, tmp_p
     RelayStore().lock().release()
 
 
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux restart hand-off')
+def test_relay_shutdown_finishes_before_capture_under_the_lock_watch(fake, capsys, tmp_path, database, monkeypatch):
+    from akdbx import desktop_lock, restart_handoff
+
+    enable(fake, capsys)
+    events = []
+    stop = RelayClient.stop
+
+    @contextmanager
+    def watch(broker):
+        events.append('watch')
+        yield
+        events.append('end watch')
+
+    def slow_stop(client):
+        stop(client)
+        time.sleep(0.05)
+        events.append('relay stopped')
+
+    monkeypatch.setattr(desktop_lock, 'watch_locks', watch)
+    monkeypatch.setattr(RelayClient, 'stop', slow_stop)
+    monkeypatch.setattr(restart_handoff, 'take', lambda: (object(), None))
+    monkeypatch.setattr(restart_handoff, 'capture', lambda *args: events.append('capture'))
+    monkeypatch.setattr(cli, 'signal', SimpleNamespace(SIGTERM=15, signal=lambda *args: None))
+    monkeypatch.setattr(cli, 'X11Typer', RecordingTyper)
+    monkeypatch.setattr(cli, 'serve', lambda path, broker, terminated: terminated.set())
+    assert cli.main(['--socket', str(tmp_path / 'private' / 'broker.sock'), 'serve', str(database),
+                     '--relay', '--no-print-unlock-link']) == 0
+    assert events == ['watch', 'relay stopped', 'capture', 'end watch']
+
+
 def test_serve_refuses_options_that_conflict_with_the_relay(fake, capsys, tmp_path, database):
     socket_option = ['--socket', str(tmp_path / 'private' / 'broker.sock')]
     code, _, captured = run_cli(capsys, *socket_option, 'serve', str(database), '--relay')
@@ -409,6 +441,40 @@ def test_streams_are_spliced_to_the_real_tls_page(fake, page):
         client.stop()
     assert not any(secret_of() in line for line in logs)
     assert any('connected; the private pages are at ' + page.config.origin in line for line in logs)
+
+
+def test_shortcut_posts_reach_the_broker_through_the_tls_relay(fake, page, tmp_path, caplog, capsys):
+    inbox = page.broker.sms
+    inbox.path = tmp_path / 'state' / 'sms.json'
+    token = inbox.add_source('iphone', 'shortcut')
+    path = '/sms/in/' + token
+    phone = fake.acme_ca.client_context()
+    client, logs = client_for(fake, page)
+
+    def post(values, *extra):
+        headers = (('Content-Type', 'application/json; charset=utf-8'), *extra)
+        status, body, _ = phone_request(fake.public_port, page.config.name, phone, 'POST', path, headers,
+                                        json.dumps(values).encode())
+        return status, body
+
+    client.start()
+    try:
+        wait_until(client.connected.is_set)
+        source = inbox.source_for(token)
+        assert post({}, ('Origin', page.config.origin)) == (404, b'{"ok":false}')
+        assert source.last_request is None
+        assert post(dict(text=None)) == (400, b'{"ok":false}')
+        assert source.last_request[1] == 'missing-text' and source.last_received is None
+        assert post(dict(text='')) == (200, b'{"ok":true}')
+        assert source.last_result == 'empty' and inbox.wait() == []
+        assert post({'text': 'Example verification code 357913', 'from': 'PrivateSender'}) == (200, b'{"ok":true}')
+        [row] = inbox.wait(source='iphone')
+        assert row['code_length'] == 6 and '357913' not in str(row)
+        assert page.broker.dispatch(dict(action='sms-wait', sms_protocol=1))['error'] == 'vault locked'
+    finally:
+        client.stop()
+    output = caplog.text + ''.join(capsys.readouterr()) + ''.join(logs)
+    assert not any(item in output for item in (token, '357913', 'PrivateSender', '/sms/in/', 'Example verification'))
 
 
 def test_idle_relay_read_allows_a_reply_without_overlapping_tls_calls(fake, page, monkeypatch):

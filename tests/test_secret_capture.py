@@ -14,6 +14,7 @@ from pykeepass import PyKeePass
 
 import test_password_frames as frames_lab
 from akdbx import cli
+from akdbx.android_route import _structured_page_field
 from akdbx.broker import Broker, open_vault_with_password
 from akdbx.browser_password import DELIVERY
 from akdbx.target import X11Typer, failure, refusal
@@ -22,11 +23,20 @@ from test_password_frames import frame_eval, frame_with, lab, top_eval  # noqa: 
 from test_target import isolated_x11  # noqa: F401  (fixture)
 from test_writes import MASTER, template  # noqa: F401  (fixture)
 
-VALUE = 'SynthCapture-' + secrets.token_hex(12)
+VALUE = 'Syn...Cap***-' + secrets.token_hex(12)
 OTHER = 'SynthOther-' + secrets.token_hex(12)
 STYLE = '<style>body{margin:0}code,input,span{display:block;margin:2px;font:14px monospace}</style>'
+def shortened(name, start=VALUE, tail=VALUE, layer=VALUE, outer='', row='', box='width:150px', between='', wrap='', see=''):
+    """A key drawn as "start…end" from two cut-off boxes, with a see-through full copy over it."""
+    return (f'<div id={name} style="position:relative;width:320px;white-space:nowrap;{outer}"><span aria-hidden=true style="display:flex;margin:0;'
+            f'pointer-events:none;{row}"><span class=start style="margin:0;overflow:hidden;{box}">{start}</span>'
+            f'<span style="margin:0">…</span><span style="margin:0;width:150px;overflow:hidden;direction:rtl">{tail}</span></span>{between}'
+            f'<div style="position:absolute;inset:0;overflow:hidden;{wrap}"><span class=see style="margin:0;color:transparent;{see}">{layer}</span></div></div>')
+
+
+CUT = 'white-space:nowrap;width:180px;overflow:hidden'
 SECRET_PAGE = STYLE + f'''<p>Copy it now. You will not see it again.</p>
-<code id=secret tabindex=0>
+<code id=secret tabindex=0 style="overflow-wrap:anywhere">
    {VALUE}
 </code>
 <input id=tok readonly value="{VALUE}">
@@ -43,6 +53,57 @@ SECRET_PAGE = STYLE + f'''<p>Copy it now. You will not see it again.</p>
 <code id=clipped style="clip-path:inset(50%)">{VALUE}</code>
 <code id=indented style="overflow:hidden;text-indent:-9999px">{VALUE}</code>
 <code id=halfclip style="clip-path:inset(0 0 0 60%)">{VALUE}</code>
+<div style="width:180px;overflow:hidden"><code id=cutoff style="white-space:nowrap;width:max-content">{VALUE}</code></div>
+<code id=cutself style="{CUT};text-overflow:ellipsis">{VALUE}</code>
+<div style="display:flex;white-space:nowrap"><code id=split style="margin:0;{CUT}">{VALUE[:-6]}</code>{VALUE[-6:]}</div>
+<pre id=newline style="margin:2px;width:max-content">{VALUE}
+</pre>
+<pre id=endtag style="margin:2px;width:max-content">{VALUE}
+
+  </pre>
+<div style="width:60px;height:4px;overflow:hidden"><div style="position:fixed;left:270px;top:4px;z-index:9;white-space:nowrap"><code id=dialogkey>{VALUE}</code></div></div>
+{shortened('middle', row='clip-path:inset(0 clamp(0px, -1e7% + 1000px, 100%) 0 0)')}
+{shortened('ellipsis', box='width:150px;text-overflow:ellipsis')}
+{shortened('parentcut', start=f'<b style="font-weight:400">{VALUE}</b>')}
+{shortened('wide', outer='width:700px', box='width:max-content')}
+{shortened('nodes', start=f'{VALUE[:9]}<!-- -->{VALUE[9:]}')}
+{shortened('zoomed', outer='zoom:1.25')}
+{shortened('tight', outer='line-height:12px')}
+{shortened('moved', outer='transform:translateX(4px)', see='box-shadow:0 0 #0000,0 0 #0000;outline:2px solid transparent')}
+<div style="position:relative;width:60px;height:4px;overflow:hidden"><div id=pop popover=manual style="position:absolute;inset:2400px auto auto 0;margin:0;border:0;padding:0">{shortened('popover')}</div></div><script>document.getElementById('pop').showPopover()</script>
+<div style="width:60px;height:4px;overflow:hidden">{shortened('dialogcut', outer='position:fixed;left:400px;top:40px;z-index:9')}</div>
+{shortened('underline', see='text-decoration:underline')}
+{shortened('clearwrap', layer=VALUE + '</span>WWWW<span>', wrap='color:transparent')}
+{shortened('otherlayer', layer=OTHER)}
+{shortened('splitlayer', start=VALUE[:-6], tail=VALUE[-6:])}
+{shortened('painted', wrap='background:#fff')}
+{shortened('shadowed', wrap='box-shadow:inset 0 0 0 99px #fff')}
+{shortened('textshadow', see='text-shadow:0 0 1px #000')}
+{shortened('bordered', see='border-right:4px solid #fff')}
+{shortened('borderimage', see='border-right:4px solid transparent;border-image:linear-gradient(#fff,#fff) 1 fill')}
+{shortened('ignored', wrap='pointer-events:none;background:#fff', see='pointer-events:auto')}
+{shortened('image', wrap='background-image:linear-gradient(#fff,#fff)')}
+{shortened('blurred', wrap='backdrop-filter:blur(9px)')}
+{shortened('outlined', see='outline:20px solid #fff')}
+{shortened('stroked', see='-webkit-text-stroke:2px #fff')}
+{shortened('struck', see='text-decoration:line-through 20px #fff')}
+{shortened('before')}
+{shortened('wraptext', layer=VALUE + '</span>WWWW<span>')}
+{shortened('contained', box='width:40px;overflow:visible;contain:paint')}
+{shortened('lazy', box='width:40px;overflow:visible;content-visibility:auto')}
+{shortened('rtl', outer='width:700px', box='width:max-content;direction:rtl')}
+{shortened('lines', outer='white-space:normal;overflow-wrap:anywhere', row='display:block')}
+{shortened('between', between='<div style="position:absolute;inset:0;background:#fff"></div>')}
+{shortened('patch', between='<div style="position:absolute;top:0;bottom:0;left:60px;width:40px;background:#fff;z-index:1"></div>')}
+{shortened('startcut', start=f'<b style="font-weight:400;margin-left:-60px">{VALUE}</b>')}
+{shortened('short', box='width:40px')}
+{shortened('scaled', outer='transform:scale(1.8);transform-origin:0 0;margin-bottom:20px', box='width:60px')}
+<div style="overflow:hidden;width:200vw"><div style="margin-left:calc(100vw - 140px)">{shortened('window')}</div></div>
+<code id=preview>{VALUE[:12]}…{VALUE[-4:]}</code>
+<code id=bullets>{VALUE[:12]}••••</code>
+<code id=clearmodern style="color:oklch(0.5 0.1 20 / 0)">{VALUE}</code>
+<code id=clearnone style="color:oklch(0.5 0.1 20 / none)">{VALUE}</code>
+<style>#firstletter::first-letter{{font-size:0}}#before .see::before{{content:"x"}}</style><code id=firstletter style="width:max-content">{VALUE}</code>
 <code id=clear style="color:transparent">{VALUE}</code>
 <code id=tiny style="font-size:0.5px">{VALUE}</code>
 <input id=masked readonly style="-webkit-text-security:disc" value="{VALUE}">'''
@@ -142,7 +203,11 @@ def clean(*responses):
     return True
 
 
-@pytest.mark.parametrize('selector,how', [('#secret', 'focus'), ('#twin', 'focus'), ('#tok', 'focus')])
+@pytest.mark.parametrize('selector,how', [('#secret', 'focus'), ('#twin', 'focus'), ('#tok', 'focus'),
+                                          *((s, 'focus') for s in ('#newline', '#endtag', '#dialogkey', '#middle .start', '#ellipsis .start', '#parentcut b',
+                                                                   '#wide .start', '#nodes .start', '#zoomed .start', '#tight .start',
+                                                                   '#moved .start', '#dialogcut .start', '#popover .start', '#underline .start',
+                                                                   '#clearwrap .start'))])
 def test_capture_saves_protected_field_and_returns_receipt_only(env, selector, how, caplog, capsys):
     caplog.set_level(logging.DEBUG)
     fid = open_page(env)
@@ -193,14 +258,39 @@ def test_capture_into_existing_entry_requires_exact_metadata_origin_and_replace(
     assert result['ok'] is False and 'nothing saved' in result['error'] and env.path.read_bytes() == before
 
 
-@pytest.mark.parametrize('selector', ['#multi', '#spaced', '#empty', '#invisible', '#transparent', '#wrapper', '#writable',
-                                      '#covered', '#clipped', '#indented', '#halfclip', '#clear', '#tiny', '#masked',
-                                      '.dup', '#pw', '#missing'])
-def test_unsafe_elements_refuse_at_pin(env, selector):
+UNSAFE = ['#multi', '#spaced', '#empty', '#invisible', '#transparent', '#wrapper', '#writable',
+          '#covered', '#clipped', '#indented', '#halfclip', '#clear', '#tiny', '#masked',
+          '#cutoff', '#cutself', '#split', '#preview', '#bullets', '#clearmodern', '#clearnone', '#firstletter',
+          *(f'#{s} .start' for s in ('otherlayer', 'splitlayer', 'painted', 'shadowed', 'textshadow', 'bordered', 'borderimage', 'ignored', 'image',
+                                     'blurred', 'outlined', 'stroked', 'struck', 'before', 'wraptext', 'contained', 'lazy', 'rtl', 'lines',
+                                     'between', 'patch', 'short', 'scaled', 'window')),
+          '#startcut b', '.dup', '#pw', '#missing']
+
+
+def test_unsafe_elements_refuse_at_pin(env):
+    fid, wrong = open_page(env), []  # One browser for all: each start takes seconds.
+    for selector in UNSAFE:
+        point(env, fid, selector if selector not in ('.dup', '#missing') else '#secret')
+        if pin(env, fid, selector) != failure():
+            wrong.append(selector)
+    assert wrong == [] and stored(env) == (None, None)
+
+
+def test_a_modal_dialog_is_not_cut_off_by_the_box_around_it(env):
     fid = open_page(env)
-    point(env, fid, selector if selector not in ('.dup', '#missing') else '#secret')
-    assert pin(env, fid, selector) == failure()
-    assert stored(env) == (None, None)
+    box = '<div style="position:relative;width:60px;height:4px;overflow:hidden"><dialog style="position:absolute;margin:0;border:0;padding:0">'
+    page = json.dumps(box + shortened('modal') + '</dialog></div>')
+    frame_eval(env, fid, f"document.body.insertAdjacentHTML('afterbegin', {page}); document.querySelector('dialog').showModal()")
+    point(env, fid, '#modal .start')
+    assert pin(env, fid, '#modal .start')['ok']
+
+
+@pytest.mark.parametrize('selector,count', [('#secret', 3), ('#newline', 3), ('#endtag', 3), ('#tok', 3), ('#middle .start', 3)])
+def test_android_probes_the_lines_of_the_read_guard(env, selector, count):
+    fid = open_page(env)
+    point(env, fid, selector)
+    script = _structured_page_field('read', selector, TOP, None)
+    assert frame_eval(env, fid, f'(p => {{ const n = p.points().length; p.dispose(); return n; }})({script})') == count
 
 
 def test_pin_requires_focus_on_the_element_and_refuses_text_selection(env):

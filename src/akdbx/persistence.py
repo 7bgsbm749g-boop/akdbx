@@ -31,13 +31,20 @@ WRITE_TOKEN_BYTES = 12
 
 def _check_acl(fd):
     if sys.platform == 'darwin':
-        from .macos import require_private_acl
-        require_private_acl(fd)
+        from .runtime import serves_another_user
+        if serves_another_user():
+            # The vault stays in the desktop user's folder (`akdbx isolate --vault-place keep`): ACL
+            # entries may allow this account and that user, never another account or a group.
+            from .macos_acl import require_owners
+            require_owners(fd, _vault_owners())
+        else:
+            from .macos import require_private_acl
+            require_private_acl(fd)
 
 
-# A broker in its own account (Linux, `serve --client-uid`) may keep using the vault in the
-# desktop user's folder: that user may own the vault and its folders, and a POSIX ACL may give
-# the broker account (and that user) write access to the vault folder.
+# A broker in its own account (`serve --client-uid`) may keep using the vault in the desktop
+# user's folder: that user may own the vault and its folders, and an ACL may give the broker
+# account (and that user) write access to the vault folder.
 _ACL_ACCESS = 'system.posix_acl_access'
 _ACL_VERSION = 2
 _ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
@@ -92,6 +99,14 @@ def _writable_by_others(fd, info):
 def _share_with_client(fd):
     """Let the desktop user read and write a vault that this broker saves in that user's folder."""
     from .runtime import client_uid
+    if sys.platform == 'darwin':
+        from . import macos_acl
+        try:
+            macos_acl.add(fd, client_uid(), macos_acl.USER_FILE)
+        except OSError:
+            raise SaveError('the vault folder keeps no file ACL, so the desktop user could not open the saved '
+                            'vault; update not saved') from None
+        return
     acl = struct.pack('<I', _ACL_VERSION) + b''.join(struct.pack('<HHI', *entry) for entry in (
         (_ACL_USER_OBJ, 0o6, _ACL_NO_ID), (_ACL_USER, 0o6, client_uid()), (_ACL_GROUP_OBJ, 0, _ACL_NO_ID),
         (_ACL_MASK, 0o6, _ACL_NO_ID), (_ACL_OTHER, 0, _ACL_NO_ID)))

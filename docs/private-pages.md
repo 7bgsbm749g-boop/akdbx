@@ -461,6 +461,57 @@ Costs of one rotation:
   follows the new origin by itself; an older extension needs a rebuild and a
   reload.
 
+## Which broker a page belongs to
+
+Each broker serves its pages from its own origin, so two brokers (for example
+a laptop and a server) can show the same kind of page. From 0.94.0, the
+extension pairing page, the Android pairing page, the approval pages and the
+fill approval pages show the broker's name above their title, for example
+"akdbx on **DESKTOP-AB12**". The unlock page names it in its first line, and
+the hardware key and passkey texts use it too. A page shows the name only when
+a valid link opened it: a not-found or invalid-request page, which anyone who
+knows the origin can open, names no computer.
+
+The name is the computer name, or a codename that you set:
+
+```sh
+akdbx codename set "Laptop"   # pages show "akdbx on Laptop" at once
+akdbx codename show           # shown name, codename and computer name
+akdbx codename clear          # back to the computer name
+```
+
+A codename has 1 to 40 letters, numbers, punctuation marks, symbols and single
+spaces, after NFC normalization. Combining marks (accents, vowel signs, the
+emoji keycap) must follow a visible character, and one emoji presentation
+selector may follow a visible character, as emoji pickers type it. Control,
+bidi, other format (such as zero-width joiners) and separator characters are
+refused, and so are invisible ones (the combining grapheme joiner, other
+variation selectors, fillers and blank glyphs), so a name cannot hide text.
+Pages clip the name line, so stacked marks cannot cover the page title, and
+pages isolate the name from the text around it, so a right-to-left name cannot
+reorder that text.
+
+The running broker saves the codename in its own account, as `codename.json`
+in its broker identity folder (see below), with the same folder and file
+checks; every broker of that account shows it. So the command also works for a
+broker in its own account (`akdbx isolate`, on every platform). With no broker
+running, `akdbx codename` saves the file of your account, which a broker of
+your account shows at its next page (an isolated broker must be running). A
+broker older than 0.94.0 shows no name: the command then saves the file and
+says to restart the broker. A
+file that fails a check is not shown: pages fall back to the computer name, and
+`akdbx codename show` and the `broker_name` field of `akdbx status` (`shown`,
+`codename`, `computer_name`, and `error` when the file cannot be used) say why;
+`computer_name` is `null` when the computer has no host name.
+The passkey label of a quick unlock is saved when the key is set up, so a new
+codename changes only labels of keys set up after it. With no computer name
+(an empty host name), pages say "the broker computer".
+
+Any client that the broker accepts can set the codename, also a process of
+your desktop account when the broker runs in its own account. That gives no
+access: the name is page text, never a check, and any page can copy it. The origin, which
+the extension checks, and the pairing code stay the checks.
+
 ## Browser extension trust
 
 The browser extension opens pairing and unlock links only on one trusted
@@ -699,24 +750,40 @@ change, so other KeePass apps still open it with its own keys.
    it decrypt the keys and open the vault. A touch on another page, even one
    on the same host name such as another `localhost` port, opens nothing.
 
+**Pair and approve with the same key (0.101.0).** On the same broker address,
+check the pairing code and any permissions, tick the confirmation box, then
+select **Pair with a passkey**. This works for the browser extension and
+Android. It also unlocks a locked vault. If the vault is already open, the
+broker checks the saved credentials against the open vault in memory.
+
+You can also select **Approve with a passkey** to approve another website,
+an Android app or a payment processor. **Continue with a passkey** lets you
+set up or remove a [fill approval passkey](fill-approvals.md). Fills above the
+budget still require that separate approval passkey. Each touch works once,
+only for the request on that page. To change the keys that unlock the vault,
+use the original vault credentials as described below.
+
 The secret is like the password: it travels only inside the page's HTTPS
 request (on the relay route, TLS ends at the broker) and is never saved.
 Without the key, the saved file is useless; without the file, the key
-unlocks nothing. A signature that is not valid for this page counts as a
-failed attempt of the link, like a wrong password. These get a `409` page and
-the attempt does not count:
+unlocks nothing. An invalid signature or a wrong origin for a current
+challenge counts as a failed attempt, like a wrong password. In the following
+cases the broker returns `409` and does not count an attempt.
 
-- a key that is not set up for this vault here, or an unlock page older than
-  10 minutes or from before the last unlock (reload the page);
-- a valid signature with a secret that does not open the setup: the browser
+- A key is not set up for this vault at this address.
+- The challenge belongs to another request, was already used, is older than
+  10 minutes or predates a lock or unlock. Reload the page.
+- The saved keys differ from those of the open vault. The broker keeps the
+  setup because it has not checked the vault file.
+- The signature is valid but the secret cannot open the setup. The browser
   computed the PRF secret differently from the browser that set the key up
   (Safari 26.4 did so for external security keys, WebKit bug 311099), or the
   key asked for its PIN at one time and not the other (a key gives another
   secret with its PIN, for example after a PIN was set). Unlock with the
-  password and set the key up again;
-- a setup whose keys no longer open the vault: its password or keys changed,
+  password and set the key up again.
+- The saved keys no longer open the vault file. Its password or keys changed,
   or, for a vault with a hardware key, another app saved it with a new
-  challenge. The broker removes that setup; unlock with the password and set
+  challenge. Only then does the broker remove that setup. Unlock with the password and set
   the key up again.
 
 Only the page after a master-password unlock shows the setup (0.68.0). The
@@ -725,9 +792,25 @@ add more keys that replace the master password. To add a backup key, unlock
 with the master password. A vault with no master password has none to type:
 there, the setup shows after you unlock with all the keys that the vault needs,
 one of them brought by the page. **Set up another security key** adds a backup key
-or a passkey on another device, up to 8 for one vault at one address; then the page says so and
-offers no setup until you remove them. **Remove the security key set up
-here** removes all of them for this address and vault. A broker keeps up to
+or a passkey on another device, up to 8 for one vault at one address.
+
+**Remove one security key** (0.100.0). After a master-password unlock, the
+page lists each registration with a short ID and the time you set it up in
+UTC. With two or more registrations, select **Identify a key**, then touch
+the key or confirm the passkey. The browser marks the registration that
+answered as **Matched**. This check stays in the browser. A device can hold
+several registrations, and copies of a synced passkey share a registration.
+The broker has no device names.
+
+Select **Remove** next to the registration and confirm its ID. You can
+remove a lost key without touching it. Only that registration stops working
+for this vault at this address. If you set up the key more than once, remove
+each registration you want to revoke, including any on other brokers or
+addresses. **Remove all … security keys set up here** clears the list for
+this vault at this address. If you cannot tell which registration belongs to
+a lost key, clear the list and set up the keys you still have.
+
+A broker keeps up to
 64 setups in all; when setups for other vaults or old addresses (for example
 before a relay name change) fill them, the page offers **Remove all security
 keys of this broker**. A setup belongs to one
@@ -784,7 +867,7 @@ file), each old file keeps its own setups. A broker with no private state folder
 
 ## Failed attempts block the link
 
-Each unlock link allows three failed master-password attempts in total. Time
+Each unlock link allows three failed authentication attempts in total. Time
 does not reset the count, and a link never expires because of time. The third
 failure blocks the link at once: its token stops working, even with the right
 password, and the page says that the link is blocked and that you must ask

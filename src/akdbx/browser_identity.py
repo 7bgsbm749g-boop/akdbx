@@ -1,6 +1,6 @@
 """Identity delivery through the card transport with focused fields and explicit processor opt-in."""
 from .browser_card import BrowserCards, CardTargetError, PIN_SCRIPT
-from .identities import FILL_FIELDS, PHONE_DIGIT_BOXES
+from .identities import PHONE_DIGIT_BOXES, WEB_FILL_FIELDS
 
 DELIVERY = 'cdp-identity-element-v1'
 
@@ -20,7 +20,7 @@ def _popup(script: str) -> str:
     a node the page adds above a field during the fill does not refuse it.
     """
     replacements = (
-        ("    if (identity && (!doc.hasFocus() || doc.activeElement !== el || (select && el.multiple))) return false;",
+        ("    if (identity && (!doc.hasFocus() || !focused() || (select && el.multiple))) return false;",
          "    if (identity && select && el.multiple) return false;"),
         ("        document.querySelectorAll(selector).length !== 1 || document.querySelector(selector) !== el ||\n", ""),
     )
@@ -57,8 +57,8 @@ def _digit_pin(script: str) -> str:
     replacements = (
         ("(selector, field, frameURL, topURL, crossOrigin=false, identity=false, purpose=false, allowOff=false, shadowRootOf=null) => {",
          "(selector, field, frameURL, topURL, crossOrigin=false, identity=false, purpose=false, allowOff=false, shadowRootOf=null, digit=null) => {"),
-        ("  if (!input && !select && !textarea && !aria) return null;\n",
-         "  if (!input && !select && !textarea && !aria) return null;\n"
+        ("  if (!input && !select && !textarea && !aria && !segment) return null;\n",
+         "  if (!input && !select && !textarea && !aria && !segment) return null;\n"
          "  // One single-character box among the boxes for the last digits of a phone number.\n"
          "  const box = n => n instanceof HTMLInputElement && ['text','tel','number'].includes(n.type) &&\n"
          "    n.maxLength === 1 && n.getRootNode() === doc;\n"
@@ -98,7 +98,7 @@ def _digit_pin(script: str) -> str:
         ("  if (wrong) return null;\n", "  if (wrong && !digit) return null;\n"),
         ("        (aria && ariaList() !== listId) ||\n",
          "        (aria && ariaList() !== listId) ||\n        !digitPlace() ||\n"),
-        ("    if (identity && (!doc.hasFocus() || doc.activeElement !== el || (select && el.multiple))) return false;",
+        ("    if (identity && (!doc.hasFocus() || !focused() || (select && el.multiple))) return false;",
          "    if (identity && !digitWritten && (!doc.hasFocus() || doc.activeElement !== el || (select && el.multiple))) return false;"),
         ("    if ((input || textarea) && el.maxLength >= 0 && value.length > el.maxLength) return 'refused';",
          "    value = digitOf(value);\n"
@@ -139,7 +139,7 @@ def digit_spec(request):
 class BrowserIdentities(BrowserCards):
     kind = 'identity'
     delivery = DELIVERY
-    fields = FILL_FIELDS
+    fields = WEB_FILL_FIELDS
 
     def _pin_variant(self, request):
         digit = digit_spec(request)

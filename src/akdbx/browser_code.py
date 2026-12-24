@@ -19,12 +19,12 @@ def _derive(script: str) -> str:
     replacements = (
         ("(selector, field, frameURL, topURL, crossOrigin=false, identity=false, purpose=false, allowOff=false, shadowRootOf=null) => {",
          "(selector, field, frameURL, topURL, crossOrigin=false, identity=false, purpose=false, allowOff=false, code=false, shadowRootOf=null) => {"),
-        ("  if (!input && !select && !textarea && !aria) return null;\n",
-         "  if (!input && !select && !textarea && !aria) return null;\n  if (code && !input) return null;\n"),
+        ("  if (!input && !select && !textarea && !aria && !segment) return null;\n",
+         "  if (!input && !select && !textarea && !aria && !segment) return null;\n  if (code && !input) return null;\n"),
         # The shared rule for a code: its element type, and any autocomplete value.
         ("  const kind = identity ? 'identity' : 'card';",
          "  const kind = code ? 'code' : identity ? 'identity' : 'card';"),
-        ("    if (identity && (!doc.hasFocus() || doc.activeElement !== el || (select && el.multiple))) return false;",
+        ("    if (identity && (!doc.hasFocus() || !focused() || (select && el.multiple))) return false;",
          "    if ((identity || code) && (!doc.hasFocus() || doc.activeElement !== el || (select && el.multiple))) return false;"),
     )
     for old, new in replacements:

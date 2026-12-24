@@ -33,6 +33,29 @@ def xdo(*args, timeout=12):
                           check=True, timeout=timeout).stdout.strip()
 
 
+def visible_window(name, timeout):
+    """The last visible window with this title that xdotool lists.
+
+    xdotool exits 1 when no window matches yet, and also when a window closes while it reads
+    the window tree (an X BadWindow error ends the process, even with --sync). A starting
+    browser opens and closes windows, so search again until the deadline.
+    """
+    deadline = time.monotonic() + timeout
+    error = 'no search finished'
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            found = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', name], text=True,
+                                   capture_output=True, timeout=min(12, left))
+        except subprocess.TimeoutExpired:
+            error = 'the last search did not finish'
+            continue
+        if found.returncode == 0 and found.stdout.split():
+            return found.stdout.split()[-1]
+        error = found.stderr.strip() or f'exit status {found.returncode}'
+        time.sleep(max(0, min(.25, deadline - time.monotonic())))
+    raise AssertionError(f'no visible window named {name!r} within {timeout} s: {error}')
+
+
 @contextlib.contextmanager
 def launch(browser, binary, folder, profile, url):
     if browser == 'firefox':
@@ -147,8 +170,7 @@ def test_toolbar_capture_and_private_save(browser, tmp_path, template, certifica
         subprocess.run(args, check=True, capture_output=True)
         with launch(browser, binary, folder, profile, source):
             # A cold browser start on a busy runner can take longer than 12 s (a CI flake).
-            window = xdo('search', '--sync', '--onlyvisible', '--name', 'Synthetic QR ready',
-                         timeout=45).splitlines()[-1]
+            window = visible_window('Synthetic QR ready', timeout=45)
             xdo('windowfocus', '--sync', window, 'key', 'alt+shift+y')
 
             op = broker.writes.get(prepared['write_handle'])

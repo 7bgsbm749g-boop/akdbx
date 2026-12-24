@@ -69,6 +69,7 @@ def test_inspect_names_the_approval_route_for_a_web_view_without_debugging(app_v
     broker, _, _, _ = app_vault
     inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
     assert inspected['site'] == {'origin': 'androidapp://' + PACKAGE, 'source': 'app-approval'}
+    assert 'android_app_approvals' in inspected['site_note'] and 'akdbx search' in inspected['site_note']
     assert 'android approve-app' in inspected['site_note']
     assert [f['field'] for f in inspected['fields']] == ['21', '22'] and all(f['web'] for f in inspected['fields'])
     assert android_cli.valid('inspect', inspected)
@@ -89,6 +90,51 @@ def test_request_writes_nothing_and_the_page_names_the_app_and_the_login(app_vau
                   'https://example.test/login', 'can read what goes into its own web view', 'name="password"'):
         assert shown in body
     assert OLD not in body and MASTER not in body
+    # The page of a pending request names the broker; a wrong token's page does not.
+    assert 'class="portal-broker">akdbx on <strong>' in body
+    code, body = call(socket, 'GET', page(result).split('?')[0] + '?token=not-a-token')
+    assert code == 404 and 'class="portal-broker"' not in body
+
+
+def test_search_finds_a_saved_app_approval_by_login_package_and_origin(app_vault):
+    broker, _, _, socket = app_vault
+    inspected = broker.dispatch({'action': 'android-inspect', 'device': 'phone'})
+    origin = inspected['site']['origin']
+    pending = request_approval(broker)
+    assert broker.dispatch({'action': 'search', 'query': origin})['entries'] == []
+    assert approve(socket, pending)[0] == 200
+
+    for query in ('Synthetic site', 'COM.EXAMPLE.APP', origin):
+        [login] = broker.dispatch({'action': 'search', 'query': query})['entries']
+        assert login['title'] == 'Synthetic site'
+        assert login['android_app_approvals'] == [
+            {'origin': origin, 'signer_sha256': inspected['app']['signer_sha256']}
+        ]
+        assert 'additional_urls' not in login
+        assert OLD not in json.dumps(login)
+    assert 'already approved' in request_approval(broker, origin)['error']
+
+
+def test_search_keeps_web_origins_and_omits_incomplete_or_malformed_app_approvals(app_vault):
+    broker, _, _, _ = app_vault
+    entry = broker.vault.find_entries(title='Synthetic site', first=True)
+    entry.set_custom_property('KP2A_URL', 'https://other.example.test/path')
+    entry.set_custom_property('KP2A_URL_1', 'androidapp://' + PACKAGE)
+    entry.set_custom_property('KP2A_URL_2', 'androidapp://com.example.unpaired')
+    entry.set_custom_property('KP2A_URL_3', 'androidapp://com.example.invalid')
+    entry.set_custom_property(ANDROID_APP_SIGNER + 'com.example.invalid', OLD)
+    entry.set_custom_property(ANDROID_APP_SIGNER + 'com.example.orphan', OTHER_KEY)
+    entry.set_custom_property(ANDROID_APP_SIGNER + PACKAGE, OTHER_SIGNER)
+    [login] = broker.dispatch({'action': 'search', 'query': 'other.example.test'})['entries']
+    assert login['additional_urls'] == ['https://other.example.test']
+    assert login['android_app_approvals'] == [{'origin': 'androidapp://' + PACKAGE, 'signer_sha256': OTHER_SIGNER}]
+    assert OLD not in json.dumps(login)
+
+    entry.delete_custom_property(ANDROID_APP_SIGNER + PACKAGE)
+    assert broker.dispatch({'action': 'search', 'query': 'androidapp://'})['entries'] == []
+    [login] = broker.dispatch({'action': 'search', 'query': 'Synthetic site'})['entries']
+    assert 'android_app_approvals' not in login
+    assert login['additional_urls'] == ['https://other.example.test']
 
 
 def test_approval_lets_only_that_app_and_that_login_fill(app_vault):

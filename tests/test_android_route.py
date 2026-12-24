@@ -1572,6 +1572,46 @@ def test_android_app_structured_fill_is_bound_to_its_field_purpose(device_file, 
     assert len(fill_requests()) == 1
 
 
+def test_tel_national_needs_a_supporting_broker_before_starting_a_device(capsys):
+    args = ['android', 'pin', '--device', 'phone', '--mode', 'identity', '--field', '#test', '--purpose', 'tel-national']
+    for status in (caps(), dict(caps(), identity_tel_national_protocol=True)):
+        code, sent, output = run_cli(args, [], capsys, capabilities=dict(status, android_managed_devices={'phone': {'unit': 'phone'}}))
+        assert code == 1 and sent == [dict(action='ping')] and 'lacks tel-national' in output.out
+
+
+def test_birth_dates_are_not_android_app_or_android_chrome_fields(device_file, capsys):
+    broker, _ = app_broker(device_file)
+    cdp = FakeCDP('https://example.com/signup')
+    browser, _ = chrome_broker(device_file, cdp)
+    for purpose in ('bday', 'bday-day', 'bday-month', 'bday-year'):
+        args = ['android', 'pin', '--device', 'phone', '--mode', 'identity', '--field', '#test', '--purpose', purpose]
+        code, sent, output = run_cli(args, [], capsys, capabilities=dict(caps(), android_managed_devices={'phone': {'unit': 'phone'}}))
+        assert code == 1 and sent == [dict(action='ping')] and 'desktop browser' in output.out
+        assert not pin(broker, mode='identity', purpose=purpose, field='21', app_site='https://example.com')['ok']
+        assert not pin(browser, mode='identity', purpose=purpose, field='#test')['ok']
+    assert not fill_requests() and not cdp.calls
+
+
+def test_tel_national_is_for_a_chrome_field_and_never_an_app_control(device_file):
+    from test_identities import SyntheticPhone
+    broker, _ = app_broker(device_file)
+    result = pin(broker, mode='identity', purpose='tel-national', field='21', app_site='https://example.com')
+    assert not result['ok'] and 'requires a Chrome page' in result['error']
+    assert not fill_requests()
+    cdp = FakeCDP('https://example.com/signup')
+    broker, _ = chrome_broker(device_file, cdp)
+    broker.vault.entries.append(SyntheticPhone(uuid='phone', title='Mobile', path=('Web', 'Mobile')))
+    receipt = pin(broker, mode='identity', purpose='tel-national', field='#test')
+    selected = broker.dispatch(dict(action='search-identities', identity_protocol=1, query='Mobile'))['entries'][0]
+    result = broker.dispatch(dict(action='fill-identity', identity_protocol=1, handle=selected['handle'],
+                                  field='tel-national', target=receipt['target'], start_deadline=broker.clock() + 4,
+                                  format='national', calling_code='1'))
+    assert result == dict(ok=True, filled='tel-national', identity_delivery=CHROME_DELIVERY)
+    written = [p['arguments'][0]['value'] for m, p in cdp.calls
+               if m == 'Runtime.callFunctionOn' and 'this.write(value' in p['functionDeclaration']]
+    assert written == ['5550100128'] and cdp.closed and broker.android.take(receipt['target']) is None
+
+
 def test_notify_page_on_an_android_app_field_is_refused_before_any_value(device_file, capsys):
     from akdbx import identity_cli
     from akdbx.browser_card import NOTIFY_PAGE_REFUSED
@@ -1796,7 +1836,8 @@ def test_android_chrome_sms_pin_closes_its_devtools_connection(device_file, tmp_
     assert cdp.closed and broker.android.take(target) is None
 
 
-@pytest.mark.parametrize('mode,purpose', [('read', None), ('sms', None), ('card', 'cc-name'), ('identity', 'email')])
+@pytest.mark.parametrize('mode,purpose', [('read', None), ('sms', None), ('card', 'cc-name'), ('identity', 'email'),
+                                          ('identity', 'tel-national')])
 def test_chrome_structured_operation_refuses_an_unverified_peer(device_file, mode, purpose):
     cdp = FakeCDP('https://example.com/challenge', shows_typed=False)
     broker, _ = chrome_broker(device_file, cdp)

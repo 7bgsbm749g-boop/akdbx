@@ -48,7 +48,9 @@ comma-separated list of the field keys in the fill table below (for example
 `--fields tel` or `--fields tel,email`; `street-address` is a fill token, not a
 saved field, so use `address-line1` and the other lines). The private page then
 shows only those fields, and the broker accepts and stores only those fields.
-Without `--fields`, the page shows all fields. `--fields` needs
+Without `--fields`, the page shows the contact and address fields. A date
+of birth appears only when you request `bday`. The three date parts are
+fill tokens only. `--fields` needs
 `identity_fields_protocol: 1` from `akdbx status` (0.28.2); the CLI refuses
 before sending the request otherwise.
 
@@ -143,8 +145,8 @@ contact field, use `--address-processor` with the exact frame URL on
 `pin-identity-target` or `capture-page-shape --kind identity` (0.78.0+).
 Verify the shop, processor and intended recipient first. The processor must
 be on the built-in or user-approved list. All ancestors must share the top
-origin. A sibling domain alone does not qualify. Phone-digit challenges and
-verification codes cannot use this option. On the extension route use fill
+origin. A sibling domain alone does not qualify. Dates of birth, phone-digit
+challenges and verification codes cannot use this option. On the extension route use fill
 extension 0.30.0 or later. Use `--frame-url-file` for long URLs up to 256 KiB.
 Keep the entire query and fragment.
 
@@ -163,7 +165,7 @@ label matches, subject to the response size limit. Use `--exact` for the full
 case-sensitive label and `--group EXACT_GROUP_PATH` for the group. These filters run before
 the limits. Select the exact label and group. If more than one entry has the
 same label and group path, the broker omits those entries. Search does not
-inspect address, phone, name or email values. A pin lasts 30 seconds. A search handle
+inspect personal field values. A pin lasts 30 seconds. A search handle
 lasts up to five minutes. Each is consumed on the first fill attempt.
 
 Use the matching HTML autocomplete field token:
@@ -177,12 +179,16 @@ Use the matching HTML autocomplete field token:
 | `postal-code` | Postcode |
 | `country`, `country-name` | Two-letter code or separately saved name |
 | `tel`, `email` | Phone number and email address |
+| `tel-national` | National significant digits from the saved `tel`. Requires `--format national --calling-code CODE`. |
+| `bday` | The complete date of birth for a date input or an ISO date text field. |
+| `bday-day`, `bday-month`, `bday-year` | Only the requested part of `bday` for a separate field. |
 
 Text inputs, compatible email and telephone inputs, and a street-address
 textarea can receive values. Single-select country and region controls
 require a unique enabled option whose value matches the stored text exactly.
-An absent saved value or missing or conflicting autocomplete token refuses,
-unless you give an explicit field purpose (below).
+An absent saved value or a conflicting token always refuses. A missing
+autocomplete token can take an explicit field purpose (below), except for
+`tel-national`.
 The broker also refuses a hidden, unfocused, covered, ambiguous, or changed
 field. A cover means one that takes pointer events at the field centre; from
 0.61.4 no route refuses a click-through cover (`pointer-events: none`)
@@ -283,10 +289,123 @@ akdbx pin-identity-target --route extension --page-id PAGE_ID --frame-id FRAME_I
   shows `version_status: "current"`); the broker refuses a purpose pin to an
   older extension.
 
+### Date of birth (0.102.1)
+
+Use `akdbx status` to check `identity_bday_protocol: 1`. Use the desktop
+CDP route or a current paired fill extension (0.32.0 or later). The
+extension works with DevTools off. Use the page's own HTTPS origin. The
+toolbar popup, native apps, Android and `--address-processor` cannot fill
+these fields.
+
+Look for an existing identity first. Match the exact non-secret title and
+group. Request just the missing detail on the private page.
+
+```bash
+akdbx search-identities ''
+akdbx search-identities "$title" --exact --group "$group"
+akdbx update-identity --title "$title" --group "$group" --fields bday -- "$handle"
+akdbx subscribe-write "$write_handle" --webhook-url-file "$webhook_file"
+akdbx write-status -- "$write_handle"   # once, after the event
+```
+
+Only if no identity fits, use `akdbx create-identity --title "$title"
+--group "$group" --fields bday` in place of the update. Before sharing
+the link, register the [write notification](write-notifications.md).
+Only the user enters the date. Never ask for it in chat or put it in a
+label, command, log or screenshot. The broker checks the calendar date and
+rejects a future date. A saved receipt gives the title and group to use.
+
+Verify the recipient, the date of birth label and the intended empty
+control without reading any value. A browser can present one native date
+input as three spinbuttons. For that input use `--selector 'input[type=date]:focus'`
+and `--field bday` once. A single text input must accept `YYYY-MM-DD`.
+For separate controls use the part that the control itself names. Number
+inputs take integers. Text and telephone inputs take two digits for day
+and month and four for year. Do not infer a part from position, size or
+the spinbutton role alone. Verify the visible purpose even with a matching
+token. Stop if a label describes a different date or period of validity.
+The broker rechecks the nearest named fieldset or group. It cannot
+interpret other headings or every language. Verify the page yourself.
+
+For example, focus the verified Day input. Keep the exact page URL in an
+owned mode-0600 file. Use the current frame ID from the listing. Use
+`main_frame_id` only when the control is in the main document.
+
+```bash
+akdbx list-password-frames --route extension --top-url-file "$top_file"
+akdbx pin-identity-target --route extension --top-url-file "$top_file" \
+  --page-id "$page_id" --frame-id "$frame_id" --selector 'input:focus' \
+  --field bday-day --field-purpose bday-day
+akdbx search-identities "$title" --exact --group "$group"
+akdbx fill-identity --field bday-day --target "$target" -- "$handle"
+```
+
+Use a fresh pin and a fresh search handle for Month (`bday-month`) and
+Year (`bday-year`). Omit `--field-purpose` for a matching standard token.
+When the field has no hint or only `on`, use the verified purpose as above.
+Only add `--allow-autocomplete-off` with that purpose for `off`.
+For CDP use `--route cdp` for both discovery and pinning, and add
+`--frame-url-file "$frame_file"` on the pin. Use the appropriate
+`--browser-slot` on a broker with browser slots.
+
+From 0.102.4 (fill extension 0.32.3), a group called Date can contain
+native text inputs named Date Day, Date Month and Date Year. First check
+that the visible heading says Date of birth. The generic group cannot
+prove that. For these inputs use the pin above with
+`--selector 'input[type="text"][role="spinbutton"][aria-labelledby]:focus'`.
+The references must identify one part in plain text. A separate title or
+another independent label stops the fill. Use a fresh pin for each focused
+part. Leave an occupied input alone, even if it appears to show a hint.
+
+Some forms use editable numeric `role="spinbutton"` segments. These need
+a matching `--field-purpose`, an unambiguous accessible label, an empty segment or
+its own `DD`, `MM` or `YYYY` placeholder, and a stable selector such as
+`[role="spinbutton"][aria-label^="day" i]`. Focus the segment first.
+The segment can name itself or reference nonempty plain text. An external
+label must have no child elements or separate ARIA name. An image, a form
+control or a placeholder alone cannot identify a part.
+Use `--notify-page` on the fill only when the site's edit handlers are
+authorized to run. A segment receives one `beforeinput` event for that
+part. The widget must consume it and show the same number in its text
+and `aria-valuenow`. A display-only widget cannot be filled. Ordinary
+inputs use `--notify-page` only if they need `input` and `change`.
+
+The page can advance or submit on an edit. Check only its non-secret
+state. Stop on an uncertain result and never retry automatically. Never
+modify page attributes, type, paste or fill a hidden backing input.
+
 ### Phone number next to a country picker
 
-When the page has a separate country-code dropdown, the phone input wants the
-number without the country code, or the full number with it. Fill with
+Check the selected calling code and which part of the number the page asks
+for. The broker does not inspect or change the picker. Confirm the phone's
+country before supplying a code, especially for a saved number with a trunk
+`0`. Never read the saved number or the filled field to do this.
+
+**National field.** For a focused `tel` or `text` input marked
+`autocomplete="tel-national"` (0.101.1+), require
+`identity_tel_national_protocol: 1` and `national` in `identity_tel_formats`
+in `status`. Use the same field on both commands. For example, with +44
+selected and a UK phone number, use the current IDs, URLs and selector.
+
+```bash
+akdbx pin-identity-target --route cdp --page-id PAGE_ID --frame-id FRAME_ID \
+  --top-url EXACT_HTTPS_URL --frame-url EXACT_HTTPS_FIELD_DOCUMENT_URL \
+  --selector '#phone' --field tel-national
+akdbx search-identities 'Home shipping' --exact --group 'Personal'
+akdbx fill-identity --field tel-national --format national --calling-code 44 \
+  --target TARGET_FROM_PIN -- HANDLE_FROM_SEARCH
+```
+
+The pin needs the actual token. Omit `--field-purpose`, `--allow-autocomplete-off`
+and all split-digit options. The fill requires both options shown. It uses
+the saved `tel` and never falls back to the raw or international number.
+Use `--notify-page` only when the page needs events and the possible effects
+are authorized. If the result is uncertain, check non-secret page state
+before any further action. Use a fresh pin and handle for each fill.
+The extension route needs fill extension 0.30.3 or later. CDP and Android
+Chrome need no extension. App controls and the popup cannot use this field.
+
+**Whole phone field.** For `--field tel`, choose the format the page expects,
 `--format national` or (from 0.36.1) `--format international`. Require
 `identity_tel_formats` in `status` to contain the format you use:
 
@@ -327,7 +446,7 @@ akdbx fill-identity --field tel --format international --calling-code 44 \
 - A `(0)` marker, letters or an extension refuse: the broker cannot split
   the number safely. If a fill refuses, ask the user to update the identity's
   phone number in international form with `update-identity --fields tel`.
-- A refusal never shows the number. `--format` applies only to `--field tel`.
+- A refusal never shows the number. Only `--field tel` accepts both formats.
 
 ### Missing digits of the phone number in split boxes (0.55.0)
 
@@ -406,6 +525,7 @@ partner field of the same form, section and address part (`shipping` or
 the select rules, the style guard, the hit test, exact page URLs and only
 frames of the top origin. It sends the `input` and `change` events of
 `--notify-page`. It has no `--field-purpose` and no `--format`: a field
-without a matching token stays empty, and a phone number fills as saved.
+without a matching token stays empty. A `tel` field fills as saved. A
+`tel-national` field stays empty because the popup has no calling code.
 A field outside the visible part of the page stays empty. Details:
 [user-click workflow](extension.md#user-click-workflow).

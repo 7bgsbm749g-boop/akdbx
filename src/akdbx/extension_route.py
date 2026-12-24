@@ -121,6 +121,9 @@ FIREFOX_QR_VERSION = (0, 14, 2)
 FIELD_PURPOSE_VERSION = (0, 7, 0)
 # Phone-digit identity pins (pin-identity-target --phone-digit N --of-last M).
 PHONE_DIGIT_VERSION = (0, 20, 0)
+# The first build with the national phone field rule.
+TEL_NATIONAL_VERSION = (0, 30, 3)
+BDAY_VERSION = (0, 32, 0)
 # Card pins with an explicit field purpose, and ARIA expiry dropdowns (pin-card-target --field-purpose).
 CARD_PURPOSE_VERSION = (0, 18, 0)
 # Card pins in a frame of another origin (the merchant's site or a listed processor):
@@ -310,6 +313,27 @@ def _secure(url):
         return secure_url(url)
     except CardTargetError:
         raise ExtensionError() from None
+
+
+def owner_on_site(owner_origin, frame_url):
+    """True when the src origin of a card frame's iframe, bound by the owner probe, is on that frame's site.
+
+    A hosted card page can move inside its iframe from its first URL to another
+    host of the same registrable domain (a processor's payment and session hosts).
+    The frame's own exact origin always passes (also an IP); any other origin
+    passes only on the frame's registrable domain, so another site, another IP
+    or a public suffix refuses.
+    """
+    try:
+        owner, frame = _origin(owner_origin), _origin(frame_url)
+    except ExtensionError:
+        return False
+    if owner != owner_origin:
+        return False
+    if owner == frame:
+        return True
+    site = registrable_domain(https_origin(owner)[1])
+    return site is not None and site == registrable_domain(https_origin(frame)[1])
 
 
 def login_origin(chain):
@@ -822,6 +846,21 @@ class ExtensionHub:
             self._announce(digest)
         self.refresh()
         return True
+
+    def restore_approved(self, digests):
+        """The paired extension keys of the last broker of this unit (restart_handoff)."""
+        with self._lock:
+            for digest in digests[-MAX_PAIRINGS:]:
+                if digest not in self.approved:
+                    while len(self.approved) >= MAX_PAIRINGS:
+                        self.approved.pop(0)
+                    self.approved.append(digest)
+
+    def announce(self, digests):
+        """Wake the pairing waits for these approved keys that are attached now."""
+        with self._paired_lock:
+            for digest in digests:
+                self._announce(digest)
 
     def _browser_for(self, digest):
         """Called under _lock: the browser of an attached channel with this key, or None."""
@@ -1395,7 +1434,9 @@ class ExtensionHub:
         try:
             if result.get('ok') is False and set(result) == {'ok'}:
                 raise ExtensionRefusal('refused')  # An extension before 0.22.1, or a kind that gives no reason.
-            if (result.get('ok') is not True or set(result) != {'ok', 'pin_id', 'chain'}
+            # owner_origin: a card frame's owner that the probe bound (background.js ownedGuard).
+            owned = kind in ('card', 'identity') and set(result) == {'ok', 'pin_id', 'chain', 'owner_origin'}
+            if (result.get('ok') is not True or (set(result) != {'ok', 'pin_id', 'chain'} and not owned)
                     or not isinstance(pin_id, str) or not PIN_ID.fullmatch(pin_id)):
                 raise ExtensionRefusal('reply')
             try:
@@ -1406,6 +1447,8 @@ class ExtensionHub:
                 raise ExtensionRefusal('reply-chain') from None
             if frame_url is not None and chain[-1]['url'] != frame_url:
                 raise PageRefusal('frame-changed') if kind in NAMED_KINDS else ExtensionError()
+            if owned and (len(chain) < 2 or not owner_on_site(result['owner_origin'], chain[-1]['url'])):
+                raise PageRefusal('frame-owner')
         except ExtensionError:
             if isinstance(pin_id, str) and PIN_ID.fullmatch(pin_id):
                 channel.notify('release', tab_id=tab_id, document_id=request['frame_id'], pin_id=pin_id,
@@ -1517,6 +1560,27 @@ class ExtensionHub:
         token = self._publish(pin)
         return dict(ok=True, target=token, expires_in=TTL, target_delivery=DELIVERY)
 
+    def pin_namecheap(self, request):
+        return self._frame_pin('read', 'read', request, dict(read_kind='namecheap', frame_origin=None),
+                               None, hardened=True, needs=(0, 32, 4))
+
+    def namecheap_controls(self, request):
+        channels, tab = self._channels_for(request)
+        # Without an address this only explains a failed key pin, which 0.32.4 supports.
+        needs = (0, 32, 5) if 'client_ip' in request else (0, 32, 4)
+        if (len(channels) != 1 or tab is None or not channels[0].supports(needs)
+                or not DOCUMENT_ID.fullmatch(request['frame_id'])):
+            raise ExtensionError()
+        channel = channels[0]
+        facts = dict(tab_id=tab, document_id=request['frame_id'], top_url=request['top_url'],
+                     client_ip=request.get('client_ip'), nonce=secrets.token_hex(16))
+        sealed = channel.seal(dict(values={}, facts=facts), 'namecheap-page')
+        result = channel.checked_call('namecheap-page', 8, sealed=sealed)
+        payload = channel.open(result.get('sealed'), 'namecheap-controls')
+        if not payload or payload.get('facts') != facts:
+            raise ExtensionError()
+        return payload['value']
+
     def pin_read(self, request):
         """A read pin for secret capture: the CDP read pin's request shape plus ``route``.
 
@@ -1561,7 +1625,7 @@ class ExtensionHub:
         from . import card_processor
         from .browser_code import FIELDS as CODE_FIELDS
         from .cards import FILL_FIELDS as CARD_FIELDS
-        from .identities import FILL_FIELDS as IDENTITY_FIELDS
+        from .identities import BDAY_FIELDS, WEB_FILL_FIELDS as IDENTITY_FIELDS
         protocol = kind + '_protocol'
         allowed = {'action', protocol, 'page_id', 'frame_id', 'top_url', 'selector', 'field', 'route'}
         allowed |= set(request) & {'frame_url'}
@@ -1611,6 +1675,10 @@ class ExtensionHub:
             # These options are also bound to the broker's sealed fill, including the full URL digest.
             spec.update({key: request[key] for key in checkout})
             needs = CHECKOUT_FRAME_VERSION
+        if kind == 'identity' and request['field'] == 'tel-national':
+            needs = max(needs or (), TEL_NATIONAL_VERSION)
+        if kind == 'identity' and request['field'] in BDAY_FIELDS:
+            needs = max(needs or (), BDAY_VERSION)
         channel, tab_id, pin_id, chain, created = self._pin(kind, request, spec, request.get('frame_url'), hardened=False,
                                                             needs=needs)
         try:
@@ -1760,7 +1828,11 @@ class ExtensionHub:
 
     def fill_element(self, pin, value, field, ready, deadline=None, *, notify_page=False):
         from .browser_card import failure
+        from .identities import BDAY_FIELDS
         if field != pin.mode:
+            return failure(kind=pin.kind)
+        if pin.kind == 'identity' and field in BDAY_FIELDS and (
+                pin.channel.refusal() or not pin.channel.supports(BDAY_VERSION)):
             return failure(kind=pin.kind)
         deadline = self.clock() + 4 if deadline is None else deadline
         values = dict(value=value)

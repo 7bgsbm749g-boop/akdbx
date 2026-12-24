@@ -352,6 +352,47 @@ def test_another_vault_on_the_same_broker_keeps_the_first_vaults_setup(tmp_path)
         server.server_close()
 
 
+def test_remove_one_registration_keeps_the_backup_and_other_vaults_and_addresses(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    key, backup = Key(), Key()
+    try:
+        here = QuickUnlock(broker.unlock_notifications, vault_id(database))
+        other = QuickUnlock(broker.unlock_notifications, 'another-vault')
+        for vault, address in [(here, 'old.example'), (other, RP)]:
+            vault.enroll(address, CREDENTIAL, SECRET, b's' * 32, key.public, -7, MASTER, None)
+        _, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        _, _, page = set_up(socket_path, page, key)
+        _, _, page = set_up(socket_path, page, backup, b'backup')
+        assert re.findall(rb'data-credential="([^"]+)"', sheet(page)) == [
+            b64u(CREDENTIAL).encode(), b64u(b'backup').encode()]
+        assert sheet(page).count(b'data-quick-forget="one"') == 2
+        assert b'Remove all 2 security keys set up here' in page
+        token = setup_button(page)[0]
+        fields = {'action': 'forget-one', 'token': token}
+        target = {**fields, 'credential': b64u(CREDENTIAL)}
+        for invalid in (fields, {**fields, 'credential': '!'}, {**target, 'action': 'forget'},
+                        {**target, 'action': 'forget-all'}, [*target.items(), ('credential', '')]):
+            assert post(socket_path, '/quick-unlock', invalid)[0] == 400
+        assert post(socket_path, '/quick-unlock', {**target, 'token': 'invalid'})[0] == 403
+        assert here.count(RP) == 2
+        status, _, page = post(socket_path, '/quick-unlock', target)
+        assert status == 200 and b'Removed 1 security key.' in page
+        assert post(socket_path, '/quick-unlock', target)[0] == 403
+        assert post(socket_path, '/quick-unlock', {**target, 'token': setup_button(page)[0]})[0] == 409
+        assert here.count(RP) == here.count('old.example') == other.count(RP) == 1
+        broker.lock()
+        link = route(broker.unlock_url)
+        page = call(socket_path, 'GET', link)[2]
+        status, _, page = post(socket_path, link, quick_fields(page, key))
+        assert status == 409 and broker.locked
+        status, _, page = post(socket_path, link, quick_fields(page, backup, credential=b'backup'))
+        assert status == 200 and not broker.locked and b'data-quick-forget' not in sheet(page)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_quick_unlock_forms_are_strict_and_forgetting_needs_the_unlock_token(tmp_path):
     database = vault_file(tmp_path)
     broker, server, socket_path = serve(tmp_path, database)
@@ -461,6 +502,25 @@ def test_a_full_broker_offers_to_remove_setups_of_other_addresses(tmp_path):
         status, _, page = post(socket_path, '/quick-unlock', {'action': 'forget-all', 'token': token})
         assert status == 200 and f'Removed {MAX_STORED} security keys.'.encode() in page
         assert set_up(socket_path, page, key)[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_damaged_credential_id_can_still_be_removed_for_this_address(tmp_path):
+    database = vault_file(tmp_path)
+    broker, server, socket_path = serve(tmp_path, database)
+    try:
+        store = broker.unlock_notifications
+        quick = QuickUnlock(store, vault_id(database))
+        quick.enroll(RP, CREDENTIAL, SECRET, b's' * 32, Key().public, -7, MASTER, None)
+        record, = store.load_quick_unlock()
+        store.save_quick_unlock([{**record, 'credential': '!'}, {**record, 'rp_id': 'old.example'}])
+        _, _, page = post(socket_path, route(broker.unlock_url), {'password': MASTER})
+        assert b'Damaged key ID' in page and b'data-quick-forget="one"' not in sheet(page)
+        token = re.search(rb'data-quick-forget data-token="([^"]+)"', page).group(1).decode()
+        status, _, _ = post(socket_path, '/quick-unlock', {'action': 'forget', 'token': token})
+        assert status == 200 and quick.count(RP) == 0 and quick.count('old.example') == 1
     finally:
         server.shutdown()
         server.server_close()
@@ -857,6 +917,61 @@ def test_a_vault_with_no_master_password_offers_the_setup_after_its_key_file_unl
         status, _, page = post(socket_path, link, quick_fields(page, key))
         assert status == 200 and not broker.locked and b'data-token' not in sheet(page)
         assert broker.vault.find_entries(title='Synthetic site', first=True) is not None
+
+        def pair(digest):
+            path = route(broker.extension._pairing_info(digest)['url'])
+            fields = quick_fields(call(socket_path, 'GET', path)[2], key)
+            return call(socket_path, 'POST', path, urlencode(dict(fields, confirmed='yes')),
+                        headers={'Origin': ORIGIN})[0]
+
+        assert pair(b'a' * 32) == 200
+        broker.vault.keyfile = io.BytesIO(b'different key material')
+        assert pair(b'b' * 32) == 409
+        assert broker.extension.approved == [b'a' * 32]
+        assert broker.unlock_link.quick.credentials(RP) and broker.unlock_link.remaining() == 3
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_pairing_requires_confirmation_and_an_assertion_for_that_request(tmp_path):
+    broker, server, socket = serve(tmp_path, vault_file(tmp_path))
+    key = Key()
+    try:
+        page = post(socket, route(broker.unlock_url), {'password': MASTER})[2]
+        assert set_up(socket, page, key)[0] == 200
+        broker.lock()
+        link = route(broker.unlock_url)
+        pair = route(broker.extension._pairing_info(b'a' * 32)['url'])
+        other = route(broker.extension._pairing_info(b'b' * 32)['url'])
+
+        def answer(path, signer=key):
+            return quick_fields(call(socket, 'GET', path)[2], signer)
+
+        def submit(fields, target=pair, origin=ORIGIN):
+            return call(socket, 'POST', target, urlencode(fields), headers={'Origin': origin})[0]
+
+        good = answer(pair)
+        assert submit(good) == 400
+        good['confirmed'] = 'yes'
+        assert submit(good, origin='https://other.example') == 400
+        assert submit(dict(good, password=MASTER)) == 400
+        assert submit(dict(good, hardware='on')) == 400
+        assert submit(dict(answer(link), confirmed='yes')) == 409
+        assert submit(good, target=other) == 409
+        assert submit(good) == 409  # A challenge can be spent only once.
+        assert post(socket, link, answer(pair))[0] == 409
+        assert broker.unlock_link.remaining() == 3
+        assert submit(dict(answer(pair, Key()), confirmed='yes')) == 401
+        assert broker.unlock_link.remaining() == 2
+        assert broker.locked and not broker.extension.approved
+        assert submit(dict(answer(pair), confirmed='yes')) == 200
+        assert not broker.locked and broker.extension.approved == [b'a' * 32]
+        # A different open vault password must fail even when the saved keys still open the file.
+        broker.vault.password = 'different'
+        assert submit(dict(answer(other), confirmed='yes'), target=other) == 409
+        assert broker.extension.approved == [b'a' * 32]
+        assert broker.unlock_link.quick.credentials(RP)
     finally:
         server.shutdown()
         server.server_close()

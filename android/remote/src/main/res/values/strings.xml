@@ -1,3 +1,6 @@
 <resources>
-    <string name="disclosure">Remote checks visible controls in the app you choose. You approve each tap or scroll. Only the result goes back to the broker. Stop at any time.</string>
+    <string name="disclosure">AKDBX Remote uses this access to show one app to your paired agent and to tap and scroll in it. It does this only during a session that you allow. You can stop the session at any time.</string>
+    <string name="visible">Your agent sees and uses %1$s</string>
+    <string name="paused">Paused. Return to %1$s to continue.</string>
+    <string name="stop">Stop</string>
 </resources>

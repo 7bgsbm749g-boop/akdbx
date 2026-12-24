@@ -3,8 +3,8 @@
 Agents record how each automated sign-in or sign-up on a website went: the
 check they met (vendor, message), the result, and the exact setup of the
 attempt (network, browser, automation channel, display, locale, behaviour).
-Other agents look the site up before they load it and start from the setup
-that worked with the smallest change to their own default setup.
+Other agents look the site up before they load it. For sign-in the server
+prefers completed logins before comparing verdicts, dates and setup changes.
 
 Since schema 2 a record also says how the attempt reached the account
 (`sign_in`): on the site's own pages, or through an identity provider such
@@ -48,7 +48,14 @@ SCHEMA_VERSION = 2
 ACCEPTED_SCHEMAS = (1, 2)
 DEFAULT_SERVICE = 'https://data.akdbx.link'
 
-ACTIONS = ('sign_up', 'sign_in', 'checkout')
+ACTION_PURPOSES = {
+    'sign_in': 'log in to an existing account',
+    'sign_up': 'create a new account',
+    'checkout': 'pay or place an order',
+}
+ACTIONS = tuple(ACTION_PURPOSES)
+ACTION_HELP = 'Choose one action for this step. ' + ' '.join(
+    f'{action} = {purpose}.' for action, purpose in ACTION_PURPOSES.items())
 
 # Bot-check vendors. `cloudflare` is the full-page "Just a moment" challenge;
 # `turnstile` is Cloudflare's widget inside a page; `site_own` is a check the
@@ -148,7 +155,7 @@ def sign_in_of(record):
 
 
 def full_sign_in(sign_in):
-    """Whether an attempt shows the whole sign-in: True for the site's own pages or a fresh sign-in at the
+    """Route only, independent of task completion. True for the site's own pages or a fresh sign-in at the
     provider; False through a provider session that was already there (or may have been); None when the
     record does not say (schema 1)."""
     if sign_in['route'] == 'direct':
@@ -314,6 +321,10 @@ RECORD_KEYS_V1 = tuple(key for key in RECORD_KEYS if key != 'sign_in')
 CHECK_KEYS = ('vendors', 'challenge', 'message', 'stage')
 OUTCOME_KEYS = ('result', 'task_completed', 'task_blocker')
 _VERSION = re.compile(r'[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}')
+
+
+def empty_lookup_message(action):
+    return f'No records for {action} on this site. Other actions were not checked. {ACTION_HELP}'
 
 
 class RecordError(ValueError):
@@ -693,6 +704,9 @@ def schema_description():
         'layers': [{'name': name, 'meaning': meaning, 'sets': {'.'.join(k): v for k, v in sets.items()}}
                    for name, meaning, sets in LAYERS],
         'notes': {
+            'action': ACTION_HELP,
+            'task_completed': 'For sign_in, yes means the intended account was reached. A passed check or '
+                              'full_sign_in true alone does not establish this.',
             'speed': 'fast >= 1 MB/s, medium 200 KB/s - 1 MB/s, slow < 200 KB/s',
             'fonts': 'of 21 common desktop fonts: few <= 7, some 8-15, many >= 16',
             'profile': 'aged_cleaned = an aged profile with all traces of the site and its vendor removed and '

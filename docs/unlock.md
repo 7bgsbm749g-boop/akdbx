@@ -9,7 +9,7 @@ password, and then use the broker normally. The page and URL are
 non-cacheable, request logging is disabled, and the URL token is replaced
 after a successful unlock.
 
-Each link allows three failed master-password attempts in total (0.25.0+).
+Each link allows three failed authentication attempts in total (0.25.0+).
 The third failure blocks the link at once, and time never expires it. While
 it is blocked, `status` reports `unlock_blocked: true` without a link, and
 waiting unlock notifications that opted in get an `akdbx.unlock-blocked`
@@ -53,7 +53,9 @@ or `AKDBX_LOCK_TIMEOUT` to a positive number of seconds. Successful vault operat
 Checking broker status does not. A lock lets admitted operations finish, discards pending writes,
 handles and fill targets, and keeps the saved database and paired browsers. Completed write receipts
 remain available after a fresh unlock until their original expiry. Get the new link with
-`akdbx status`. Unlocking the desktop leaves the vault locked.
+`akdbx status`. Unlocking the desktop leaves the vault locked. A broker restart locks the vault, except a
+restart of a Linux broker in its own account, which keeps the open vault and the paired browsers (0.99.0; see
+[Broker in its own account](security.md#broker-in-its-own-account-linux-0730)).
 
 On macOS the login session reports screen lock, sleep and wake (`lock_event_sources.macos`). A macOS broker in its own
 account (0.87.0) runs outside that session: `akdbx lock-watch`, which the desktop user runs, reports them to it.

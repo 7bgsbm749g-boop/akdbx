@@ -12,7 +12,6 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.*
-import org.akdbx.provider.BrokerLink
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -20,9 +19,7 @@ internal val networking = Executors.newSingleThreadExecutor()
 
 class MainActivity : Activity() {
     private lateinit var page: LinearLayout
-    private var link: BrokerLink? = null
-    private var starting = false
-    private var awaitingSettings = false
+    private var version = 0
     private val Int.dp get() = (this * resources.displayMetrics.density).toInt()
 
     override fun onCreate(state: Bundle?) {
@@ -41,18 +38,14 @@ class MainActivity : Activity() {
         home()
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (awaitingSettings) {
-            awaitingSettings = false
-            link?.let { pairing(it) }
-        } else if (AssistanceService.current?.active == true) {
-            header("Session active")
-            button("Stop assistance") { AssistanceService.current?.stop(); home() }
-        } else if (!starting && link == null) home()
+    // The session and the accessibility setting change while another app is in front.
+    override fun onRestart() {
+        super.onRestart()
+        home()
     }
 
     private fun header(title: String) {
+        version++
         page.removeAllViews()
         page.addView(ImageView(this).apply {
             setImageResource(R.drawable.wordmark)
@@ -86,10 +79,49 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10.dp })
     }
 
+    /** Shows [title] during [task], then its result unless the user left that page. */
+    private fun <T> work(title: String, task: () -> T, done: (Result<T>) -> Unit) {
+        header(title)
+        val current = version
+        networking.execute {
+            val result = runCatching(task)
+            runOnUiThread { if (!isDestroyed && !isFinishing && current == version) done(result) }
+        }
+    }
+
     private fun home(message: String = "") {
-        link = null
+        val service = AssistanceService.current
+        if (service?.active == true) {
+            header("Session active")
+            text("Your agent can see and use the app that you chose.")
+            button("Stop session") { service.stop(); home() }
+            return
+        }
+        val broker = BrokerLink.load(this) ?: return connect(message)
         header("Remote assistance")
-        text("Let a paired agent request taps and scrolling in one app. You choose the app and approve each action.")
+        if (message.isNotEmpty()) text(message, 17)
+        text("Your paired agent can see one app and tap and scroll in it. You choose the app and allow each session once.")
+        if (service == null) {
+            text("Accessibility access", 18)
+            text(getString(R.string.disclosure))
+            button("Open accessibility settings") {
+                runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    .onFailure { text("Open Accessibility in Android settings.") }
+            }
+        } else button("Choose an app") { choose(broker) }
+        text("Broker", 18)
+        text(broker.origin)
+        button("Show device code", false) { pairing(broker) }
+        button("Forget this broker", false) { BrokerLink.forget(this); home() }
+        if (service != null) button("Turn off accessibility access", false) {
+            service.disableSelf()
+            home("Accessibility access is off.")
+        }
+    }
+
+    private fun connect(message: String) {
+        header("Remote assistance")
+        text("Let a paired agent see one app and tap and scroll in it. You choose the app and allow each session once.")
         if (message.isNotEmpty()) text(message, 17)
         text("Broker address", 18)
         val address = EditText(this).apply {
@@ -103,51 +135,29 @@ class MainActivity : Activity() {
         }
         button("Get device code") {
             val origin = address.text.toString().trim()
-            header("Checking broker…")
-            starting = true
-            networking.execute {
-                val result = runCatching { BrokerLink.discover(origin, assistance = true) }
-                runOnUiThread {
-                    starting = false
-                    if (!isDestroyed && !isFinishing) result.fold(::pairing) {
-                        home("Could not connect. Check the address and certificate.")
-                    }
-                }
+            work("Checking broker…", { BrokerLink.discover(this, origin) }) { result ->
+                result.fold(::pairing) { connect("Could not connect. Check the address and certificate.") }
             }
         }
-        text("How it works", 18)
-        text("Use the public HTTPS address only. Keep the private unlock link on your computer.")
-        text("Remote has no vault access. Each session lasts up to five minutes and ends when you stop it or lock the device.")
+        text("Use the public HTTPS address only. Keep the private unlock link on your computer. Remote has no vault access.")
     }
 
     private fun pairing(broker: BrokerLink) {
-        link = broker
         header("Pair Remote")
         text(broker.origin)
         text(broker.code.chunked(4).joinToString(" "), 18).typeface = Typeface.MONOSPACE
-        text("On the broker computer, run this command and approve the matching code on the private page.")
-        text("akdbx android remote-pair ${broker.code}", 15).typeface = Typeface.MONOSPACE
-        text("Accessibility access", 18)
-        text(getString(R.string.disclosure))
-        button("Open accessibility settings", false) {
-            awaitingSettings = true
-            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                .onFailure { awaitingSettings = false; text("Open Accessibility in Android settings.") }
+        text("On the broker computer, run this command. Open the private page and approve the matching code.")
+        text("akdbx android remote-pair ${broker.code}", 15).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
         }
-        button("Choose an app") {
-            if (AssistanceService.current == null) {
-                Toast.makeText(this, "Enable AKDBX Remote in Accessibility first.", Toast.LENGTH_LONG).show()
-            } else choose(broker)
-        }
-        button("Cancel", false) {
-            AssistanceService.current?.takeUnless { it.active }?.disableSelf()
-            home()
-        }
+        text("The pairing lasts until the vault locks or the broker restarts. The code stays the same.")
+        button("Continue") { home() }
     }
 
     private fun choose(broker: BrokerLink) {
         header("Choose one app")
-        text("Selecting an app starts a five-minute session with ${broker.origin}. Only installed user apps appear here.")
+        text("Your agent sees only this app. Installed user apps appear here.")
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = packageManager.queryIntentActivities(launcher, 0).map { it.activityInfo.applicationInfo }
             .distinctBy { it.packageName }.filter {
@@ -156,35 +166,40 @@ class MainActivity : Activity() {
             }.sortedBy { it.loadLabel(packageManager).toString() }
         if (apps.isEmpty()) text("No supported apps found.")
         for (app in apps) {
-            val target = app.packageName
-            button("${app.loadLabel(packageManager)}\n$target", false) {
-                val launch = packageManager.getLaunchIntentForPackage(target)
-                if (launch == null) { choose(broker); return@button }
-                starting = true
-                header("Starting assistance…")
-                networking.execute {
-                    val session = runCatching {
-                        broker.call(JSONObject().put("kind", "remote-start")).getString("session")
-                    }.getOrNull()
-                    runOnUiThread {
-                        starting = false
-                        val service = AssistanceService.current
-                        if (session == null || service == null || !hasWindowFocus() || isDestroyed || isFinishing) {
-                            if (session != null) networking.execute { runCatching { broker.endSession(session) } }
-                            if (isDestroyed || isFinishing) return@runOnUiThread
-                            pairing(broker)
-                            text("Check the pairing approval and Accessibility setting, then try again.", 17)
-                        } else {
-                            link = null
-                            runCatching {
-                                service.begin(broker, session, target)
-                                startActivity(launch)
-                            }.onFailure { service.stop(); home("Could not open this app.") }
-                        }
-                    }
+            val label = app.loadLabel(packageManager).toString()
+            button("$label\n${app.packageName}", false) { allow(broker, app.packageName, label) }
+        }
+        button("Back") { home() }
+    }
+
+    private fun allow(broker: BrokerLink, app: String, label: String) {
+        header("Allow this session?")
+        text("For up to 60 minutes, the agent on ${broker.origin} can see $label and tap and scroll in it. " +
+            "It does not ask again before an action.", 17)
+        text("It sees everything that $label shows, such as messages and account details. Password fields are covered. " +
+            "The session pauses while another app is in front.")
+        text("Select Stop in the bar at the top of the screen, or lock the phone, to end the session.")
+        button("Allow session") {
+            work("Starting session…", { broker.call(JSONObject().put("kind", "remote-start")) }) { result ->
+                val service = AssistanceService.current
+                val launch = packageManager.getLaunchIntentForPackage(app)
+                result.fold({ reply ->
+                    val session = reply.getString("session")
+                    if (service == null || launch == null || !hasWindowFocus()) {
+                        networking.execute { runCatching { broker.endSession(session) } }
+                        home("The session did not start. Try again.")
+                    } else runCatching {
+                        service.begin(broker, session, reply.getLong("seconds"), app, label)
+                        startActivity(launch)
+                    }.onFailure { service.stop(); home("Could not open $label.") }
+                }) { error ->
+                    if (error is Refused) {
+                        pairing(broker)
+                        text("The broker has no active pairing for this phone. Run the command and approve it, then try again.", 17)
+                    } else home("Could not reach the broker. Check the connection and try again.")
                 }
             }
         }
-        button("Back") { pairing(broker) }
+        button("Back", false) { choose(broker) }
     }
 }

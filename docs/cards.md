@@ -191,7 +191,7 @@ card fields once the user approves it (`card_processor_approval_protocol: 1`).
 `akdbx processors approve --origin https://pay.example.com --shop
 CHECKOUT_URL` returns a private page; it writes nothing. The page shows the
 processor's registrable domain in large type, its exact origin and the shop
-where the agent met it. Approve needs the master password, so an agent never
+where the agent met it. Approve needs the vault passkey or master password, so an agent never
 approves its own request. Then one line goes into one vault entry,
 "akdbx: approved payment processors", for every card and every shop; the
 user can read and delete lines there in KeePassXC. It syncs and stays

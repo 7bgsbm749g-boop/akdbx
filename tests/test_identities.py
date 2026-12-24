@@ -310,7 +310,8 @@ def test_field_subset_page_shows_and_stores_only_requested_fields(deployed, caps
     assert IDENTITY['tel'] not in page.decode() + receipt.decode() + captured.out + captured.err
 
 
-@pytest.mark.parametrize('fields', [[], ['phone'], ['tel', 'tel'], 'tel', [1], ['street-address']])
+@pytest.mark.parametrize('fields', [[], ['phone'], ['tel', 'tel'], 'tel', [1], ['street-address'], ['tel-national'],
+                                    ['bday-day'], ['bday-month'], ['bday-year'], ['bday', 'bday']])
 def test_invalid_field_subsets_are_refused(deployed, fields):
     broker = deployed[0]
     assert begin(broker, fields=fields) == {'ok': False, 'error': 'identity operation refused; check label, group and vault readiness'}
@@ -376,6 +377,46 @@ def stored(entry):
 
 def protected(entry, field):
     return entry._element.find(f'./String[Key="{property_key(field)}"]/Value').get('Protected') == 'True'
+
+
+def test_private_birth_date_is_opt_in_protected_and_updated_in_place(deployed, capsys, caplog):
+    broker, typer, path, web = deployed
+    default = begin(broker)
+    assert b'bday' not in field_names(call(web, 'GET', private_path(default))[2])
+    assert post(web, default, bday='2000-02-29')[0] == 400
+    pending = begin(broker, fields=['bday'])
+    assert pending['ok']
+    code, headers, page = call(web, 'GET', private_path(pending))
+    assert code == 200 and headers['Cache-Control'] == 'no-store' and field_names(page) == {b'bday'}
+    assert b'Date of birth' in page and b'name="bday" type="date" autocomplete="off"' in page
+
+    def submit(value, expected):
+        code, _, reply = call(web, 'POST', private_path(pending), urlencode(dict(bday=value, confirmed='yes')))
+        assert code == expected and (not value or value.encode() not in reply)
+
+    for invalid in ('', '1900-02-29', '2023-04-31', '2000-00-01', '0000-01-01', '9999-01-01',
+                    '20000229', '2000-2-29', '29/02/2000', '2000-W09-2', '２０００-02-29', '2000-02-29T00:00'):
+        submit(invalid, 409)
+    assert search(broker)['entries'] == []
+    submit('2000-02-29', 200)
+    submit('2000-02-29', 404)
+    first = reopened(path).find_entries(title=LABEL, first=True)
+    assert protected(first, 'bday') and stored(first) == {'bday': '2000-02-29'}
+    found = search(broker)
+    assert len(found['entries']) == 1 and set(found['entries'][0]) == {'handle', 'group', 'title'}
+    pending = update(broker, found['entries'][0]['handle'], ['bday'])
+    update_page = call(web, 'GET', private_path(pending))[2]
+    assert field_names(update_page) == {b'bday'} and b'2000-02-29' not in update_page
+    submit('2001-02-29', 409)
+    submit('1987-03-09', 200)
+    [current] = reopened(path).find_entries(title=LABEL)
+    assert current.uuid == first.uuid and protected(current, 'bday') and stored(current) == {'bday': '1987-03-09'}
+    assert len(current.history) == 1 and stored(current.history[0]) == stored(first)
+    receipt = broker.dispatch(dict(action='write-status', write_handle=pending['write_handle']))
+    assert receipt == dict(ok=True, state='saved', title=LABEL, group='Web')
+    captured = capsys.readouterr()
+    output = captured.out + captured.err + caplog.text + json.dumps([receipt, found, pending, search(broker)])
+    assert '1987-03-09' not in output and '2000-02-29' not in output and not typer.events
 
 
 def test_update_adds_or_changes_only_the_chosen_fields_and_keeps_history(deployed, capsys, caplog):
@@ -670,6 +711,7 @@ def test_identity_status_advertises_field_purpose_and_the_national_format():
     status = Broker(Vault([]), RecordingTyper()).dispatch(dict(action='ping'))
     assert status['identity_field_purpose_protocol'] == 1
     assert status['identity_tel_formats'] == ['national', 'international']
+    assert status['identity_tel_national_protocol'] == 1
 
 
 class PhoneIdentity(Entry):
@@ -684,7 +726,7 @@ class RecordingTargets:
         self.delivered, self.closed = [], 0
 
     def consume(self, token):
-        return dict(field='tel' if token == 't' * 64 else 'email')
+        return dict(field={'t' * 64: 'tel', 'n' * 64: 'tel-national'}.get(token, 'email'))
 
     def fill(self, pin, value, field, ready, deadline, *, notify_page=False):
         self.delivered.append((field, value))
@@ -724,7 +766,7 @@ def test_fill_formats_only_the_delivered_tel_value(extra, delivered):
     assert broker.vault.entries[0].get_custom_property(property_key('tel')) == IDENTITY['tel']
 
 
-def test_national_format_applies_only_to_tel():
+def test_national_format_refuses_an_email_pin():
     from akdbx.browser_card import failure
     broker = Broker(Vault([PhoneIdentity(uuid='phone', title=LABEL, path=('Web', LABEL))]), RecordingTyper())
     broker.identity_targets = targets = RecordingTargets()
@@ -738,9 +780,39 @@ PIN = ['pin-identity-target', '--page-id', 'P', '--frame-id', 'F', '--top-url', 
        '--frame-url', 'https://shop.example/', '--selector', '#phone', '--field', 'tel']
 CAPS = dict(ok=True, locked=False, identity_protocol=1, identity_delivery='cdp-identity-element-v1',
             identity_browser_configured=True, default_fill_route='cdp')
+NATIONAL_CAPS = CAPS | dict(identity_tel_national_protocol=1, identity_tel_formats=['national', 'international'])
+NATIONAL_FILL = ['fill-identity', '--field', 'tel-national', '--target', 'a' * 64, 'b' * 64]
+BIRTH_CAPS = CAPS | dict(identity_fields_protocol=1, identity_update_protocol=1, identity_bday_protocol=1,
+                         identity_field_purpose_protocol=1)
+BIRTH_FILL = ['fill-identity', '--field', 'bday-day', '--target', 'a' * 64, 'b' * 64]
 
 
 @pytest.mark.parametrize('args, caps, error', [
+    (['create-identity', '--title', LABEL, '--group', 'Web', '--fields', 'bday'],
+     CAPS | dict(identity_fields_protocol=1), 'broker lacks birth date identity'),
+    (['update-identity', '--title', LABEL, '--group', 'Web', '--fields', 'bday,tel', '--', 'a' * 64],
+     BIRTH_CAPS | dict(identity_bday_protocol=True), 'broker lacks birth date identity'),
+    (PIN[:-1] + ['bday-year'], CAPS, 'broker lacks birth date identity'),
+    (BIRTH_FILL, BIRTH_CAPS | dict(identity_bday_protocol=2), 'broker lacks birth date identity'),
+    (PIN[:-1] + ['bday-day', '--field-purpose', 'bday-month'], BIRTH_CAPS, '--field-purpose must name'),
+    (PIN[:-1] + ['bday', '--address-processor'], BIRTH_CAPS, '--address-processor cannot be used'),
+    (PIN[:-1] + ['bday-day', '--phone-digit', '1', '--of-last', '4'], BIRTH_CAPS, '--phone-digit applies only'),
+    (BIRTH_FILL + ['--format', 'national'], BIRTH_CAPS, '--format applies only'),
+    (BIRTH_FILL, BIRTH_CAPS | dict(identity_browser_configured=False, native_field_protocol=1,
+                                  native_field_supported=True, android_devices_configured=True,
+                                  android_fill_modes=['identity']), 'broker has no identity browser profile'),
+    (PIN[:-1] + ['tel-national'], CAPS, 'broker lacks tel-national identity protocol 1'),
+    (NATIONAL_FILL, NATIONAL_CAPS | dict(identity_tel_national_protocol=True), 'broker lacks tel-national'),
+    (NATIONAL_FILL, NATIONAL_CAPS, '--field tel-national needs --format national and --calling-code'),
+    (NATIONAL_FILL + ['--format', 'national'], NATIONAL_CAPS, '--field tel-national needs'),
+    (NATIONAL_FILL + ['--format', 'international', '--calling-code', '44'], NATIONAL_CAPS, '--field tel-national needs'),
+    (NATIONAL_FILL + ['--format', 'national', '--calling-code', '+44'], NATIONAL_CAPS, '--calling-code needs'),
+    (NATIONAL_FILL + ['--format', 'national', '--calling-code', '44'],
+     NATIONAL_CAPS | dict(identity_tel_formats=['international']), 'broker lacks the national tel format'),
+    (NATIONAL_FILL + ['--format', 'national', '--calling-code', '44'],
+     NATIONAL_CAPS | dict(identity_browser_configured=False, native_field_protocol=1, native_field_supported=True),
+     'broker has no identity browser profile'),
+    (PIN[:-1] + ['tel-national', '--phone-digit', '1', '--of-last', '4'], NATIONAL_CAPS, '--phone-digit applies only'),
     (['fill-identity', '--field', 'tel', '--notify-page', '--target', 'a' * 64, '--', 'b' * 64], CAPS,
      'broker lacks identity page notification support'),
     (PIN + ['--field-purpose', 'tel'], CAPS, 'broker lacks identity field purpose protocol 1'),
@@ -769,6 +841,32 @@ def test_cli_refuses_purpose_and_format_options_before_sending(args, caps, error
     assert cli.main(args) == 1
     assert calls == [{'action': 'ping'}]
     assert json.loads(capsys.readouterr().out)['error'].startswith(error)
+
+
+def test_cli_withholds_birth_date_values_and_unsupported_routes(monkeypatch, capsys):
+    from akdbx import identity_cli
+    receipt = dict(ok=True, filled='bday-day', identity_delivery=identity_cli.DELIVERY)
+    for extra in (dict(filled='bday'), dict(identity_delivery=identity_cli.NATIVE_DELIVERY),
+                  dict(identity_delivery=identity_cli.ANDROID_DELIVERY),
+                  dict(identity_delivery=identity_cli.ANDROID_CHROME_DELIVERY),
+                  dict(value='1987-03-09'), dict(ok=False, error='1987-03-09')):
+        responses = iter([BIRTH_CAPS, receipt | extra])
+        monkeypatch.setattr(cli, 'request', lambda *args, **kwargs: next(responses))
+        assert cli.main(BIRTH_FILL) == 2
+        captured = capsys.readouterr()
+        assert not captured.out and 'response withheld' in captured.err and '1987' not in captured.err
+
+
+def test_cli_withholds_a_tel_national_receipt_for_another_field_or_route(monkeypatch, capsys):
+    from akdbx import identity_cli
+    receipt = dict(ok=True, filled='tel-national', identity_delivery=identity_cli.DELIVERY)
+    for extra in (dict(filled='tel'), dict(identity_delivery=identity_cli.NATIVE_DELIVERY),
+                  dict(identity_delivery=identity_cli.ANDROID_DELIVERY), dict(value=IDENTITY['tel'])):
+        responses = iter([NATIONAL_CAPS, receipt | extra])
+        monkeypatch.setattr(cli, 'request', lambda *args, **kwargs: next(responses))
+        assert cli.main(NATIONAL_FILL + ['--format', 'national', '--calling-code', '44']) == 2
+        captured = capsys.readouterr()
+        assert not captured.out and 'response withheld' in captured.err and IDENTITY['tel'] not in captured.err
 
 
 def test_cli_sends_the_purpose_and_format_options(monkeypatch, capsys):
@@ -948,6 +1046,44 @@ class SyntheticPhone(Entry):
 
     def get_custom_property(self, key):
         return {MARKER: 'v1', property_key('tel'): self.tel}.get(key)
+
+
+@pytest.mark.parametrize('saved,code,expected', [
+    ('+44 7000-000000', '44', '7000000000'),
+    ('0044 7000 000000', '44', '7000000000'),
+    ('07000 000000', '44', '7000000000'),
+    ('+39 06 0000 0000', '39', '0600000000'),
+    ('+44 7000 000000', '49', None),
+    ('+44 7000 000000', 44, None),
+    ('+44 7000 000000', '+44', None),
+    ('+44 7000 000000', None, None),
+    ('+44 (0)7000 000000', '44', None),
+    ('+44 07000 000000', '44', None),
+    ('+44 7000 000000 ext 5', '44', None),
+    ('+44 7000\n000000', '44', None),
+    ('7000000000', '44', None),
+    ('07000 000000', '39', None),
+    ('', '44', None),
+])
+def test_tel_national_formats_before_delivery_and_never_changes_the_saved_tel(saved, code, expected, caplog, capsys):
+    from akdbx.browser_card import failure
+    entry = SyntheticPhone(uuid='mobile', title=LABEL, path=('Web', LABEL))
+    entry.tel = saved
+    broker = Broker(Vault([entry]), RecordingTyper())
+    broker.identity_targets = targets = RecordingTargets()
+    handle = search(broker)['entries'][0]['handle']
+    receipt = broker.dispatch(dict(action='fill-identity', identity_protocol=1, handle=handle, target='n' * 64,
+                                   field='tel-national', start_deadline=broker.clock() + 3, format='national',
+                                   calling_code=code))
+    if expected is None:
+        assert receipt == failure(kind='identity') and targets.delivered == []
+    else:
+        assert receipt == dict(ok=True, filled='tel-national', identity_delivery='cdp-identity-element-v1')
+        assert targets.delivered == [('tel-national', expected)]
+    assert entry.tel == saved and targets.closed == 1 and broker._peek(handle) is None
+    output = capsys.readouterr()
+    public = output.out + output.err + caplog.text + json.dumps([receipt, broker.dispatch(dict(action='fill-log'))])
+    assert all(value not in public for value in (saved, expected) if value)
 
 
 @pytest.mark.parametrize('tel, extra, delivered', [

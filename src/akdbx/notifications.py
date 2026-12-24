@@ -378,6 +378,42 @@ class UnlockNotifications:
                 else name.replace('.unlock-blocked', '') + '.quick-unlock')
         return blocked.with_name(name)
 
+    def _approvals_path(self):
+        """The fill budget state (fill_approvals), beside the quick-unlock setups."""
+        quick = self._quick_path()
+        if quick is None:
+            return None
+        name = quick.name
+        return quick.with_name(name.replace('quick-unlock', 'fill-approvals', 1) if 'quick-unlock' in name
+                               else name + '.fill-approvals')
+
+    def fill_approvals_available(self) -> bool:
+        return self._approvals_path() is not None and self.unlock_block_folder_problem() is None
+
+    def load_fill_approvals(self):
+        """The saved fill budget state; None without a file. ValueError for an untrusted or malformed file."""
+        path = self._approvals_path()
+        if path is None:
+            return None
+        data = self._load_quick(path)
+        if data is _MISSING:
+            return None
+        if not isinstance(data, dict):
+            raise ValueError('invalid fill approval state')
+        return data
+
+    def save_fill_approvals(self, data: dict) -> None:
+        path = self._approvals_path()
+        if path is None:
+            raise OSError('fill approvals need a private state folder')
+        if len(json.dumps(data).encode()) > MAX_STATE_FILE:
+            raise OSError('the fill approval state does not fit in one file')
+        with self._lock:
+            try:
+                self._write(path, data, create=True)
+            except RuntimeError:
+                raise OSError('the fill approval state folder cannot be trusted') from None
+
     def quick_unlock_available(self) -> bool:
         # A folder that cannot hold the block cannot hold the setups either.
         return self._quick_path() is not None and self.unlock_block_folder_problem() is None

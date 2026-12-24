@@ -26,7 +26,7 @@ from urllib.parse import urlencode, urlsplit
 
 import pytest
 
-from akdbx import page_results, persistence, portal, web_unlock
+from akdbx import fill_approvals, page_results, persistence, portal, web_unlock
 from akdbx.broker import Broker, open_vault_with_password
 from akdbx.page_results import KEEP, KEEP_SECONDS, PageResults
 from akdbx.web_unlock import RESULT_ROUTES, start_unlock_server
@@ -468,6 +468,10 @@ def test_every_route_of_the_page_script_keeps_its_replies(deployed, app_vault, t
     importer = page(begin_totp(broker)).replace('/totp?', '/totp/import?')
     assert '<form method="post" action="/totp/import?token=' in send(socket, 'GET', importer)[2]
     routes.add('/totp/import')
+    # The fill approval pages (0.91.0): the master password form of /approver is the pairing form above under
+    # its own route, and the passkey buttons of the setup and approval pages post to the route their page names.
+    assert 'request(button.getAttribute("data-action") + "?token=" + encodeURIComponent(token), fields)' in portal.SCRIPT
+    routes.update({fill_approvals.APPROVER_ROUTE, fill_approvals.SETUP_ROUTE, fill_approvals.APPROVE_ROUTE})
     locked = Broker(None, RecordingTyper())
     unlock_socket = tmp_path / 'private' / 'locked.sock'
     database = tmp_path / 'locked.kdbx'

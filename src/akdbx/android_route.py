@@ -90,7 +90,8 @@ SEVERAL_PAGES = ('this app shows more than one focused web page in its debugging
                  'inspect --device NAME" to list them, then pin with --page from the page whose site is the sign-in')
 SEVERAL_PAGES_NOTE = ('this app shows more than one focused web page; each is listed under "pages" with its site; run '
                       '"akdbx android inspect --device NAME --page PAGE" for the sign-in page\'s fields, then pin with --page')
-APPROVE_APP = 'ask the user to approve this app for this login: "akdbx android approve-app" gives a private page'
+APPROVE_APP = ('check android_app_approvals in "akdbx search" for this login, package and signer first. '
+               'If missing, use "akdbx android approve-app"')
 # The app controls its own web view (it can load any page under any address and
 # read its fields), so a page's address proves the app only when the site's
 # Digital Asset Links name this app and signing certificate.
@@ -772,15 +773,9 @@ KEY_PROOF = r"""(function(guard, field, mode, url) {
   return {focused: !!valid(), node: () => field, points() {
     if (!valid()) return [];
     if (mode !== 'read') return [guard.geometry()];
-    // Match the read guard's visibility probes for every rendered text line.
-    let rects;
-    if (field instanceof HTMLInputElement) {
-      rects = [field.getBoundingClientRect()];
-    } else {
-      const range = document.createRange();
-      range.selectNodeContents(field);
-      rects = Array.from(range.getClientRects());
-    }
+    // The read guard's probes for text that is all on screen. Text cut off by its box
+    // or under a layer with the same text passes that guard but refuses here.
+    const rects = guard.lines();
     if (rects.length > 16) return [];
     return rects.flatMap(r => [r.left + 1, r.left + r.width / 2, r.right - 1].map(x =>
       ({rootX: x + scrollX, rootY: r.top + r.height / 2 + scrollY})));
@@ -1653,7 +1648,7 @@ class AndroidTargets:
         if mode not in MODES:
             raise AndroidError('unsupported Android pin mode')
         from .cards import FILL_FIELDS as CARD_FIELDS
-        from .identities import FILL_FIELDS as IDENTITY_FIELDS
+        from .identities import ANDROID_FILL_FIELDS as IDENTITY_FIELDS
         if mode in ('card', 'identity'):
             if request.get('purpose') not in (CARD_FIELDS if mode == 'card' else IDENTITY_FIELDS):
                 raise AndroidError('select a supported field with --purpose')
@@ -1671,6 +1666,8 @@ class AndroidTargets:
             if page_key is not None:
                 raise AndroidError('--page is for an app web view; Chrome chooses the page by its address bar')
             return self._chrome_pin(request, mode, device, adb, context)
+        if request.get('purpose') == 'tel-national':
+            raise AndroidError('tel-national requires a Chrome page with the matching autocomplete token')
         if context['package'] == CHROME_PACKAGE:
             raise AndroidError('Chrome is not in a tab or Custom Tab, or is not signed by Google')
         if (context['package'] == GMS_PACKAGE and context['activity'] == GMS_SIGN_IN_ACTIVITY

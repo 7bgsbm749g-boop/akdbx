@@ -19,6 +19,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    # macOS runners are scarce: every macOS job waits for this answer and is skipped without a macOS change.
+    name: Look for macOS changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.macos.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: macos
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: python3 tools/ci_macos.py
   android-provider:
     name: Android credential provider
     runs-on: ubuntu-24.04
@@ -57,10 +73,11 @@ jobs:
 
   firefox-extension-browser:
     name: Firefox ${{ matrix.firefox }} extension (${{ matrix.os }})
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15]
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["ubuntu-24.04", "windows-latest", "macos-15"]' || '["ubuntu-24.04", "windows-latest"]') }}
         firefox: ['161.0']
         include:
           - os: ubuntu-24.04
@@ -144,6 +161,8 @@ jobs:
           path: ${{ runner.temp }}/firefox.xml
   macos-broker:
     name: Native macOS broker
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -166,7 +185,7 @@ jobs:
         run: python -m pytest -q -rs tests/test_site_access.py tests/test_profile_reset.py --basetemp="$RUNNER_TEMP/sa"
       - name: Darwin IPC, TLS, encrypted persistence, and extension contract
         run: >-
-          python -m pytest -q -rs tests/test_macos_native.py tests/test_protocol.py
+          python -m pytest -q -rs tests/test_macos_native.py tests/test_protocol.py tests/test_cdp_handoff.py
           tests/test_local_https.py tests/test_extension_route.py tests/test_firefox_signing.py tests/test_hardware_key.py
           tests/test_ssh_agent.py
           --basetemp="${{ runner.temp }}/m"
@@ -221,6 +240,19 @@ jobs:
             tests/test_notifications.py::test_verified_https_delivery_and_redirect_refusal \
             tests/test_sms.py::test_https_intake_from_a_shortcut_and_twilio \
             tests/test_sms.py::test_https_intake_refuses_wrong_token_host_origin_method_and_body \
+            tests/test_sms.py::test_shortcut_state_allows_a_full_length_filename \
+            tests/test_sms.py::test_equivalent_state_names_share_a_writer_lock \
+            tests/test_sms.py::test_state_filename_only_needs_to_encode_as_spelled \
+            tests/test_sms.py::test_independent_state_files_allow_lock_like_names \
+            tests/test_sms.py::test_state_writer_refuses_a_file_replaced_between_open_and_lock \
+            tests/test_sms.py::test_successful_state_save_needs_no_cleanup \
+            tests/test_sms.py::test_published_state_stays_active_when_finishing_the_save_fails \
+            tests/test_sms.py::test_failed_file_sync_preserves_the_active_registration \
+            tests/test_sms.py::test_failed_first_state_save_leaves_no_empty_registry \
+            tests/test_sms.py::test_receipt_and_source_edits_cannot_replace_each_others_writes \
+            tests/test_sms.py::test_configuration_change_can_finish_while_a_receipt_still_reaches_the_inbox \
+            tests/test_sms.py::test_delayed_receipt_keeps_the_newer_saved_time \
+            tests/test_sms.py::test_source_edit_preserves_another_writers_newer_receipt_and_registration \
             tests/test_web_unlock.py::test_tailscale_identity_and_one_time_web_unlock \
             tests/test_import_totp.py::test_host_install_is_explicit_and_refuses_overwrite \
             tests/test_import_totp.py::test_host_install_records_invoked_script_without_path_lookup \
@@ -254,7 +286,7 @@ jobs:
       - env:
           AKDBX_TEST_FOREIGN_UID: '1'  # Android: a foreign adb server gets zero bytes.
           AKDBX_REQUIRE_XVFB: '1'  # The X11 key-event transport and window-pin SMS fills on real Xvfb windows must not skip.
-        run: python -m pytest -q tests/test_vault_lock.py tests/test_protocol.py tests/test_cdp_handoff.py tests/test_cli.py tests/test_memory_guard.py tests/test_fill_log.py tests/test_broker.py tests/test_writes.py tests/test_write_notifications.py tests/test_web_unlock.py tests/test_totp.py tests/test_target.py tests/test_target_guards.py tests/test_password_frames_policy.py tests/test_additional_urls.py tests/test_cross_site_urls.py tests/test_card_processor_lists.py tests/test_slow_work.py tests/test_page_results.py tests/test_save_secret.py tests/test_secret_sinks.py tests/test_firefox_signing.py tests/test_generated_native_clock.py tests/test_windows_target.py tests/test_windows_unlock.py tests/test_local_https.py tests/test_mobile.py tests/test_windows_native.py tests/test_extension_route.py tests/test_relay.py tests/test_relay_integration.py tests/test_setup.py tests/test_page_url_file.py tests/test_broker_identity.py tests/test_browser_slots.py tests/test_extension_launcher.py tests/test_pairing_notifications.py tests/test_android_route.py tests/test_android_app_approval.py tests/test_android_lifecycle.py tests/test_android_emulator.py tests/test_entry_organize.py tests/test_entry_edit.py tests/test_unlock_keys.py tests/test_quick_unlock.py tests/test_entry_creation.py tests/test_write_readiness.py tests/test_sms.py tests/test_sms_reading.py tests/test_sms_real_formats.py tests/test_sms_notifications.py tests/test_page_lifetime.py tests/test_passkeys.py tests/test_passkey_window.py tests/test_site_access.py tests/test_profile_reset.py tests/test_ssh_agent.py tests/test_release_ci.py tests/test_isolated_broker_macos.py --basetemp="${{ runner.temp }}/akdbx-tests"
+        run: python -m pytest -q tests/test_vault_lock.py tests/test_restart_handoff.py tests/test_protocol.py tests/test_cdp_handoff.py tests/test_cli.py tests/test_memory_guard.py tests/test_fill_log.py tests/test_broker.py tests/test_writes.py tests/test_write_notifications.py tests/test_web_unlock.py tests/test_totp.py tests/test_target.py tests/test_target_guards.py tests/test_password_frames_policy.py tests/test_additional_urls.py tests/test_cross_site_urls.py tests/test_card_processor_lists.py tests/test_slow_work.py tests/test_page_results.py tests/test_save_secret.py tests/test_secret_sinks.py tests/test_namecheap.py tests/test_firefox_signing.py tests/test_generated_native_clock.py tests/test_windows_target.py tests/test_windows_unlock.py tests/test_local_https.py tests/test_mobile.py tests/test_android_attestation.py tests/test_windows_native.py tests/test_extension_route.py tests/test_relay.py tests/test_relay_integration.py tests/test_setup.py tests/test_page_url_file.py tests/test_broker_identity.py tests/test_browser_slots.py tests/test_extension_launcher.py tests/test_pairing_notifications.py tests/test_android_route.py tests/test_android_app_approval.py tests/test_android_lifecycle.py tests/test_android_emulator.py tests/test_entry_organize.py tests/test_entry_edit.py tests/test_unlock_keys.py tests/test_quick_unlock.py tests/test_entry_creation.py tests/test_write_readiness.py tests/test_sms.py tests/test_sms_reading.py tests/test_sms_real_formats.py tests/test_sms_notifications.py tests/test_page_lifetime.py tests/test_passkeys.py tests/test_passkey_window.py tests/test_site_access.py tests/test_profile_reset.py tests/test_ssh_agent.py tests/test_release_ci.py tests/test_isolated_broker_macos.py tests/test_isolate_macos.py --basetemp="${{ runner.temp }}/akdbx-tests"
       # A real broker in a second system account (sudo useradd) serves the runner's user only;
       # sudo akdbx isolate then sets one up from this build's wheel and takes it down again.
       - name: Broker in its own account
@@ -411,6 +443,8 @@ jobs:
     # Test folders are under $HOME: the CDP endpoint check refuses a profile below
     # a folder that other accounts can write.
     name: Chromium extension (macos-15)
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15
     timeout-minutes: 20
     env:
@@ -475,7 +509,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce here; the release install job still checks macOS.
+        # The release install job also checks macOS when the release has a macOS change.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -579,12 +613,38 @@ jobs:
             ${{ runner.temp }}/akdbx-windows.xml
             ${{ runner.temp }}/edge-cdp.xml
             ${{ runner.temp }}/qr-capture.xml
+  linux-isolated-older-systemd:
+    # systemd 249: no $FDSTORE and no FileDescriptorStorePreserve=; the restart hand-off uses the unit's marker.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[test]'
+      - run: systemctl --version | head -1
+      # /usr/bin/python3 is 3.10 here; isolate needs a root-owned Python 3.11 or newer.
+      - run: sudo apt-get update && sudo apt-get install -y python3.11 python3.11-venv
+      - name: sudo akdbx isolate, a restart that keeps the session, and --undo
+        env:
+          AKDBX_TEST_ISOLATED: '1'
+          AKDBX_REQUIRE_ISOLATED: '1'
+          AKDBX_TEST_ISOLATE_PYTHON: /usr/bin/python3.11
+        run: |
+          python -m pip wheel . --no-deps -w "${{ runner.temp }}/akdbx-wheel"
+          export AKDBX_TEST_WHEEL="$(ls "${{ runner.temp }}"/akdbx-wheel/akdbx-*.whl)"
+          python -m pytest -q -rs tests/test_isolate.py::test_isolate_and_undo_on_a_real_system tests/test_restart_handoff.py --basetemp="${{ runner.temp }}/akdbx-isolated"
   macos-isolated:
     # A real broker in a hidden second account: the job adds an account and writes the trust file in
     # /private/etc/akdbx, which only a disposable runner may do.
     name: macOS broker in its own account
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -593,6 +653,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -e '.[test]'
+      # Before the root install below, which leaves a build folder in the checkout that only root can change.
+      - name: This build's wheel for akdbx isolate
+        run: python -m pip wheel . --no-deps -w "$RUNNER_TEMP/akdbx-wheel"
       # The broker account cannot enter the runner's home, where this Python is: it gets a Python and the
       # dependencies in a root-owned folder that it can read, as an administrator installs one for it.
       - name: A Python for the broker account
@@ -609,8 +672,28 @@ jobs:
         env:
           AKDBX_TEST_ISOLATED: '1'
         run: python -m pytest -q -rs tests/test_isolated_broker_macos.py --basetemp="$RUNNER_TEMP/iso" --junitxml="$RUNNER_TEMP/macos-isolated.xml"
+      # sudo akdbx isolate needs a Python whose files only root can change: the python.org installer, then its
+      # framework made root's only (the installer lets the admin group change it).
+      - name: A root-owned Python for akdbx isolate
+        if: ${{ !cancelled() }}
+        run: |
+          curl --fail --location --max-time 300 --max-filesize 134217728 --output "$RUNNER_TEMP/python.pkg" \
+            https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg
+          echo "8373e58da4ea146b3eb1c1f9834f19a319440b6b679b06050b1f9ee3237aa8e4  $RUNNER_TEMP/python.pkg" | shasum -a 256 --check
+          sudo installer -pkg "$RUNNER_TEMP/python.pkg" -target /
+          sudo "/Applications/Python 3.12/Install Certificates.command"
+          sudo chown -R root:wheel /Library/Frameworks/Python.framework
+          sudo chmod -R go-w /Library/Frameworks/Python.framework
+      - name: sudo akdbx isolate, a second run, the lock watch and --undo
+        if: ${{ !cancelled() }}
+        env:
+          AKDBX_TEST_ISOLATED: '1'
+          AKDBX_TEST_PYTHON: /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12
+        run: |
+          export AKDBX_TEST_WHEEL="$(ls "$RUNNER_TEMP"/akdbx-wheel/akdbx-*.whl)"
+          python -m pytest -q -rs tests/test_isolate_macos.py --basetemp="$RUNNER_TEMP/isolate" --junitxml="$RUNNER_TEMP/macos-isolate.xml"
       - name: Require every macOS isolated case to run
-        run: python -c 'import sys, xml.etree.ElementTree as E; cases = E.parse(sys.argv[1]).findall(".//testcase"); sys.exit(not cases or any(c.find("skipped") is not None for c in cases))' "$RUNNER_TEMP/macos-isolated.xml"
+        run: python -c 'import sys, xml.etree.ElementTree as E; runs = [E.parse(path).findall(".//testcase") for path in sys.argv[1:]]; sys.exit(any(not cases or any(c.find("skipped") is not None for c in cases) for cases in runs))' "$RUNNER_TEMP/macos-isolated.xml" "$RUNNER_TEMP/macos-isolate.xml"
   windows-isolated:
     # A real broker in its own account: the job creates local accounts and writes the trust file under
     # Program Files, which only a disposable runner may do.

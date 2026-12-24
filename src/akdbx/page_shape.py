@@ -6,8 +6,8 @@ read, geometry, its ancestors, the other controls of its form, the hit test at
 its centre, and the named reasons (field_rules.DIAGNOSE) a pin would give. It
 never reads a value, and the only page text it keeps is a label attribute
 (``aria-label``). ARIA attributes that hold a value (``aria-valuenow``,
-``aria-valuetext``) are never kept, and attribute values that look like an
-email address or a long number are replaced. It returns origins, never a full
+``aria-valuetext``) are never kept. Free text with email addresses or
+numbers is redacted even on surrounding controls. It returns origins, never a full
 URL: a page or frame address can hold a private token. A page or frame that
 no longer shows the requested URL gives its reason and no shape. It runs on
 the CDP route only, reads no vault data and works while the vault is locked.
@@ -18,10 +18,12 @@ read it; raw captures belong in the evidence store, not in Git.
 from __future__ import annotations
 
 import json
+import re
 from urllib.parse import urlsplit
 
 from . import browser_slots, card_hit_test, card_processor
-from .field_rules import DIAGNOSE
+from .field_rules import DIAGNOSE, IDENTITY_FIELDS
+from .identities import BDAY_FIELDS
 
 PROTOCOL = 1
 KINDS = ('username', 'password', 'card', 'identity', 'code')
@@ -34,16 +36,20 @@ ATTRIBUTES = ('id', 'name', 'type', 'autocomplete', 'role', 'data-testid', 'maxl
 STYLES = ('display', 'visibility', 'opacity', 'position', 'transform', 'clip-path', 'filter', 'mask-image',
           'overflow', 'pointer-events', 'z-index', 'content-visibility', 'width', 'height')
 
-SCRIPT = r"""(selector, frameURL) => {
+SCRIPT = r"""(selector, frameURL, birth) => {
   // The document the broker checked, in the same call that reads it: a page that navigated meanwhile is not read.
   if (location.href !== frameURL) return {changed: true, top: window === window.top};
   const ATTRIBUTES = __ATTRIBUTES__, STYLES = __STYLES__;
-  // A value that may be personal (an email address, a long number) is not kept.
-  const clean = value => /@|[0-9]{6,}/.test(value) ? '[redacted]' : value.slice(0, 128);
   function node(el) {
     const attributes = {};
     for (const a of Array.from(el.attributes).slice(0, 64)) {
-      if (ATTRIBUTES.includes(a.name)) attributes[a.name] = clean(a.value);
+      // Date widgets can repeat a short number in a label, id or other
+      // attribute. Keep only fixed control vocabulary in a birth date shape.
+      if (birth && !(['type','role','inputmode','autocomplete'].includes(a.name) &&
+          /^(date|number|text|tel|hidden|spinbutton|textbox|group|numeric|on|off|bday(-day|-month|-year)?)$/i.test(a.value)))
+        continue;
+      // Truncation can remove the character that identifies a private label.
+      if (ATTRIBUTES.includes(a.name)) attributes[a.name] = a.value.length > 128 ? '[redacted]' : a.value;
     }
     const s = getComputedStyle(el), r = el.getBoundingClientRect(), style = {};
     for (const p of STYLES) style[p] = s.getPropertyValue(p).slice(0, 128);
@@ -69,6 +75,45 @@ SCRIPT = r"""(selector, frameURL) => {
 
 class ShapeError(Exception):
     pass
+
+
+def _attribute(name, value):
+    # A date widget can repeat even a single day in a neighbouring control's
+    # attributes. Only structural numbers and fixed field tokens survive.
+    if '@' in value:
+        return '[redacted]'
+    if not re.search(r'\d', value) or name in ('maxlength', 'tabindex') and re.fullmatch(r'-?[0-9]{1,5}', value):
+        return value
+    if name == 'autocomplete':
+        tokens = re.findall(r'[^\t\n\f\r ]+', value)
+        if tokens[0].lower().startswith('section-') and re.search(r'\d', tokens[0]):
+            tokens[0] = 'section-redacted'
+        if all(not re.search(r'\d', token) or token.lower() in IDENTITY_FIELDS for token in tokens):
+            return ' '.join(tokens)
+    return '[redacted]'
+
+
+def sanitize(shape):
+    """Filter each node before returning a shape and before printing a legacy broker's reply."""
+    if shape is None:
+        return True
+    if not isinstance(shape, dict) or any(not isinstance(shape.get(k, []), list) for k in ('ancestors', 'form')):
+        return False
+    for node in (shape.get('target'), shape.get('hit'), *shape.get('ancestors', []), *shape.get('form', [])):
+        if node is None or node == 'target':
+            continue
+        if not isinstance(node, dict) or not isinstance(node.get('attributes'), dict):
+            return False
+        node['attributes'] = {name: _attribute(name, value) for name, value in node['attributes'].items()
+                              if name in ATTRIBUTES and isinstance(value, str)}
+        # A computed filter, clip or mask URL can contain a private query
+        # even when none of the element's attributes contain that text.
+        if 'style' in node:
+            if not isinstance(node['style'], dict):
+                return False
+            node['style'] = {name: '[redacted]' if 'url(' in value.lower() else value
+                             for name, value in node['style'].items() if name in STYLES and isinstance(value, str)}
+    return True
 
 
 class _Unread(Exception):
@@ -199,6 +244,7 @@ def capture(cards, request):
             or any(not isinstance(request.get(k), str) or not 0 < len(request[k]) <= 4096
                    for k in ('page_id', 'frame_id', 'selector', 'field', 'top_url', 'frame_url'))
             or 'field_purpose' in request and request['field_purpose'] != request['field']
+            or 'field_purpose' in request and request['kind'] == 'identity' and request['field'] == 'tel-national'
             or 'allow_autocomplete_off' in request and (request['allow_autocomplete_off'] is not True
                                                         or 'field_purpose' not in request)):
         raise ShapeError()
@@ -251,7 +297,7 @@ def capture(cards, request):
                 if 'exceptionDetails' in result:
                     raise ShapeError()
                 return result.get('result', {}).get('value')
-            shape = run(SCRIPT, [request['selector'], request['frame_url']])
+            shape = run(SCRIPT, [request['selector'], request['frame_url'], request['field'] in BDAY_FIELDS])
             if not isinstance(shape, dict):
                 raise ShapeError()
             if shape.get('changed') is True:
@@ -282,6 +328,8 @@ def capture(cards, request):
             shape = None
     finally:
         cdp.close()
+    if not sanitize(shape):
+        raise ShapeError()
     return dict(ok=True, shape=shape, reasons=list(dict.fromkeys(found))[:32],
                 frame_origin=_origin(request['frame_url']), top_origin=_origin(request['top_url']))
 

@@ -55,6 +55,7 @@ nav:
     - How it works: how-it-works.md
     - Platforms: platforms.md
     - Security model: security.md
+    - Fill budget and approvals: fill-approvals.md
     - Agent contract: agent-contract.md
   - Vault access:
     - Unlock your vault: unlock.md

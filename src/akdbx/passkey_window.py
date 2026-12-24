@@ -42,7 +42,7 @@ import json
 import secrets
 import threading
 
-from .versions import live_entries
+from .versions import _in_groups, live_entries
 from .passkeys import (CREDENTIAL_ID, DELIVERY, FLAG_BE, FLAG_BS, GENERATED_USER_ID, KPXC_USERNAME, MAX_REQUEST,
                        PRIVATE_KEY, PROTECTED, RELYING_PARTY, TAG, USER_HANDLE, USERNAME, B64URL, Refusal, assertion,
                        configured, parse_create, parse_get, pending, registration, stored, unb64url)
@@ -320,15 +320,19 @@ class PasskeyWindow:
                          current.private_key_pem, current.user_handle if B64URL.fullmatch(current.user_handle) else '',
                          be=current.be, bs=current.bs)
 
-    def _save(self, request, index, *, entry_origin=None):
+    def _save(self, request, index, *, entry_origin=None, groups=()):
+        """groups: the uuids of the groups a limited phone may use; the first one gets a new passkey."""
         from .persistence import SaveError
-        from .writes import WriteError, _append_entry, _entry_changed_at, group_for
+        from .writes import WriteError, _append_entry, _entry_changed_at, group_by_uuid, group_for
         label, uuid, values = request.candidates[index]
         parsed, broker = request.parsed, self.broker
         broker.writes._require_available()
         # After the person chose akdbx, as an authenticator checks it: the vault already holds a credential
-        # that the site excluded (the account has it), so this one is not made.
+        # that the site excluded (the account has it), so this one is not made. A phone limited to groups
+        # holds only the credentials in them.
         for entry in live_entries(broker.vault):
+            if groups and not _in_groups(entry, groups):
+                continue
             found = stored(entry)
             if found is not None and found.rp_id == parsed['rp_id']:
                 try:
@@ -365,7 +369,8 @@ class PasskeyWindow:
                 created = {}
 
                 def mutate(candidate):
-                    entry = _append_entry(candidate, group_for(candidate, ''),
+                    destination = group_by_uuid(candidate, groups[0]) if groups else group_for(candidate, '')
+                    entry = _append_entry(candidate, destination,
                                           dict(title=label['title'], username=parsed['username'], url=entry_origin or request.origin), '')
                     write(entry)
                     created['uuid'] = entry.uuid

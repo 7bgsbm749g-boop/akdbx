@@ -5,6 +5,7 @@ import os
 import stat
 import threading
 import time
+from contextlib import contextmanager
 from http.client import HTTPSConnection
 from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
@@ -154,6 +155,360 @@ def test_sources_keep_only_a_token_hash_in_a_private_file(inbox, tmp_path):
         inbox.add_source('other', 'carrier-pigeon')
 
 
+def test_restart_keeps_the_latest_receipt_time_but_no_text_or_test_state(inbox):
+    token = inbox.add_source('iphone', 'shortcut')
+    inbox.receive(token, 'Example', 'Your test code is 482913')
+    other = inbox.add_source('other', 'twilio')
+    before = json.loads(inbox.path.read_text())['sources']
+    inbox.receive(other, '', 'Your test code is 482913')
+    assert json.loads(inbox.path.read_text())['sources'] == before
+    key = inbox.new_test_page('iphone')
+    inbox.test_clock.now += 30
+    inbox.receive(token, 'Example', 'Your OTP is 771204')
+    latest = inbox.list_sources()[0]['last_received']
+    assert latest != before[0]['last_received']
+    assert json.loads(inbox.path.read_text()) == dict(
+        version=1, sources=[dict(before[0], last_received=latest), before[1]])
+    restarted = SmsInbox(inbox.path)
+    assert restarted.source_for(other).kind == 'twilio'
+    assert restarted.source_for(token).last_received == latest
+    assert restarted.source_for(token).last_result is None
+    assert restarted.wait() == [] and restarted.setup(key) is None
+    assert restarted.receive(token, 'Example', 'Your test code is 482913') == 'kept'
+
+
+def test_receipt_cannot_restore_a_removed_source_or_overwrite_a_newer_configuration(inbox):
+    token = inbox.add_source('iphone', 'shortcut')
+    other = inbox.add_source('other', 'twilio')
+    updated = SmsInbox(inbox.path)
+    updated.remove_source('other')
+    updated.add_source('new', 'webhook')
+    inbox.receive(token, '', '')
+    saved = SmsInbox(inbox.path)
+    assert saved.source_for(other) is None and 'new' in saved.sources
+    assert saved.source_for(token).last_received == inbox.source_for(token).last_received
+    updated.add_source('iphone', 'shortcut', replace=True)
+    before = inbox.path.read_bytes()
+    inbox.test_clock.now += 1
+    inbox.receive(token, '', '')
+    assert inbox.path.read_bytes() == before
+    inbox.path.unlink()
+    inbox.test_clock.now += 1
+    inbox.receive(token, '', '')
+    assert not inbox.path.exists()
+
+
+def test_delayed_receipt_keeps_the_newer_saved_time(inbox):
+    token = inbox.add_source('iphone', 'shortcut')
+    delayed = SmsInbox(inbox.path, wall_clock=lambda: inbox.wall_clock() - 5)
+    inbox.receive(token, '', '')
+    latest = inbox.source_for(token).last_received
+    assert delayed.receive(token, '', '') == 'dropped'
+    assert delayed.source_for(token).last_received < latest
+    assert SmsInbox(inbox.path).source_for(token).last_received == latest
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX state files use a shorter temporary name')
+def test_shortcut_state_allows_a_full_length_filename(tmp_path):
+    limit = os.pathconf(tmp_path, 'PC_NAME_MAX')
+    if not 128 <= limit <= 4096:
+        pytest.skip('no suitable filename limit on this filesystem')
+    inbox = SmsInbox(tmp_path / ('s' * limit))
+    token = inbox.add_source('iphone', 'shortcut')
+    inbox.receive(token, '', '')
+    saved = SmsInbox(inbox.path)
+    assert saved.source_for(token).last_received == inbox.source_for(token).last_received
+    saved.remove_source('iphone')
+    assert not SmsInbox(inbox.path).sources
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX state file locking')
+def test_equivalent_state_names_share_a_writer_lock(tmp_path):
+    inbox = SmsInbox(tmp_path / 'Téléphone.json')
+    token = inbox.add_source('iphone', 'shortcut')
+    alias = tmp_path / 'TE\u0301LE\u0301PHONE.JSON'
+    if not alias.exists():
+        # On a case-sensitive volume, give both writers the same file up
+        # to the first replacement. No replacement should happen in the lock.
+        os.link(inbox.path, alias)
+    assert alias.samefile(inbox.path)
+    editor = SmsInbox(alias)
+    with inbox._state_writer():
+        with pytest.raises(SmsError, match='not saved'):
+            editor.add_source('iphone', 'shortcut', replace=True)
+    assert editor.source_for(token) is not None
+    assert SmsInbox(inbox.path).source_for(token) is not None
+    rotated = editor.add_source('iphone', 'shortcut', replace=True)
+    assert SmsInbox(alias).source_for(rotated) is not None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX filesystem encoding')
+def test_state_filename_only_needs_to_encode_as_spelled(tmp_path, monkeypatch):
+    def latin1(path):
+        value = os.fspath(path)
+        return value if isinstance(value, bytes) else value.encode('latin-1', 'surrogateescape')
+
+    inbox = SmsInbox(tmp_path / 'Téléphone.json')
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'fsencode', latin1)
+        token = inbox.add_source('iphone', 'shortcut')
+        inbox.receive(token, '', '')
+        saved = SmsInbox(inbox.path)
+        assert saved.source_for(token).last_received == inbox.source_for(token).last_received
+        rotated = saved.add_source('iphone', 'shortcut', replace=True)
+    assert SmsInbox(inbox.path).source_for(rotated) is not None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX state file locking')
+def test_independent_state_files_allow_lock_like_names(tmp_path):
+    first = SmsInbox(tmp_path / '.sms-sources.lock')
+    second = SmsInbox(tmp_path / 'second.json')
+    one = first.add_source('iphone', 'shortcut')
+    with first._state_writer():
+        two = second.add_source('other', 'webhook')
+        assert second.remove_source('other')
+    assert SmsInbox(first.path).source_for(one) is not None
+    assert SmsInbox(second.path).source_for(two) is None
+    assert set(tmp_path.iterdir()) == {first.path, second.path}
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX state file locking')
+def test_state_writer_refuses_a_file_replaced_between_open_and_lock(inbox, monkeypatch):
+    import fcntl
+
+    original = inbox.add_source('iphone', 'shortcut')
+    other = SmsInbox(inbox.path)
+    before = inbox.path.stat()
+    stat_path = os.stat
+    flock = fcntl.flock
+
+    def cached_stat(path, *args, **kwargs):
+        if path == inbox.path.name and kwargs.get('dir_fd') is not None:
+            return before
+        return stat_path(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        def replace_before_lock(fd, flags):
+            patch.setattr(fcntl, 'flock', flock)
+            other.add_source('second', 'webhook')
+            flock(fd, flags)
+            # A network client can still have the old directory entry cached.
+            patch.setattr(os, 'stat', cached_stat)
+
+        patch.setattr(fcntl, 'flock', replace_before_lock)
+        with pytest.raises(SmsError, match='not saved'):
+            inbox.add_source('third', 'shortcut')
+    saved = SmsInbox(inbox.path)
+    assert set(saved.sources) == {'iphone', 'second'}
+    assert saved.source_for(original) is not None
+    assert 'third' not in inbox.sources
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX atomic replacement')
+@pytest.mark.parametrize('edit', ['create', 'rotate', 'remove'])
+def test_successful_state_save_needs_no_cleanup(inbox, monkeypatch, edit):
+    original = inbox.add_source('iphone', 'shortcut') if edit != 'create' else None
+    attempts = []
+
+    def fail_cleanup(*args, **kwargs):
+        attempts.append(True)
+        raise OSError('cleanup unavailable')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'unlink', fail_cleanup)
+        if edit == 'remove':
+            assert inbox.remove_source('iphone')
+        else:
+            current = inbox.add_source('iphone', 'shortcut', replace=edit == 'rotate')
+
+    assert not attempts
+    assert list(inbox.path.parent.iterdir()) == [inbox.path]
+    assert inbox.path.stat().st_nlink == 1
+    for box in (inbox, SmsInbox(inbox.path)):
+        if original is not None:
+            assert box.source_for(original) is None
+        if edit == 'remove':
+            assert not box.sources
+        else:
+            assert box.source_for(current) is not None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX atomic replacement')
+@pytest.mark.parametrize('failure', ['directory_sync', 'close'])
+@pytest.mark.parametrize('edit', ['create', 'rotate', 'remove', 'receipt'])
+def test_published_state_stays_active_when_finishing_the_save_fails(inbox, monkeypatch, capsys, edit, failure):
+    if edit != 'create':
+        original = inbox.add_source('iphone', 'shortcut')
+        setup = inbox.new_setup('iphone', original)
+    faults = []
+    sync = os.fsync
+    writer = inbox._state_writer
+
+    def fail_directory_sync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            faults.append('directory_sync')
+            raise OSError('private sync detail')
+        sync(fd)
+
+    @contextmanager
+    def fail_close():
+        with writer() as state:
+            yield state
+        faults.append('close')
+        raise OSError('private close detail')
+
+    with monkeypatch.context() as patch:
+        if failure == 'directory_sync':
+            patch.setattr(os, 'fsync', fail_directory_sync)
+        else:
+            patch.setattr(inbox, '_state_writer', fail_close)
+        if edit == 'receipt':
+            notifications = []
+            inbox.on_text = lambda *args: notifications.append(args)
+            assert inbox.receive(original, 'Example', 'Your test code is 482913') == 'kept'
+        elif edit == 'remove':
+            assert inbox.remove_source('iphone')
+        else:
+            current = inbox.add_source('iphone', 'shortcut', replace=edit == 'rotate')
+
+    assert faults == [failure]
+    if edit == 'receipt':
+        assert capsys.readouterr() == ('', '')
+        messages = inbox.wait()
+        assert len(messages) == 1
+        assert notifications == [('iphone', messages[0]['id'])]
+        stamp = inbox.source_for(original).last_received
+        assert stamp and SmsInbox(inbox.path).source_for(original).last_received == stamp
+        return
+
+    assert capsys.readouterr() == ('', 'SMS source change is active but may not survive a system crash.\n')
+    if edit != 'create':
+        assert inbox.setup(setup) is None
+    for box in (inbox, SmsInbox(inbox.path)):
+        if edit != 'create':
+            assert box.source_for(original) is None
+        if edit == 'remove':
+            assert not box.sources
+        else:
+            assert box.source_for(current) is not None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX atomic replacement')
+def test_failed_file_sync_preserves_the_active_registration(inbox, monkeypatch, capsys):
+    original = inbox.add_source('iphone', 'shortcut')
+    setup = inbox.new_setup('iphone', original)
+
+    def fail(fd):
+        raise OSError('private write detail')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'fsync', fail)
+        with pytest.raises(SmsError, match='not saved'):
+            inbox.add_source('iphone', 'shortcut', replace=True)
+    assert capsys.readouterr() == ('', '')
+    assert inbox.setup(setup) is not None
+    assert inbox.source_for(original) is not None
+    assert SmsInbox(inbox.path).source_for(original) is not None
+    assert list(inbox.path.parent.iterdir()) == [inbox.path]
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX atomic replacement')
+def test_failed_first_state_save_leaves_no_empty_registry(inbox, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError('publication interrupted')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'replace', fail)
+        with pytest.raises(SmsError, match='not saved'):
+            inbox.add_source('iphone', 'shortcut')
+    assert not inbox.sources and not list(inbox.path.parent.iterdir())
+    assert not SmsInbox(inbox.path).sources
+    inbox.path.touch(mode=0o600)
+    with pytest.raises(ValueError, match='invalid SMS source state'):
+        SmsInbox(inbox.path)
+    with pytest.raises(SmsError, match='not saved'):
+        inbox.add_source('iphone', 'shortcut')
+    assert inbox.path.read_bytes() == b''
+
+
+def test_receipt_and_source_edits_cannot_replace_each_others_writes(inbox, monkeypatch):
+    token = inbox.add_source('iphone', 'shortcut')
+    editor = SmsInbox(inbox.path)
+    writing, resume = threading.Event(), threading.Event()
+    write_state = inbox._write_state
+
+    def pause_before_replace(state, **kwargs):
+        writing.set()
+        assert resume.wait(5)
+        write_state(state, **kwargs)
+
+    monkeypatch.setattr(inbox, '_write_state', pause_before_replace)
+    thread = threading.Thread(target=inbox.receive, args=(token, '', 'Your test code is 482913'))
+    thread.start()
+    try:
+        assert writing.wait(5)
+        # A second writer must not report a successful rotation that the receipt can undo.
+        with pytest.raises(SmsError):
+            editor.add_source('iphone', 'shortcut', replace=True)
+    finally:
+        resume.set()
+        thread.join(5)
+    assert not thread.is_alive() and len(inbox.wait()) == 1
+    assert SmsInbox(inbox.path).source_for(token) is not None
+    new_token = editor.add_source('iphone', 'shortcut', replace=True)
+    saved = SmsInbox(inbox.path)
+    assert saved.source_for(token) is None and saved.source_for(new_token) is not None
+
+
+def test_source_edit_preserves_another_writers_newer_receipt_and_registration(inbox):
+    token = inbox.add_source('iphone', 'shortcut')
+    stale = inbox.add_source('other', 'webhook')
+    editor = SmsInbox(inbox.path)
+    inbox.receive(token, '', '')
+    rotated = inbox.add_source('other', 'webhook', replace=True)
+    added = editor.add_source('new', 'twilio')
+    saved = SmsInbox(inbox.path)
+    assert saved.source_for(token).last_received == inbox.source_for(token).last_received
+    assert saved.source_for(stale) is None and saved.source_for(rotated) is not None
+    assert saved.source_for(added) is not None
+    with pytest.raises(SmsError):
+        editor.remove_source('other')
+    assert SmsInbox(inbox.path).source_for(rotated) is not None
+
+
+def test_configuration_change_can_finish_while_a_receipt_still_reaches_the_inbox(inbox, monkeypatch):
+    token = inbox.add_source('iphone', 'shortcut')
+    editor = SmsInbox(inbox.path)
+    write_state = editor._write_state
+
+    def deliver_during_edit(state, **kwargs):
+        before = inbox.path.read_bytes()
+        assert inbox.receive(token, '', 'Your test code is 482913') == 'kept'
+        assert inbox.path.read_bytes() == before
+        write_state(state, **kwargs)
+
+    monkeypatch.setattr(editor, '_write_state', deliver_during_edit)
+    assert editor.remove_source('iphone')
+    assert SmsInbox(inbox.path).source_for(token) is None and len(inbox.wait()) == 1
+
+
+def test_a_receipt_timestamp_write_failure_does_not_lose_a_code(inbox, monkeypatch, caplog, capsys):
+    token = inbox.add_source('iphone', 'shortcut')
+    saved = inbox.path.read_bytes()
+    calls = []
+    inbox.on_text = lambda *args: calls.append(args)
+
+    def fail(state, **kwargs):
+        calls.append('write')
+        raise OSError('private write detail')
+
+    monkeypatch.setattr(inbox, '_write_state', fail)
+    assert inbox.receive(token, 'Example', 'Your test code is 482913') == 'kept'
+    assert inbox.path.read_bytes() == saved
+    assert calls == ['write', ('iphone', inbox.wait()[0]['id'])]
+    assert 'private write detail' not in caplog.text + ''.join(capsys.readouterr())
+
+
 def test_an_unsafe_state_file_is_refused(tmp_path):
     path = tmp_path / 'state' / 'sms-sources.json'
     SmsInbox(path).add_source('iphone', 'shortcut')
@@ -211,10 +566,14 @@ def test_messages_expire_and_since_and_source_filter(inbox):
 
 def test_rate_limit_per_source(inbox):
     token = inbox.add_source('iphone', 'shortcut')
+    key = inbox.new_test_page('iphone')
     results = [inbox.receive(token, 'x', 'code 123456') for _ in range(sms.RATE_LIMIT + 1)]
     assert results[-1] == 'limited' and results.count('kept') == sms.RATE_LIMIT
+    assert inbox.setup_status(key) == dict(count=sms.RATE_LIMIT + 1, result='limited', words=[])
+    assert inbox.list_sources()[0]['last_result'] == 'code'
     inbox.test_clock.now += 61
     assert inbox.receive(token, 'x', 'code 123456') == 'kept'
+    assert inbox.setup_status(key)['result'] == 'code'
     assert len(inbox.messages) <= sms.MAX_MESSAGES
 
 
@@ -230,12 +589,15 @@ def test_wait_returns_when_a_text_arrives():
 
 def test_setup_pages_expire_and_die_with_their_source(inbox):
     token = inbox.add_source('iphone', 'shortcut')
+    source = inbox.source_for(token)
     key = inbox.new_setup('iphone', token)
     assert inbox.setup(key).token == token
     inbox.add_source('iphone', 'shortcut', replace=True)
     assert inbox.setup(key) is None
     token = inbox.add_source('iphone', 'shortcut', replace=True)
     key = inbox.new_setup('iphone', token)
+    inbox.rejected_request(source)
+    assert inbox.setup_status(key) == dict(count=0, result=None, words=[])
     inbox.test_clock.now += sms.SETUP_TTL
     assert inbox.setup(key) is None
 
@@ -245,7 +607,7 @@ def test_setup_pages_expire_and_die_with_their_source(inbox):
 
 def unlocked_broker(tmp_path):
     broker = Broker(Vault([Entry()]), RecordingTyper(), sms_sources_path=tmp_path / 'state' / 'sms.json')
-    broker.unlock_link = SimpleNamespace(origin=ORIGIN)
+    broker.unlock_link = SimpleNamespace(origin=ORIGIN, blocked=False)
     return broker
 
 
@@ -261,6 +623,41 @@ def test_locked_broker_refuses_sms_actions_but_reports_the_protocol(tmp_path):
     broker = Broker(None, RecordingTyper(), sms_sources_path=tmp_path / 'sms.json')
     assert broker.dispatch(dict(action='ping'))['sms_protocol'] == 1
     assert call(broker, 'sms-sources')['error'] == 'vault locked'
+    assert call(broker, 'sms-wait', source='iphone', since=0, diagnostics=True)['error'] == 'vault locked'
+
+
+def test_wait_diagnoses_only_the_requested_shortcut_and_time_window(tmp_path):
+    broker = unlocked_broker(tmp_path)
+    assert broker.dispatch(dict(action='ping'))['sms_wait_diagnostics'] is True
+    inbox = broker.sms
+    token = inbox.add_source('iphone', 'shortcut')
+    other = inbox.add_source('other', 'twilio')
+    clock = Clock()
+    inbox.wall_clock = clock
+
+    def wait(**opts):
+        fields = dict(source='iphone', since=clock.now, diagnostics=True)
+        return call(broker, 'sms-wait', **{**fields, **opts})
+
+    plain = dict(ok=True, messages=[])
+    assert wait() == dict(plain, last_request='none-observed')
+    inbox.receive(token, '', ' ')
+    assert wait() == dict(plain, last_request='empty')
+    # The request and the new wait can be in the same UTC second.
+    clock.now += .1
+    inbox.receive(other, '', 'Your test code is 482913')
+    assert wait() == dict(plain, last_request='none-observed')
+    assert wait(since=clock.now - .1) == dict(plain, last_request='empty')
+    assert call(broker, 'sms-wait', source='iphone', since=0) == plain
+    assert wait(source='other', since=clock.now + 1) == plain
+    for bad in (dict(source=None), dict(since=None), dict(since=float('nan')), dict(since=float('inf')),
+                dict(diagnostics=1), dict(diagnostics='true')):
+        assert wait(**bad)['ok'] is False
+    inbox.receive(token, '', 'Your test code is 482913')
+    hit = wait()
+    assert set(hit) == {'ok', 'messages'} and len(hit['messages']) == 1
+    inbox.take(hit['messages'][0]['id'])
+    assert wait() == dict(plain, last_request='code')
 
 
 def test_add_source_returns_a_private_setup_link_only(tmp_path):
@@ -403,6 +800,132 @@ def test_https_intake_refuses_wrong_token_host_origin_method_and_body(served):
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Linux loopback HTTPS fixture')
+def test_shortcut_text_aliases_and_form_intake_still_accept_a_single_string(served):
+    inbox = served.broker.sms
+    token = inbox.add_source('iphone', 'shortcut')
+    key = inbox.new_test_page('iphone')
+    content = 'Your test code is 482913'
+    bodies = [(json.dumps({name: content}).encode(), 'application/json; charset=utf-8')
+              for name in ('text', 'body', 'Body', 'message', 'content')]
+    bodies.append((urlencode({'Body': content}).encode(), 'application/x-www-form-urlencoded'))
+    for count, (body, kind) in enumerate(bodies, 1):
+        status, _, response = https(served.port, served.cert, 'POST', sms.ROUTE_IN + token, host=served.host,
+                                    body=body, content_type=kind)
+        assert status == 200 and response == b'{"ok":true}'
+        assert inbox.setup_status(key) == dict(count=count, result='code', words=['code'])
+    assert len(inbox.wait()) == len(bodies)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Linux loopback HTTPS and local socket fixtures')
+def test_cli_wait_for_a_new_request_excludes_an_earlier_blank_run(served, tmp_path, capsys):
+    from akdbx import cli
+    from test_broker import running_broker
+
+    token = served.broker.sms.add_source('iphone', 'shortcut')
+    path = tmp_path / 'private' / 'sms.sock'
+    clock = Clock()
+    served.broker.sms.wall_clock = clock
+
+    def post(body):
+        return https(served.port, served.cert, 'POST', sms.ROUTE_IN + token, host=served.host,
+                     body=body, content_type='application/json')[0]
+
+    def query(*args):
+        assert cli.main(['--socket', str(path), *args]) == 0
+        output = capsys.readouterr()
+        assert not output.err and token not in output.out and '482913' not in output.out
+        return json.loads(output.out)
+
+    with running_broker(path, served.broker):
+        assert query('status')['sms_wait_diagnostics'] is True
+        assert post(b'{"text":""}') == 200
+        clock.now += .25
+        args = ['sms-wait', '--source', 'iphone', '--since', str(clock.now)]
+        assert query(*args) == dict(ok=True, messages=[], last_request='none-observed')
+        assert post(b'{}') == 400
+        assert query(*args) == dict(ok=True, messages=[], last_request='missing-text')
+        assert post(b'{"text":"Your test code is 482913"}') == 200
+        receipt = query(*args)
+        assert set(receipt) == {'ok', 'messages'} and len(receipt['messages']) == 1
+
+
+@pytest.mark.parametrize('expired', [False, True])
+def test_interrupted_shortcut_post_is_diagnosed_without_accepting_a_text(inbox, expired):
+    from email.message import Message
+    from io import BytesIO
+    from akdbx.sms_web import _inbound
+
+    token = inbox.add_source('iphone', 'shortcut')
+    key = inbox.new_test_page('iphone')
+    before = inbox.path.read_bytes()
+    seen = []
+    inbox.on_any_text = lambda *args: seen.append(args)
+    headers = Message()
+    headers['Content-Length'] = '2'
+    headers['Content-Type'] = 'application/json'
+    handler = SimpleNamespace(command='POST', headers=headers, _identity_ok=lambda: True,
+                              rfile=BytesIO(b'{}' if expired else b'{'), _expired=lambda: expired)
+    _inbound(handler, SimpleNamespace(broker=SimpleNamespace(sms=inbox)), token)
+    assert inbox.setup_status(key) == dict(count=1, result='invalid-request', words=[])
+    assert inbox.path.read_bytes() == before and not seen
+    assert inbox.source_for(token).last_received is None and inbox.wait() == []
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Linux loopback HTTPS fixture')
+def test_shortcut_diagnostics_distinguish_rejected_requests_from_texts(served, caplog, capsys):
+    broker = served.broker
+    inbox = broker.sms
+    token = inbox.add_source('iphone', 'shortcut')
+    other = inbox.add_source('other', 'shortcut')
+    key = inbox.new_test_page('iphone')
+    seen = []
+    inbox.on_any_text = lambda *args: seen.append(args)
+    inbox.on_text = lambda *args: pytest.fail('no code was sent')
+
+    def post(body, *, source=token, host=served.host, origin=None, kind='application/json', length=None):
+        status, headers, response = https(served.port, served.cert, 'POST', sms.ROUTE_IN + source, host=host,
+                                           body=body, content_type=kind, origin=origin, length=length)
+        assert headers['Cache-Control'] == 'no-store'
+        assert response == (b'{"ok":true}' if status == 200 else b'{"ok":false}')
+        return status
+
+    def check(count, result):
+        assert inbox.setup_status(key) == dict(count=count, result=result, words=[])
+        receipt = call(broker, 'sms-wait', source='iphone', since=0, diagnostics=True)
+        assert receipt == dict(ok=True, messages=[], last_request=result or 'none-observed')
+
+    private = b'{"from":"PrivateSender","text":{"content":"private 482913"}}'
+    assert post(private, source='X' * 43) == 404
+    assert post(private, host='attacker.test') == 404
+    assert post(private, origin='https://' + served.host) == 404
+    assert post(private, source=other) == 400
+    assert inbox.setup_status(key) == dict(count=0, result=None, words=[])
+    before = inbox.list_sources()
+    for count, (body, options, result) in enumerate((
+            (b'{}', {}, 'missing-text'), (b'{"text":null}', {}, 'missing-text'),
+            (private, {}, 'missing-text'), (b'{"text":["a","b"]}', {}, 'missing-text'),
+            (b'{"text":123456}', {}, 'missing-text'), (b'{', {}, 'invalid-request'),
+            (b'[]', {}, 'invalid-request'), (b'\xff', {}, 'invalid-request'),
+            (b'', {}, 'invalid-request'), (b'', dict(length=65536), 'invalid-request'),
+            (b'private', dict(kind='text/plain'), 'invalid-request')), 1):
+        assert post(body, **options) == 400
+        check(count, result)
+    assert inbox.list_sources() == before and seen == []
+    assert post(b'{"text":"  "}') == 200
+    check(count + 1, 'empty')
+    assert post(json.dumps(dict(text='code ' + 'x' * sms.MAX_TEXT)).encode()) == 200
+    check(count + 2, 'too-long')
+    assert seen == [('iphone', None, 'empty')] * 2
+    accepted = inbox.list_sources()
+    assert post(private) == 400
+    check(count + 3, 'missing-text')
+    assert inbox.list_sources() == accepted and len(seen) == 2
+    assert inbox.wait() == []
+    output = caplog.text + ''.join(capsys.readouterr()) + inbox.path.read_text()
+    assert not any(s in output for s in (token, other, key, 'PrivateSender', 'private 482913', sms.ROUTE_IN))
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Linux loopback HTTPS fixture')
 def test_setup_page_shows_the_webhook_url_for_its_source_only(served):
     broker = served.broker
     broker.unlock_link.origin  # the page's own origin
@@ -438,6 +961,25 @@ def run_cli(argv, responses, capsys):
 
 
 PING = dict(ok=True, sms_protocol=1, locked=False, code_browser_configured=True)
+
+
+def test_cli_requests_scoped_diagnostics_only_from_a_capable_broker(capsys):
+    caps = dict(PING, sms_wait_diagnostics=True)
+    plain = dict(ok=True, messages=[])
+    argv = ['sms-wait', '--source', 'iphone', '--since', '100']
+    for flag, value in (('--since', '100'), ('--recent', '60')):
+        receipt = dict(plain, last_request='none-observed')
+        code, sent, out = run_cli([*argv[:3], flag, value], [caps, receipt], capsys)
+        assert code == 0 and sent[1]['diagnostics'] is True and json.loads(out.out) == receipt
+    for cmd, ping in ((argv, PING), (argv[:3], caps), (['sms-wait', '--since', '100'], caps)):
+        code, sent, out = run_cli(cmd, [ping, plain], capsys)
+        assert code == 0 and json.loads(out.out) == plain and 'diagnostics' not in sent[1]
+        code, _, _ = run_cli(cmd, [ping, dict(plain, last_request='empty')], capsys)
+        assert code == 2
+    for bad in (dict(plain, last_request='private 482913'), dict(plain, last_request=['code']),
+                dict(plain, last_request='empty', body='private 482913')):
+        code, _, out = run_cli(argv, [caps, bad], capsys)
+        assert code == 2 and 'private' not in out.out + out.err and '482913' not in out.out + out.err
 
 
 def test_cli_prints_metadata_and_refuses_receipts_with_codes(capsys):
@@ -615,6 +1157,42 @@ def test_setup_status_wakes_on_the_next_text_and_reports_no_content(inbox):
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Linux loopback HTTPS fixture')
+def test_setup_page_keeps_fresh_matches_when_later_requests_arrive_during_a_pause(served):
+    inbox = served.broker.sms
+    token = inbox.add_source('iphone', 'shortcut')
+    inbox.receive(token, '', 'Your OTP is 482913')
+    key = inbox.new_setup('iphone', token)
+
+    def check(after, word, expected, result):
+        path = f'{sms.ROUTE_SETUP_WAIT}?token={key}&after={after}&test={word}'
+        status, _, body = https(served.port, served.cert, 'GET', path, host=served.host)
+        data = json.loads(body)
+        assert status == 200 and data['result'] == result and data['matched'] is expected
+        assert set(data) == {'ok', 'count', 'result', 'words', 'matched'}
+
+    # An older code must not count, even if a newly issued page asks for an earlier count.
+    inbox.rejected_request(inbox.source_for(token))
+    check(0, 'otp', False, 'invalid-request')
+    inbox.receive(token, '', 'Your test code is 482913')
+    inbox.rejected_request(inbox.source_for(token), missing_text=True)
+    check(2, 'code', True, 'missing-text')
+    check(2, 'otp', False, 'missing-text')
+    check(3, 'code', False, 'missing-text')
+    inbox.receive(token, '', 'Your OTP code is 357913')
+    inbox.receive(token, '', '')
+    check(4, 'any', True, 'empty')
+    check(4, 'otp', False, 'empty')
+    check(4, 'code', False, 'empty')
+    inbox.receive(token, '', 'Your OTP is 357913')
+    for _ in range(sms.RATE_LIMIT):
+        inbox.receive(token, '', '')
+    check(6, 'otp', True, 'limited')
+    check(6, 'code', False, 'limited')
+    check(7, 'otp', False, 'limited')
+    assert inbox.setup_status(key)['result'] == 'limited'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Linux loopback HTTPS fixture')
 def test_setup_page_live_test_route_waits_for_the_test_text(served):
     receipt = served.broker.dispatch(dict(action='sms-add-source', sms_protocol=1, name='iphone', kind='shortcut'))
     key = urlsplit(receipt['private_url']).query.split('=', 1)[1]
@@ -630,6 +1208,9 @@ def test_setup_page_live_test_route_waits_for_the_test_text(served):
     status, _, body = https(served.port, served.cert, 'GET', f'/sms/setup/wait?token={key}&after=0', host=served.host)
     assert status == 200 and json.loads(body) == dict(ok=True, count=1, result='code', words=['code'])
     assert b'482913' not in body
+    # Entering a new setup step takes a fresh count, not an earlier result.
+    status, _, body = https(served.port, served.cert, 'GET', f'/sms/setup/wait?token={key}&after=now', host=served.host)
+    assert status == 200 and json.loads(body) == dict(ok=True, count=1)
     for path in (f'/sms/setup/wait?token={"B" * 43}&after=0', f'/sms/setup/wait?token={key}&after=x'):
         assert https(served.port, served.cert, 'GET', path, host=served.host)[0] == 404
 
@@ -648,6 +1229,8 @@ def test_test_page_waits_for_a_text_without_showing_or_changing_the_webhook_url(
     # One test that any forwarded code passes: a source set up before the OTP automation forwards only code,
     # and a real text can hold both words.
     assert body.count(b' data-test=') == 1 and b'data-words=""' in body and b'Your OTP is 482913' in body
+    assert b'Run Immediately' in body and b'Confirm Before Run' in body and b'Shortcut Input' in body
+    assert b'Play' in body and b'another phone' in body and b'Turned On' in body
     assert token.encode() not in body and b'/sms/in/' not in body and b'class="copy-field"' not in body
     assert broker.sms.source_for(token).name == 'iphone'  # the webhook URL still works
     assert broker.dispatch(dict(action='sms-test-page', sms_protocol=1, name='nope')) == dict(
@@ -657,7 +1240,7 @@ def test_test_page_waits_for_a_text_without_showing_or_changing_the_webhook_url(
 def test_each_shortcuts_automation_has_a_test_text_only_it_forwards():
     # iOS matches one phrase per automation, so a test text must contain its own word and no other.
     from akdbx.sms import extract
-    from akdbx.sms_web import SAMPLES, SHORTCUT_GROUPS, WORDS
+    from akdbx.sms_web import SAMPLES, SHORTCUT_GROUPS, STEP_WORDS, WORDS
     assert WORDS == ('code', 'OTP')
     for word, sample in SAMPLES.items():
         assert extract(sample)[1] == 'code'
@@ -666,7 +1249,11 @@ def test_each_shortcuts_automation_has_a_test_text_only_it_forwards():
         page = ' '.join(steps)
         for word in WORDS:
             assert f'<code>{word}</code> and tap' in page or f'contains <code>{word}</code>' in page, (key, word)
-        assert sum(step.startswith('Test it:') for step in steps) == len(WORDS)
+        tests = [i for i, step in enumerate(steps) if step in STEP_WORDS]
+        assert len(tests) == len(WORDS)
+        for index in tests:
+            assert 'turned on' in steps[index - 1] and 'Play' in steps[index - 1]
+            assert 'another phone' in steps[index]
 
 
 def test_one_text_forwarded_by_both_automations_is_kept_once(inbox):

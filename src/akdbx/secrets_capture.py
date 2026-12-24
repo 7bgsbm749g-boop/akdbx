@@ -21,6 +21,7 @@ import unicodedata
 from .persistence import SaveError
 from .sink_helper import MAX_VALUE, valid_field, PROTOCOL as SINK_PROTOCOL, SinkError, load_config
 from .sink_helper import deliver as deliver_direct, sink_digest
+from . import namecheap
 from .totp import TotpError, https_origin
 from .versions import active_entries
 from .writes import (WriteError, _append_entry, _entry_changed_at, _entry_write_clock, allowed_origins, duplicate,
@@ -144,7 +145,12 @@ class SecretCaptures:
             extension = isinstance(pin, ExtensionPin)
             native = isinstance(pin, NativePin)
             # A QR read pin (read_kind "qr") is for capture-totp only.
-            if pin.mode != 'read' or getattr(pin, 'read_kind', 'text') != 'text':
+            read_kind = getattr(pin, 'read_kind', 'text')
+            registrar = read_kind == 'namecheap'
+            if (pin.mode != 'read' or read_kind not in ('namecheap', 'text')
+                    or registrar and (not extension or request.get('field') != namecheap.FIELD
+                                      or pin.top_url not in namecheap.PAGES[:2]
+                                      or request.get('create') or request.get('replace'))):
                 return dict(ok=False, error=REFUSED)
             create = request.get('create') is True
             allowed = {'action', 'capture_protocol', 'target', 'field', 'metadata', 'start_deadline'}
@@ -177,6 +183,10 @@ class SecretCaptures:
                     if not isinstance(values, dict) or metadata(entry) != values:
                         raise WriteError('entry metadata mismatch; search again')
                     origins = allowed_origins(entry)
+                    # A normal custom field of this name stays replaceable until a dedicated pin binds it.
+                    if (registrar and not namecheap.valid_user(entry.username)
+                            or field == namecheap.FIELD and entry.get_custom_property(namecheap.OWNER) is not None):
+                        return dict(ok=False, error=REFUSED)
                     try:
                         exists = entry.get_custom_property(field) is not None
                     except Exception:
@@ -203,10 +213,11 @@ class SecretCaptures:
                 value = (broker.android if android else broker.native if native else broker.extension if extension else broker.passwords).read(pin, origins, started, deadline)
             except Exception:
                 return dict(ok=False, error=REFUSED)
-            if not valid_value(value):
+            if not valid_value(value) or registrar and not namecheap.KEY.fullmatch(value):
                 return dict(ok=False, error=REFUSED)
             return self._save(entry, values, field, value, create,
-                              ANDROID_READ_DELIVERY if android else NATIVE_READ_DELIVERY if native else EXTENSION_CAPTURE_DELIVERY if extension else CAPTURE_DELIVERY)
+                              ANDROID_READ_DELIVERY if android else NATIVE_READ_DELIVERY if native else EXTENSION_CAPTURE_DELIVERY if extension else CAPTURE_DELIVERY,
+                              registrar=registrar)
         finally:
             if pin is not None:
                 try:
@@ -214,7 +225,7 @@ class SecretCaptures:
                 except Exception:
                     pass
 
-    def _save(self, entry, values, field, value, create, delivery=CAPTURE_DELIVERY):
+    def _save(self, entry, values, field, value, create, delivery=CAPTURE_DELIVERY, *, registrar=False):
         broker = self.broker
         uuid = None if create else entry.uuid
         password = None if create else entry.password
@@ -246,10 +257,15 @@ class SecretCaptures:
                 target.mtime = changed_at
             names = sorted(set(captured_fields(target)) | {field})
             target.set_custom_property(field, value, protect=True)
+            if registrar:
+                target.set_custom_property(namecheap.OWNER, target.username, protect=True)
             target.set_custom_property(CAPTURED_FIELDS, ','.join(names))
 
         def verify_saved(candidate):
             target = selected(candidate)
+            if registrar and (target.get_custom_property(namecheap.OWNER) != target.username
+                              or not target.is_custom_property_protected(namecheap.OWNER)):
+                raise WriteError('secret save verification failed; vault update not confirmed')
             if (target.get_custom_property(field) != value or not target.is_custom_property_protected(field)
                     or field not in captured_fields(target) or not create and target.password != password):
                 raise WriteError('secret save verification failed; vault update not confirmed')

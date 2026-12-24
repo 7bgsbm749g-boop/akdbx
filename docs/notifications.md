@@ -61,6 +61,13 @@ for host registration, verification, duplicate handling and cleanup.
 
 ## Pairing notifications (0.33.0)
 
+For Android, run `akdbx android pair CODE` first. Before sharing the link,
+run `akdbx subscribe-pairing --code DEVICE --webhook-url-file FILE` with the
+32 hexadecimal digits from the `device` field in the pairing receipt. Short
+codes select browsers. On `akdbx.android-paired`, check the grant with
+`akdbx android pairing-status DEVICE`. The event confirms approval on the
+broker. The phone still needs **Check approval** to prove its device key.
+
 An agent that gives the user an extension pairing link can register a one-shot
 webhook and end its turn, instead of asking the user to type "paired":
 

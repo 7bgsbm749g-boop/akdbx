@@ -213,13 +213,23 @@ def fixture_markup(path):
             return markup
     if path == '/address':
         return ADDRESS_FORM
+    if path == '/phone':
+        return ('<select id=country><option value="+1">+1</option></select>'
+                '<input id=phone type=tel inputmode=tel autocomplete=tel-national>')
     if path == '/webauthn':
         return WEBAUTHN
     if path == '/fields':
         return ('<input id=number autocomplete=cc-number><input id=given autocomplete=given-name>'
                 '<input id=new-password type=password autocomplete=new-password>'
                 '<code id=secret tabindex=0>synthetic-token-abcdefghijklmnop</code>'
-                '<code id=setup tabindex=0>JBSWY3DPEHPK3PXP</code>')
+                '<code id=setup tabindex=0>JBSWY3DPEHPK3PXP</code>'
+                # The same key shortened in the middle, with a see-through full copy over it, and split in two boxes.
+                '<div style="position:relative;width:320px;white-space:nowrap;font:14px monospace"><div style="display:flex;pointer-events:none">'
+                '<span id=shortened style="width:150px;overflow:hidden">synthetic-token-abcdefghijklmnop</span>…'
+                '<span style="width:150px;overflow:hidden;direction:rtl">synthetic-token-abcdefghijklmnop</span></div>'
+                '<span style="position:absolute;inset:0;overflow:hidden;color:transparent">synthetic-token-abcdefghijklmnop</span></div>'
+                '<div style="display:flex;white-space:nowrap;font:14px monospace"><span id=split style="width:150px;overflow:hidden;'
+                'text-overflow:ellipsis">synthetic-token-abcdefghij</span><span>klmnop</span></div>')
     fields = ('<input id=username autocomplete=username>' +
               ('<input id=child type=password autocomplete=current-password>' if path == '/frame' else
                '<input id=password type=password autocomplete=current-password>'
@@ -679,6 +689,25 @@ def test_firefox_card_delivery(firefox_lab, processor):
     assert field_digest(lab.driver, field) == hashlib.sha256(CARD['number'].encode()).hexdigest()
 
 
+def test_firefox_tel_national_delivers_only_the_national_number(firefox_lab):
+    from test_extension_route import SplitPhoneEntry
+    lab = firefox_lab
+    lab.broker.vault.entries.append(SplitPhoneEntry(title='Mobile', uuid='test-mobile'))
+    target, _ = navigate(lab, 'phone')
+    lab.driver.find_element('id', 'phone').click()
+    request = dict(action='pin-identity-target', identity_protocol=1, selector='#phone', **target)
+    assert not lab.broker.dispatch(dict(request, field='tel', field_purpose='tel'))['ok']
+    pin = lab.broker.dispatch(dict(request, field='tel-national'))
+    assert pin['ok'], pin
+    entry, = lab.broker.dispatch(dict(action='search-identities', identity_protocol=1, query='Mobile'))['entries']
+    receipt = lab.broker.dispatch(dict(action='fill-identity', identity_protocol=1, handle=entry['handle'],
+                                       target=pin['target'], field='tel-national', format='national', calling_code='1',
+                                       start_deadline=lab.broker.clock() + 4))
+    assert receipt == dict(ok=True, filled='tel-national', identity_delivery=DELIVERY)
+    assert field_digest(lab.driver, 'phone') == hashlib.sha256(b'5550100128').hexdigest()
+    assert field_digest(lab.driver, 'country') == hashlib.sha256(b'+1').hexdigest()
+
+
 def test_firefox_identity_page_events(firefox_lab):
     lab = firefox_lab
     lab.broker.vault.entries.append(IdentityEntry(title='Home', uuid='test-home'))
@@ -738,6 +767,15 @@ def test_firefox_generated_password_and_capture(firefox_lab, private_dir):
                                       handle=select(), metadata=metadata, target=pin('secret', 'read')))
     assert receipt['ok'] and receipt['capture_delivery'] == CAPTURE_DELIVERY, receipt
     assert saved().get_custom_property('client_secret') == 'synthetic-token-abcdefghijklmnop'
+    # The pin focuses the shortened text itself. The start of a key that two boxes share refuses.
+    read = dict(action='pin-password-target', password_protocol=1, capture_protocol=1, mode='read', **target)
+    shortened = lab.broker.dispatch(dict(read, selector='#shortened'))
+    assert shortened['ok'], shortened
+    receipt = lab.broker.dispatch(dict(action='capture-secret', capture_protocol=1, field='shortened_secret',
+                                      handle=select(), metadata=metadata, target=shortened['target']))
+    assert receipt['ok'], receipt
+    assert saved().get_custom_property('shortened_secret') == 'synthetic-token-abcdefghijklmnop'
+    assert not lab.broker.dispatch(dict(read, selector='#split'))['ok']
 
     receipt = lab.broker.dispatch(dict(action='capture-totp', totp_capture_protocol=1, handle=select(),
                                       metadata=metadata, target=pin('setup', 'read')))

@@ -10,7 +10,19 @@ the agent verified, below frames of that page's origin (`card_frame_rule:
 | List | Where it lives | Who changes it |
 | --- | --- | --- |
 | Built-in | `src/akdbx/card_processors.json`, listed in `status` as `card_processor_origins` | A reviewed pull request, or a trusted user's signed submission |
-| The user's | One vault entry, "akdbx: approved payment processors" | Only the user, on a private page with the master password |
+| The user's | One vault entry, "akdbx: approved payment processors" | Only the user, on a private page with vault credentials |
+
+An approval on the user's list covers the processor's whole site (0.98.0): the
+approved origin and every other HTTPS origin of its registrable domain on the
+default port, so a processor that moves its card page between its own hosts
+(for example from a payment host to a session host) needs one approval. An
+approved origin with a port covers only itself, and a host on another
+registrable domain needs its own approval (IP addresses and public suffixes are
+never approvable). Built-in origins stay exact. To withdraw a site, delete
+every line of that site: two approved hosts of one site (from an older release,
+or two list entries after a sync) each cover it. A list created before 0.98.0
+keeps its old header line until the next approval replaces it. A trusted user may send any
+origin that the list covers to the built-in list; the submission stays exact.
 
 A processor origin is an exact serialized HTTPS origin on a registrable domain:
 no path, query, user name or trailing slash, lower case, port 443 left out, a
@@ -26,7 +38,7 @@ akdbx processors approve --origin https://pay.example.com --shop https://shop.ex
 The command writes nothing. It prints a private page link (`/processor`) for
 the user. The page shows the processor's registrable domain in large type, its
 exact origin and the shop where the agent met it (as the agent reports it).
-Decline takes one click. Approve needs the master password (for a vault with
+Decline takes one click. Approve needs the vault unlock passkey or master password (for a vault with
 no master password, its key file or hardware key, as on every private page:
 whoever holds that key can open the whole vault anyway): the agent holds the
 link, so it must never approve its own request. Then akdbx adds one line to the
@@ -47,7 +59,7 @@ delete, restore or edit this entry or the submission key (`move-entry`,
 `delete-entry`, `edit-entry`, `add-url` refuse them): only this page or the
 user in KeePassXC changes them, so a list the user moved to the recycle bin
 stays withdrawn. The page refuses an origin on the shop's own site (it needs no
-approval), one already on either list, and anything that is not a processor
+approval), one already on either list or on the site of an approved origin, and anything that is not a processor
 origin. It is single use, has the save page lifetime (default 5 minutes, at
 most 30), and stops when the vault locks or the unlock link is blocked or
 replaced.
@@ -64,14 +76,14 @@ for every akdbx user, or ask to remove one.
    ("akdbx: card processor submission key") and prints only its public key. A
    maintainer adds it to `src/akdbx/card_processor_submitters` (OpenSSH
    allowed signers, `namespaces="akdbx-card-processor"`) in a reviewed pull
-   request. akdbx uses this key only inside a master-password approval: it is
+   request. akdbx uses this key only inside a private approval: it is
    not a KeeAgent SSH key, so the SSH agent never offers it.
 2. To send: tick "Also send it to akdbx's built-in list" on the approval page
    (shown only when this release trusts the vault's key), or run
    `akdbx processors send --origin ORIGIN` (`--remove` to ask for a removal;
    the repository's list decides, so an addition that merged after the user's
    release can be withdrawn before it ships) and approve its page with the
-   master password. akdbx signs this text with
+   vault unlock passkey or master password. akdbx signs this text with
    OpenSSH's signature format (`ssh-keygen -Y sign`, SHA-512):
 
    ```text

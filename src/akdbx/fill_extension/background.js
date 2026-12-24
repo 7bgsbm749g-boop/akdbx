@@ -455,7 +455,7 @@ async function run(tabId, documentId, func, args = []) {
 
 // ----- broker requests (agent route) -------------------------------------
 async function handleCall(message) {
-  if (message.op === "frames" || message.op === "pin" || message.op === "explain") {
+  if (message.op === "frames" || message.op === "namecheap-page" || message.op === "pin" || message.op === "explain") {
     // A newer build on disk: this worker's code may not match the content script it would inject.
     const disk = await staleBuild();
     if (disk) {
@@ -465,6 +465,21 @@ async function handleCall(message) {
       return {ok: false, error: "stale", tabs: (await akdbxBrowser.tabs.query({})).filter(tab => tab.url === message.top_url &&
         (message.tab_id === null || message.tab_id === undefined || tab.id === message.tab_id)).length};
     }
+  }
+  if (message.op === "namecheap-page") {
+    const session = await channelTrusted();
+    if (!session) return {ok: false};
+    const {facts} = await unseal(message.sealed, "namecheap-page", session.sealKey);
+    const {tab_id: tab, document_id: doc, top_url: url, client_ip: ip} = facts;
+    const chain = await chainFor(tab, doc);
+    if (!chain || chain.length !== 1 || chain[0].url !== url) return {ok: false};
+    await inject(tab, doc);
+    const data = await run(tab, doc, (url, ip) => {
+      const content = globalThis.__akdbxContent;
+      return content.namecheapLayout === 5 ? content.namecheapControls(url, ip) : {reason: "page-reload"};
+    }, [url, ip]);
+    if (!data || channel !== session) return {ok: false};
+    return {sealed: await sealCapture(data, facts, "namecheap-controls", session.captureKey)};
   }
   if (message.op === "frames") return frames(message);
   if (message.op === "pin") return pin(message);
@@ -551,28 +566,16 @@ async function holdOwners(tabId, chain, once = false) {
       await inject(tabId, parent);
       const listen = await run(tabId, child, origin => globalThis.__akdbxContent.ownerListen(origin), [parentOrigin]);
       if (typeof listen !== "string") throw new Error();
-      let heard = [];
       try {
-        const probe = await run(tabId, parent, origin => globalThis.__akdbxContent.ownerProbe(origin), [childOrigin]);
-        if (typeof probe !== "string") throw new Error();
-        const until = Date.now() + OWNER_WAIT_MS;
-        while (Date.now() < until) {
-          heard = await run(tabId, child, id => globalThis.__akdbxContent.ownerHeard(id), [listen]);
-          if (!Array.isArray(heard) || heard.length) break;
-          await pause(10);
-        }
-        // A page that repeats a nonce it saw adds a second one: wait a moment for it.
-        await pause(OWNER_SETTLE_MS);
-        heard = await run(tabId, child, id => globalThis.__akdbxContent.ownerHeard(id), [listen]);
-        if (!Array.isArray(heard) || heard.length !== 1) throw new Error();
+        const {probe, nonce} = await probeOwner(tabId, parent, child, listen, childOrigin);
         if (once) {
-          const shown = await run(tabId, parent, (id, nonce) => globalThis.__akdbxContent.ownerOnce(id, nonce),
-            [probe, heard[0]]);
+          const shown = await run(tabId, parent, (id, heard) => globalThis.__akdbxContent.ownerOnce(id, heard),
+            [probe, nonce]);
           if (shown !== true) throw new Error();
           continue;
         }
-        const guard = await run(tabId, parent, (id, nonce) => globalThis.__akdbxContent.ownerGuard(id, nonce),
-          [probe, heard[0]]);
+        const guard = await run(tabId, parent, (id, heard) => globalThis.__akdbxContent.ownerGuard(id, heard),
+          [probe, nonce]);
         if (typeof guard !== "string") throw new Error();
         held.push({documentId: parent, guard});
       } finally {
@@ -584,6 +587,50 @@ async function holdOwners(tabId, chain, once = false) {
     return null;
   }
   return held;
+}
+
+// The parent posts a fresh nonce into each child window; the child, already
+// listening (`listen`), must hear exactly one. Throws when it does not.
+async function probeOwner(tabId, parent, child, listen, childOrigin) {
+  const probe = await run(tabId, parent, origin => globalThis.__akdbxContent.ownerProbe(origin), [childOrigin]);
+  if (typeof probe !== "string") throw new Error();
+  let heard = [];
+  const until = Date.now() + OWNER_WAIT_MS;
+  while (Date.now() < until) {
+    heard = await run(tabId, child, id => globalThis.__akdbxContent.ownerHeard(id), [listen]);
+    if (!Array.isArray(heard) || heard.length) break;
+    await pause(10);
+  }
+  // A page that repeats a nonce it saw adds a second one: wait a moment for it.
+  await pause(OWNER_SETTLE_MS);
+  heard = await run(tabId, child, id => globalThis.__akdbxContent.ownerHeard(id), [listen]);
+  if (!Array.isArray(heard) || heard.length !== 1) throw new Error();
+  return {probe, nonce: heard[0]};
+}
+
+// The card guard of a card frame whose iframe src no longer names its document
+// (the hosted page navigated inside its iframe): the owner probe finds the iframe
+// that holds the card frame's window. {id, origin}: the guard and the iframe src's
+// origin, which the broker checks against the frame's site. Null when no single iframe does.
+async function ownedGuard(tabId, chain, frameURL, topURL) {
+  const parent = chain[chain.length - 2], child = chain[chain.length - 1];
+  const parentOrigin = new URL(parent.url).origin, childOrigin = new URL(child.url).origin;
+  if (parentOrigin === "null" || childOrigin === "null") return null;
+  await inject(tabId, child.document_id);
+  const listen = await run(tabId, child.document_id, origin => globalThis.__akdbxContent.ownerListen(origin),
+    [parentOrigin]);
+  if (typeof listen !== "string") return null;
+  try {
+    const {probe, nonce} = await probeOwner(tabId, parent.document_id, child.document_id, listen, childOrigin);
+    const id = await run(tabId, parent.document_id,
+      (probeId, heard, url, top) => globalThis.__akdbxContent.guardOwned(probeId, heard, url, top),
+      [probe, nonce, frameURL, topURL]);
+    return id && typeof id.id === "string" && typeof id.origin === "string" ? {id: id.id, origin: id.origin} : null;
+  } catch {
+    return null;
+  } finally {
+    await run(tabId, child.document_id, id => globalThis.__akdbxContent.ownerDone(id), [listen]).catch(() => {});
+  }
 }
 
 async function ownersHold(tabId, held) {
@@ -701,7 +748,7 @@ async function pin(message) {
   // The extension reads secrets only in the top document.
   if (message.kind === "read" && chain.length !== 1) return {ok: false};
   const qr = message.kind === "read" && spec.read_kind === "qr";
-  if (message.kind === "read" && spec.read_kind !== undefined && !qr) return {ok: false};
+  if (message.kind === "read" && spec.read_kind !== undefined && !qr && spec.read_kind !== "namecheap") return {ok: false};
   // Password pins in a child frame need the frame owners, as on the CDP route.
   let owners = [];
   if (message.kind === "password" && chain.length > 1) {
@@ -722,7 +769,13 @@ async function pin(message) {
     await inject(message.tab_id, message.document_id);
     if (qr) await injectDecoder(message.tab_id, message.document_id);
     pinId = await run(message.tab_id, message.document_id,
-      (kind, value, url, top, cross) => globalThis.__akdbxContent.pin(kind, value, url, top, cross),
+      (kind, value, url, top, cross) => {
+        // An open document can still hold an older isolated script.
+        const content = globalThis.__akdbxContent;
+        if (kind === "read" && value.read_kind === "namecheap" && content.namecheapLayout !== 5) return null;
+        if (kind === "identity" && value.field.startsWith("bday") && content.birthDates !== true) return null;
+        return content.pin(kind, value, url, top, cross);
+      },
       [message.kind, spec, frameURL, message.top_url, crossOrigin]);
   } catch {
     pinId = null;
@@ -741,6 +794,7 @@ async function pin(message) {
     }
     return refuse(Array.isArray(found) ? found.find(code => typeof code === "string") : null);
   }
+  let ownerOrigin = null;
   if (crossOrigin) {
     let guardId = null, held = null;
     try {
@@ -748,6 +802,13 @@ async function pin(message) {
       await inject(message.tab_id, parent);
       guardId = await run(message.tab_id, parent, (url, top) => globalThis.__akdbxContent.guard(url, top),
         [frameURL, message.top_url]);
+      // No iframe whose src is the frame's URL: the hosted page may have navigated inside its iframe.
+      if (typeof guardId !== "string") {
+        const owned = await ownedGuard(message.tab_id, chain, frameURL, message.top_url);
+        guardId = owned ? owned.id : null;
+        // The frame's own origin keeps the reply of fill extension 0.30.1; only another one needs the broker's check.
+        ownerOrigin = owned && owned.origin !== new URL(frameURL).origin ? owned.origin : null;
+      }
       held = typeof guardId === "string" ? await frameGuardCheck(message.tab_id, chain, pinId, guardId) : false;
     } catch {
       held = null;
@@ -762,7 +823,9 @@ async function pin(message) {
   while (pinSpecs.size >= 32) pinSpecs.delete(pinSpecs.keys().next().value);
   pinSpecs.set(pinId, pinned);
   if (owners.length) ownerGuards.set(pinId, {tabId: message.tab_id, held: owners});
-  return {ok: true, pin_id: pinId, chain: wire};
+  // An owner bound through the probe: the broker checks its iframe src's origin.
+  return ownerOrigin === null ? {ok: true, pin_id: pinId, chain: wire}
+    : {ok: true, pin_id: pinId, chain: wire, owner_origin: ownerOrigin};
 }
 
 // The facts the broker sealed must equal what this browser reports now.
@@ -832,7 +895,7 @@ async function fill(message) {
     // Only the facts the broker authorized and sealed count, never the
     // relayed message: they must equal what this browser reports now.
     const chain = facts.kind !== "read" ? await currentFacts(message, facts) : null;
-    if (!chain) {
+    if (!chain || (facts.kind === "identity" && facts.spec.field.startsWith("bday") && await staleBuild())) {
       await release({...message, tab_id: facts.tab_id, document_id: facts.document_id});
       return {state: "refused"};
     }

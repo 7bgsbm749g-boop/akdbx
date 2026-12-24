@@ -114,6 +114,372 @@
     });
   }
 
+  const dashboard = "https://ap.www.namecheap.com/settings/tools/apiaccess";
+  function onDashboard(url, key = false) {
+    return window === window.top && isSecureContext && location.href === url &&
+      self.origin === "https://ap.www.namecheap.com" && document.hasFocus() && document.visibilityState === "visible" &&
+      (url === dashboard || url === dashboard + "/" || !key &&
+        [dashboard + "/whitelisted-ips", dashboard + "/whitelisted-ips/"].includes(url));
+  }
+
+  const dashboardRendered = el => el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) && el.getClientRects().length > 0;
+  const dashboardVisible = el => el instanceof HTMLElement && !el.closest("[inert],[aria-hidden=true]") && dashboardRendered(el);
+  const dashboardLabel = text => text.trim().toLowerCase().replace(/\s+/g, " ").replace(/[ *:]+$/, "");
+
+  const uniqueDashboardId = node => node.id &&
+    [...document.querySelectorAll("[id]")].filter(el => el.id === node.id).length === 1;
+
+  const keyTitle = /^(?:your |namecheap )?api key$/;
+  const inlineKey = /^(?:your |namecheap )?api key[ \t]*:[ \t]*([a-f0-9]{32})$/i;
+  const keyValue = text => inlineKey.exec(text.trim())?.[1] ?? text;
+  const titleTags = "label,dt,th,td,span,div,p,b,strong,h1,h2,h3,h4,h5,h6,legend,[role=heading]";
+  // Match rendered labels even when an icon or emphasis splits the words.
+  // Nested copies of the same label are a single heading, not several panels.
+  function dashboardTitles(pattern) {
+    const matches = [...document.querySelectorAll(titleTags)].filter(el =>
+      el.textContent.length <= 128 && !el.textContent.includes("*") && pattern.test(dashboardLabel(el.textContent)) &&
+      !el.closest("a,button,nav,[role=navigation]") && !el.querySelector("input,button,textarea,select") &&
+      dashboardVisible(el) && pattern.test(dashboardLabel(el.innerText)));
+    const all = new Set(matches);
+    // The key's field follows the label wrapper. For controls keep the
+    // innermost heading, so an empty wrapper never widens the panel.
+    if (pattern === keyTitle) return matches.filter(el => {
+      // A formatting element can interrupt the chain of matching wrappers.
+      // Collapse the same label only, never siblings or separate fields.
+      let parent = el.parentElement;
+      while (parent?.matches("em,i,small,mark,u") && !parent.hasAttribute("role") &&
+             parent.childElementCount === 1 && parent.textContent.trim() === el.textContent.trim()) {
+        parent = parent.parentElement;
+      }
+      return !all.has(parent);
+    });
+    for (const el of matches) all.delete(el.parentElement);
+    return [...all];
+  }
+
+  // The API Access row can show the update time below the key and Reset
+  // beside it. Only a separate first leaf is readable. Never pin the row,
+  // trim metadata off a value, or interact with the adjacent action.
+  function keyWithMetadata(field, node) {
+    if (!field.matches("div,span,p,dd,td") || node instanceof HTMLInputElement ||
+        node.textContent.trim() !== node.innerText.trim() ||
+        node.closest("label,[role=button],[role=link]") || field.childNodes.length > 12) return false;
+    const parts = [...field.childNodes].filter(n => n.nodeType !== Node.COMMENT_NODE &&
+      !(n.nodeType === Node.TEXT_NODE && !n.textContent.trim()));
+    if (parts.shift() !== node || !parts.length) return false;
+    const plain = (el, selector, pattern) => el instanceof HTMLElement && el.matches(selector) &&
+      !el.childElementCount && dashboardVisible(el) && pattern.test(el.textContent.trim()) && pattern.test(el.innerText.trim());
+    if (parts[0] instanceof HTMLBRElement) parts.shift();
+    const updated = /^Updated on (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12]\d|3[01]), 20\d\d at (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M \(E[SD]T\)$/i;
+    const date = plain(parts[0], "small,span,div,time,p", updated);
+    if (date) parts.shift();
+    return !parts.length ? date : parts.length === 1 && plain(parts[0], "button,a,[role=button]", /^reset$/i);
+  }
+
+  // Derive a structural selector locally. Neither the selector nor any candidate text leaves this world.
+  function keyTarget(url) {
+    if (!onDashboard(url, true)) return {reason: "page-inactive"};
+    const titles = dashboardTitles(keyTitle);
+    const leaves = "code,pre,span,div,p,td,dd,b,strong,samp,output,input[readonly]";
+    const inline = [...document.querySelectorAll(leaves)].filter(el =>
+      !el.childElementCount && inlineKey.test(el.textContent.trim()) && dashboardVisible(el) &&
+      inlineKey.test(el.innerText.trim()));
+    if (!titles.length && !inline.length) return {reason: "key-label-missing"};
+    if (titles.length + inline.length !== 1) return {reason: "key-label-ambiguous"};
+    let node = inline[0];
+    if (!node) {
+      const anchor = titles[0];
+      let field = anchor.nextSibling;
+      while (field && (field.nodeType === Node.COMMENT_NODE ||
+             field.nodeType === Node.TEXT_NODE && !field.textContent.trim())) field = field.nextSibling;
+      if (!(field instanceof HTMLElement) || field.matches("section,form,table,article,fieldset")) {
+        return {reason: "key-layout"};
+      }
+      const nearby = anchor.parentElement.querySelectorAll(leaves);
+      if (nearby.length > 40) return {reason: "key-layout"};
+      for (const el of nearby) {
+        if (el.childElementCount || !dashboardVisible(el) || el.closest("a,button,[contenteditable]")) continue;
+        const text = el instanceof HTMLInputElement ? el.type === "text" && el.readOnly ? el.value : "" : el.innerText;
+        if (/^[a-f0-9]{32}$/i.test(text.trim())) {
+          if (node || !field.contains(el)) return {reason: "key-ambiguous"};
+          node = el;
+        }
+      }
+      // Form values are absent from textContent. A masked control beside an
+      // identifier must not make the identifier look like the sole value.
+      if ([...field.querySelectorAll("input,textarea,select")].some(el => el !== node && dashboardVisible(el))) {
+        return {reason: "key-ambiguous"};
+      }
+      const labels = [...anchor.querySelectorAll("label[for]")];
+      const owner = anchor.closest("label[for]");
+      if (owner) labels.push(owner);
+      if (labels.length && (labels.length !== 1 || !node || labels[0].control !== node || !uniqueDashboardId(node))) {
+        return {reason: "key-ambiguous"};
+      }
+      if (node && field !== node) {
+        const text = node instanceof HTMLInputElement ? node.value : node.innerText;
+        if (field.textContent.trim() !== text.trim() && !keyWithMetadata(field, node)) {
+          return {reason: "key-field-layout"};
+        }
+      }
+    }
+    if (!node || node.closest("a,button,[contenteditable]")) return {reason: "key-layout"};
+    if (node instanceof HTMLInputElement && document.activeElement !== node) return {reason: "key-input-unfocused"};
+    let rects = [node.getBoundingClientRect()];
+    if (!(node instanceof HTMLInputElement)) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      rects = [...range.getClientRects()];
+    }
+    if (rects.some(r => r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth)) {
+      return {reason: "key-offscreen"};
+    }
+    const path = [];
+    while (node && node !== document.documentElement) {
+      path.unshift(":nth-child(" + (Array.prototype.indexOf.call(node.parentElement.children, node) + 1) + ")");
+      node = node.parentElement;
+    }
+    return {selector: "html>" + path.join(">")};
+  }
+
+  function keySelector(url) {
+    return keyTarget(url).selector ?? null;
+  }
+
+  const fieldLabels = el => [el.placeholder, el.getAttribute("aria-label"), ...Array.from(el.labels || [], l => l.innerText)]
+    .filter(Boolean);
+  const isTextField = el => el.matches("input,textarea") && ["text", "tel", "textarea"].includes(el.type) && !el.readOnly;
+  // undefined: not one of the named controls. null: a field with two meanings.
+  function dashboardRole(el, texts) {
+    if (el.matches("input,textarea") && !el.matches("input[type=button],input[type=submit]")) {
+      if (el.type === "password" && !el.readOnly) return "password";
+      if (!isTextField(el)) return undefined;
+      const labels = texts.map(dashboardLabel);
+      const ip = labels.some(s => /^(?:enter )?(?:ipv4|ip)(?: address)?$/.test(s));
+      const description = labels.some(s => /^(?:ip )?(?:description|name)(?: \(optional\))?$/.test(s));
+      return ip && description ? null : ip ? "ip" : description ? "description" : undefined;
+    }
+    const name = dashboardLabel(el instanceof HTMLInputElement ? el.value : el.innerText || el.getAttribute("aria-label") || "");
+    if (name === "edit") return "edit";
+    if (/^\+? ?add ip(?: address)?$/.test(name)) return "add_ip";
+    return name === "save changes" ? "save" : undefined;
+  }
+
+  // The element at the centre of el, and that point in whole viewport pixels. A click on a field's own label
+  // reaches the field, so a label drawn over its field does not cover it.
+  function dashboardHit(el) {
+    const r = el.getBoundingClientRect(), x = Math.floor(r.left + r.width / 2), y = Math.floor(r.top + r.height / 2);
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+    const top = document.elementFromPoint(x, y), label = top?.closest("label");
+    return {x, y, top, front: el.contains(top) || Boolean(label && label.control === el &&
+      !label.contains(top.closest("a,button,input,select,textarea,summary,[role],[tabindex],[contenteditable]")))};
+  }
+
+  // The text nodes in el whose own element is rendered and that hold a word, also in buttons and in aria-hidden
+  // parts: any of them can change what a label means. The text in a textarea is its value.
+  function dashboardWords(el) {
+    const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), words = [];
+    while (text.nextNode()) {
+      const {data, parentElement} = text.currentNode;
+      if (/[\p{L}\p{N}]/u.test(data) && !parentElement.closest("textarea") && dashboardRendered(parentElement)) words.push(text.currentNode);
+    }
+    return words;
+  }
+  const dashboardText = el => dashboardLabel(dashboardWords(el).map(node => node.data).join(" "));
+
+  // Something covers the list's Add IP button. Accept it only as an overlay whose first words are the title Add IP
+  // and whose one IP field is in front. Everything else is refused, because markup cannot tell what other words
+  // mean. For the same reason, words after the title, and in buttons and links before it, are not weighed.
+  // Returns null when nothing usable covers the button.
+  function overlayControls(add, heading, ip) {
+    const cover = dashboardHit(add).top;
+    if (!cover || cover.contains(add)) return null;
+    // The outermost positioned wrapper of el without the list's own button or heading. It must hold the element
+    // that covers the button, or el must lie directly over that element.
+    const overlayOf = el => {
+      const at = dashboardHit(el);
+      if (!at?.front) return null;
+      let layer = null;
+      for (let n = el.matches("iframe") ? el : el.parentElement; n && !n.contains(add) && !n.contains(heading); n = n.parentElement) {
+        if (["fixed", "absolute"].includes(getComputedStyle(n).position)) layer = n;
+      }
+      return layer && (layer.contains(cover) || document.elementsFromPoint(at.x, at.y).includes(cover)) ? layer : null;
+    };
+    // The first name that a field has: its linked text, the words of the nearest wrapper with any if it is the only
+    // field there, or its placeholder. A later one never overrides an earlier one that says something else.
+    const texts = el => {
+      const refs = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).map(id => id && document.getElementById(id));
+      const linked = refs.filter(Boolean).map(ref => ref.innerText).join(" ") || el.getAttribute("aria-label") ||
+        Array.from(el.labels || [], l => l.innerText).join(" ");
+      if (linked) return [linked];
+      let row = el.parentElement;
+      while (row && !dashboardText(row)) row = row.parentElement;
+      const alone = row?.querySelectorAll("input:not([type=hidden]),textarea,select").length === 1;
+      return [alone ? dashboardText(row) : el.placeholder];
+    };
+    const usable = el => dashboardVisible(el) && !el.matches(":disabled,[aria-disabled=true]");
+    const inFront = [...document.querySelectorAll("input,textarea,iframe")].filter(overlayOf);
+    const layers = new Set(inFront.map(overlayOf));
+    const found = [...layers].flatMap(layer => [...layer.querySelectorAll("input,textarea")])
+      .filter(el => usable(el) && dashboardRole(el, texts(el)) === "ip");
+    if (found.length > 1) return {reason: "ip-controls-ambiguous"};
+    if (!found.length) {
+      const fields = inFront.filter(el => isTextField(el) || el.type === "password");
+      if (fields.length) return {reason: fields.some(dashboardVisible) ? "ip-form-unrecognized" : "ip-dialog-hidden"};
+      return {reason: inFront.some(el => el.matches("iframe")) ? "ip-dialog-frame" : "ip-overlay-unrecognized"};
+    }
+    const field = found[0], layer = [...layers].find(el => el.contains(field));
+    const title = el => /^add ip(?: address)?$/.test(dashboardText(el));
+    let named = dashboardWords(layer).find(node => !node.parentElement.closest("a,button,[role=button]"))?.parentElement;
+    while (named && named !== layer && !title(named)) named = named.parentElement;
+    if (!named || named === layer || dashboardHit(named)?.front === false ||
+        ![...layer.querySelectorAll("h1,h2,h3,h4,h5,h6,legend,[role=heading]")].every(el => !dashboardText(el) || title(el))) {
+      return {reason: "ip-dialog-unsupported"};
+    }
+    const spot = dashboardHit(field);
+    if (!spot?.front) return {reason: spot ? "ip-controls-obscured" : "ip-controls-unavailable"};
+    const matches = new Map(), controls = {};
+    for (const el of layer.querySelectorAll("a,button,[role=button],input,textarea")) {
+      const role = usable(el) && dashboardRole(el, el.matches("input,textarea") ? texts(el) : []);
+      if (["ip", "description", "password", "save"].includes(role)) matches.set(role, matches.has(role) ? null : el);
+    }
+    const oneForm = layer.querySelectorAll("form").length < 2;
+    for (const [role, el] of matches) {
+      // A footer button can sit outside the overlay's only form. Never use a control of another form.
+      const owner = el && (el.form || el.closest("form"));
+      if (!el || owner !== field.form && (owner || !oneForm)) continue;
+      const at = dashboardHit(el);
+      if (at?.front) controls[role] = {x: at.x, y: at.y, focused: el === document.activeElement};
+    }
+    return {controls, ip_listed: false, ip_entered: field.value.trim() === ip};
+  }
+
+  // Only named controls in the IP section. Never return labels, input values or arbitrary DOM attributes.
+  function namecheapControls(url, ip) {
+    if (!onDashboard(url)) return {reason: "page-inactive"};
+    // A failed pin gets a sealed, fixed diagnosis only. Never send the structural selector.
+    if (ip === null) return {reason: keyTarget(url).reason ?? "key-pin-refused"};
+    const listPage = url === dashboard + "/whitelisted-ips" || url === dashboard + "/whitelisted-ips/";
+    const listTitle = /^(?:whitelisted ips?|ip whitelist|whitelisted ip addresses|allowed ips?)(?: \([0-9]+\))?$/;
+    const headings = dashboardTitles(listTitle);
+    const dialogs = [...document.querySelectorAll("dialog,[role=dialog]")].filter(dashboardVisible);
+    const titles = dialogs.length ? [...document.querySelectorAll("dialog h1,dialog h2,dialog h3,[role=dialog] :is(h1,h2,h3,h4,[role=heading])")]
+      .filter(el => dashboardVisible(el) && /^add ip(?: address)?$/.test(dashboardLabel(el.innerText))) : headings;
+    if (titles.length > 1 || dialogs.length > 1) return {reason: "ip-panel-ambiguous"};
+    if (dialogs.length && !titles.length) return {reason: "ip-dialog-unsupported"};
+    const heading = titles[0];
+    const boundary = "section,fieldset,article,dialog,[role=dialog],[role=region]";
+    const labelledDialog = dialogs[0]?.contains(heading) && heading.id &&
+      dialogs[0].getAttribute("aria-labelledby") === heading.id && document.getElementById(heading.id) === heading;
+    const title = heading?.closest("h1,h2,h3,h4,h5,h6,[role=heading]") || heading;
+    const section = labelledDialog ? dialogs[0] : title?.parentElement;
+    // A header can separate Edit from the heading that names its section.
+    // Bind only the adjacent button, never the whole parent.
+    const panelEdit = () => {
+      if (listPage || dialogs.length || !section?.matches("header") || !title.id || /\s/.test(title.id)) return null;
+      const panel = section.parentElement, button = section.nextElementSibling;
+      if (!panel?.matches("section,[role=region]") || panel.getAttribute("aria-labelledby") !== title.id ||
+          panel.hasAttribute("aria-label") || !listTitle.test(dashboardLabel(section.innerText)) ||
+          section.querySelector("[aria-label],[aria-labelledby]") ||
+          !button?.matches("button[type=button]:not([aria-label],[aria-labelledby],[aria-controls],[form],[popovertarget],[commandfor])")) return null;
+      if ([...panel.childNodes].some(n => n !== section && n !== button &&
+          (n.nodeType === Node.ELEMENT_NODE || n.nodeType === Node.TEXT_NODE && n.textContent.trim()))) return null;
+      return uniqueDashboardId(title) ? button : null;
+    };
+    const editButton = panelEdit();
+    const inSection = el => section && section !== document.body && section.contains(el) &&
+      el.closest(boundary) === heading.closest(boundary);
+    // A dedicated list can put its toolbar, table and form outside the title wrapper.
+    // Only the specific Add IP action, an IP form and the IP column can use this scope.
+    const labelledForList = el => {
+      for (let panel = el; panel; panel = panel.parentElement?.closest(boundary)) {
+        const labels = [panel.getAttribute("aria-label"), panel.querySelector(":scope > caption")?.innerText];
+        const ref = panel.getAttribute("aria-labelledby");
+        if (ref) labels.push(document.getElementById(ref)?.innerText ?? "");
+        if (labels.some(label => label != null && !listTitle.test(dashboardLabel(label)))) return false;
+      }
+      return true;
+    };
+    const inList = el => {
+      if (!listPage || dialogs.length || el.closest("nav,aside,footer,[role=navigation]")) return false;
+      const main = document.querySelectorAll("main,[role=main]");
+      if (main.length && (main.length !== 1 || !main[0].contains(el))) return false;
+      const panel = el.closest(boundary);
+      if (!panel || panel.contains(heading)) return true;
+      const title = panel.querySelector("h1,h2,h3,h4,h5,h6,legend,[role=heading]");
+      return !title || /^add ip(?: address)?$/.test(dashboardLabel(title.innerText));
+    };
+    let obscured = false;
+    const point = (el, control = false) => {
+      if (!dashboardVisible(el)) return null;
+      const at = dashboardHit(el);
+      if (!at) return null;
+      if (!at.front) {
+        if (control) obscured = true;
+        return null;
+      }
+      return {x: at.x, y: at.y, focused: el === document.activeElement};
+    };
+    const matches = new Map(), controls = {}, addButtons = [];
+    for (const el of document.querySelectorAll("a,button,[role=button],input,textarea")) {
+      if (!dashboardVisible(el) || el.matches(":disabled,[aria-disabled=true]")) continue;
+      const directEdit = el === editButton || !dialogs.length && !listPage && el instanceof HTMLAnchorElement &&
+        [dashboard + "/whitelisted-ips", dashboard + "/whitelisted-ips/"].includes(el.href);
+      if (!inSection(el) && !inList(el) && !directEdit) continue;
+      const role = dashboardRole(el, fieldLabels(el));
+      const owner = el.form || el.closest("form");
+      if (role === "edit" && !directEdit && !inSection(el)) continue;
+      if (role === "add_ip" && !inSection(el) && !inList(el)) continue;
+      if (["edit", "add_ip"].includes(role) && (dialogs.length || owner !== (heading?.closest("form") ?? null))) continue;
+      if (!inSection(el) && role !== "edit" && role !== "add_ip" && !(heading && inList(el) && owner)) continue;
+      if (role) matches.set(role, matches.has(role) ? null : el);
+      if (role === "add_ip") addButtons.push(el);
+    }
+    const dependent = ["password", "description", "save"];
+    for (const [role, el] of matches) {
+      if (dependent.includes(role)) {
+        const address = matches.get("ip");
+        if (!address || !el || (el.form || el.closest("form")) !== address.form) continue;
+      }
+      const pos = el && point(el, true);
+      if (pos) controls[role] = pos;
+    }
+    const ip_entered = Boolean(controls.ip && matches.get("ip").value.trim() === ip);
+    // Only a saved row in the IP column counts, never the edit field, a description or a current-IP hint.
+    let rows = 0;
+    const tables = [...document.querySelectorAll("table,[role=table]")].filter(table =>
+      heading && !dialogs.length && (inSection(table) || inList(table)) && dashboardVisible(table) && labelledForList(table));
+    const table = tables.length === 1 ? tables[0] : null;
+    const headers = [...(table?.querySelectorAll("th,[role=columnheader]") || [])];
+    const columns = headers.filter(h => /^(?:ip|ipv4)(?: address)?$/.test(dashboardLabel(h.innerText)));
+    const column = columns.length === 1 && dashboardVisible(columns[0]) ? headers.indexOf(columns[0]) : -1;
+    for (const cell of table?.querySelectorAll("td,[role=cell]") || []) {
+      if (!point(cell) || cell.innerText.trim() !== ip || cell.querySelector("input,textarea")) continue;
+      if (column < 0 || table.parentElement.closest("table,[role=table]") ||
+          table.querySelector("table,[role=table],[colspan],[rowspan],[aria-colspan],[aria-rowspan]") ||
+          headers.length !== cell.parentElement.children.length || headers.length !== headers[0].parentElement.children.length ||
+          !headers.every(h => h.parentElement === headers[0].parentElement)) continue;
+      const index = Array.prototype.indexOf.call(cell.parentElement.children, cell);
+      if (index === column) ++rows;
+    }
+    const covered = addButtons.filter(el => dashboardHit(el)?.front === false);
+    const over = listPage && rows !== 1 && covered.length === 1 ? overlayControls(covered[0], heading, ip) : null;
+    if (over?.controls) return over;
+    // A refusal is final, also when the list's own rules match the fields of a form. Only the list's own Edit button
+    // stays usable, and only while no field or frame lies in front.
+    const listed = Object.keys(controls);
+    if (over && !(over.reason === "ip-overlay-unrecognized" && listed.length && listed.every(role => role === "edit"))) return over;
+    if (!Object.keys(controls).length && rows !== 1) {
+      if (rows > 1 || [...matches.values()].includes(null)) return {reason: "ip-controls-ambiguous"};
+      // An unbound form never reached the hit test. Scrolling cannot bind it.
+      if (!matches.has("ip") && dependent.some(role => matches.has(role))) return {reason: "ip-form-unrecognized"};
+      if (obscured) return {reason: dialogs.length ? "ip-dialog-obscured" : "ip-controls-obscured"};
+      if (matches.size) return {reason: "ip-controls-unavailable"};
+      return {reason: heading ? "ip-layout" : "ip-panel-missing"};
+    }
+    return {controls, ip_listed: rows === 1, ip_entered};
+  }
+
   // ----- agent route: retained pins --------------------------------------
   // A read pin focuses its element itself (fill extension 0.25.0), as the agent's
   // script does on the CDP route: a setup QR code or key is often not focusable, a
@@ -189,8 +555,13 @@
       if (performance.now() - item.created >= PIN_MS) release(id);
     }
     if (pins.size >= MAX_PINS) return null;
+    const registrar = kind === "read" && spec.read_kind === "namecheap";
+    if (registrar) {
+      if (spec.selector !== undefined) return null;
+      spec = {...spec, selector: keySelector(frameURL)};
+    }
     if (kind === "read" && (typeof spec.selector !== "string" || spec.selector.length > MAX_READ_SELECTOR ||
-        !READ_SELECTOR.test(spec.selector) || spec.read_kind !== undefined && spec.read_kind !== "qr")) return null;
+        !READ_SELECTOR.test(spec.selector) || !registrar && spec.read_kind !== undefined && spec.read_kind !== "qr")) return null;
     let state, focused = null;
     try {
       if (kind === "password") {
@@ -203,7 +574,11 @@
         if (window !== window.top) return null;
         focused = focusReadTarget(spec.selector, frameURL, spec.read_kind === "qr");
         state = spec.read_kind === "qr" ? await QR_CAPTURE(globalThis.jsQR, spec.selector, frameURL, null) :
-          READ_CAPTURE(spec.selector, frameURL, null);
+          READ_CAPTURE(spec.selector, frameURL, null, registrar ? keyValue : null);
+        if (registrar) {
+          const check = state.check;
+          state.check = () => check() && keySelector(frameURL) === spec.selector;
+        }
       } else if (kind === "identity" && (spec.phone_digit !== undefined || spec.of_last !== undefined)) {
         // The broker checked these too; a purpose never combines with a digit pin.
         if (spec.field !== "tel" || spec.field_purpose !== undefined || spec.allow_autocomplete_off !== undefined ||
@@ -523,6 +898,33 @@
     return id;
   }
 
+  // A card frame whose iframe src no longer names its document (the hosted page
+  // navigated inside the iframe): the owner probe's nonce names the iframe that
+  // holds the card frame's window, and the card guard binds that iframe with the
+  // same checks. Its src must be HTTPS; the broker accepts the src's origin only
+  // on the card frame's own site (registrable domain).
+  function guardOwned(probeId, nonce, frameURL, topURL) {
+    const sent = ownerProbes.get(probeId);
+    ownerProbes.delete(probeId);
+    const view = sent && sent.get(nonce);
+    if (!view) return null;
+    const frames = Array.from(document.querySelectorAll("iframe")).slice(0, MAX_FRAMES + 1)
+      .filter(frame => frame.contentWindow === view);
+    if (frames.length !== 1) return null;
+    let state;
+    try {
+      state = GUARD.call(frames[0], frameURL, topURL, shadowRootOf, true);
+    } catch {
+      state = null;
+    }
+    if (!state) return null;
+    const id = randomId();
+    remember(guards, MAX_PINS, id, {state, frame: frames[0]});
+    // The src's origin, read in the same task as the guard: the broker accepts it only on the
+    // card frame's own site.
+    return {id, origin: new URL(frames[0].src).origin};
+  }
+
   function guardCheck(id, point) {
     const item = guards.get(id);
     try {
@@ -622,8 +1024,23 @@
     return Boolean(found && found.kind === "login" && found.role === "password");
   }
 
+  // A guessed username may have no hint. An explicit hint must name a login identifier.
+  function usernamePartner(el) {
+    const list = RULES.tokens(el);
+    if (!list) return false;
+    if (!list.length || list.length === 1 && ["on", "off"].includes(list[0])) return true;
+    if (RULES.named(list, "username", "username") === null) return true;
+    if (list[list.length - 1] === "webauthn") list.pop();
+    return RULES.named(list, "identity", "email") === null;
+  }
+
   function sameScope(focused, el) {
     return focused.form ? el.form === focused.form : !el.form;
+  }
+
+  // These fields require a dedicated agent pin. Never guess a login partner.
+  function pinOnly(el) {
+    return tokens(el).some(token => token === "tel-national" || RULES.BDAY.includes(token));
   }
 
   // purpose: a card detail the user chose in the popup for a field with no hint
@@ -631,6 +1048,7 @@
   function probe(purpose = null) {
     const focus = lastFocus;
     if (!focus || focus.el !== document.activeElement || !shown(focus.el)) return null;
+    if (pinOnly(focus.el)) return null;
     let first = null;
     if (purpose !== null) {
       // The user's choice names the field they were asked about: one use, the same element
@@ -672,7 +1090,10 @@
       const partner = first.role === "password"
         ? inputs.slice(0, index).reverse().find(text)
         : inputs.slice(index + 1).find(el => isLoginPassword(el));
-      if (partner) fields.push({el: partner, role: first.role === "password" ? "username" : "password"});
+      // Check the nearest candidate in place. Skipping a conflict could fill an unrelated earlier field.
+      if (partner && (first.role === "password" ? usernamePartner(partner) : !pinOnly(partner))) {
+        fields.push({el: partner, role: first.role === "password" ? "username" : "password"});
+      }
     } else {
       for (const el of inputs) {
         const other = el === focus.el ? null : role(el);
@@ -954,11 +1375,12 @@
   }
 
   Object.defineProperty(globalThis, "__akdbxContent", {value: Object.freeze({
+    birthDates: true,
     checkTotp: (id, digits) => {
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    pin, explain, diagnose, geometry, release, fill, read, guard, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    namecheapLayout: 5, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,

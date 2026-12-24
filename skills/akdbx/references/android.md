@@ -160,8 +160,10 @@ Android SDK level and `speak_password`.
    the verified `site` (origin and `source`) and the text fields. Each field
    has a `field` value: a node id for app fields (`kind: "app"`), a CSS
    selector for page fields (`kind: "page"`). It never holds field text.
-3. Search the entry as usual (`akdbx search`). Its URL or an additional URL
-   must be the exact verified site origin. For Google account sign-in, use
+3. Search the entry as usual (`akdbx search`). For a verified site, the main
+   URL or an additional URL must match its exact origin. For an app's web
+   view, also [check the app proof or saved approval](#sign-in-in-an-apps-web-view-0640).
+   For Google account sign-in, use
    `akdbx android google-sign-in` instead of steps 4 and 5 (see below).
 4. Pin within 30 seconds:
 
@@ -208,6 +210,14 @@ fill sends no event. An app field has no page to notify: from 0.52.0 the
 broker refuses `--notify-page` there before any value, with `identity fill
 not started: --notify-page needs a web page, and an app field has none`. The
 pin is used up; pin again and fill without the option.
+
+On Android Chrome, a focused input marked `autocomplete="tel-national"`
+can take `android pin --mode identity --purpose tel-national` from 0.101.1.
+Confirm the selected code and the phone's country, then use
+`fill-identity --field tel-national --format national --calling-code CODE`
+with the pin and a fresh identity handle. App controls and app web views
+refuse this field. See [national phone fields](identities.md#phone-number-next-to-a-country-picker).
+
 For a read pin, focus a visible read-only text input or a focusable text leaf.
 Supply a simple selector for that element. Read pins accept up to 16 rendered text rectangles. A leaf may need a selector from
 the page because `android inspect` lists input fields. The read pin checks
@@ -288,17 +298,28 @@ One rule for every app: prove first, otherwise approve once. Require
      address alone still proves nothing; a `--page` that is gone or whose live
      origin is not the entry's ends in a refusal, never a wrong fill.
    - `site.source: "app-approval"` (origin `androidapp://PACKAGE`): the page's
-     site cannot be read. Continue with step 2 once per app and login.
-2. `akdbx search QUERY`, then `akdbx android approve-app --device NAME
-   [--valid-minutes N] -- HANDLE` while that app is focused. The receipt has
+     site cannot be read. Continue with step 2.
+2. Find the intended login with `akdbx search QUERY`. You can also search by
+   package or by `androidapp://PACKAGE`. In that login's `android_app_approvals`,
+   look for one record whose `origin` is exactly `androidapp://` followed by
+   `app.package` from inspect and whose `signer_sha256` equals `app.signer_sha256`.
+   If both match, go to step 3. If the package matches but the signer differs,
+   stop and report the signing key change.
+
+   If the login has no approval for this app, run
+   `akdbx android approve-app --device NAME [--valid-minutes N] -- HANDLE`
+   while that app is focused. Older brokers omit approvals from search. If
+   the broker reports that this app is already approved for this login, go
+   to step 3. For a new request, the receipt has
    `private_url` (path `/app`), the app's package and signer, and the login's
    metadata; nothing is written yet. Give the user the link, register
    `subscribe-write WRITE_HANDLE` (kind `app`), and end the turn; never poll.
    The page shows the app's name, package, signing key fingerprint, and the
    login's title, username, saved website and group, and says that the app
    can read what goes into its own web view. Decline takes one click; Approve
-   needs the master password, so you can never approve your own request.
-3. After `state: "saved"`: `akdbx android pin --device NAME --mode login
+   needs the vault passkey or master password, so you can never approve your own request.
+3. With an existing approval or after `state: "saved"`, search again for a
+   fresh handle. Run `akdbx android pin --device NAME --mode login
    --username-field ID --field ID` with the node ids from `android inspect`
    (tap the field first), then `akdbx android fill --mode login --target
    TOKEN HANDLE`. Later sign-ins in that app need no new approval. If the
@@ -456,21 +477,34 @@ to it, and the `android_app_approval_*` status fields describe the adb
 app-approval feature, not provider readiness. Full device setup is in the setup
 guide.
 
-Pairing (the user always approves on a private page; unlike a web-view sign-in,
-there is no Digital Asset Links shortcut):
+Before starting a time-limited sign-in, check `akdbx android pairing-status CODE`
+with the phone's public device code. Require `paired: true` and `pending: false`.
+For a new passkey, check `register: true` in that reply and `writes_available: true`
+in `akdbx status`. For passwords or codes, check `passwords: true`. A lock or
+restart ends the grant even when the phone still shows an earlier approval.
 
-1. The app shows a public device code. On the broker computer run `akdbx
-   android pair CODE`. By itself this allows only passkey sign-in (`get`). Add
-   `--register` to allow new passkeys (`create`) and `--passwords` to allow
-   passwords and current authenticator codes; `--register` needs a writable
-   broker vault. The receipt returns a private `pairing_url` valid for ten
-   minutes.
-2. Give the user that private link; they check the broker, device code and the
-   listed rights, then enter the master password (and any key) to approve —
-   never open the page or enter the password yourself. The approval also unlocks
-   a locked broker. Because approval needs the master password, you can never
-   approve your own request, and nothing is granted until the user does. The
-   phone's **Check approval** then completes pairing.
+Pairing always requires the user's approval on a private page.
+
+1. The app shows a public device code, such as `ABCD-EFGH` (an app or broker
+   older than 0.97.0: 32 hexadecimal digits, which the command still takes). On
+   the broker computer run `akdbx android pair CODE`. The short code works for
+   30 minutes after the app showed it; after that, or after a broker restart,
+   the user selects **Show device code** again. Approval allows passkey sign-in (`get`), new passkeys
+   (`create`), passwords and current authenticator codes by default. Creating
+   passkeys requires a writable vault. Use `--no-register` or `--no-passwords`
+   only to restrict access. Older CLIs without those options need
+   `--register --passwords` for full access. The private `pairing_url` lasts
+   ten minutes.
+2. **Before sharing the link**, register the [Android pairing webhook](pairing-notifications.md#android-provider-approval)
+   with `akdbx subscribe-pairing --code DEVICE --webhook-url-file FILE`.
+   Use the 32 hexadecimal digits from the receipt's `device` field. A short
+   code selects a browser. An unlock event cannot confirm pairing. Give the user the private link and
+   end the turn. They check the broker, device code and the
+   listed rights, then use their vault unlock passkey (0.101.0+) or master
+   password and any required key. Never open or operate this page yourself.
+   Approval also unlocks a locked broker. When the agent resumes on
+   `akdbx.android-paired`, check `android pairing-status DEVICE`
+   again. The user selects **Check approval** on the phone to prove its key.
 3. `akdbx android unpair CODE` revokes the phone; **Forget this broker** in the
    app removes the device key. Re-pair with **Show device code** after a lock
    or restart. After the broker address or TLS public key changes, the user
@@ -494,6 +528,6 @@ agent.
 
 **Approve only a device and app you trust with every matching account.** A
 paired client can request signatures for any site it is authorized for and,
-with the optional rights, read passwords and authenticator codes or register
+with the default rights, read passwords and authenticator codes or register
 new passkeys. Pairing proves possession of the device key, not the integrity
 of the app.

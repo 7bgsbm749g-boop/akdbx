@@ -148,21 +148,47 @@ def test_page_script_reads_card_values_only_for_local_checks():
     # Every POST is one same-origin request with a random request ID (request()): the form to its
     # own action, and the security-key setup's fields (the setup, and the box under it that hides
     # it, 0.68.0), which come from the button, the box's token and checked state and the key's
-    # answer, never from an input. The other requests are the SMS setup page's bodiless status GET
+    # answer, never from an input; and the fill approval passkey buttons (0.91.0), whose fields are the
+    # button's token and the passkey's answer. The other requests are the SMS setup page's bodiless status GET
     # and, after a lost reply, the ask for the kept reply: a bodiless GET of the same address with
     # only the random request ID (0.67.1).
     assert script.count('fetch(') == 3
     send = ('await fetch(action, {\n        method: "POST", body, headers: {"X-Akdbx-Request": id}, '
             'credentials: "same-origin", cache: "no-store",')
-    assert send in script and script.count('request(') == 3
+    assert send in script and script.count('request(') == 5
     assert 'return await request(form.action, form.enctype === "multipart/form-data" ? data : ' in script
+    # Vault passkeys post to the same form action, with only the assertion and explicit choices.
+    assert 'quick ? await request(form.action, answer) : await post(form)' in script
+    quick = script[script.index('async function quickAssertion'):script.index('async function quickRequest')]
+    assert 'FormData' not in quick and 'value' not in quick
+    assert ('new URLSearchParams({quick_credential: answer.credential, quick_prf: answer.secret, '
+            'quick_client: answer.client, quick_auth: answer.auth, quick_signature: answer.signature})'
+            in ' '.join(quick.split()))
+    assert re.findall(r'fields\.set\((.*?)\)', quick) == [
+        '"confirmed", "yes"', '"decision", "approve"', '"send", "yes"']
+    assert 'if (form.querySelector("[name=confirmed]:checked")) fields.set("confirmed", "yes");' in quick
+    assert 'if (form.querySelector("[name=send]:checked")) fields.set("send", "yes");' in quick
     ask = ('fetch(action, {headers: {"X-Akdbx-Result": id},\n'
            '          signal: AbortSignal.timeout?.(Math.min(20000, Math.ceil(left))),\n'
            '          credentials: "same-origin", cache: "no-store", redirect: "error"});')
     assert ask in script and script.count('askAgain(') == 2 and 'return await askAgain(action, id);' in script
     assert 'await request("/quick-unlock?token=" + encodeURIComponent(token), fields);' in script
+    approval = script[script.index('closest("[data-approver-setup], [data-fill-approve]")'):]
+    approval = approval[:approval.index('// The box under the security key setup')]
+    assert 'const fields = new URLSearchParams({token});' in approval and 'value' not in approval
+    assert ('await request(button.getAttribute("data-action") + "?token=" + encodeURIComponent(token), fields);'
+            in approval)
     assert script.count('await quickRequest(token, fields);') == 2
     assert 'const fields = new URLSearchParams({token, action: box.checked ? "hide" : "show"});' in script
-    status = 'fetch(panel.getAttribute("data-wait") + "&after=" + count,\n          {credentials: "same-origin", cache: "no-store", redirect: "error"});'
-    assert status in script
+    # SMS status uses a request count (or a fresh baseline) and a fixed test
+    # filter from the setup instructions. It must never read form fields.
+    watch = script[script.index('async function watchTest'):script.index('function finish(wizard)')]
+    assert 'FormData' not in watch and '.value' not in watch
+    assert 'const test = shortcut ? "&test=" + (step.dataset.words || "any") : "";' in watch
+    assert 'let count = step.dataset.words ? null : Number(panel.dataset.count);' in watch
+    assert '!Number.isSafeInteger(reply.count) || reply.count < 0' in watch
+    status = ('fetch(panel.dataset.wait + "&after=" + (count ?? "now") + test,\n'
+              '          {credentials: "same-origin", cache: "no-store", redirect: "error", '
+              'signal: AbortSignal.timeout?.(20000)});')
+    assert status in watch
     assert script.count('new FormData(form)') == 1

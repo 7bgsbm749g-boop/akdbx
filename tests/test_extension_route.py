@@ -121,6 +121,7 @@ class FakeExtension:
         self.read_reply = None     # Optional override of the read reply, for forgery tests.
         self.pin_reason = None     # A refusal reason the pin answers with, as background.js sends it.
         self.explain_reply = None  # What explainPin() answers for --explain.
+        self.owner_origin = None   # The iframe src origin of an owner that the probe bound (ownedGuard).
 
     def chain(self, tab, document):
         documents = {d.id: d for d in self.tabs.get(tab, [])}
@@ -151,6 +152,8 @@ class FakeExtension:
                 return dict(ok=False)
             pin_id = format(len(self.pins) + 1, '032x')
             self.pins[pin_id] = dict(kind=payload['kind'], spec=payload['spec'])
+            if self.owner_origin is not None:
+                return dict(ok=True, pin_id=pin_id, chain=chain, owner_origin=self.owner_origin)
             return dict(ok=True, pin_id=pin_id, chain=chain)
         if op == 'fill':
             if payload['pin_id'] not in self.pins or self.chain(payload['tab_id'], payload['document_id']) != payload['chain']:
@@ -486,6 +489,23 @@ def test_card_fills_the_merchant_site_and_listed_processor_frames():
     fills_card_number(broker, channel, 'HABANERO', frame_url=HABANERO)
     assert [v['value'] for v in extension.filled] == [CARD['number']] * (len(documents) + 1)
     assert all(set(p['spec']) == {'selector', 'field'} for p in extension.pins.values())
+
+
+def test_a_card_frame_whose_probe_bound_owner_src_is_on_its_site_fills():
+    """A hosted card page that moved inside its iframe to another host of its registrable domain."""
+    broker = make_broker([CardEntry()])
+    channel, extension = attach(broker, {5: [Document('TOP', TOP), Document('HABANERO', HABANERO, 'TOP')]})
+    for origin in ('https://js.stripe.com', 'https://m.stripe.com'):
+        extension.owner_origin = origin
+        fills_card_number(broker, channel, 'HABANERO')
+    # Another site, a public suffix's sibling, an insecure or a non-origin value: frame-owner, and the pin is released.
+    for origin in ('https://js.stripe.com.evil.test', 'https://stripe.network', 'http://m.stripe.com',
+                   'https://m.stripe.com/path', 'null', 7):
+        extension.owner_origin = origin
+        assert card_pin(broker, channel, 'HABANERO') == refusal('frame-owner', 'card fill'), origin
+        assert not broker.extension.pins and not extension.pins and extension.calls[-1] == 'release'
+    assert route.owner_on_site('https://payments.example.co.uk', 'https://hpp.example.co.uk/s')
+    assert not route.owner_on_site('https://a.co.uk', 'https://b.co.uk/s')
 
 
 @pytest.mark.parametrize('case', ['foreign-frame', 'lookalike', 'processor-other-host', 'processor-under-foreign-parent',
@@ -2460,9 +2480,140 @@ def test_a_text_expired_or_taken_by_the_agent_is_not_released_and_a_lock_drops_r
     assert not broker.extension.restores and not broker.sms.messages
 
 
+def test_birth_date_pins_seal_only_the_selected_part_for_a_current_paired_extension(capsys, caplog):
+    class BirthEntry(Entry):
+        birthday = '1987-03-09'
+
+        def get_custom_property(self, key):
+            return {IDENTITY_MARKER: 'v1', property_key('bday'): self.birthday}.get(key)
+
+    now, entry = [100.0], BirthEntry(title='Personal')
+    broker = make_broker([entry], now=now)
+    channel, extension = attach(broker, {5: [Document('TOP', TOP), Document('PAY', HABANERO, 'TOP')]})
+    refused = card_failure(kind='identity')
+    receipts = []
+
+    def pin(**extra):
+        request = dict(action='pin-identity-target', identity_protocol=1, page_id=f'{channel.id}.5',
+                       frame_id='TOP', top_url=TOP, selector='#part', field='bday-day', route='extension')
+        result = broker.dispatch(request | extra)
+        receipts.append(result)
+        return result
+
+    def handle():
+        result = broker.dispatch(dict(action='search-identities', identity_protocol=1, query='Personal'))
+        receipts.append(result)
+        return result['entries'][0]['handle']
+
+    def fill(target, selected, **extra):
+        request = dict(action='fill-identity', identity_protocol=1, handle=selected,
+                       target=target, field='bday-day', start_deadline=now[0] + 4)
+        result = broker.dispatch(request | extra)
+        receipts.append(result)
+        return result
+
+    for channel.version in (None, '0.30.3.15776', '0.31.0', '0.31.0.22672', OTHER_BUILD):
+        assert not pin()['ok']
+    channel.version = BUILT
+    assert pin(phone_digit=1, of_last=4) == pin(field_purpose='bday-month') == refused
+    assert pin(frame_id='PAY', frame_url=HABANERO, address_processor=True) == refused
+    assert 'pin' not in extension.calls
+    assert not pin(frame_id='PAY', frame_url=HABANERO)['ok']
+    assert not pin(frame_url=TOP + 'changed')['ok']
+    assert not pin(top_url=TOP + 'changed')['ok']
+    for extra in (dict(field='bday'), dict(field='bday-month'), dict(format='national'),
+                  dict(notify_page=False), dict(identity_protocol=True), dict(start_deadline=now[0])):
+        target, selected = pin()['target'], handle()
+        assert fill(target, selected, **extra) == refused
+        assert not extension.pins and broker._peek(selected) is None
+        assert fill(target, handle()) == fill(pin()['target'], selected) == refused
+    target = pin()['target']
+    now[0] += 30
+    assert fill(target, handle()) == refused
+    target = pin()['target']
+    channel.stale = True
+    assert fill(target, handle()) == refused and not pin()['ok']
+    channel.stale = False
+    for entry.birthday in (None, '', '1987-02-29', '1987-13-02', '9999-01-01', ' 1987-03-09'):
+        assert fill(pin(field='bday-year')['target'], handle(), field='bday-year') == refused
+    assert 'fill' not in extension.calls and not extension.pins
+
+    entry.birthday = '1987-03-09'
+    for field, expected in [('bday-day', '09'), ('bday-month', '03'), ('bday-year', '1987'), ('bday', entry.birthday)]:
+        target = pin(field=field, field_purpose=field)['target']
+        assert fill(target, handle(), field=field) == dict(ok=True, filled=field, identity_delivery=route.DELIVERY)
+        assert extension.filled.pop() == dict(value=expected)
+        assert fill(target, handle(), field=field) == refused
+        [row] = popup(broker, channel, 'match', kind='identity', **facts())['entries']
+        assert not popup(broker, channel, 'release', handle=row['handle'], roles=[field], formats={}, **facts())['ok']
+    target, selected = pin()['target'], handle()
+    broker.lock()
+    assert fill(target, selected)['error'] == 'vault locked'
+    assert not extension.pins and not extension.filled
+    captured = capsys.readouterr()
+    assert entry.birthday not in json.dumps(receipts) + captured.out + captured.err + caplog.text
+
+
 class SplitPhoneEntry(Entry):
     def get_custom_property(self, key):
         return {IDENTITY_MARKER: 'v1', property_key('tel'): '+1 (555) 010-0128'}.get(key)  # Synthetic only.
+
+
+def test_tel_national_requires_a_current_extension_and_explicit_format_before_sealing():
+    now = [100.0]
+    broker = make_broker([SplitPhoneEntry(title='Mobile')], now=now)
+    channel, extension = attach(broker, {5: [Document('TOP', TOP), Document('PAY', HABANERO, 'TOP')]})
+    national = dict(field='tel-national', format='national', calling_code='1')
+    refused = card_failure(kind='identity')
+
+    def pin(**extra):
+        request = dict(action='pin-identity-target', identity_protocol=1, page_id=f'{channel.id}.5',
+                       frame_id='TOP', top_url=TOP, selector='#phone', field='tel-national', route='extension')
+        return broker.dispatch(request | extra)
+
+    def handle():
+        return broker.dispatch(dict(action='search-identities', identity_protocol=1, query='Mobile'))['entries'][0]['handle']
+
+    def fill(target, selected, options):
+        return broker.dispatch(dict(action='fill-identity', identity_protocol=1, handle=selected,
+                                    target=target, start_deadline=now[0] + 4) | options)
+
+    checkout = dict(frame_id='PAY', frame_url=HABANERO, address_processor=True)
+    channel.version = '0.30.2.123'
+    assert pin() == pin(**checkout) == refused
+    channel.version = BUILT
+    assert pin(phone_digit=1, of_last=4) == pin(field_purpose='tel') == refused
+    assert pin(field_purpose='tel-national', allow_autocomplete_off=True) == refused
+    assert 'pin' not in extension.calls
+    assert not pin(frame_id='PAY', frame_url=HABANERO)['ok']
+    for options in (dict(field='tel-national'), dict(field='tel-national', format='national'),
+                    national | dict(format='international'), national | dict(calling_code='44'),
+                    national | dict(field='tel'), dict(field='tel'), dict(field='email'),
+                    national | dict(start_deadline=now[0]), national | dict(identity_protocol=True)):
+        target, selected = pin()['target'], handle()
+        assert fill(target, selected, options) == refused
+        assert not extension.pins and broker._peek(selected) is None
+        assert fill(target, handle(), national) == refused
+        assert fill(pin()['target'], selected, national) == refused
+    target = pin()['target']
+    now[0] += 30
+    assert fill(target, handle(), national) == refused
+    selected = handle()
+    now[0] += 300
+    assert fill(pin()['target'], selected, national) == refused
+    assert 'fill' not in extension.calls and not extension.pins
+    for options in ({}, checkout):
+        target = pin(**options)['target']
+        assert fill(target, handle(), national) == dict(ok=True, filled='tel-national', identity_delivery=route.DELIVERY)
+        assert fill(target, handle(), national) == refused
+    assert extension.filled == [dict(value='5550100128')] * 2
+    # A popup has no calling code. Even a requested role cannot release the saved phone as tel-national.
+    [row] = popup(broker, channel, 'match', kind='identity', **facts())['entries']
+    assert not popup(broker, channel, 'release', handle=row['handle'], roles=['tel-national'], formats={}, **facts())['ok']
+    target, selected = pin()['target'], handle()
+    broker.lock()
+    assert fill(target, selected, national)['error'] == 'vault locked'
+    assert not extension.pins and len(extension.filled) == 2
 
 
 def test_a_phone_digit_pin_goes_only_to_an_extension_that_applies_it():
@@ -2568,13 +2719,20 @@ def test_checkout_address_opt_in_binds_processor_and_rechecks_approval(monkeypat
         assert not pin(frame, address_processor=True, frame_url=extension.chain(5, frame)[-1]['url'])['ok']
     assert not pin('PAY', address_processor=True, frame_url=HABANERO, field='tel', phone_digit=1, of_last=4)['ok']
     assert fill(pin('PAY', address_processor=True, frame_url=HABANERO))['ok']
+    # An owner that the probe bound: an iframe src on the frame's site keeps the pin, another site refuses.
+    extension.owner_origin = 'https://m.stripe.com'
+    assert fill(pin('PAY', address_processor=True, frame_url=HABANERO))['ok']
+    extension.owner_origin = 'https://evil.example.net'
+    assert pin('PAY', address_processor=True, frame_url=HABANERO) == refusal('frame-owner', 'identity fill')
+    assert not broker.extension.pins and not extension.pins
+    extension.owner_origin = None
     approved = [custom]
     monkeypatch.setattr(broker.extension, '_approved_processors', lambda: approved)
     target = pin('CUSTOM', address_processor=True, frame_url=custom + '/address')
     assert target['ok']
     approved.clear()
     assert not fill(target)['ok']
-    assert extension.filled == [dict(value='Synthetic')]
+    assert extension.filled == [dict(value='Synthetic')] * 2
 
 
 def test_only_discovered_checkout_frames_accept_a_digest(monkeypatch):
@@ -2592,3 +2750,39 @@ def test_only_discovered_checkout_frames_accept_a_digest(monkeypatch):
     for bad in (dict(url_sha256='wrong'), dict(url=origin + '/path'), dict(url='http://example.com')):
         chain[-1] = leaf | bad
         assert not card_pin(broker, channel, 'CARD')['ok']
+
+
+@pytest.mark.parametrize('version,address,asks', [
+    ('0.32.4', True, False), ('0.32.4', False, True), ('0.32.5', True, True), ('0.32.3', False, False)])
+def test_namecheap_ip_check_needs_the_overlay_support(monkeypatch, version, address, asks):
+    from akdbx import namecheap
+    broker = make_broker()
+    channel, extension = attach(broker, {4: [Document('TOP', namecheap.DASHBOARD)]})
+    calls = []
+    monkeypatch.setattr(channel, 'supports', lambda needs: version_tuple(version) >= needs)
+    monkeypatch.setattr(channel, 'seal', lambda *a: 'sealed')
+    monkeypatch.setattr(channel, 'checked_call', lambda op, *a, **k: calls.append(op) or {})
+    monkeypatch.setattr(channel, 'open', lambda *a: None)
+    request = dict(page_id=channel.id + '.4', frame_id='A' * 32, top_url=namecheap.DASHBOARD)
+    with pytest.raises(route.ExtensionError):
+        broker.extension.namecheap_controls(dict(request, client_ip='192.0.2.1') if address else request)
+    assert calls == ['namecheap-page'] * asks
+
+
+def test_namecheap_field_name_still_allows_ordinary_capture_and_replacement(capture_broker):
+    from akdbx import namecheap
+    broker = capture_broker
+    channel, extension = attach(broker, {4: [Document('TOP', SECRET_SITE)]})
+    extension.secret = SECRET
+    pin = read_pin(broker, channel, 4, 'TOP', SECRET_SITE)
+    receipt = capture(broker, pin['target'], field=namecheap.FIELD)
+    assert receipt['ok']
+    handle = broker.dispatch(dict(action='search', query='Synthetic API'))['entries'][0]['handle']
+    extension.secret = SECRET + 'new'
+    pin = read_pin(broker, channel, 4, 'TOP', SECRET_SITE)
+    result = broker.dispatch(dict(action='capture-secret', capture_protocol=1, target=pin['target'],
+                                  field=namecheap.FIELD, handle=handle, replace=True, metadata=receipt['metadata']))
+    assert result['ok']
+    entry = broker.vault.entries[0]
+    assert entry.get_custom_property(namecheap.FIELD) == SECRET + 'new'
+    assert entry.get_custom_property(namecheap.OWNER) is None

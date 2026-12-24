@@ -55,10 +55,14 @@ or additional URL is the verified site:
   certificate, or the user approved the app for that login as below
   (`site_source: "webview"`, `android-webview-verified-dom-v1`). Otherwise
   `akdbx android approve-app --device NAME -- HANDLE` gives a private page
-  where the user approves, with the master password, that this one app
-  (package and signing certificate) may receive this one login. akdbx saves
+  where the user uses the vault passkey or master password to allow this app
+  (package and signing certificate) to receive this one login. akdbx saves
   that as a KeePass2Android `androidapp://PACKAGE` additional URL plus the
-  field `akdbx.android-app-signer.PACKAGE` (the certificate's SHA-256). Pins
+  field `akdbx.android-app-signer.PACKAGE` (the certificate's SHA-256).
+  Before requesting approval, search for the login or run
+  `akdbx search 'androidapp://PACKAGE'`. Each `android_app_approvals` item
+  gives the app origin and `signer_sha256`. If both match the app shown by
+  `akdbx android inspect` for the intended login, reuse the approval. Pins
   of that app's web fields then fill that login through the helper
   (`site_source: "app-approval"`). The app can read what goes into its own
   web view, as if the user typed it there; the page says so.

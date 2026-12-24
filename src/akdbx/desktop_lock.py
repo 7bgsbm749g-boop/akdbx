@@ -263,3 +263,5 @@ def watch_locks(broker):
         broker.session.stop()
         for thread in threads:
             thread.join(4)
+        # A source still running may yet call lock (restart_handoff withdraws then).
+        broker.lock_watch_stopped = not any(thread.is_alive() for thread in threads)

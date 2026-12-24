@@ -59,7 +59,9 @@ locations.
 
 The extension pairs its ECDH public key with the broker once per browser
 session: the popup shows a code computed from that key, and the broker's
-private page shows the same code and asks for the master password. Every value
+private page shows the same code. Check the code and tick the box. From
+0.101.0, select **Pair with a passkey** to use your vault unlock passkey or
+security key. You can still use the master password. Every value
 is sealed with AES-256-GCM to the extension, so the native host relays only
 ciphertext. This adds `cryptography` as a runtime dependency. Origin
 and frame identity come from the browser, never from page content; cards go
@@ -80,6 +82,9 @@ Install steps for Windows and Helium are in
 [Windows setup](windows.md#browser-extension-route). Pairing lasts until the
 browser or the broker restarts. After a browser restart the popup shows a new
 code; after a broker restart the code stays the same and the user pairs again.
+A restart of a broker in its own account on Linux keeps the pairing and the
+open vault (0.99.0; see
+[Broker in its own account](security.md#broker-in-its-own-account-linux-0730)).
 The pending link and the pairing belong to the extension's key, so they survive
 an idle service worker or a host reconnect.
 

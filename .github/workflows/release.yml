@@ -40,6 +40,7 @@ jobs:
       card-safety: ${{ steps.reuse.outputs.card-safety }}
       password-fields: ${{ steps.reuse.outputs.password-fields }}
       private-import: ${{ steps.reuse.outputs.private-import }}
+      macos: ${{ steps.macos.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,6 +74,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python tools/release_ci.py "$GITHUB_SHA"
+      - id: macos
+        name: macOS changes since the previous release
+        run: python tools/ci_macos.py
 
   tests:
     needs: verify
@@ -171,7 +175,7 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        os: ${{ fromJSON(needs.verify.outputs.macos == 'true' && '["ubuntu-latest", "windows-latest", "macos-15"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

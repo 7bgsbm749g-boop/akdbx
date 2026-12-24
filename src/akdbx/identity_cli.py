@@ -7,9 +7,10 @@ from urllib.parse import urlsplit
 
 from .browser_card import NOTIFY_PAGE_REFUSED, TTL, failure
 from .browser_identity import DELIVERY
-from . import browser_slots, devtools_handoff, page_lifetime, page_url, reasons
-from .identities import (COMMANDS, FAILED, FIELD_PURPOSE_PROTOCOL, FIELDS, FIELDS_PROTOCOL, FILL_FIELDS,
-                         PHONE_DIGIT_BOXES, PHONE_DIGIT_PROTOCOL, REFUSED, TEL_FORMATS, UPDATE_PROTOCOL, label_matches)
+from . import browser_slots, devtools_handoff, fill_approvals, page_lifetime, page_url, reasons
+from .identities import (BDAY_FIELDS, COMMANDS, FAILED, FIELD_PURPOSE_PROTOCOL, FIELDS_PROTOCOL, FILL_FIELDS,
+                         PHONE_DIGIT_BOXES, PHONE_DIGIT_PROTOCOL, REFUSED, SAVE_FIELDS, TEL_FORMATS, UPDATE_PROTOCOL,
+                         WEB_FILL_FIELDS, label_matches, supports_bday, supports_tel_national)
 from .extension_route import DELIVERY as EXTENSION_DELIVERY, ROUTES
 from .android_route import CHROME_DELIVERY as ANDROID_CHROME_DELIVERY, DELIVERY as ANDROID_DELIVERY, fill_reply
 from .native_fields import DELIVERY as NATIVE_DELIVERY
@@ -25,15 +26,15 @@ def add_parsers(commands):
     p.add_argument('--title', required=True, help='non-secret label')
     p.add_argument('--group', required=True, help='existing group path')
     p.add_argument('--fields', type=field_list, metavar='FIELD[,FIELD...]',
-                   help='show only these fields on the page, for example tel or tel,email; default: all. '
-                        'Fields: ' + ', '.join(FIELDS))
+                   help='show only these fields on the private page. The default excludes bday (date of birth). '
+                        'Fields: ' + ', '.join(SAVE_FIELDS))
     page_lifetime.add_argument(p)
     p = commands.add_parser('update-identity', help='prepare a private page that adds or changes chosen fields of one identity')
     p.add_argument('handle', help='fresh handle from search-identities')
     p.add_argument('--title', required=True, help='exact title of the selected identity')
     p.add_argument('--group', required=True, help='exact group path of the selected identity')
     p.add_argument('--fields', required=True, type=field_list, metavar='FIELD[,FIELD...]',
-                   help='the fields to add or change, for example tel. Fields: ' + ', '.join(FIELDS))
+                   help='the fields to add or change, for example bday. Fields: ' + ', '.join(SAVE_FIELDS))
     page_lifetime.add_argument(p)
     p = commands.add_parser('search-identities', help='find identities by non-secret label')
     p.add_argument('query')
@@ -47,8 +48,10 @@ def add_parsers(commands):
                    help='allow this identity field in the exact checkout frame of a listed or approved processor')
     page_url.add(p, 'frame-url', required=False,
                  help='exact frame URL; required on the cdp route, optional on the extension route')
-    p.add_argument('--field', required=True, choices=FILL_FIELDS)
-    p.add_argument('--field-purpose', choices=FILL_FIELDS, metavar='FIELD',
+    p.add_argument('--field', required=True, choices=WEB_FILL_FIELDS,
+                   help='use bday for a whole date or bday-day, bday-month or bday-year for one part. '
+                        'Use tel-national only for an input marked autocomplete="tel-national"')
+    p.add_argument('--field-purpose', choices=(*FILL_FIELDS, *BDAY_FIELDS), metavar='FIELD',
                    help='you verified on the page that the field takes this detail (the same value as --field); '
                         'accepts a field with no autocomplete token or only "on"; a token for another detail still refuses')
     p.add_argument('--allow-autocomplete-off', action='store_true',
@@ -66,30 +69,42 @@ def add_parsers(commands):
     p = commands.add_parser('fill-identity', help='fill the pinned identity field')
     p.add_argument('handle')
     p.add_argument('--target', required=True)
-    p.add_argument('--field', required=True, choices=FILL_FIELDS)
+    p.add_argument('--field', required=True, choices=WEB_FILL_FIELDS,
+                   help='match the pin; tel-national needs --format national and --calling-code')
     p.add_argument('--notify-page', action='store_true',
-                   help='send bubbling input and change events after filling; a page handler may submit the form')
+                   help='send input and change events after filling, or one beforeinput event for an editable '
+                        'date segment. A page handler may submit the form')
     p.add_argument('--format', choices=TEL_FORMATS,
-                   help='tel only: national fills the national significant number (digits only: no +, calling code '
+                   help='for tel and tel-national: national fills the national significant number (digits only: no +, calling code '
                         'or trunk 0); international fills + calling code and that number; the saved value stays as it is')
     p.add_argument('--calling-code', metavar='DIGITS',
                    help='with --format: the country calling code the page\'s country picker shows, for example 44 '
-                        'for +44; refuse unless the saved number has it; required when the saved number is in '
-                        'national form with a trunk 0 (07...), which only some countries allow')
+                        'for +44; required for tel-national and for a saved number with a trunk 0 (07...). '
+                        'A saved international number must have that code')
 
 
 def field_list(text):
     """Comma-separated identity field keys, each once."""
     import argparse
     fields = [part.strip() for part in text.split(',')]
-    unknown = [f for f in fields if f not in FIELDS]
+    unknown = [f for f in fields if f not in SAVE_FIELDS]
     if not text.strip() or unknown or len(set(fields)) != len(fields):
-        raise argparse.ArgumentTypeError('use comma-separated fields from: ' + ', '.join(FIELDS))
+        raise argparse.ArgumentTypeError('use comma-separated fields from: ' + ', '.join(SAVE_FIELDS))
     return fields
 
 
 def _option_refusal(args, caps):
     """Why the CLI refuses the pin or fill options before sending, or None."""
+    if getattr(args, 'field', None) in BDAY_FIELDS or 'bday' in (getattr(args, 'fields', None) or ()):
+        if not supports_bday(caps):
+            return 'broker lacks birth date identity protocol 1'
+        if getattr(args, 'address_processor', False):
+            return '--address-processor cannot be used for a birth date'
+    if getattr(args, 'field', None) == 'tel-national':
+        if not supports_tel_national(caps):
+            return 'broker lacks tel-national identity protocol 1'
+        if args.command == 'fill-identity' and (args.format != 'national' or args.calling_code is None):
+            return '--field tel-national needs --format national and --calling-code'
     if args.command == 'pin-identity-target':
         if args.address_processor and (not args.frame_url or args.phone_digit is not None):
             return '--address-processor needs an exact frame URL and cannot fill a phone digit'
@@ -118,8 +133,8 @@ def _option_refusal(args, caps):
             return 'broker lacks identity page notification support'
         if args.calling_code is not None and (args.format is None or not re.fullmatch('[1-9][0-9]{0,2}', args.calling_code)):
             return '--calling-code needs --format and 1 to 3 digits without +'
-        if args.format is not None and args.field != 'tel':
-            return '--format applies only to --field tel'
+        if args.format is not None and args.field not in ('tel', 'tel-national'):
+            return '--format applies only to --field tel or tel-national'
         formats = caps.get('identity_tel_formats')
         if args.format is not None and (not isinstance(formats, list) or args.format not in formats):
             return f'broker lacks the {args.format} tel format'
@@ -135,6 +150,8 @@ def valid_receipt(args, response):
         if response.get('ok') is not False:
             return False
         if args.command in {'pin-identity-target', 'fill-identity'} and response == TARGET_REFUSED:
+            return True
+        if args.command == 'fill-identity' and response in fill_approvals.REFUSALS:
             return True
         if args.command == 'pin-identity-target' and reasons.valid_refusal(response, 'identity fill'):
             return True
@@ -159,6 +176,10 @@ def valid_receipt(args, response):
                 and response['identity_delivery'] == (EXTENSION_DELIVERY if getattr(args, 'resolved_route', 'cdp') == 'extension'
                                                       else DELIVERY))
     if args.command == 'fill-identity':
+        if args.field in BDAY_FIELDS and response.get('identity_delivery') not in (DELIVERY, EXTENSION_DELIVERY):
+            return False
+        if args.field == 'tel-national' and response.get('identity_delivery') in (NATIVE_DELIVERY, ANDROID_DELIVERY):
+            return False
         return response in (dict(ok=True, filled=args.field, identity_delivery=DELIVERY),
                             dict(ok=True, filled=args.field, identity_delivery=EXTENSION_DELIVERY),
                             dict(ok=True, filled=args.field, identity_delivery=NATIVE_DELIVERY),
@@ -216,9 +237,11 @@ def run(args, request):
         if (caps.get('locked') is False and args.command in {'pin-identity-target', 'fill-identity'}
                 and caps.get('identity_browser_configured') is not True and not extension_ready
                 and not devtools_handoff.broker_refuses_cdp(caps)
-                and not (args.command == 'fill-identity' and caps.get('android_devices_configured') is True
+                and not (args.command == 'fill-identity' and args.field not in BDAY_FIELDS
+                         and caps.get('android_devices_configured') is True
                          and 'identity' in caps.get('android_fill_modes', []))
-                and not (args.command == 'fill-identity' and type(caps.get('native_field_protocol')) is int
+                and not (args.command == 'fill-identity' and args.field in FILL_FIELDS
+                         and type(caps.get('native_field_protocol')) is int
                          and caps['native_field_protocol'] == 1 and caps.get('native_field_supported') is True)):
             print(json.dumps(dict(ok=False, error='broker has no identity browser profile; request not sent')))
             return 1

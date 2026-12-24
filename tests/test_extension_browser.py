@@ -79,6 +79,7 @@ PHONE_NATIONAL = '7000000000'
 class IdentityEntry(Entry):
     def get_custom_property(self, key):
         return {IDENTITY_MARKER: 'v1', identity_property('tel'): PHONE,
+                identity_property('bday'): '1987-03-09',
                 identity_property('email'): 'synthetic-only@example.test'}.get(key)
 
 
@@ -99,6 +100,10 @@ STRIPE = 'https://js.stripe.com' + STRIPE_PATH
 CARD_ELEMENT_PATH = '/v3/elements-inner-card-' + 'd' * 32 + '.html'
 CARD_ELEMENT = 'https://js.stripe.com' + CARD_ELEMENT_PATH + '#__shared_params__[version]=v3&componentName=card'
 # Stripe's "habanero" card form (hosted Checkout, setup-mode invoice pages).
+# A hosted card page that the merchant's iframe loads at one URL and that then moves, inside the
+# iframe, to its session URL on the same origin: the iframe's src no longer names the document.
+MOVING_PATH = '/v3/start-session.html'
+MOVING = 'https://js.stripe.com' + MOVING_PATH
 HABANERO_PATH = '/v3/elements-inner-habanero-' + 'e' * 32 + '.html'
 HABANERO = 'https://js.stripe.com' + HABANERO_PATH
 DIGEST = '''<script>
@@ -158,7 +163,24 @@ LOGIN_FRAME = ('<!doctype html><meta charset="utf-8"><h1>Outer page</h1>'
                '</iframe><iframe id="decoy" src="https://auth.example.com/decoy" style="width:200px;height:100px;border:0">'
                '</iframe>')
 PAGES = {
+    '/settings/tools/apiaccess/whitelisted-ips': f'<!doctype html>{SECRET_STYLE}<main></main>',
+    '/settings/tools/apiaccess/': f"""<!doctype html>{SECRET_STYLE}
+        <section><label>API Key:</label><code id="key">{'1234abcd' * 4}</code></section>
+        <section><h3>Whitelisted IPs</h3><button>Edit</button><button>Add IP</button>
+        <input placeholder="IP Address"><label>Description<input></label>
+        <input type="password"><button>Save Changes</button>
+        <table><tr><th>IP Address</th><th>Description</th></tr>
+        <tr><td>192.0.2.1</td><td>192.0.2.2</td></tr></table></section>""",
     '/secret': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<p>Copy it now.</p><code id="secret" tabindex="0">{SECRET}</code>',
+    # A long key shortened in the middle, with a see-through full copy over it for selection.
+    '/secret-shortened': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<a role="button" tabindex="0" style="display:block;'
+                          'position:relative;width:320px;white-space:nowrap"><span aria-hidden="true" style="display:flex;'
+                          f'pointer-events:none"><span id="secret" style="width:150px;overflow:hidden">{SECRET}</span>…'
+                          f'<span style="width:150px;overflow:hidden;direction:rtl">{SECRET}</span></span><span style="position:'
+                          f'absolute;inset:0;overflow:hidden;color:transparent">{SECRET}</span></a>'),
+    '/secret-split': (f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<div style="display:flex;white-space:nowrap">'
+                      f'<span id="secret" style="width:150px;overflow:hidden;text-overflow:ellipsis">{SECRET[:-6]}</span>'
+                      f'<span>{SECRET[-6:]}</span></div>'),
     # A setup key in an element that is not focusable (GitHub shows its key in a <div>): the
     # extension's read pin focuses it itself (fill extension 0.25.0). Two matches and an opaque cover refuse.
     '/secret-plain': f'<!doctype html><meta charset="utf-8">{SECRET_STYLE}<p>Copy it now.</p><div id="secret">{SECRET}</div>',
@@ -207,7 +229,7 @@ PAGES = {
                '</select><input id="phone" type="tel" name="phoneNumber" style="width:200px;height:30px">'
                '<input id="phone-on" type="tel" autocomplete="on"><input id="phone-off" type="tel" autocomplete="off">'
                '<input id="phone-email" type="text" autocomplete="email"><input id="phone-national" type="tel" '
-               'autocomplete="tel-national"></form>' + DIGEST),
+               'inputmode="tel" autocomplete="tel-national"></form>' + DIGEST),
     '/drawer': DRAWER_PAGE,
     '/card-hintless': HINTLESS + DIGEST,
     '/framed-visible': LOGIN_FRAME.format(''),
@@ -256,6 +278,17 @@ PAGES = {
 <div id="chip" style="position:absolute;width:40px;height:20px;background:#ccc;pointer-events:none"></div>
 <script>const box = stripe.getBoundingClientRect(); chip.style.left = (box.right - 50) + 'px';
 chip.style.top = (box.bottom + scrollY - 30) + 'px';</script>''',
+    # The processor frame loads at one URL and moves inside its iframe to the card page; the same move
+    # from an iframe whose src names another origin.
+    MOVING_PATH: f'<!doctype html><meta charset="utf-8"><script>location.replace({STRIPE_PATH!r})</script>',
+    '/checkout-moved': f'''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
+<iframe id="stripe" src="{MOVING}" style="width:400px;height:200px;border:0"></iframe>''',
+    '/moving-elsewhere': f'<!doctype html><meta charset="utf-8"><script>location.replace({STRIPE!r})</script>',
+    '/checkout-moved-cross': '''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
+<iframe id="stripe" src="https://evil.example.net/moving-elsewhere" style="width:400px;height:200px;border:0"></iframe>''',
+    # The same move from an iframe whose src names another host of the card frame's own site.
+    '/checkout-moved-site': '''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
+<iframe id="stripe" src="https://m.stripe.com/moving-elsewhere" style="width:400px;height:200px;border:0"></iframe>''',
     # A card field in a same-origin child frame, and the same frame under an opaque cover in the top
     # page: the hit test through every parent document refuses it.
     '/card-field': ('<!doctype html><meta charset="utf-8"><form><input id="number" autocomplete="cc-number" '
@@ -527,7 +560,7 @@ def extension_session(private_dir, certificates, mode=None, *, host_name=None, p
     server.start()
     try:
         with chromium_lab(private_dir, *certificates, pages=PAGES, binary=binary, extension=extension,
-                          hosts=('js.stripe.com', *AMAZON_HOSTS), native_hosts=native_hosts) as lab:
+                          hosts=('js.stripe.com', 'm.stripe.com', 'ap.www.namecheap.com', *AMAZON_HOSTS), native_hosts=native_hosts) as lab:
             deadline = time.monotonic() + 60
             while not broker.extension.channels:
                 assert time.monotonic() < deadline, 'the extension host did not attach to the broker'
@@ -1365,6 +1398,15 @@ def test_secret_capture_reads_the_focused_secret_through_the_extension(harness):
     assert harness.broker.extension.take(pin['target'], 'read') is None
 
 
+def test_secret_capture_reads_all_of_a_key_that_the_page_shortens(harness):
+    lab = harness.lab
+    url = lab.navigate('/secret-shortened')  # The pin focuses the text itself: nothing in it is focusable.
+    pin = read_pin(harness, url)
+    assert pin['ok'], pin
+    assert read_value(harness, pin) == sha(SECRET)
+    assert read_pin(harness, lab.navigate('/secret-split')) == failure()  # The start of a key that two boxes share.
+
+
 def test_secret_capture_refuses_selected_and_changed_secrets(harness):
     lab = harness.lab
     url = lab.navigate('/secret')
@@ -1611,6 +1653,159 @@ def test_an_identity_field_without_an_autocomplete_hint_fills_with_an_explicit_p
     assert lab.digest('phone') == EMPTY
     assert lab.digest('phone-email') == EMPTY and lab.digest('phone-national') == EMPTY
     assert not any(e['trusted'] for e in lab.evaluate('syntheticEvents'))
+
+
+PAGES['/birth'] = '''<!doctype html><form><fieldset><legend>Date of birth</legend>
+  <input id="day" aria-label="Day" type="number" min="1" max="31">
+  <input id="month" aria-label="Month" role="spinbutton" inputmode="numeric" maxlength="2" autocomplete="off">
+  <input id="year" aria-label="Year" type="number" autocomplete="bday-year">
+  </fieldset><input id="full" type="date" autocomplete="bday"><input id="other"></form>''' + DIGEST
+
+
+def test_birth_date_pins_recheck_the_selected_part_on_the_extension_route(harness):
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/birth')
+    refused = card_failure(kind='identity')
+
+    def day_pin():
+        return identity_pin(harness, url, '#day', field='bday-day', field_purpose='bday-day')
+
+    pinned = day_pin()
+    assert pinned['ok']
+    target = pinned['target']
+    assert identity_fill(broker, target, field='bday-month') == refused
+    assert identity_fill(broker, target, field='bday-day') == refused
+    assert not identity_pin(harness, url, '#day', field='bday-month', field_purpose='bday-month')['ok']
+    assert not identity_pin(harness, url, '#year', field='bday-day', field_purpose='bday-day')['ok']
+    for change in ("day.setAttribute('aria-label','Month')", "day.value = '4'", "day.style.opacity = '0'",
+                   "day.replaceWith(day.cloneNode()); day.focus()", "day.autocomplete = 'cc-exp-month'"):
+        target = day_pin()['target']
+        lab.evaluate(change)
+        assert identity_fill(broker, target, field='bday-day', notify_page=True) == refused
+        assert identity_fill(broker, target, field='bday-day') == refused
+        assert lab.digest('day') == (sha('4') if 'value' in change else EMPTY)
+        lab.navigate('/birth')
+    for element, field, expected, options in [
+        ('day', 'bday-day', '9', dict(field_purpose='bday-day')),
+        ('month', 'bday-month', '03', dict(field_purpose='bday-month', allow_autocomplete_off=True)),
+        ('year', 'bday-year', '1987', {}), ('full', 'bday', '1987-03-09', {}),
+    ]:
+        target = identity_pin(harness, url, '#' + element, field=field, **options)['target']
+        assert identity_fill(broker, target, field=field, notify_page=True) == dict(
+            ok=True, filled=field, identity_delivery=route.DELIVERY)
+        assert lab.digest(element) == sha(expected)
+        assert lab.digest('other') == EMPTY
+    assert lab.evaluate('syntheticEvents') == [
+        dict(field=name, trusted=False) for name in ('day', 'month', 'year', 'full')]
+
+
+PAGES['/date-parts'] = '''<!doctype html><form><h2>Date of birth</h2>
+  <span hidden id="date-name">Date</span>
+  <div role="group" aria-labelledby="date-name"><div>
+    <span hidden id="d">Day</span><span hidden id="m">Month</span><span hidden id="y">Year</span>
+    <input id="day" type="text" role="spinbutton" aria-labelledby="date-name d" placeholder="DD">
+    <input id="month" type="text" role="spinbutton" aria-labelledby="date-name m" placeholder="MM">
+    <input id="year" type="text" role="spinbutton" aria-labelledby="date-name y" placeholder="YYYY">
+  </div></div></form>''' + DIGEST
+
+
+def test_birth_date_text_spinbuttons_bind_the_focused_named_part(harness):
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/date-parts')
+    selector = 'input[type="text"][role="spinbutton"][aria-labelledby]:focus'
+
+    def pin(field, **options):
+        listing = harness.frames(url)
+        return broker.dispatch(dict(action='pin-identity-target', identity_protocol=1, page_id=listing['page_id'],
+                                    frame_id=listing['main_frame_id'], top_url=url, selector=selector,
+                                    field=field, route='extension', **options))
+
+    harness.focus('day')
+    assert pin('bday-day') == named('token-missing', 'identity')
+    assert pin('bday-month', field_purpose='bday-month') == named('field-kind', 'identity')
+    pinned = pin('bday-day', field_purpose='bday-day')
+    assert pinned['ok']
+    lab.evaluate("document.getElementById('date-name').textContent='Expiry date'")
+    assert identity_fill(broker, pinned['target'], field='bday-day', notify_page=True) == card_failure(kind='identity')
+    assert lab.digest('day') == EMPTY and lab.evaluate('syntheticEvents') == []
+    lab.navigate('/date-parts')
+    for name, expected in [('day', '09'), ('month', '03'), ('year', '1987')]:
+        harness.focus(name)
+        field = 'bday-' + name
+        target = pin(field, field_purpose=field)['target']
+        assert identity_fill(broker, target, field=field, notify_page=True) == dict(
+            ok=True, filled=field, identity_delivery=route.DELIVERY)
+        assert lab.digest(name) == sha(expected)
+        assert not pin(field, field_purpose=field)['ok']
+    assert lab.evaluate('syntheticEvents') == [
+        dict(field=name, trusted=False) for name in ('day', 'month', 'year')]
+
+
+PAGES['/segments'] = '''<!doctype html><span id="label">Date of birth</span>
+  <div role="group" aria-labelledby="label">
+    <span id="day" role="spinbutton" contenteditable="true" inputmode="numeric" aria-label="Day, "
+      aria-labelledby="day label" aria-valuemin="1" aria-valuemax="31" aria-valuetext="Empty">dd</span>
+    <span id="next" role="spinbutton" tabindex="0" aria-label="Month">mm</span>
+  </div><script>
+    window.edits = 0;
+    document.getElementById('day').addEventListener('beforeinput', event => {
+      edits++;
+      if (event.inputType !== 'insertText' || event.data !== '09') return;
+      event.preventDefault();
+      event.target.textContent = event.data;
+      event.target.setAttribute('aria-valuenow', String(Number(event.data)));
+      event.target.removeAttribute('aria-valuetext');
+      document.getElementById('next').focus();
+    });
+  </script>'''
+
+
+def test_paired_birth_segment_requires_notification_and_accepts_a_widget_focus_advance(harness):
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/segments')
+
+    def pin():
+        return identity_pin(harness, url, '#day', field='bday-day', field_purpose='bday-day')
+
+    assert identity_fill(broker, pin()['target'], field='bday-day') == card_failure(kind='identity')
+    assert lab.evaluate('edits === 0')
+    assert identity_fill(broker, pin()['target'], field='bday-day', notify_page=True) == dict(
+        ok=True, filled='bday-day', identity_delivery=route.DELIVERY)
+    assert lab.evaluate("edits === 1 && document.activeElement.id === 'next'")
+    assert not pin()['ok']
+
+
+def test_tel_national_rechecks_the_token_and_fills_only_national_digits_on_the_extension_route(harness):
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/phone')
+    options = dict(field='tel-national', format='national', calling_code='44')
+    refused = card_failure(kind='identity')
+    for selector, reason in (('#phone', 'token-missing'), ('#phone-on', 'token-missing'),
+                             ('#phone-off', 'token-off'), ('#phone-email', 'token-conflict')):
+        assert identity_pin(harness, url, selector, field='tel-national') == named(reason, 'identity')
+
+    def pin():
+        return identity_pin(harness, url, '#phone-national', field='tel-national')['target']
+
+    target = pin()
+    assert identity_fill(broker, target, field='tel-national') == refused
+    assert identity_fill(broker, target, **options) == refused
+    target = pin()
+    lab.evaluate("document.getElementById('phone-national').autocomplete = 'tel'")
+    assert identity_fill(broker, target, **options) == refused
+    assert lab.digest('phone-national') == EMPTY
+    lab.evaluate("document.getElementById('phone-national').autocomplete = 'tel-national'")
+    # A pin that would send the whole saved number also refuses a switch in the other direction.
+    raw = identity_pin(harness, url, '#phone', field_purpose='tel')['target']
+    lab.evaluate("document.getElementById('phone').autocomplete = 'tel-national'")
+    assert identity_fill(broker, raw) == refused and lab.digest('phone') == EMPTY
+    for notify in ({}, dict(notify_page=True)):
+        assert identity_fill(broker, pin(), **options, **notify) == dict(
+            ok=True, filled='tel-national', identity_delivery=route.DELIVERY)
+        assert lab.digest('phone-national') == sha(PHONE_NATIONAL)
+    assert lab.evaluate('syntheticEvents') == [dict(field='phone-national', trusted=False)]
+    assert lab.evaluate("document.getElementById('country').value") == '+44'
+    assert all(lab.digest(field) == EMPTY for field in ('phone', 'phone-on', 'phone-off', 'phone-email'))
 
 
 def digit_boxes(known):
@@ -1943,6 +2138,43 @@ def test_a_processor_field_refuses_an_opaque_cover_in_the_merchant_page(harness)
     assert processor_pin(harness, '/checkout-opaque')[1] == named('frame-owner')
 
 
+def test_a_processor_frame_that_moved_inside_its_iframe_fills(harness):
+    """The iframe's src names the first URL of the processor's origin; the owner probe binds the iframe."""
+    lab, broker = harness.lab, harness.broker
+    session, target = processor_pin(harness, '/checkout-moved')
+    assert target['ok'], target
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+    receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                   field='cc-number'))
+    assert receipt == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
+    assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
+    # A cover in the merchant page after the pin still refuses the fill.
+    session, target = processor_pin(harness, '/checkout-moved')
+    assert target['ok'], target
+    lab.evaluate(f"document.body.insertAdjacentHTML('beforeend', '<div style=\"{OPAQUE}\"></div>')")
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+    assert broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                field='cc-number')) == card_failure()
+    assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == EMPTY
+
+
+def test_a_processor_frame_that_moved_from_another_site_refuses(harness):
+    """An iframe whose src names another site than the card frame's document binds no owner."""
+    assert processor_pin(harness, '/checkout-moved-cross')[1] == named('frame-owner')
+
+
+def test_a_processor_frame_that_moved_from_another_host_of_its_site_fills(harness):
+    """An iframe whose src names another host of the card frame's registrable domain binds by the owner probe."""
+    lab, broker = harness.lab, harness.broker
+    session, target = processor_pin(harness, '/checkout-moved-site')
+    assert target['ok'], target
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+    receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                   field='cc-number'))
+    assert receipt == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
+    assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
+
+
 def test_a_long_token_wrapped_over_many_lines_reads(harness):
     lab = harness.lab
     url = lab.navigate('/secret-wrapped')
@@ -1966,6 +2198,7 @@ def test_a_processor_field_fills_when_a_merchant_element_overlaps_another_part_o
     session, target = processor_pin(harness, '/checkout-corner')
     assert target['ok'], target
     lab.evaluate(f"document.body.insertAdjacentHTML('beforeend', '<div style=\"{OPAQUE}\"></div>')")
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
     assert broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
                                 field='cc-number')) == card_failure()
     assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == EMPTY
@@ -3192,3 +3425,422 @@ def test_the_extension_checks_a_closed_shadow_wrapper_around_a_processor_frame(h
                                     field='cc-number'))['ok']
     expected = sha(CARD['number']) if fills else EMPTY
     assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == expected
+
+
+def test_namecheap_dashboard(harness, tmp_path, template):
+    """Namecheap host mapped to the loopback fixture. Only synthetic keys and IPs."""
+    import shutil
+    from pykeepass import PyKeePass
+    from akdbx import namecheap
+    from akdbx.broker import open_vault_with_password
+    from akdbx.writes import metadata
+
+    lab, broker = harness.lab, harness.broker
+    path = tmp_path / 'dashboard.kdbx'
+    shutil.copyfile(template, path)
+    vault = PyKeePass(str(path), password=WRITE_MASTER)
+    entry = vault.find_entries(title='Synthetic site', first=True)
+    entry.url = 'https://www.namecheap.com/'
+    entry.set_custom_property('KP2A_URL_1', namecheap.ORIGIN)
+    info = metadata(entry)
+    vault.save()
+    broker.vault = open_vault_with_password(path, WRITE_MASTER)
+    trusted(harness)
+    lab.origin = namecheap.ORIGIN
+    url = lab.navigate('/settings/tools/apiaccess/')
+    listing = harness.frames(url)
+    page = dict(action='namecheap-page', page_id=listing['page_id'], frame_id=listing['main_frame_id'], top_url=url)
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
+    assert controls['ok'] and controls['ip_listed'] and not controls['ip_entered'], controls
+    assert set(controls['controls']) == namecheap.ROLES
+    assert '1234abcd' not in json.dumps(controls)
+    lab.evaluate('document.querySelector("input").value = "192.0.2.2"')
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.2'))
+    assert not controls['ip_listed'] and controls['ip_entered']
+    lab.evaluate('document.querySelector("input[type=password]").focus()')
+    password = dict(page, action='pin-password-target', password_protocol=1, mode='password',
+                    selector='input[type=password]:focus', route='extension', password_purpose='current-password')
+    assert broker.dispatch(password)['ok']
+    lab.evaluate('document.querySelector("input[type=password]").autocomplete = "new-password"')
+    assert not broker.dispatch(password)['ok']
+    lab.evaluate('document.querySelector("button").after(document.querySelector("button").cloneNode(true))')
+    assert 'edit' not in broker.dispatch(dict(page, client_ip='192.0.2.1'))['controls']
+    assert not broker.dispatch(dict(page, client_ip='192.0.2.1', extra=True))['ok']
+    assert not broker.dispatch(dict(page, client_ip='192.0.2.1', top_url='https://example.org/'))['ok']
+    assert not broker.dispatch(dict(page, pin_key=True, selector='input'))['ok']
+    assert not broker.dispatch(dict(page, pin_key=True, top_url=url + '?extra'))['ok']
+    assert not broker.dispatch(dict(page, pin_key=True, frame_id='f' * 32))['ok']
+    pin = broker.dispatch(dict(page, pin_key=True))
+    assert pin['ok'], pin
+    lab.evaluate('document.querySelector("code").textContent = "abcd1234".repeat(4)')
+    assert read_value(harness, pin, url) is None
+    lab.evaluate('document.querySelector("code").after(document.querySelector("code").cloneNode(true))')
+    assert not broker.dispatch(dict(page, pin_key=True))['ok']
+    lab.evaluate('document.querySelector("code").remove()')
+    pin = broker.dispatch(dict(page, pin_key=True))
+    handle = broker.dispatch(dict(action='search', query='Synthetic site'))['entries'][0]['handle']
+    receipt = broker.dispatch(dict(action='capture-secret', target=pin['target'], capture_protocol=1,
+                                   metadata=info, handle=handle, field=namecheap.FIELD))
+    assert receipt['ok'] and 'abcd1234' not in json.dumps(receipt), receipt
+    saved = PyKeePass(str(path), password=WRITE_MASTER).find_entries(title=info['title'], first=True)
+    assert saved.is_custom_property_protected(namecheap.FIELD)
+    assert saved.get_custom_property(namecheap.FIELD) == 'abcd1234' * 4
+    assert saved.is_custom_property_protected(namecheap.OWNER)
+    assert saved.get_custom_property(namecheap.OWNER) == saved.username and saved.password == entry.password
+    generic = read_pin(harness, url, selector='#key')
+    handle = broker.dispatch(dict(action='search', query='Synthetic site'))['entries'][0]['handle']
+    assert not broker.dispatch(dict(action='capture-secret', target=generic['target'], capture_protocol=1,
+                                    metadata=info, handle=handle, field=namecheap.FIELD, replace=True))['ok']
+
+
+def test_namecheap_unrelated_controls_and_masked_key(harness):
+    from akdbx import namecheap
+    lab, broker = harness.lab, harness.broker
+    lab.origin = namecheap.ORIGIN
+    url = lab.navigate('/settings/tools/apiaccess/')
+    listing = harness.frames(url)
+    page = dict(action='namecheap-page', page_id=listing['page_id'], frame_id=listing['main_frame_id'], top_url=url)
+    lab.evaluate("""document.body.innerHTML = `<div><section><label>API Key</label><span>****</span></section>
+        <section><code>${'abcd1234'.repeat(4)}</code></section>
+        <form><input type=password><button>Save Changes</button></form>
+        <section><h2>Whitelisted IPs</h2><form><input placeholder="IP Address"></form>
+        <table><tr><th colspan=2>Description</th><th>IP Address</th></tr>
+        <tr><td>A</td><td>192.0.2.1</td><td>192.0.2.2</td></tr></table></section></div>`; true""")
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
+    assert set(controls['controls']) == {'ip'}
+    assert not controls['ip_listed']
+    assert not broker.dispatch(dict(page, pin_key=True))['ok']
+    lab.evaluate("""document.body.insertAdjacentHTML('beforeend', `<div role="dialog"><h2>Add IP</h2>
+        <form><input placeholder="IP Address"><input type=password><button>Save Changes</button></form>
+        </div>`); true""")
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
+    assert set(controls['controls']) == {'ip', 'password', 'save'}
+    lab.evaluate("""const dialog = document.querySelector('[role=dialog]');
+        dialog.setAttribute('aria-labelledby', 'ip-title');
+        dialog.querySelector('h2').outerHTML = '<header><h2 id="ip-title">Add IP</h2></header>'; true""")
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
+    assert set(controls['controls']) == {'ip', 'password', 'save'}
+    lab.evaluate("""document.body.innerHTML = `<section><div><h2>API Key</h2><button>Edit</button></div>
+        <div><h2>Whitelisted IPs</h2><button>Add IP</button><button form="other">Edit</button>
+        <table><tr><th>IP Address</th><th>Description</th></tr><tr><td>192.0.2.2</td><td>
+        <table><tr><th>IP Address</th></tr><tr><td>192.0.2.1</td></tr></table>
+        </td></tr></table></div></section><form id="other"></form>`; true""")
+    controls = broker.dispatch(dict(page, client_ip='192.0.2.1'))
+    assert not controls['ip_listed']
+    assert set(controls['controls']) == {'add_ip'}
+    lab.evaluate('document.querySelector("button[form]").remove()')
+    assert set(broker.dispatch(dict(page, client_ip='192.0.2.1'))['controls']) == {'add_ip'}
+    for value in ['**** Request ID: <code>{}</code>', '<div>**** Request ID: <code>{}</code></div>']:
+        html = '<div><label>API Key:</label> ' + value.format('abcd1234' * 4) + '</div>'
+        lab.evaluate('document.body.innerHTML = ' + json.dumps(html) + '; true')
+        assert not broker.dispatch(dict(page, pin_key=True))['ok']
+
+
+def test_namecheap_nested_labels_and_separate_list(harness):
+    from akdbx import namecheap
+
+    fixtures = json.loads(Path(__file__).with_name('namecheap_pages.json').read_text())
+    lab, broker = harness.lab, harness.broker
+    lab.origin = namecheap.ORIGIN
+    trusted(harness)
+
+    def navigate(path):
+        url = lab.navigate(path)
+        listing = harness.frames(url)
+        return dict(action='namecheap-page', page_id=listing['page_id'], frame_id=listing['main_frame_id'], top_url=url)
+
+    def render(name):
+        lab.evaluate('document.body.innerHTML = ' + json.dumps(fixtures[name]) + '; true')
+
+    def controls(ip='192.0.2.1'):
+        return broker.dispatch(dict(page, client_ip=ip))
+
+    page = navigate('/settings/tools/apiaccess/')
+    for name in ('dashboard', 'inline'):
+        render(name)
+        if name == 'dashboard':
+            assert set(controls()['controls']) == {'edit'}
+        pin = broker.dispatch(dict(page, pin_key=True))
+        assert pin['ok'] and read_value(harness, pin, page['top_url']) == sha('1234abcd' * 4)
+    pin = broker.dispatch(dict(page, pin_key=True))
+    lab.evaluate('document.querySelector("span").textContent = "Other: " + "1234abcd".repeat(4); true')
+    assert read_value(harness, pin, page['top_url']) is None
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-label-missing')
+    render('masked')
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
+    assert controls() == dict(ok=False, reason='ip-panel-missing')
+
+    lab.evaluate("""document.body.innerHTML = `<section><div><h2>API Key</h2><button>Edit</button></div>
+        <div><h2>Whitelisted IPs</h2></div></section>`; true""")
+    assert controls() == dict(ok=False, reason='ip-layout')
+    render('inline')
+    lab.evaluate('document.querySelector("span").style.cssText = "position:fixed;top:calc(100vh - 6px)"; true')
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-offscreen')
+
+    render('nested')
+    assert set(controls()['controls']) == {'edit'}
+    pin = broker.dispatch(dict(page, pin_key=True))
+    assert pin['ok'] and read_value(harness, pin, page['top_url']) == sha('1234abcd' * 4)
+    pin = broker.dispatch(dict(page, pin_key=True))
+    lab.evaluate('document.body.insertAdjacentHTML("beforeend", "<label>API Key</label>"); true')
+    assert read_value(harness, pin, page['top_url']) is None
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-label-ambiguous')
+    render('nested')
+    lab.evaluate('document.querySelector("code").insertAdjacentHTML("afterend", "<code>" + "abcd1234".repeat(4) + "</code>"); true')
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
+    for change in [
+        'key.querySelector("div").outerHTML = "<label for=other><em><span>API Key</span></em></label>"',
+        'key.querySelector("span").outerHTML = "<label for=other>API Key</label>"',
+        'key.querySelector("code").outerHTML = "<div><input readonly value=****>" + key.querySelector("code").outerHTML + "</div>"',
+    ]:
+        render('nested')
+        lab.evaluate('(() => {const key = document.querySelector("section"); ' + change +
+                     '; key.insertAdjacentHTML("afterend", "<input id=other readonly value=****>"); return true})()')
+        assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
+    for change in [
+        'panel.removeAttribute("aria-labelledby")',
+        'panel.querySelector("h2").setAttribute("aria-label", "API Key")',
+        'panel.querySelector("h2").setAttribute("aria-labelledby", "other")',
+        'panel.querySelector("button").setAttribute("popovertarget", "other")',
+        'panel.querySelector("button").setAttribute("commandfor", "other")',
+        'panel.insertAdjacentHTML("afterend", "<div id=ips>History</div>")',
+        'panel.insertAdjacentHTML("beforeend", "<button type=button>Edit</button>")',
+        'panel.querySelector("button").before("Other account settings")',
+        'panel.querySelector("button").setAttribute("aria-label", "Edit API key")',
+        'panel.querySelector("header").append(" and API Key")',
+        'panel.querySelector("button").outerHTML = "<section><button type=button>Edit</button></section>"',
+    ]:
+        render('nested')
+        lab.evaluate('(() => {const panel = document.querySelector("[aria-labelledby]"); ' + change + '; return true})()')
+        assert controls() == dict(ok=False, reason='ip-layout')
+
+    previous = page
+    page = navigate('/settings/tools/apiaccess/whitelisted-ips')
+    render('list')
+    assert not broker.dispatch(dict(previous, pin_key=True))['ok']
+    assert not broker.dispatch(dict(page, pin_key=True))['ok']
+    result = controls()
+    assert set(result['controls']) == {'add_ip'} and result['ip_listed']
+    assert not controls('192.0.2.2')['ip_listed']
+    lab.evaluate('document.querySelector("main").append(document.querySelector("table").cloneNode(true)); true')
+    assert not controls()['ip_listed']
+    for change in [
+        'table.outerHTML = "<section aria-label=History>" + table.outerHTML + "</section>"',
+        'table.outerHTML = "<p id=other>History</p><section aria-labelledby=other>" + table.outerHTML + "</section>"',
+        'table.createCaption().textContent = "History"',
+        'table.rows[0].cells[0].style.visibility = "hidden"',
+        'table.rows[0].cells[1].textContent = "IP Address"',
+    ]:
+        render('list')
+        lab.evaluate('(() => {const table = document.querySelector("table"); ' + change + '; return true})()')
+        assert not controls()['ip_listed']
+    render('form')
+    result = controls()
+    assert set(result['controls']) == {'ip', 'description', 'password', 'save'}
+    assert result['ip_entered'] and not result['ip_listed']
+    render('wrongForm')
+    assert set(controls()['controls']) == {'ip'}
+    render('ambiguous')
+    assert controls() == dict(ok=False, reason='ip-controls-ambiguous')
+
+
+def test_namecheap_key_metadata_and_ip_diagnostics(harness):
+    from akdbx import namecheap
+
+    fixtures = json.loads(Path(__file__).with_name('namecheap_pages.json').read_text())
+    lab, broker = harness.lab, harness.broker
+    lab.origin = namecheap.ORIGIN
+    trusted(harness)
+
+    def navigate(path):
+        url = lab.navigate(path)
+        listing = harness.frames(url)
+        return dict(action='namecheap-page', page_id=listing['page_id'], frame_id=listing['main_frame_id'], top_url=url)
+
+    def render(name, change=''):
+        lab.evaluate('document.body.innerHTML = ' + json.dumps(fixtures[name]) + ';' + change + '; true')
+
+    page = navigate('/settings/tools/apiaccess/')
+    for change in ['', 'document.querySelector("button").remove()', 'document.querySelector("small").remove()']:
+        render('updated', change)
+        lab.evaluate('document.body.onclick = () => document.body.dataset.clicked = "yes"; true')
+        pin = broker.dispatch(dict(page, pin_key=True))
+        assert pin['ok'] and read_value(harness, pin, page['top_url']) == sha('1234abcd' * 4)
+        assert lab.evaluate('!document.body.dataset.clicked')
+    render('updated')
+    pin = broker.dispatch(dict(page, pin_key=True))
+    lab.evaluate('document.querySelector("small").textContent = "Request ID"; true')
+    assert read_value(harness, pin, page['top_url']) is None
+    for change in [
+        'document.querySelector("code").style.textTransform = "uppercase"',
+        'document.querySelector("small").textContent += " Request ID"',
+        'document.querySelector("small").hidden = true',
+        'document.querySelector("button").textContent = "Other"',
+        'document.querySelector("code").before("****")',
+        'document.querySelector("button").after("****")',
+    ]:
+        render('updated', change)
+        assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-field-layout')
+    render('updated', """
+        document.querySelector("div").outerHTML = '<label for="other">API Key</label>';
+        document.body.insertAdjacentHTML("beforeend", "<input id=other>");
+        document.querySelector("small").textContent = "Request ID"
+    """)
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
+    render('updated', 'document.querySelector("code").insertAdjacentHTML("afterend", "<span>" + "abcd1234".repeat(4) + "</span>")')
+    assert broker.dispatch(dict(page, pin_key=True)) == dict(ok=False, reason='key-ambiguous')
+
+    page = navigate('/settings/tools/apiaccess/whitelisted-ips')
+    request = dict(page, client_ip='192.0.2.1')
+    render('unrecognized')
+    assert broker.dispatch(request) == dict(ok=False, reason='ip-form-unrecognized')
+    render('form', 'document.querySelector("form").style.cssText = "position:fixed;top:150vh"')
+    assert broker.dispatch(request) == dict(ok=False, reason='ip-controls-unavailable')
+    render('form', 'document.body.appendChild(document.createElement("div")).style.cssText = "position:fixed;inset:0;z-index:100"')
+    assert broker.dispatch(request) == dict(ok=False, reason='ip-controls-obscured')
+
+
+def test_namecheap_add_ip_overlay_without_a_dialog_role(harness):
+    from akdbx import namecheap
+
+    overlay = json.loads(Path(__file__).with_name('namecheap_pages.json').read_text())['overlay']
+    lab, broker = harness.lab, harness.broker
+    lab.origin = namecheap.ORIGIN
+    url = lab.navigate('/settings/tools/apiaccess/whitelisted-ips')
+    listing = harness.frames(url)
+    request = dict(action='namecheap-page', page_id=listing['page_id'], frame_id=listing['main_frame_id'], top_url=url,
+                   client_ip='192.0.2.1')
+
+    def controls(change=''):
+        lab.evaluate('(() => {document.body.innerHTML = ' + json.dumps(overlay) + ';'
+                     'const [box, backdrop, ip, name] = ["box", "backdrop", "ip", "name"].map(id => document.getElementById(id));'
+                     + change + '; return true})()')
+        return broker.dispatch(request)
+
+    form = {'ip', 'description', 'password', 'save'}
+    result = controls()
+    assert result['ok'] and set(result['controls']) == form, result
+    assert result['ip_entered'] and not result['ip_listed']
+    for role, selector in [('ip', '#ip'), ('description', '#name'), ('password', 'input[type=password]'), ('save', '#box button')]:
+        spot = result['controls'][role]
+        assert lab.evaluate(f'document.elementFromPoint({spot["x"]}, {spot["y"]}) === document.querySelector("{selector}")')
+    wrap = 'box.innerHTML = "<form>" + box.innerHTML + "</form>";'
+    row = '<tr><td>192.0.2.9</td><td><button>Edit</button></td></tr>'
+    for change in [
+        wrap,
+        wrap + 'box.append(box.querySelector("button"))',
+        'box.querySelector("h3").outerHTML = "<header>Add IP <button>×</button></header><p>Enter the details.</p>"',
+        'box.querySelector("h3").innerHTML = "<b>Add</b> IP address <button>×</button>"',
+        'box.querySelector("h3").outerHTML = "<header><a href=#>Home</a><button>×</button></header><h1>Add IP</h1>"',
+        'box.querySelector("h3").insertAdjacentHTML("beforebegin", "<button><i aria-hidden=true>close</i></button>")',
+        # Words in buttons and links before the title are not weighed.
+        'box.querySelector("h3").insertAdjacentHTML("beforebegin", "<button>Edit IP</button>")',
+        'box.querySelector("h3").insertAdjacentHTML("beforebegin", "<a href=#>Edit IP</a>")',
+        'name.parentElement.previousSibling.textContent = "IP Name"',
+        'name.outerHTML = "<textarea id=name>Add a server</textarea>"',
+        'box.outerHTML = "<aside>" + box.outerHTML + "</aside>"',
+        'backdrop.append(box)',
+        'document.body.append(backdrop)',
+        'document.querySelector("main").append(box.parentElement)',
+        'ip.setAttribute("aria-label", "IP Address"); ip.value = "192.0.2.3"',
+        'ip.placeholder = "0.0.0.0"; ip.insertAdjacentHTML("afterend", "<button>×</button>")',
+        'ip.parentElement.previousSibling.id = "l"; ip.setAttribute("aria-labelledby", "l")',
+        'box.append(ip.parentElement.parentElement); ip.parentElement.previousSibling.innerHTML = "<label for=ip>IP <b>Address</b></label>"',
+        # Saved rows with their own buttons, also when one stays uncovered.
+        f'document.querySelector("tbody").innerHTML += {json.dumps(row * 2)}',
+        f'document.querySelector("tbody").innerHTML += {json.dumps(row)};'
+        'document.querySelector("td button").style.cssText = "position:fixed;z-index:12;right:0;bottom:0"',
+        # Page content that shares a wrapper with the overlay, and a widget above the backdrop.
+        'document.querySelector("main").outerHTML = "<header><h1>Whitelisted IPs</h1><button>Add IP</button></header>";'
+        'box.parentElement.insertAdjacentHTML("afterbegin", "<h2 style=margin-top:200vh>Help</h2>")',
+        'document.body.insertAdjacentHTML("beforeend", "<iframe style=position:fixed;z-index:99;right:0;bottom:0;width:60px;height:60px></iframe>")',
+    ]:
+        result = controls(change)
+        assert result['ok'] and set(result['controls']) == form, (change, result)
+        assert result['ip_entered'] is ('192.0.2.3' not in change)
+    assert set(controls(wrap + 'box.insertAdjacentHTML("beforeend", "<form></form>");'
+                        'box.lastChild.append(box.querySelector("button"))')['controls']) == form - {'save'}
+
+    low = 'box.style.cssText += "top:auto;bottom:-130px"; name.style.marginBottom = "80px";'
+    cover_ip = ('ip.parentElement.style.position = "relative";'
+                'ip.insertAdjacentHTML("afterend", "<i style=position:absolute;inset:0></i>");')
+    edit = f'document.querySelector("tbody").innerHTML += {json.dumps(row * 2)};'
+    # The list's own rules match the fields of this form too.
+    in_list = (wrap + 'document.getElementById("ip").setAttribute("aria-label", "IP Address");'
+               'document.querySelector("main").append(box.parentElement);')
+    assert set(controls(in_list)['controls']) == form
+    banner = ('box.remove(); backdrop.style.cssText += "inset:auto;left:0;top:0;width:100%;height:120px";'
+              'document.querySelector("main").insertAdjacentHTML("beforeend", "<button style=position:fixed;bottom:0>Edit</button>");')
+    password_only = 'box.innerHTML = "<h3>Add IP</h3><div>Password</div><input type=password>";'
+
+    for reason, changes in {
+        # Another form, or one that names another action.
+        'ip-dialog-unsupported': ['box.querySelector("h3").textContent = "Edit IP"',
+                                  'box.querySelector("h3").style.pointerEvents = "none"; box.querySelector("h3").textContent = "Edit IP"',
+                                  'box.insertAdjacentHTML("beforeend", "<h4>Billing</h4>")',
+                                  'box.querySelector("h3").outerHTML = "<div>Edit IP</div>"',
+                                  'box.querySelector("h3").outerHTML = "<button>Edit IP</button>"',
+                                  'box.querySelector("h3").remove()',
+                                  'box.querySelector("h3").remove(); name.before("Edit IP"); name.placeholder = "Name"',
+                                  'box.innerHTML = "<div>Edit IP</div><div><input placeholder=IP></div><input placeholder=Name>"',
+                                  in_list + 'box.querySelector("h3").outerHTML = "<div>Edit IP</div>"',
+                                  in_list + 'box.querySelector("h3").remove()',
+                                  # The title belongs to a panel behind the one with the fields.
+                                  'box.querySelector("h3").insertAdjacentHTML("afterend",'
+                                  '"<b style=position:absolute;left:0;top:0;width:100%;height:60px>Edit IP</b>")',
+                                  'box.querySelector("h3").innerHTML = "<b>Add</b> IP address <button>Close</button>"',
+                                  'box.querySelector("h3").innerHTML = "Add IP <a href=#>range</a>"',
+                                  'box.querySelector("h3").outerHTML = "<div>Edit IP</div><p>For a new address use <b>Add IP</b>.</p>"',
+                                  'box.querySelector("h3").outerHTML = "<div>Add IP range</div><p>For one address use <b>Add IP</b>.</p>"',
+                                  'box.querySelector("h3").outerHTML = "<div>Add IP</div><h3 aria-hidden=true>Edit IP</h3>"'],
+        'ip-controls-ambiguous': ['name.parentElement.previousSibling.textContent = "IP Address"',
+                                  'box.after(box.cloneNode(true)); box.nextSibling.style.top = "450px"'],
+        'ip-form-unrecognized': ['ip.parentElement.previousSibling.textContent = "Address or host"',
+                                 'ip.parentElement.append("Use IPv4")',
+                                 'ip.insertAdjacentHTML("afterend", "<button>Use my IP</button>")',
+                                 'ip.insertAdjacentHTML("afterend", "<button>to remove</button>")',
+                                 'ip.insertAdjacentHTML("afterend", "<i aria-hidden=true>to remove</i>")',
+                                 password_only,
+                                 'ip.disabled = true',
+                                 # A placeholder does not override the label or the row.
+                                 'ip.placeholder = "IP Address"; ip.parentElement.previousSibling.textContent = "IP Address to remove"',
+                                 'ip.placeholder = "IP Address"; ip.parentElement.previousSibling.innerHTML = "<label for=ip>IP Address to remove</label>"',
+                                 # A field in a banner over Add IP, with a usable Edit button.
+                                 banner + 'backdrop.innerHTML = "<input>"',
+                                 banner + 'backdrop.innerHTML = "<input type=password>"',
+                                 'ip.setAttribute("aria-label", "Server")',
+                                 'ip.id = ""; ip.setAttribute("aria-labelledby", "a b");'
+                                 'ip.parentElement.previousSibling.innerHTML = "<i id=a>IP address</i> <i id=b>to remove</i>"'],
+        'ip-controls-unavailable': [low],
+        # The rest of the form stays in front, or the fields of another panel do.
+        'ip-controls-obscured': [cover_ip, cover_ip + edit,
+                                 cover_ip + 'document.querySelector("main").append(box.parentElement)'],
+        'ip-dialog-hidden': ['box.setAttribute("aria-hidden", "true")'],
+        'ip-dialog-frame': ['box.innerHTML = "<iframe></iframe>"',
+                            'box.outerHTML = "<iframe style=\'position:fixed;inset:0;z-index:12\'></iframe>"',
+                            banner + 'backdrop.innerHTML = "<iframe style=width:100%;height:100%></iframe>"'],
+        # Something else covers the list, or the form is not in front of it.
+        'ip-overlay-unrecognized': ['box.remove()',
+                                    'box.style.zIndex = 9',
+                                    # The list's own rules match these forms, but nothing confirms the overlay.
+                                    in_list + 'box.querySelector("h3").outerHTML = "<div>Edit IP</div>";'
+                                    'box.style.position = "relative"; box.parentElement.style.cssText = ""',
+                                    in_list + 'box.querySelector("h3").outerHTML = "<div>Edit IP</div>";'
+                                    'document.body.insertAdjacentHTML("beforeend", "<i style=position:fixed;left:0;top:0;width:150px;height:140px;z-index:99></i>")',
+                                    'backdrop.style.cssText += "inset:auto;left:0;top:0;width:150px;height:140px"'],
+    }.items():
+        for change in changes:
+            assert controls(change) == dict(ok=False, reason=reason), change
+    assert set(controls('backdrop.remove()')['controls']) == {'add_ip'}
+    # A banner over Add IP is not a form. The list's own button stays usable.
+    assert set(controls(banner)['controls']) == {'edit'}
+
+    # A declared dialog. A label drawn over its own field passes the click on to the field.
+    dialog = """document.body.innerHTML = `<main><h1>Whitelisted IPs</h1><button>Add IP</button></main>
+        <div role=dialog style="position:fixed;inset:0;background:white"><h2>Add IP</h2><form><div style="position:relative">
+        <input id=ip><label for=ip style="position:absolute;inset:0">IP Address</label></div></form></div>`;"""
+    assert set(controls(dialog)['controls']) == {'ip'}
+    assert controls(dialog + 'document.querySelector("label").innerHTML = "<span tabindex=0 style=position:absolute;inset:0></span>IP Address"') == dict(
+        ok=False, reason='ip-dialog-obscured')
+    assert controls(dialog + 'document.querySelector("form").insertAdjacentHTML("afterend", "<i style=position:fixed;inset:0></i>")') == dict(
+        ok=False, reason='ip-dialog-obscured')

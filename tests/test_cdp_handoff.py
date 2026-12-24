@@ -1,33 +1,53 @@
-"""Linux: CDP pins of a broker in its own account (0.77.0).
+"""Linux and macOS: CDP pins of a broker in its own account (Linux 0.77.0, macOS 0.93.0).
 
 The desktop user's CLI connects to Chrome and passes the connected socket with
 the pin request (SCM_RIGHTS); the broker checks it and does the handshake. One
 test user plays both sides here: the `isolated` fixture makes this process a
 broker in its own account that serves this same user (set_client_uid refuses
-the own UID). The run with a real second account is in test_isolated_broker.py.
+the own UID). The runs with a real second account are in test_isolated_broker.py
+and test_isolated_broker_macos.py.
 """
 import array
 import json
 import os
 import socket
+import stat
 import struct
 import sys
 import threading
+import time
 
 import pytest
 
-if not sys.platform.startswith('linux'):
-    pytest.skip('a passed socket (SCM_RIGHTS) is a Linux setup', allow_module_level=True)
+if not (sys.platform.startswith('linux') or sys.platform == 'darwin'):
+    pytest.skip('a passed socket (SCM_RIGHTS) is a Linux and macOS setup', allow_module_level=True)
 
 from akdbx import browser_slots, cli, devtools_handoff, native_cli, runtime  # noqa: E402
-from akdbx.broker import CONNECTION_ERROR, Broker  # noqa: E402
-from akdbx.protocol import ProtocolError, receive_message, receive_message_with_fds, send_message  # noqa: E402
+from akdbx.broker import CONNECTION_ERROR, Broker, serve  # noqa: E402
+from akdbx.protocol import (RECEIVE_FLAGS, ProtocolError, receive_message, receive_message_with_fds,  # noqa: E402
+                            send_message)
+from akdbx import target  # noqa: E402
 from akdbx.target import TargetError  # noqa: E402
 from fake_devtools import FRAME, PAGE, PATH, TOP, CardPage, DevTools  # noqa: E402
 from test_broker import Entry, RecordingTyper, Vault  # noqa: E402
-from test_isolated_broker import _running  # noqa: E402
 
 OTHER = os.getuid() + 1000
+MACOS = sys.platform == 'darwin'
+# The refusals of this platform's broker and CLI.
+MISSING = devtools_handoff.MACOS_MISSING if MACOS else devtools_handoff.MISSING
+OLD_BROKER = devtools_handoff.MACOS_OLD_BROKER if MACOS else devtools_handoff.OLD_BROKER
+
+
+def _running(socket_path, broker):
+    stop = threading.Event()
+    thread = threading.Thread(target=serve, args=(socket_path, broker, stop), daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 5
+    # bind creates the socket file before listen and chmod: wait for its final mode.
+    while not (socket_path.exists() and stat.S_IMODE(socket_path.stat().st_mode) == runtime.listener_mode()):
+        assert thread.is_alive() and time.monotonic() < deadline
+        time.sleep(0.01)
+    return stop, thread
 
 
 @pytest.fixture
@@ -58,7 +78,7 @@ def private_tmp(tmp_path):
 
 
 def open_count():
-    return len(os.listdir('/proc/self/fd'))
+    return len(os.listdir('/dev/fd' if MACOS else '/proc/self/fd'))
 
 
 def closed(witness):
@@ -111,6 +131,8 @@ def isolated_broker(tmp_path, entries=(), **options):
     # The broker account cannot open this path: the broker only names it to the CLI.
     unread = tmp_path / 'profile-of-the-desktop-user'
     options = options or dict(password_browser_profile=unread, card_browser_profile=unread)
+    # The CDP default that isolate gives a broker with a CDP profile (serve defaults to the extension on macOS).
+    options.setdefault('default_fill_route', 'cdp')
     return Broker(Vault(list(entries)), RecordingTyper(), **options)
 
 
@@ -125,7 +147,7 @@ def test_one_descriptor_goes_with_a_message_and_is_close_on_exec():
         kept.close()
         value, fds = receive_message_with_fds(b)
         assert value == {'action': 'ping'} and len(fds) == 1
-        assert os.get_inheritable(fds[0]) is False  # MSG_CMSG_CLOEXEC: no helper process inherits it
+        assert os.get_inheritable(fds[0]) is False  # Close-on-exec: no helper process inherits it.
         copy = socket.socket(fileno=fds[0])
         copy.sendall(b'x')
         assert witness.recv(1) == b'x'
@@ -160,7 +182,7 @@ class Recorded:
         pass
 
     def recvmsg(self, size, space, flags):
-        assert flags & socket.MSG_CMSG_CLOEXEC
+        assert flags == RECEIVE_FLAGS
         chunk, self.data = self.data[:size], self.data[size:]
         ancillary, self.ancillary = self.ancillary, []
         flags, self.flags = self.flags, 0
@@ -176,7 +198,8 @@ def test_truncated_or_other_control_data_is_refused_and_the_descriptor_closed(ki
     if kind == 'truncated':
         source = Recorded(struct.pack('!I', len(body)) + body, [rights], socket.MSG_CTRUNC)
     else:
-        credentials = (socket.SOL_SOCKET, socket.SCM_CREDENTIALS, struct.pack('iII', 1, 0, 0))
+        # Any control message but SCM_RIGHTS (Linux SCM_CREDENTIALS; on macOS the same number is SCM_TIMESTAMP).
+        credentials = (socket.SOL_SOCKET, getattr(socket, 'SCM_CREDENTIALS', 2), struct.pack('iII', 1, 0, 0))
         source = Recorded(struct.pack('!I', len(body)) + body, [rights, credentials], 0)
     with pytest.raises(ProtocolError):
         receive_message_with_fds(source)
@@ -185,7 +208,7 @@ def test_truncated_or_other_control_data_is_refused_and_the_descriptor_closed(ki
 
 
 def test_a_plain_read_drops_a_passed_descriptor():
-    """The kernel closes a descriptor that a reader without a control buffer does not take."""
+    """A plain read closes a descriptor passed with the message (the kernel on Linux, the reader on macOS)."""
     a, b = socket.socketpair()
     kept, witness = socket.socketpair()
     with a, b, witness:
@@ -378,7 +401,10 @@ def test_the_broker_refuses_and_closes_every_other_descriptor(isolated, kind):
         fd = socket.create_connection(listener.getsockname()[:2], timeout=5).detach()
     else:
         with socket.socket() as listener:
-            listener.bind(('127.0.0.2', 0))
+            try:
+                listener.bind(('127.0.0.2', 0))
+            except OSError:
+                pytest.skip('127.0.0.2 is not a local address here (macOS has only 127.0.0.1)')
             listener.listen(1)
             client = socket.create_connection(listener.getsockname(), timeout=5)
             server, _ = listener.accept()
@@ -436,7 +462,7 @@ def test_an_isolated_slot_pin_checks_only_the_slot_name(tmp_path, isolated, chro
     assert pin['ok'], pin
     assert fill_password(broker, pin['target'])['ok'] and chrome.accepted == 1
     # Without a socket, the refusal names the missing connection; a bad name is still refused.
-    assert broker.dispatch(request) == {'ok': False, 'error': devtools_handoff.MISSING}
+    assert broker.dispatch(request) == {'ok': False, 'error': MISSING}
     assert broker.dispatch({**request, 'browser_slot': '../slot3'})['error'] == (
         'browser slot invalid: use a slot name such as slot1')
     status = broker.dispatch({'action': 'ping'})
@@ -459,8 +485,8 @@ CARD_PIN = dict(action='pin-card-target', card_protocol=1, page_id=PAGE, frame_i
 def test_an_isolated_cdp_pin_without_a_socket_names_the_missing_connection(tmp_path, isolated, request_):
     broker = isolated_broker(tmp_path, [Entry(url=TOP)])
     request = {k: v for k, v in request_.items() if k != 'card_protocol' or request_['action'] == 'pin-card-target'}
-    assert broker.dispatch(request) == {'ok': False, 'error': devtools_handoff.MISSING}
-    assert browser_slots.valid_message(devtools_handoff.MISSING)  # The card, identity and code CLIs print it.
+    assert broker.dispatch(request) == {'ok': False, 'error': MISSING}
+    assert browser_slots.valid_message(MISSING)  # The card, identity and code CLIs print it.
 
 
 SHAPE = dict(action='capture-page-shape', shape_protocol=1, page_id=PAGE, frame_id=FRAME, top_url=TOP, frame_url=TOP,
@@ -542,7 +568,9 @@ def test_an_isolated_broker_does_not_offer_the_routes_that_it_refuses(tmp_path, 
     assert not {'native', 'window'} & set(status['sms_fill_routes'])
     # A broker of the desktop user itself is unchanged.
     monkeypatch.setattr(runtime, '_client_uid', None)
-    assert 'target_slot_protocol' in Broker(Vault([Entry(url=TOP)]), RecordingTyper()).dispatch({'action': 'ping'})
+    own = Broker(Vault([Entry(url=TOP)]), RecordingTyper()).dispatch({'action': 'ping'})
+    assert target.capabilities().items() <= own.items()
+    assert ('target_slot_protocol' in own) == ('target_slot_protocol' in target.capabilities())
 
 
 def test_the_cli_names_the_isolation_for_a_native_or_slot_window_pin(monkeypatch, capsys):
@@ -636,12 +664,13 @@ def test_the_cli_connects_to_the_named_profile_and_passes_the_socket(private_tmp
     capsys.readouterr()
     assert sent == [({'action': 'list-password-frames', 'password_protocol': 1, 'frame_protocol': 1, 'top_url': TOP,
                       'route': 'cdp', 'devtools_path': PATH}, chrome.port)]
-    # The CLI wrote nothing on the connection: the broker makes the handshake.
-    assert chrome.accepted == 1
+    # The CLI can close its socket before the listener thread runs. Wait
+    # for the listener to record the connection and the bytes it received.
     for _ in range(100):
         if chrome.before_handshake:
             break
         threading.Event().wait(0.02)
+    assert chrome.accepted == 1
     assert chrome.before_handshake == [b'']
 
 
@@ -686,7 +715,7 @@ def test_the_cli_sends_nothing_when_it_cannot_pass_a_checked_connection(private_
     with pytest.raises(devtools_handoff.Unavailable) as refused:
         devtools_handoff.client_handoff(OTHER, caps, payload, 'cdp')
     expected = {'writable file': devtools_handoff.PROFILE_REFUSAL, 'no file': devtools_handoff.PROFILE_REFUSAL,
-                'foreign port': devtools_handoff.PORT_REFUSAL, 'old broker': devtools_handoff.OLD_BROKER}[case]
+                'foreign port': devtools_handoff.PORT_REFUSAL, 'old broker': OLD_BROKER}[case]
     assert str(refused.value) == expected and payload == {'action': 'pin-password-target'}
     threading.Event().wait(0.1)
     # A refused port saw its connection closed without one byte.
@@ -785,14 +814,15 @@ def test_the_card_cli_passes_the_socket_for_a_cdp_card_pin(private_tmp, chrome, 
 
 @pytest.mark.parametrize('action', sorted(devtools_handoff.ACTIONS))
 def test_the_cli_keeps_the_card_transport_checks(private_tmp, chrome, action):
-    """A hard-linked DevToolsActivePort fails the card transport's checks, as without isolation."""
+    """A hard-linked DevToolsActivePort fails the card transport's checks, as without isolation (on macOS, every
+    transport's)."""
     profile = private_tmp / 'chrome'
     profile.mkdir(mode=0o700)
     chrome.publish(profile)
     os.link(profile / 'DevToolsActivePort', private_tmp / 'second-name')
     caps = dict(cdp_handoff_protocol=1, cdp_handoff_profiles={action: str(profile)})
     payload = {'action': action}
-    if action in devtools_handoff.CARD_ACTIONS:
+    if action in devtools_handoff.CARD_ACTIONS or MACOS:
         with pytest.raises(devtools_handoff.Unavailable) as refused:
             devtools_handoff.client_handoff(OTHER, caps, payload, 'cdp')
         assert str(refused.value) == devtools_handoff.PROFILE_REFUSAL and chrome.accepted == 0
@@ -802,6 +832,7 @@ def test_the_cli_keeps_the_card_transport_checks(private_tmp, chrome, action):
         assert payload[devtools_handoff.FIELD] == PATH
 
 
+@pytest.mark.skipif(MACOS, reason='POSIX ACLs; macOS ACL entries above a profile: test_macos_native.py')
 @pytest.mark.parametrize('action', ['pin-password-target', 'pin-card-target'])
 @pytest.mark.parametrize('writer', ['broker account', 'inherited from isolate', 'another user', 'group'])
 def test_the_broker_accounts_acl_entry_above_the_profile_is_allowed(private_tmp, chrome, action, writer):

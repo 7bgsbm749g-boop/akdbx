@@ -236,6 +236,9 @@ def held_keys_match(vault, password, keys: UnlockKeys | None, configured_keyfile
         return False
     holder = getattr(vault, 'keyfile', None)
     held = holder.getvalue() if holder is not None else None
+    if keys is not None and keys.material is not None:
+        # Quick unlock supplies the complete material, including any hardware response.
+        return held is not None and hmac.compare_digest(keys.material, held)
     key_bytes = keys.keyfile if keys is not None and keys.keyfile is not None else None
     if key_bytes is None and configured_keyfile is not None:
         # The whole file, as the unlock read it; the upload limit is only for the page.
