@@ -750,7 +750,7 @@ def screen(size=200_000, **changes):
                      elements=[dict(text='Next "é\u4e2d', box=[1, 2, 30, 40], tap=True, scroll=False)]), **changes)
 
 
-def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path, capsys):
+def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path, capsys, monkeypatch):
     from akdbx import android_cli, cli
     d = remote
     assert b'Choose an app in AKDBX Remote' in d.page
@@ -792,6 +792,22 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     ref = seen[0]['id'][:6] + '-1'
     assert reply['image'] == str(output) and (reply['width'], reply['height']) == (720, 1600)
     assert reply['elements'] == [dict(shown['elements'][0], ref=ref)]
+    reply, _ = run('view', '--output', str(tmp_path), code=1)
+    assert 'could not be saved' in reply['error'] and not list(tmp_path.parent.glob('.*.????????????????'))
+    if os.name == 'posix':
+        create = os.open
+
+        def swapped(path, *args, **options):
+            descriptor = create(path, *args, **options)
+            if '.screen.jpg.' in str(path):
+                # Another user of the folder replaces the new file with one that they can read.
+                os.unlink(path)
+                os.close(create(path, os.O_CREAT | os.O_WRONLY, 0o666))
+            return descriptor
+        with monkeypatch.context() as patch:
+            patch.setattr(os, 'open', swapped)
+            run('view', '--output', str(output))
+        assert output.read_bytes() == b''
     for argv, sent in ((('tap', ref), ('tap', None, ref)), (('tap', ref, 'anyway'), ('tap', 'anyway', ref)),
                        (('scroll', ref, 'forward'), ('scroll', 'forward', ref)),
                        (('scroll', ref, 'back'), ('scroll', 'back', ref))):

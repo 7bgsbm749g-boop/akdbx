@@ -12,7 +12,8 @@ internal fun isPasswordType(type: Int) = type and (InputType.TYPE_MASK_CLASS or 
     InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
 
 /** An element the agent may refer to, as it was when the agent saw it. */
-internal class Element(val node: Node, val text: String, val box: Rect, val tap: Boolean, val scroll: Boolean)
+internal class Element(
+    val node: Node, val text: String, val state: List<Any>, val box: Rect, val tap: Boolean, val scroll: Boolean)
 
 /**
  * What an app's active window shows, and which parts of its picture to cover.
@@ -24,7 +25,7 @@ internal class Screen(
 ) {
     val elements = mutableListOf<Element>()
     val covers = mutableListOf<Rect>()
-    /** Each text and state that the app shows, also inside an element that can be tapped. */
+    /** The name and state of each part up to the end of the list, also inside an element that can be tapped. */
     val shown = mutableListOf<List<Any>>()
     var truncated = false
         private set
@@ -54,8 +55,10 @@ internal class Screen(
         if (visible && elements.size < LIMIT && state != PLAIN) shown += state
         val text = (if (tap) label(node) else name).take(200)
         if (tap || scroll || visible && text.isNotEmpty() && text !in within) {
-            if (elements.size < LIMIT) elements += Element(node, text, box, tap, scroll) else truncated = true
+            if (elements.size < LIMIT) elements += Element(node, text, state, box, tap, scroll) else truncated = true
         }
+        // A part of it can show the characters.
+        if (password) return
         for (index in 0 until node.childCount) {
             if (remaining-- <= 0) {
                 // The rest was not read, so it can hold a password field.
@@ -99,8 +102,8 @@ internal class Screen(
 
     /** The same element as [old] of an earlier screen, only while it is in the same place and state. */
     fun find(old: Element) = elements.find { it.node == old.node }?.takeIf {
-        it.box == old.box && it.tap == old.tap && it.scroll == old.scroll && (!it.tap || it.text == old.text) &&
-            it.node.isChecked == old.node.isChecked && it.node.isSelected == old.node.isSelected
+        it.box == old.box && it.tap == old.tap && it.scroll == old.scroll &&
+            (!it.tap || it.text == old.text && it.state == old.state)
     }
 
     companion object {

@@ -213,8 +213,8 @@ def pairing_status(request, code):
 
 PAIRING_URL = re.compile(r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}')
 REMOTE_ERRORS = {
-    'unavailable': 'the screen changed, the area is at its end, or the phone could not do this; view it again '
-                   '(if only a clock, timer or progress bar changes, use tap REF anyway)',
+    'unavailable': 'the screen changed, the area is at its end, or the phone could not do this; view it again (tap REF '
+                   'anyway works beside a clock, timer or progress bar, but not on an element whose own text changes)',
     'paused': 'another app is in front on the phone; ask the user to return to the app of the session',
     'protected': 'the app does not allow pictures of this screen; the user must do this step',
     'expired': 'the phone did not take the request in time; check the session',
@@ -237,6 +237,14 @@ def _remote_state(request, code, key):
     return result['state']
 
 
+def _create_private(path, flags):
+    if os.name == 'nt':
+        from . import windows_security
+        # Without this, the file gets the access rights of its folder.
+        return windows_security.create_private(path)
+    return os.open(path, flags, 0o600)
+
+
 def _remote_screen(request, code, key, output):
     """Save the picture for the owner only; return the elements."""
     parts, total = [], 1
@@ -248,19 +256,17 @@ def _remote_screen(request, code, key, output):
     image = base64.b64decode(screen.pop('image'), validate=True)
     folder, name = os.path.split(os.path.abspath(output))
     temporary = os.path.join(folder, f'.{name}.{secrets.token_hex(8)}')
-    if os.name == 'nt':
-        from . import windows_security
-        # Without this, the file gets the access rights of its folder.
-        windows_security.create_private(temporary)
-    else:
-        os.close(os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     try:
-        with open(temporary, 'wb') as file:
+        # Only through this descriptor: another user of the folder can put a different file at the same path.
+        with open(temporary, 'xb', opener=_create_private) as file:
             file.write(image)
         os.replace(temporary, output)
-    except BaseException:
-        os.unlink(temporary)
-        raise
+    except OSError:
+        raise AndroidError('the picture could not be saved; use an --output file in another folder '
+                           '(on Windows, on a local NTFS disk)') from None
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
     return dict(image=os.path.abspath(output), **screen)
 
 
