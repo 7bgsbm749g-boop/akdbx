@@ -6,6 +6,9 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <intent>
+            <action android:name="android.settings.SETTINGS" />
+        </intent>
     </queries>
     <application android:allowBackup="false" android:dataExtractionRules="@xml/extraction" android:usesCleartextTraffic="false"
         android:label="AKDBX Remote" android:icon="@drawable/logo" android:theme="@style/Theme">

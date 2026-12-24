@@ -2,7 +2,6 @@ package org.akdbx.remote
 
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -157,14 +156,16 @@ class MainActivity : Activity() {
 
     private fun choose(broker: BrokerLink) {
         header("Choose one app")
-        text("Your agent sees only this app. Installed user apps appear here.")
+        text("Your agent sees only this app. Android settings and AKDBX are not in the list.")
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        // An agent there could change the protection of the phone.
+        val settings = packageManager.queryIntentActivities(Intent(Settings.ACTION_SETTINGS), 0).map { it.activityInfo.packageName }
         val apps = packageManager.queryIntentActivities(launcher, 0).map { it.activityInfo.applicationInfo }
             .distinctBy { it.packageName }.filter {
-                it.flags and ApplicationInfo.FLAG_SYSTEM == 0 && !it.packageName.startsWith("org.akdbx.") &&
+                it.packageName !in settings && !it.packageName.startsWith("org.akdbx.") &&
                     packageManager.getLaunchIntentForPackage(it.packageName) != null
             }.sortedBy { it.loadLabel(packageManager).toString() }
-        if (apps.isEmpty()) text("No supported apps found.")
+        if (apps.isEmpty()) text("No apps found.")
         for (app in apps) {
             val label = app.loadLabel(packageManager).toString()
             button("$label\n${app.packageName}", false) { allow(broker, app.packageName, label) }
@@ -176,8 +177,8 @@ class MainActivity : Activity() {
         header("Allow this session?")
         text("For up to 60 minutes, the agent on ${broker.origin} can see $label and tap and scroll in it. " +
             "It does not ask again before an action.", 17)
-        text("It sees everything that $label shows, such as messages and account details. Password fields are covered. " +
-            "The session pauses while another app is in front.")
+        text("It sees everything that $label shows, such as messages and account details. Remote covers password fields, " +
+            "but an app can have some that Remote cannot recognize. The session pauses while another app is in front.")
         text("Select Stop in the bar at the top of the screen, or lock the phone, to end the session.")
         button("Allow session") {
             work("Starting session…", { broker.call(JSONObject().put("kind", "remote-start")) }) { result ->

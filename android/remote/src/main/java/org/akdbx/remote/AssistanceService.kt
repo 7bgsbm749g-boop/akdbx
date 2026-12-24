@@ -40,7 +40,7 @@ class AssistanceService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val windows get() = getSystemService(WindowManager::class.java)
-    private var session: Session? = null
+    @Volatile private var session: Session? = null
     val active get() = session != null
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = stop()
@@ -58,7 +58,8 @@ class AssistanceService : AccessibilityService() {
         super.onDestroy()
     }
 
-    override fun onInterrupt() = stop()
+    // Another app asked to stop spoken feedback, and Remote gives none.
+    override fun onInterrupt() = Unit
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) { session?.inFront() }
 
@@ -104,7 +105,9 @@ class AssistanceService : AccessibilityService() {
         }
         private var heard = SystemClock.elapsedRealtime()
         private var last = ""
-        private var seen = mapOf<String, Element>()
+        private val passwords = mutableSetOf<Node>()
+        private var view: Screen? = null
+        private var viewKey = ""
 
         /** The app's active window, or null while the session is paused. Ends the session when the phone locks. */
         fun inFront(): Node? {
@@ -123,6 +126,8 @@ class AssistanceService : AccessibilityService() {
         private fun send(body: JSONObject, done: (JSONObject?) -> Unit) {
             body.put("session", id)
             networking.execute {
+                // Stop also holds back a picture that waits here.
+                if (session !== this) return@execute
                 val reply = runCatching { broker.call(body) }
                 handler.post {
                     if (session !== this) return@post
@@ -161,14 +166,16 @@ class AssistanceService : AccessibilityService() {
         private fun run(key: String, request: JSONObject) {
             clearCache()
             val root = inFront() ?: return finish(key, "paused")
+            val op = request.getString("op")
+            if (op == "view") return view(key, root)
+            val screen = Screen(root, app, passwords)
             val element = if (request.isNull("ref")) null
-                else current(root, request.getString("ref")) ?: return finish(key, "unavailable")
-            val done = when (request.getString("op")) {
-                "view" -> return view(key, root)
+                else current(screen, request.getString("ref")) ?: return finish(key, "unavailable")
+            val done = when (op) {
                 "tap" -> element!!.tap && element.node.performAction(Node.ACTION_CLICK)
                 "scroll" -> {
                     val down = request.getString("value") == "down"
-                    val area = element?.node ?: Screen(root, app).elements.map { it.node }
+                    val area = element?.node ?: screen.elements.map { it.node }
                         .filter { it.isEnabled && it.isScrollable && Screen.scrollAction(it, down) != null }
                         .maxByOrNull { it.box().run { width() * height() } }
                     val action = area?.let { Screen.scrollAction(it, down) }
@@ -180,14 +187,15 @@ class AssistanceService : AccessibilityService() {
         }
 
         /** The element of the last view, only while it is still what the agent saw. */
-        private fun current(root: Node, ref: String): Element? = seen[ref]?.takeIf {
-            it.node.refresh() && it.node.windowId == root.windowId && Screen.shown(it.node, app) && it.node.isEnabled &&
-                it.node.box() == it.box && (!it.tap || Screen.label(it.node, app) == it.text)
+        private fun current(screen: Screen, ref: String): Element? {
+            val (prefix, number) = ref.split('-')
+            val last = view?.takeIf { prefix == viewKey.take(6) } ?: return null
+            return last.elements.getOrNull(number.toInt() - 1)?.let { screen.find(it, last) }
         }
 
         private fun view(key: String, root: Node) {
-            seen = emptyMap()
-            val before = Screen(root, app)
+            view = null
+            val before = Screen(root, app, passwords)
             takeScreenshotOfWindow(root.windowId, mainExecutor, object : TakeScreenshotCallback {
                 override fun onFailure(code: Int) {
                     finish(key, if (code == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) "protected" else "unavailable")
@@ -202,22 +210,29 @@ class AssistanceService : AccessibilityService() {
                     if (image == null || now == null) return finish(key, if (now == null) "paused" else "unavailable")
                     if (now.windowId != root.windowId) return finish(key, "unavailable")
                     runCatching {
-                        val after = Screen(now, app)
-                        val result = picture(image, now.box(), after, before.passwords + after.passwords)
-                        seen = after.elements.withIndex().associate { "${key.take(6)}-${it.index + 1}" to it.value }
+                        val after = Screen(now, app, passwords)
+                        // A field that moves can be anywhere in the picture.
+                        if (before.covers != after.covers) return finish(key, "unavailable")
+                        val result = picture(image, now, after)
+                        view = after
+                        viewKey = key
                         finish(key, "performed", result)
                     }.onFailure { finish(key, "unavailable") }
                 }
             })
         }
 
-        private fun picture(shot: Bitmap, window: Rect, screen: Screen, hidden: List<Rect>): JSONObject {
+        private fun picture(shot: Bitmap, root: Node, screen: Screen): JSONObject {
+            // The window's place on the display. The root is not there while Android moves the content above the keyboard.
+            val size = root.box()
+            val inWindow = Rect().also { root.getBoundsInWindow(it) }
+            val window = Rect(size).apply { offset(-inWindow.left, -inWindow.top) }
             // The picture of a dialog has an equal margin for its shadow on each side. Without this, the covers miss.
             val margin = (shot.width - window.width()) / 2
             require(margin >= 0 && shot.height - window.height() == shot.width - window.width())
             val image = Bitmap.createBitmap(shot, margin, margin, window.width(), window.height())
             val canvas = Canvas(image)
-            for (field in hidden) canvas.drawRect(Rect(field).apply { offset(-window.left, -window.top) }, Paint())
+            for (field in screen.covers) canvas.drawRect(Rect(field).apply { offset(-window.left, -window.top) }, Paint())
             val scale = minOf(1f, 1600f / maxOf(image.width, image.height))
             val small = Bitmap.createScaledBitmap(image, (image.width * scale).roundToInt(),
                 (image.height * scale).roundToInt(), true)
