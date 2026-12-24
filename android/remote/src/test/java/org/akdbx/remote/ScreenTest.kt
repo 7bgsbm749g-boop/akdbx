@@ -20,17 +20,4 @@ class ScreenTest {
             text or InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT, InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE))
             assertFalse(isPasswordType(type))
     }
-
-    @Test
-    fun `pagers and sideways lists do not scroll up or down`() {
-        assertTrue(isSideways("androidx.viewpager.widget.ViewPager", null, null))
-        assertTrue(isSideways("android.support.v4.view.ViewPager", null, null))
-        assertTrue(isSideways("android.widget.HorizontalScrollView", null, null))
-        // ViewPager2 1.0.0 reports no rows for a sideways pager. A vertical pager has the same class name.
-        assertTrue(isSideways("androidx.viewpager.widget.ViewPager", 0, 3))
-        assertTrue(isSideways("androidx.recyclerview.widget.RecyclerView", 1, 8))
-        assertFalse(isSideways("androidx.viewpager.widget.ViewPager", 3, 0))
-        assertFalse(isSideways("androidx.recyclerview.widget.RecyclerView", 8, 1))
-        assertFalse(isSideways("android.widget.ScrollView", null, null))
-    }
 }

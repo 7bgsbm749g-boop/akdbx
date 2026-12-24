@@ -105,11 +105,10 @@ class Assistance:
                 self.screen = ('', '')
             return dict(ok=True, id=key, part=part, parts=parts, data=text[part * PART:(part + 1) * PART])
         valid = (op == 'view' and value is None and ref is None
-                 or op == 'tap' and value is None and isinstance(ref, str) and REF.fullmatch(ref)
-                 or op == 'scroll' and value in ('up', 'down')
-                 and (ref is None or isinstance(ref, str) and REF.fullmatch(ref)))
+                 or (op == 'tap' and value in (None, 'anyway') or op == 'scroll' and value in ('forward', 'back'))
+                 and isinstance(ref, str) and REF.fullmatch(ref))
         if not valid:
-            return _refuse('use view, tap REF, scroll up or scroll down')
+            return _refuse('use view, tap REF [anyway] or scroll REF forward|back')
         if not self.session:
             return _refuse('no session: ask the user to choose an app in AKDBX Remote and allow the session')
         if self.pending:

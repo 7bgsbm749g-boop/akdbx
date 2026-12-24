@@ -785,14 +785,17 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     ref = seen[0]['id'][:6] + '-1'
     assert reply['image'] == str(output) and (reply['width'], reply['height']) == (720, 1600)
     assert reply['elements'] == [dict(shown['elements'][0], ref=ref)]
-    for argv, sent in ((('tap', ref), ('tap', None, ref)), (('scroll', 'down'), ('scroll', 'down', None)),
-                       (('scroll', 'up', ref), ('scroll', 'up', ref))):
+    for argv, sent in ((('tap', ref), ('tap', None, ref)), (('tap', ref, 'anyway'), ('tap', 'anyway', ref)),
+                       (('scroll', ref, 'forward'), ('scroll', 'forward', ref)),
+                       (('scroll', ref, 'back'), ('scroll', 'back', ref))):
         reply, seen = run(*argv)
         assert reply['state'] == 'performed' and [(r['op'], r['value'], r['ref']) for r in seen] == [sent]
     for state in ('unavailable', 'paused', 'protected'):
         reply, _ = run('tap', ref, code=1, act=(state,))
         assert reply['state'] == state and reply['error']
-    for argv in (('tap',), ('tap', 'Next'), ('scroll', 'left'), ('view',), ('tap', ref, '--output', 'x.jpg')):
+    for argv in (('tap',), ('tap', 'Next'), ('tap', ref, 'now'), ('scroll', 'forward'), ('scroll', ref),
+                 ('scroll', ref, 'down'), ('view',), ('tap', ref, '--output', 'x.jpg'),
+                 ('view', '--output', str(tmp_path / 'missing' / 'screen.jpg'))):
         assert run(*argv, code=1)[1] == []
 
 
@@ -820,7 +823,7 @@ def test_remote_works_while_the_vault_is_busy_and_does_not_keep_it_open(remote):
     d.start()
     idle = d.broker.session.deadline
     with d.broker._vault_lock:
-        d.ask('scroll', value='down')
+        d.ask('scroll', value='forward', ref='abcdef-1')
         assert d.finish(d.next()['id'])['ok']
     assert d.broker.session.deadline == idle
 
@@ -858,7 +861,7 @@ def test_remote_large_body_only_for_a_requested_screen(remote):
     assert d.ask('status', value=key)['state'] == 'performed'
     # A new request drops the screen that nobody read.
     assert d.ask('screen', value=key, part=0)['ok']
-    d.ask('scroll', value='up')
+    d.ask('scroll', value='back', ref='abcdef-1')
     assert 'no longer available' in d.ask('screen', value=key, part=0)['error']
 
 
@@ -881,7 +884,7 @@ def test_remote_request_outcomes_and_session_end():
     room = android_remote.Assistance()
     session = room.phone(dict(kind='remote-start'), 0)['session']
     poll = dict(kind='remote-next', session=session)
-    scroll = dict(op='scroll', value='up')
+    scroll = dict(op='scroll', value='back', ref='abcdef-1')
 
     def state(key, now):
         return room.control(dict(op='status', value=key), now)['state']

@@ -94,7 +94,10 @@ internal class BrokerLink private constructor(val origin: String, private val pi
         }
     }
 
-    fun call(request: JSONObject): JSONObject {
+    /** Ends the calls in progress, also one that sends a picture. */
+    fun cancel() = client.dispatcher.cancelAll()
+
+    fun call(request: JSONObject, wanted: () -> Boolean = { true }): JSONObject {
         val data = JSONObject(request.toString()).put("nonce", post(JSONObject()).getString("nonce")).toString()
         val signature = Signature.getInstance("SHA256withECDSA").run {
             initSign(store().getKey(KEY, null) as PrivateKey)
@@ -102,6 +105,7 @@ internal class BrokerLink private constructor(val origin: String, private val pi
             update(data.toByteArray())
             sign()
         }
+        if (!wanted()) throw IOException("cancelled")
         return post(JSONObject().put("message", data).put("signature", signature.url64()))
     }
 }

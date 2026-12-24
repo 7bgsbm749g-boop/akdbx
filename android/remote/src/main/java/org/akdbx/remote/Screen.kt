@@ -11,21 +11,17 @@ internal fun isPasswordType(type: Int) = type and (InputType.TYPE_MASK_CLASS or 
     InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
     InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
 
-/** True for a pager or a sideways list. Some of them offer only forward and backward. */
-internal fun isSideways(type: String, rows: Int?, columns: Int?) =
-    if (rows != null && columns != null) rows <= 1 && columns > 1
-    else type.endsWith("ViewPager") || type.endsWith("HorizontalScrollView")
-
-/** An element the agent may refer to, as it was when the agent saw it. [row] is the list item that holds it. */
-internal class Element(
-    val node: Node, val text: String, val box: Rect, val tap: Boolean, val scroll: Boolean, val row: Rect?
-)
+/** An element the agent may refer to, as it was when the agent saw it. */
+internal class Element(val node: Node, val text: String, val box: Rect, val tap: Boolean, val scroll: Boolean)
 
 /**
  * What an app's active window shows, and which parts of its picture to cover.
  * [passwords] holds the password fields of the whole session. An app can turn one into a plain field to show its text.
+ * Without a picture there is nothing [covering], so the walk ends with the last element that fits in the list.
  */
-internal class Screen(root: Node, private val app: String, private val passwords: MutableSet<Node>) {
+internal class Screen(
+    root: Node, private val app: String, private val passwords: MutableSet<Node>, private val covering: Boolean = true
+) {
     val elements = mutableListOf<Element>()
     val covers = mutableListOf<Rect>()
     var truncated = false
@@ -34,35 +30,38 @@ internal class Screen(root: Node, private val app: String, private val passwords
 
     private val window = root.box()
 
-    init { visit(root, false, null) }
+    init { visit(root, false) }
 
-    private fun visit(node: Node, inside: Boolean, row: Rect?) {
-        if (!readable(node)) return
+    private fun visit(node: Node, inside: Boolean) {
+        if (!covering && elements.size == LIMIT) return
         val box = node.box()
         // The picture also shows what is behind the keyboard. Android can report that as not visible.
         val visible = node.isVisibleToUser
         if (!visible && !Rect.intersects(box, window)) return
-        if (isPassword(node)) covers += box
+        if (isPassword(node) || node.isAccessibilityDataSensitive) cover(box)
+        if (!readable(node)) return
         val tap = visible && node.isEnabled && node.isClickable
-        val scroll = visible && node.isEnabled && node.isScrollable && node.actionList.any { it.id in SCROLLS }
+        val scroll = visible && node.isEnabled && node.isScrollable && node.actionList.any {
+            it.id == Node.ACTION_SCROLL_FORWARD || it.id == Node.ACTION_SCROLL_BACKWARD
+        }
         val text = if (tap) label(node) else name(node)
         // The text of an element that can be tapped is already part of it.
         if (tap || scroll || visible && text.isNotEmpty() && !inside) {
-            if (elements.size < 300) elements += Element(node, text, box, tap, scroll, row) else truncated = true
+            if (elements.size < LIMIT) elements += Element(node, text, box, tap, scroll) else truncated = true
         }
         for (index in 0 until node.childCount) {
             if (remaining-- <= 0) {
                 // The rest was not read, so it can hold a password field.
                 truncated = true
-                covers += box
+                cover(box)
                 break
             }
-            val child = node.getChild(index) ?: continue
-            // An item that fills its list is a page.
-            val item = if (node.collectionInfo == null) row else child.box().takeIf { it != box } ?: row
-            visit(child, inside || tap, item)
+            visit(node.getChild(index) ?: continue, inside || tap)
         }
     }
+
+    // The box of a field that is scrolled out of its area is empty or inverted.
+    private fun cover(box: Rect) { if (!box.isEmpty) covers += box }
 
     private fun readable(node: Node) = node.packageName == app && !node.isAccessibilityDataSensitive
 
@@ -91,36 +90,17 @@ internal class Screen(root: Node, private val app: String, private val passwords
         return texts.joinToString(" · ").take(200)
     }
 
-    /** The same element as [old] of an earlier screen, only while the agent would see the same thing. */
-    fun find(old: Element, earlier: Screen) = elements.find { it.node == old.node }?.takeIf {
-        it.box == old.box && it.tap == old.tap && it.scroll == old.scroll &&
-            (!it.tap || it.text == old.text && rowText(it) == earlier.rowText(old))
-    }
+    val texts get() = elements.map { it.text }
 
-    // A list uses its views again: the same button can belong to another item later.
-    private fun rowText(element: Element): List<String> {
-        val row = element.row ?: return emptyList()
-        return elements.filter { it.row != null && it.box.top < row.bottom && it.box.bottom > row.top }.map { it.text }
+    /** The same element as [old] of an earlier screen, only while it is in the same place and state. */
+    fun find(old: Element) = elements.find { it.node == old.node }?.takeIf {
+        it.box == old.box && it.tap == old.tap && it.scroll == old.scroll && (!it.tap || it.text == old.text) &&
+            it.node.isChecked == old.node.isChecked && it.node.isSelected == old.node.isSelected
     }
 
     companion object {
-        private val UP = Node.AccessibilityAction.ACTION_SCROLL_UP.id
-        private val DOWN = Node.AccessibilityAction.ACTION_SCROLL_DOWN.id
-        private val SIDES = setOf(Node.AccessibilityAction.ACTION_SCROLL_LEFT.id, Node.AccessibilityAction.ACTION_SCROLL_RIGHT.id)
-        private val SCROLLS = setOf(UP, DOWN, Node.ACTION_SCROLL_BACKWARD, Node.ACTION_SCROLL_FORWARD)
+        private const val LIMIT = 300
 
         fun Node.box() = Rect().also { getBoundsInScreen(it) }
-
-        /** Many lists offer only forward and backward; a sideways list is never the answer to up or down. */
-        fun scrollAction(node: Node, down: Boolean): Int? {
-            val actions = node.actionList.map { it.id }
-            val direct = if (down) DOWN else UP
-            if (direct in actions) return direct
-            val sideways = actions.any { it in SIDES } ||
-                isSideways(node.className?.toString() ?: "", node.collectionInfo?.rowCount, node.collectionInfo?.columnCount)
-            val other = if (down) Node.ACTION_SCROLL_FORWARD else Node.ACTION_SCROLL_BACKWARD
-            // An offered opposite direction means that the area is already at its end.
-            return other.takeIf { it in actions && !sideways && UP !in actions && DOWN !in actions }
-        }
     }
 }

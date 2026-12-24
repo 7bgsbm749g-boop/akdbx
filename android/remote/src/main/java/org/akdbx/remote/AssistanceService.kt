@@ -66,6 +66,7 @@ class AssistanceService : AccessibilityService() {
     fun stop() {
         val ended = session ?: return
         session = null
+        ended.broker.cancel()
         handler.removeCallbacksAndMessages(null)
         runCatching { windows.removeViewImmediate(ended.bar) }
         networking.execute { runCatching { ended.broker.endSession(ended.id) } }
@@ -128,7 +129,7 @@ class AssistanceService : AccessibilityService() {
             networking.execute {
                 // Stop also holds back a picture that waits here.
                 if (session !== this) return@execute
-                val reply = runCatching { broker.call(body) }
+                val reply = runCatching { broker.call(body) { session === this } }
                 handler.post {
                     if (session !== this) return@post
                     val error = reply.exceptionOrNull()
@@ -168,29 +169,21 @@ class AssistanceService : AccessibilityService() {
             val root = inFront() ?: return finish(key, "paused")
             val op = request.getString("op")
             if (op == "view") return view(key, root)
-            val screen = Screen(root, app, passwords)
-            val element = if (request.isNull("ref")) null
-                else current(screen, request.getString("ref")) ?: return finish(key, "unavailable")
+            val (prefix, number) = request.getString("ref").split('-')
+            val last = view?.takeIf { prefix == viewKey.take(6) } ?: return finish(key, "unavailable")
+            val screen = Screen(root, app, passwords, covering = false)
+            val element = last.elements.getOrNull(number.toInt() - 1)?.let { screen.find(it) }
+                ?: return finish(key, "unavailable")
+            val value = request.optString("value")
             val done = when (op) {
-                "tap" -> element!!.tap && element.node.performAction(Node.ACTION_CLICK)
-                "scroll" -> {
-                    val down = request.getString("value") == "down"
-                    val area = element?.node ?: screen.elements.map { it.node }
-                        .filter { it.isEnabled && it.isScrollable && Screen.scrollAction(it, down) != null }
-                        .maxByOrNull { it.box().run { width() * height() } }
-                    val action = area?.let { Screen.scrollAction(it, down) }
-                    action != null && area.performAction(action)
-                }
+                // A list uses its views again: the same button can belong to another item later. Only the texts show that.
+                "tap" -> element.tap && (value == "anyway" || screen.texts == last.texts) &&
+                    element.node.performAction(Node.ACTION_CLICK)
+                "scroll" -> element.scroll && element.node.performAction(
+                    if (value == "forward") Node.ACTION_SCROLL_FORWARD else Node.ACTION_SCROLL_BACKWARD)
                 else -> false
             }
             finish(key, if (done) "performed" else "unavailable")
-        }
-
-        /** The element of the last view, only while it is still what the agent saw. */
-        private fun current(screen: Screen, ref: String): Element? {
-            val (prefix, number) = ref.split('-')
-            val last = view?.takeIf { prefix == viewKey.take(6) } ?: return null
-            return last.elements.getOrNull(number.toInt() - 1)?.let { screen.find(it, last) }
         }
 
         private fun view(key: String, root: Node) {

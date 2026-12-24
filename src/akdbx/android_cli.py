@@ -83,8 +83,8 @@ def add_parser(commands):
     remote.add_argument('code', help='the 32-digit device code shown by AKDBX Remote')
     remote.add_argument('op', choices=['status', 'view', 'tap', 'scroll'])
     remote.add_argument('values', nargs='*', metavar='VALUE',
-                        help='tap: an element REF of the last view; scroll: up or down, then an optional REF; '
-                             'status: an optional request ID')
+                        help='tap: an element REF of the last view, then "anyway" if only a clock or timer changed; '
+                             'scroll: a REF, then forward or back; status: an optional request ID')
     remote.add_argument('--output', metavar='FILE.jpg', help='view: the private file for the picture of the screen')
     sub.add_parser('unpair', help='revoke Android provider or Remote access').add_argument('code')
     sub.add_parser('pairing-status', help='check active Android provider rights and pending approval').add_argument('code')
@@ -213,7 +213,8 @@ def pairing_status(request, code):
 
 PAIRING_URL = re.compile(r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}')
 REMOTE_ERRORS = {
-    'unavailable': 'the element is gone or changed, or the phone could not do this; view the screen again',
+    'unavailable': 'the screen changed, or the phone could not do this; view it again (if only a clock or timer changes, '
+                   'use tap REF anyway)',
     'paused': 'another app is in front on the phone; ask the user to return to the app of the session',
     'protected': 'the app does not allow pictures of this screen; the user must do this step',
     'expired': 'the phone did not take the request in time; check the session',
@@ -261,10 +262,13 @@ def _remote(args, request):
     code, op, values = parse_code(args.code), args.op, args.values
     if code is None or not DEVICE.fullmatch(code):
         raise AndroidError('use the 32-digit device code shown by AKDBX Remote')
-    if len(values) > (0 if op == 'view' else 2 if op == 'scroll' else 1) or op in ('tap', 'scroll') and not values:
-        raise AndroidError('use view --output FILE.jpg, tap REF, scroll up|down [REF] or status [ID]')
+    least, most = dict(status=(0, 1), view=(0, 0), tap=(1, 2), scroll=(2, 2))[op]
+    if not least <= len(values) <= most:
+        raise AndroidError('use view --output FILE.jpg, tap REF [anyway], scroll REF forward|back or status [ID]')
     if (op == 'view') != bool(args.output):
         raise AndroidError('view, and only view, needs --output FILE.jpg')
+    if op == 'view' and not os.path.isdir(os.path.dirname(os.path.abspath(args.output))):
+        raise AndroidError('the folder of the --output file does not exist')
     if op == 'status':
         if values:
             print(json.dumps(dict(ok=True, id=values[0], state=_remote_state(request, code, values[0]))))
@@ -272,8 +276,8 @@ def _remote(args, request):
         result = _remote_request(request, code, 'status')
         print(json.dumps({name: result[name] for name in ('ok', 'online', 'busy', 'seconds_left')}))
         return 0
-    ref = values[-1] if op == 'tap' or len(values) == 2 else None
-    key = _remote_request(request, code, op, value=values[0] if op == 'scroll' else None, ref=ref).get('id')
+    ref, value = (*values, None, None)[:2]
+    key = _remote_request(request, code, op, value=value, ref=ref).get('id')
     if not isinstance(key, str) or not android_remote.ID.fullmatch(key):
         raise AndroidError('invalid Remote result')
     # The broker settles each request within this time, also when the phone is gone.
