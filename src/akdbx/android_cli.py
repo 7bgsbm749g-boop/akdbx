@@ -9,17 +9,16 @@ import json
 import os
 import subprocess
 import re
-import secrets
 import sys
 import time
 
 from urllib.parse import urlsplit
 
-from . import android_lifecycle, android_remote, android_setup, page_lifetime
+from . import android_lifecycle, android_remote, android_setup, page_lifetime, relay
 from .identities import BDAY_FIELDS, supports_tel_national
 from .mobile import DEVICE, parse_code, short_code
 from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
-                           WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, _require_private_acl, load_devices)
+                           WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, load_devices)
 
 DELIVERIES = {DELIVERY, CHROME_DELIVERY, WEBVIEW_DELIVERY}
 APP_APPROVAL_PROTOCOL = 1
@@ -85,7 +84,6 @@ def add_parser(commands):
     remote.add_argument('values', nargs='*', metavar='VALUE',
                         help='tap: an element REF of the last view, then "anyway" if only a clock or timer changed; '
                              'scroll: a REF, then forward or back; status: an optional request ID')
-    remote.add_argument('--output', metavar='FILE.jpg', help='view: the private file for the picture of the screen')
     sub.add_parser('unpair', help='revoke Android provider or Remote access').add_argument('code')
     sub.add_parser('pairing-status', help='check active Android provider rights and pending approval').add_argument('code')
     sub.add_parser('devices', help='list configured devices and whether each is reachable')
@@ -237,46 +235,24 @@ def _remote_state(request, code, key):
     return result['state']
 
 
-def _create_private(path, flags):
-    if os.name == 'nt':
-        from . import windows_security
-        # Without this, the file gets the access rights of its folder.
-        return windows_security.create_private(path)
-    descriptor = os.open(path, flags, 0o600)
-    if sys.platform == 'darwin':
-        try:
-            # A folder can also give its access rights to new files. The file is still empty here.
-            _require_private_acl(descriptor, 'the folder of the --output file gives other accounts access to new '
-                                             'files (macOS ACL); use another folder')
-        except AndroidError:
-            os.close(descriptor)
-            raise
-    return descriptor
+class _Pictures(relay.PrivateFolder):
+    error = AndroidError
 
 
-def _remote_screen(request, code, key, output):
-    """Save the picture for the owner only; return the elements."""
+def _remote_screen(request, code, key):
+    """Save the picture in akdbx's own private folder, in place of the last one; return its path and the elements."""
     parts, total = [], 1
     while len(parts) < total:
         result = _remote_request(request, code, 'screen', value=key, part=len(parts))
         total = result['parts']
         parts.append(result['data'])
     screen = json.loads(''.join(parts))
-    image = base64.b64decode(screen.pop('image'), validate=True)
-    folder, name = os.path.split(os.path.abspath(output))
-    temporary = os.path.join(folder, f'.{name}.{secrets.token_hex(8)}')
+    folder, name = _Pictures(relay.default_directory().with_name('remote')), f'{code}.jpg'
     try:
-        # Only through this descriptor: another user of the folder can put a different file at the same path.
-        with open(temporary, 'xb', opener=_create_private) as file:
-            file.write(image)
-        os.replace(temporary, output)
+        folder._write(name, base64.b64decode(screen.pop('image'), validate=True))
     except OSError as exc:
-        raise AndroidError(f'the picture could not be saved ({exc.strerror or exc}); view again with another --output '
-                           'file (on Windows, on a local NTFS disk)') from None
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(temporary)
-    return dict(image=os.path.abspath(output), **screen)
+        raise AndroidError(f'the picture could not be saved in {folder.directory} ({exc.strerror or exc})') from None
+    return dict(image=str(folder.directory / name), **screen)
 
 
 def _remote(args, request):
@@ -285,11 +261,7 @@ def _remote(args, request):
         raise AndroidError('use the 32-digit device code shown by AKDBX Remote')
     least, most = dict(status=(0, 1), view=(0, 0), tap=(1, 2), scroll=(2, 2))[op]
     if not least <= len(values) <= most:
-        raise AndroidError('use view --output FILE.jpg, tap REF [anyway], scroll REF forward|back or status [ID]')
-    if (op == 'view') != bool(args.output):
-        raise AndroidError('view, and only view, needs --output FILE.jpg')
-    if op == 'view' and not os.path.isdir(os.path.dirname(os.path.abspath(args.output))):
-        raise AndroidError('the folder of the --output file does not exist')
+        raise AndroidError('use view, tap REF [anyway], scroll REF forward|back or status [ID]')
     if op == 'status':
         if values:
             print(json.dumps(dict(ok=True, id=values[0], state=_remote_state(request, code, values[0]))))
@@ -308,7 +280,7 @@ def _remote(args, request):
     if state != 'performed':
         print(json.dumps(dict(ok=False, id=key, state=state, error=REMOTE_ERRORS.get(state, 'no result yet'))))
         return 1
-    screen = _remote_screen(request, code, key, args.output) if op == 'view' else {}
+    screen = _remote_screen(request, code, key) if op == 'view' else {}
     print(json.dumps(dict(ok=True, id=key, state=state, **screen)))
     return 0
 

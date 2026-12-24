@@ -106,6 +106,7 @@ class AssistanceService : AccessibilityService() {
         }
         private var heard = SystemClock.elapsedRealtime()
         private var last = ""
+        private var taken = 0L
         private val passwords = mutableSetOf<Node>()
         private var view: Screen? = null
         private var viewKey = ""
@@ -124,7 +125,7 @@ class AssistanceService : AccessibilityService() {
         }
 
         // One lost connection must not cost the user another approval: try again for a while.
-        private fun send(body: JSONObject, done: (JSONObject?) -> Unit) {
+        private fun send(body: JSONObject, until: Long = ends, done: (JSONObject?) -> Unit) {
             body.put("session", id)
             networking.execute {
                 // Stop also holds back a picture that waits here.
@@ -135,7 +136,8 @@ class AssistanceService : AccessibilityService() {
                     val error = reply.exceptionOrNull()
                     if (error is IOException) {
                         if (SystemClock.elapsedRealtime() - heard > 25_000) stop()
-                        else handler.postDelayed({ if (session === this) send(body, done) }, 1000)
+                        else if (SystemClock.elapsedRealtime() < until)
+                            handler.postDelayed({ if (session === this) send(body, until, done) }, 1000)
                     } else {
                         if (error == null) heard = SystemClock.elapsedRealtime()
                         done(reply.getOrNull())
@@ -153,6 +155,7 @@ class AssistanceService : AccessibilityService() {
                 // The broker repeats a request until it has the result.
                 if (request != null && request.getString("id") != last) {
                     last = request.getString("id")
+                    taken = SystemClock.elapsedRealtime()
                     runCatching { run(last, request) }.onFailure { finish(last, "unavailable") }
                 }
                 handler.postDelayed({ next() }, 1000)
@@ -160,8 +163,9 @@ class AssistanceService : AccessibilityService() {
         }
 
         private fun finish(key: String, result: String, screen: JSONObject? = null) {
-            // A refused result needs no answer: the next poll shows if the session is over.
-            send(JSONObject().put("kind", "remote-result").put("id", key).put("result", result).put("screen", screen)) {}
+            // A refused result needs no answer: the next poll shows if the session is over. The broker takes no late one.
+            send(JSONObject().put("kind", "remote-result").put("id", key).put("result", result).put("screen", screen),
+                taken + 30_000) {}
         }
 
         private fun run(key: String, request: JSONObject) {

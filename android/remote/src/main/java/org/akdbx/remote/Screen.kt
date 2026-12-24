@@ -57,8 +57,8 @@ internal class Screen(
         if (tap || scroll || visible && text.isNotEmpty() && text !in within) {
             if (elements.size < LIMIT) elements += Element(node, text, state, box, tap, scroll) else truncated = true
         }
-        // A PIN box can show its characters in parts. A text field has its label, its error and its buttons there.
-        if (password && !node.isEditable) return
+        // Android does not tell a label or a button in a password field from a part that shows a character.
+        if (password) return
         for (index in 0 until node.childCount) {
             if (remaining-- <= 0) {
                 // The rest was not read, so it can hold a password field.
@@ -80,9 +80,12 @@ internal class Screen(
         return node in passwords
     }
 
-    private fun name(node: Node): String =
-        (if (isPassword(node)) "Password field" else (node.text?.ifBlank { null } ?: node.contentDescription?.ifBlank { null }
-            ?: node.hintText ?: "").toString()).trim()
+    private fun name(node: Node): String = when {
+        !isPassword(node) -> (node.text?.ifBlank { null } ?: node.contentDescription?.ifBlank { null } ?: node.hintText ?: "")
+            .toString().trim()
+        node.isContentInvalid -> "Password field, error"
+        else -> "Password field"
+    }
 
     /** The element's own name, or the text inside it. */
     private fun label(node: Node): String {

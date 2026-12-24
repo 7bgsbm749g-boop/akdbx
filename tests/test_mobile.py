@@ -9,7 +9,7 @@ import shutil
 import ssl
 import subprocess
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import urlsplit, urlencode
 
 import pytest
@@ -340,6 +340,28 @@ def test_native_registration_and_browser_assertion(device):
     assert reply['response']['signature'] not in json.dumps(line)
     reply['response']['clientDataJSON'] = pk.b64url(data)
     assert rp.authenticate_complete(state, [cred], reply) == cred
+
+
+def test_unpair_waits_for_a_registration_that_already_runs(device, monkeypatch):
+    d = device
+    assert d.approve(d.pair(register=True)) == 200
+    rp = Fido2Server(PublicKeyCredentialRpEntity(id=RP, name='Test'), verify_origin=APP.__eq__)
+    opts, _ = rp.register_begin(PublicKeyCredentialUserEntity(id=b'1234', name='Alice'))
+    save, saving, resume = d.broker.passkey_window._save, threading.Event(), threading.Event()
+
+    def slow(*args, **options):
+        saving.set()
+        assert resume.wait(10)
+        return save(*args, **options)
+    monkeypatch.setattr(d.broker.passkey_window, '_save', slow)
+    with ThreadPoolExecutor(2) as pool:
+        created = pool.submit(d.call, kind='create', origin=APP, options=json.dumps(dict(opts.public_key)))
+        assert saving.wait(10)
+        unpaired = pool.submit(d.broker.dispatch, dict(action='android-unpair', device=d.code))
+        assert not wait([unpaired], timeout=0.5).done
+        resume.set()
+        assert created.result(10)['ok'] and unpaired.result(10)['ok']
+    assert d.send(dict(public=d.public)) == mobile.DENIED
 
 
 def test_webview_host_assertion_for_a_browser_passkey(device):
@@ -754,7 +776,7 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     from akdbx import android_cli, cli
     d = remote
     assert b'Choose an app in AKDBX Remote' in d.page
-    output = tmp_path / 'screen.jpg'
+    monkeypatch.setenv('LOCALAPPDATA' if os.name == 'nt' else 'XDG_STATE_HOME', str(tmp_path))
     if os.name == 'nt':
         # Other users can read a new file in this folder.
         subprocess.run(['icacls', str(tmp_path), '/grant', '*S-1-5-32-545:(OI)(CI)R'], check=True, capture_output=True)
@@ -780,34 +802,26 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
         return json.loads(capsys.readouterr().out), seen
 
     d.start()
-    shown = screen()
-    reply, seen = run('view', '--output', str(output))
-    assert output.read_bytes() == base64.b64decode(shown['image'])
-    if os.name == 'posix':
-        assert output.stat().st_mode & 0o777 == 0o600
-    else:
-        from akdbx import windows_security
-        with windows_security.checked_handle(output):
-            pass
+    output = tmp_path / 'akdbx' / 'remote' / f'{d.code}.jpg'
+    for _ in range(2):
+        shown = screen()
+        reply, seen = run('view')
+        assert output.read_bytes() == base64.b64decode(shown['image'])
+    assert os.listdir(output.parent) == [output.name]
     ref = seen[0]['id'][:6] + '-1'
     assert reply['image'] == str(output) and (reply['width'], reply['height']) == (720, 1600)
     assert reply['elements'] == [dict(shown['elements'][0], ref=ref)]
-    reply, _ = run('view', '--output', str(tmp_path), code=1)
-    assert 'could not be saved' in reply['error'] and not list(tmp_path.parent.glob('.*.????????????????'))
     if os.name == 'posix':
-        create = os.open
-
-        def swapped(path, *args, **options):
-            descriptor = create(path, *args, **options)
-            if '.screen.jpg.' in str(path):
-                # Another user of the folder replaces the new file with one that they can read.
-                os.unlink(path)
-                os.close(create(path, os.O_CREAT | os.O_WRONLY, 0o666))
-            return descriptor
-        with monkeypatch.context() as patch:
-            patch.setattr(os, 'open', swapped)
-            run('view', '--output', str(output))
-        assert output.read_bytes() == b''
+        assert output.stat().st_mode & 0o777 == 0o600
+        # As on a disk that keeps no file modes.
+        output.parent.chmod(0o755)
+        kept, shown = output.read_bytes(), screen()
+        reply, _ = run('view', code=1)
+        assert str(output.parent) in reply['error'] and output.read_bytes() == kept
+        output.parent.chmod(0o700)
+    else:
+        from akdbx import windows_security
+        windows_security.read_private(output)
     for argv, sent in ((('tap', ref), ('tap', None, ref)), (('tap', ref, 'anyway'), ('tap', 'anyway', ref)),
                        (('scroll', ref, 'forward'), ('scroll', 'forward', ref)),
                        (('scroll', ref, 'back'), ('scroll', 'back', ref))):
@@ -817,8 +831,7 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
         reply, _ = run('tap', ref, code=1, act=(state,))
         assert reply['state'] == state and reply['error']
     for argv in (('tap',), ('tap', 'Next'), ('tap', ref, 'now'), ('scroll', 'forward'), ('scroll', ref),
-                 ('scroll', ref, 'down'), ('view',), ('tap', ref, '--output', 'x.jpg'),
-                 ('view', '--output', str(tmp_path / 'missing' / 'screen.jpg'))):
+                 ('scroll', ref, 'down'), ('view', 'screen.jpg')):
         assert run(*argv, code=1)[1] == []
 
 
@@ -851,6 +864,12 @@ def test_remote_works_while_the_vault_is_busy_and_does_not_keep_it_open(remote):
     assert d.broker.session.deadline == idle
 
 
+def test_remote_unpairs_while_the_vault_is_busy(remote):
+    with ThreadPoolExecutor(1) as pool, remote.broker._vault_lock:
+        assert pool.submit(remote.broker.dispatch, dict(action='android-unpair', device=remote.code)).result(5)['ok']
+    assert 'not paired' in remote.ask('status')['error']
+
+
 @pytest.mark.parametrize('kind', ['get', 'create', 'password', 'totp', 'status'])
 def test_remote_has_no_vault_access(remote, kind):
     remote.start()
@@ -872,13 +891,20 @@ def test_an_approval_works_only_for_the_app_that_the_page_named(device):
 def test_remote_large_body_only_for_a_requested_screen(remote):
     d = remote
     d.start()
-    assert d.finish('0' * 32, screen=screen()) == mobile.DENIED
+
+    def refused(key):
+        """The broker does not read the large body that it refuses, so the phone can also see a closed connection."""
+        try:
+            return d.finish(key, screen=screen()) == mobile.DENIED
+        except (ConnectionError, ssl.SSLError):
+            return True
+    assert refused('0' * 32)
     key = d.ask('tap', ref='abcdef-1')['id']
     assert d.next()['id'] == key
-    assert d.finish(key, screen=screen()) == mobile.DENIED
+    assert refused(key)
     assert d.finish(key)['ok']
     key = d.ask('view')['id']
-    assert d.finish(key, screen=screen()) == mobile.DENIED  # The phone has not taken the request.
+    assert refused(key)  # The phone has not taken the request.
     assert d.next()['id'] == key
     assert d.finish(key, screen=screen())['ok']
     assert d.ask('status', value=key)['state'] == 'performed'

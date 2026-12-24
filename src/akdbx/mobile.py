@@ -175,9 +175,13 @@ class Mobile:
                             register=bool(grant and grant.register), passwords=bool(grant and grant.passwords))
         base = self.broker.writes.public_base
         if request['action'] == 'android-unpair':
-            with self.broker._vault_lock, self.lock:
-                self.grants.pop(device, None)
+            with self.lock:
+                grant = self.grants.pop(device, None)
                 self.pending = {k: p for k, p in self.pending.items() if p.device != device}
+            if grant and not grant.remote:
+                # A request that already has the vault ends before the reply. It also needs self.lock: do not hold it here.
+                with self.broker._vault_lock:
+                    pass
             return dict(ok=True, device=device, **({'code': code} if code else {}))
         if request['action'] == 'android-remote':
             with self.lock:

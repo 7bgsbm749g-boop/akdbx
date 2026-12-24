@@ -4,7 +4,6 @@ import contextvars
 from ctypes import wintypes
 from pathlib import Path
 import ctypes
-import msvcrt
 import os
 import re
 import secrets
@@ -699,16 +698,6 @@ def write_new(path, data, *, shared=False):
             with suppress(OSError):
                 path.unlink()
             raise
-
-
-def create_private(path):
-    """Create one private file, also in a folder that other users can open; return its descriptor for writing."""
-    try:
-        handle = _open_checked_handle(path, access=win32con.GENERIC_WRITE | win32con.READ_CONTROL,
-                                      creation=win32con.CREATE_NEW)
-    except pywintypes.error:
-        raise OSError('private Windows file could not be created') from None
-    return msvcrt.open_osfhandle(handle.Detach(), os.O_BINARY)
 
 
 def ensure_private_directory(path):

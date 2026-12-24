@@ -29,7 +29,8 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply {
             addView(page)
             setOnApplyWindowInsetsListener { _, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or
+                    WindowInsets.Type.displayCutout())
                 setPadding(24.dp + bars.left, 24.dp + bars.top, 24.dp + bars.right, 24.dp + bars.bottom)
                 insets
             }
@@ -178,8 +179,8 @@ class MainActivity : Activity() {
         text("For up to 60 minutes, the agent on ${broker.origin} can see $label and tap and scroll in it. " +
             "It does not ask again before an action.", 17)
         text("It sees everything that $label shows, such as messages and account details. Remote covers the password fields " +
-            "that it recognizes, but the agent can get a password that you make visible. Select Stop before you show one. " +
-            "The session pauses while another app is in front.")
+            "that it recognizes, but the agent can get a password that you or the agent makes visible. Select Stop before " +
+            "you show one. The session pauses while another app is in front.")
         text("Select Stop in the bar at the top of the screen, or lock the phone, to end the session.")
         button("Allow session") {
             work("Starting session…", { broker.call(JSONObject().put("kind", "remote-start")) }) { result ->

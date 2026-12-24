@@ -236,11 +236,13 @@ It is a separate app with its own pairing.
 - Only the phone can start a session. The owner allows it once, for one app and for at most 60 minutes. After that
   nothing asks before an action, so text on the screen that misleads the agent can cause a tap.
 - The agent, and the service that runs it, receive what the app shows. Remote covers the password fields that Android
-  reports, and keeps a field that it saw covered when the app shows its text in the same field. It cannot recognize a
-  password that the owner makes visible before the agent's first view of it, or that the app shows in another field. The
+  reports, and keeps a field that it saw covered when the app shows its text in the same field. It lists nothing that is
+  inside such a field, because Android does not tell a label from a part that shows a character. It cannot recognize a
+  password that becomes visible before the agent's first view of it, or that the app shows in another field. The
   same applies to a PIN pad that an app draws itself, and to a field that an app hides from accessibility services. The
-  Allow page tells the owner to stop the session before they show a password.
-- The broker holds the last screen in memory only, and a vault lock ends the session and the pairing.
+  Allow page tells the owner to stop the session before they show a password. The agent can also tap an eye icon.
+- The broker holds the last screen in memory only, and a vault lock ends the session and the pairing. The `view` command
+  saves the last picture in `akdbx/remote` in the private state folder, with the same checks as the relay key.
 
 ## Visibility checks: what they stop
 
