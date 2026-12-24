@@ -700,6 +700,15 @@ def write_new(path, data, *, shared=False):
             raise
 
 
+def create_private(path):
+    """Create one empty private file, also in a folder that other users can open."""
+    try:
+        with checked_handle(path, access=win32con.GENERIC_WRITE | win32con.READ_CONTROL, creation=win32con.CREATE_NEW):
+            pass
+    except pywintypes.error:
+        raise OSError('private Windows file could not be created') from None
+
+
 def ensure_private_directory(path):
     """Create a missing leaf for this user and SYSTEM only; verify an existing one.
 

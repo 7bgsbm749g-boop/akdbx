@@ -177,7 +177,7 @@ class AssistanceService : AccessibilityService() {
             val value = request.optString("value")
             val done = when (op) {
                 // A list uses its views again: the same button can belong to another item later. Only the texts show that.
-                "tap" -> element.tap && (value == "anyway" || screen.texts == last.texts) &&
+                "tap" -> element.tap && (value == "anyway" || screen.shown == last.shown) &&
                     element.node.performAction(Node.ACTION_CLICK)
                 "scroll" -> element.scroll && element.node.performAction(
                     if (value == "forward") Node.ACTION_SCROLL_FORWARD else Node.ACTION_SCROLL_BACKWARD)

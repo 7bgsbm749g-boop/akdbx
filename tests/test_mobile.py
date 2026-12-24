@@ -755,6 +755,9 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     d = remote
     assert b'Choose an app in AKDBX Remote' in d.page
     output = tmp_path / 'screen.jpg'
+    if os.name == 'nt':
+        # Other users can read a new file in this folder.
+        subprocess.run(['icacls', str(tmp_path), '/grant', '*S-1-5-32-545:(OI)(CI)R'], check=True, capture_output=True)
 
     def run(*argv, code=0, act=None):
         """One command, answered by a phone that polls as the app does; no approval step exists."""
@@ -782,6 +785,10 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     assert output.read_bytes() == base64.b64decode(shown['image'])
     if os.name == 'posix':
         assert output.stat().st_mode & 0o777 == 0o600
+    else:
+        from akdbx import windows_security
+        with windows_security.checked_handle(output):
+            pass
     ref = seen[0]['id'][:6] + '-1'
     assert reply['image'] == str(output) and (reply['width'], reply['height']) == (720, 1600)
     assert reply['elements'] == [dict(shown['elements'][0], ref=ref)]

@@ -9,8 +9,8 @@ import json
 import os
 import subprocess
 import re
+import secrets
 import sys
-import tempfile
 import time
 
 from urllib.parse import urlsplit
@@ -213,8 +213,8 @@ def pairing_status(request, code):
 
 PAIRING_URL = re.compile(r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}')
 REMOTE_ERRORS = {
-    'unavailable': 'the screen changed, or the phone could not do this; view it again (if only a clock or timer changes, '
-                   'use tap REF anyway)',
+    'unavailable': 'the screen changed, the area is at its end, or the phone could not do this; view it again '
+                   '(if only a clock, timer or progress bar changes, use tap REF anyway)',
     'paused': 'another app is in front on the phone; ask the user to return to the app of the session',
     'protected': 'the app does not allow pictures of this screen; the user must do this step',
     'expired': 'the phone did not take the request in time; check the session',
@@ -247,9 +247,15 @@ def _remote_screen(request, code, key, output):
     screen = json.loads(''.join(parts))
     image = base64.b64decode(screen.pop('image'), validate=True)
     folder, name = os.path.split(os.path.abspath(output))
-    handle, temporary = tempfile.mkstemp(prefix='.' + name, dir=folder)
+    temporary = os.path.join(folder, f'.{name}.{secrets.token_hex(8)}')
+    if os.name == 'nt':
+        from . import windows_security
+        # Without this, the file gets the access rights of its folder.
+        windows_security.create_private(temporary)
+    else:
+        os.close(os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     try:
-        with os.fdopen(handle, 'wb') as file:
+        with open(temporary, 'wb') as file:
             file.write(image)
         os.replace(temporary, output)
     except BaseException:

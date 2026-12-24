@@ -3,6 +3,7 @@ package org.akdbx.remote
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import okhttp3.Call
 import okhttp3.CertificatePinner
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -80,11 +81,16 @@ internal class BrokerLink private constructor(val origin: String, private val pi
     private val client = http.newBuilder().certificatePinner(
         CertificatePinner.Builder().add(origin.toHttpUrl().host, pin).build()).build()
 
-    private fun post(body: JSONObject): JSONObject {
+    @Volatile private var active: Call? = null
+
+    private fun post(body: JSONObject, wanted: () -> Boolean): JSONObject {
         body.put("remote", true).put("public", store().getCertificate(KEY).publicKey.encoded.url64())
         val request = Request.Builder().url("$origin/android/v1")
             .post(body.toString().toByteArray().toRequestBody("application/json".toMediaType())).build()
-        return client.newCall(request).execute().use {
+        val call = client.newCall(request).also { active = it }
+        // An earlier cancel shows here, and a later one ends this call.
+        if (!wanted()) throw IOException("cancelled")
+        return call.execute().use {
             if (it.code == 403) throw Refused()
             // Another status comes from a proxy or a broker that restarts.
             if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
@@ -94,18 +100,17 @@ internal class BrokerLink private constructor(val origin: String, private val pi
         }
     }
 
-    /** Ends the calls in progress, also one that sends a picture. */
-    fun cancel() = client.dispatcher.cancelAll()
+    /** Ends the call in progress, also one that sends a picture. After this, [call] must see that it is not wanted. */
+    fun cancel() { active?.cancel() }
 
     fun call(request: JSONObject, wanted: () -> Boolean = { true }): JSONObject {
-        val data = JSONObject(request.toString()).put("nonce", post(JSONObject()).getString("nonce")).toString()
+        val data = JSONObject(request.toString()).put("nonce", post(JSONObject(), wanted).getString("nonce")).toString()
         val signature = Signature.getInstance("SHA256withECDSA").run {
             initSign(store().getKey(KEY, null) as PrivateKey)
             update(DOMAIN)
             update(data.toByteArray())
             sign()
         }
-        if (!wanted()) throw IOException("cancelled")
-        return post(JSONObject().put("message", data).put("signature", signature.url64()))
+        return post(JSONObject().put("message", data).put("signature", signature.url64()), wanted)
     }
 }

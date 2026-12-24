@@ -24,29 +24,36 @@ internal class Screen(
 ) {
     val elements = mutableListOf<Element>()
     val covers = mutableListOf<Rect>()
+    /** Each text and state that the app shows, also inside an element that can be tapped. */
+    val shown = mutableListOf<List<Any>>()
     var truncated = false
         private set
     private var remaining = 3000
 
     private val window = root.box()
 
-    init { visit(root, false) }
+    init { visit(root, "") }
 
-    private fun visit(node: Node, inside: Boolean) {
+    /** [within] is the text of the element around this one that can be tapped. */
+    private fun visit(node: Node, within: String) {
         if (!covering && elements.size == LIMIT) return
         val box = node.box()
+        // Before the check of the position: the app can show the text of a field further down before the agent sees it.
+        val password = isPassword(node)
         // The picture also shows what is behind the keyboard. Android can report that as not visible.
         val visible = node.isVisibleToUser
         if (!visible && !Rect.intersects(box, window)) return
-        if (isPassword(node) || node.isAccessibilityDataSensitive) cover(box)
+        if (password || node.isAccessibilityDataSensitive) cover(box)
         if (!readable(node)) return
         val tap = visible && node.isEnabled && node.isClickable
         val scroll = visible && node.isEnabled && node.isScrollable && node.actionList.any {
             it.id == Node.ACTION_SCROLL_FORWARD || it.id == Node.ACTION_SCROLL_BACKWARD
         }
-        val text = if (tap) label(node) else name(node)
-        // The text of an element that can be tapped is already part of it.
-        if (tap || scroll || visible && text.isNotEmpty() && !inside) {
+        val name = name(node)
+        val state = listOf(name, node.stateDescription?.toString() ?: "", node.isChecked, node.isSelected)
+        if (visible && elements.size < LIMIT && state != PLAIN) shown += state
+        val text = (if (tap) label(node) else name).take(200)
+        if (tap || scroll || visible && text.isNotEmpty() && text !in within) {
             if (elements.size < LIMIT) elements += Element(node, text, box, tap, scroll) else truncated = true
         }
         for (index in 0 until node.childCount) {
@@ -56,7 +63,7 @@ internal class Screen(
                 cover(box)
                 break
             }
-            visit(node.getChild(index) ?: continue, inside || tap)
+            visit(node.getChild(index) ?: continue, if (tap) text else within)
         }
     }
 
@@ -72,7 +79,7 @@ internal class Screen(
 
     private fun name(node: Node): String =
         (if (isPassword(node)) "Password field" else (node.text?.ifBlank { null } ?: node.contentDescription?.ifBlank { null }
-            ?: node.hintText ?: "").toString()).trim().take(200)
+            ?: node.hintText ?: "").toString()).trim()
 
     /** The element's own name, or the text inside it. */
     private fun label(node: Node): String {
@@ -87,10 +94,8 @@ internal class Screen(
             }
         }
         visit(node)
-        return texts.joinToString(" · ").take(200)
+        return texts.joinToString(" · ")
     }
-
-    val texts get() = elements.map { it.text }
 
     /** The same element as [old] of an earlier screen, only while it is in the same place and state. */
     fun find(old: Element) = elements.find { it.node == old.node }?.takeIf {
@@ -100,6 +105,7 @@ internal class Screen(
 
     companion object {
         private const val LIMIT = 300
+        private val PLAIN = listOf("", "", false, false)
 
         fun Node.box() = Rect().also { getBoundsInScreen(it) }
     }

@@ -198,7 +198,8 @@ class MainActivity : Activity() {
                     if (error is Refused) {
                         pairing(broker)
                         text("The broker has no active pairing for this phone. Run the command and approve it, then try again.", 17)
-                    } else home("Could not reach the broker. Check the connection and try again.")
+                    } else home("Could not reach the broker. Check the connection and try again. " +
+                        "If its address or certificate changed, select Forget this broker and connect again.")
                 }
             }
         }
