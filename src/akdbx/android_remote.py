@@ -28,7 +28,7 @@ MAX_TEXT = 4000
 # A part stays below the local socket's message limit after JSON escapes its quotes.
 PART = 24_000
 RESULTS = {'performed', 'unavailable', 'paused', 'protected'}
-USAGE = ('use view, tap REF [anyway], type REF TEXT [anyway] (at most 4000 characters), enter REF [anyway], '
+USAGE = ('use view, tap REF [anyway], type or add REF TEXT [anyway] (at most 4000 characters), enter REF [anyway], '
          'scroll REF forward|back, back, home, apps, open PACKAGE or status [ID]')
 STATES = RESULTS | {'pending', 'expired', 'uncertain'}
 # The first digits of the view's request ID, then the element's number: a reference to an older screen cannot match.
@@ -60,9 +60,9 @@ def _valid(op, value, ref, text):
         return ref is text is None and isinstance(value, str) and PACKAGE.fullmatch(value)
     if op in ('view', 'apps', 'home', 'back'):
         return value is ref is text is None
-    values = dict(tap=(None, 'anyway'), enter=(None, 'anyway'), type=(None, 'anyway'), scroll=('forward', 'back'))
+    values = dict(scroll=('forward', 'back'), **dict.fromkeys(('tap', 'type', 'add', 'enter'), (None, 'anyway')))
     return (isinstance(op, str) and op in values and value in values[op] and isinstance(ref, str) and REF.fullmatch(ref)
-            and (isinstance(text, str) and len(text) <= MAX_TEXT if op == 'type' else text is None))
+            and (isinstance(text, str) and len(text) <= MAX_TEXT if op in ('type', 'add') else text is None))
 
 
 def _screen(key, screen):

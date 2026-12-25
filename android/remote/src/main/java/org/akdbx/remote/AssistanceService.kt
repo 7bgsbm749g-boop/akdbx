@@ -2,6 +2,7 @@ package org.akdbx.remote
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -34,6 +35,8 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Base64
 import kotlin.math.roundToInt
+
+private const val MAX_FIELD = 100_000
 
 /** Runs the session that the user allowed in [MainActivity]. Rebinding never restores one. */
 class AssistanceService : AccessibilityService() {
@@ -213,12 +216,19 @@ class AssistanceService : AccessibilityService() {
             val value = request.optString("value")
             // A list uses its views again: the same button can belong to another item later. Only the texts show that.
             val same = value == "anyway" || screen.shown == last.shown
+            if (op in setOf("type", "add", "enter")) {
+                // The agent does not know the text that is cut, so it cannot put it back.
+                if (!element.type || !same || op == "type" && element.cut && value != "anyway") return done(false)
+                return write(key, element.node) {
+                    when (op) {
+                        "type" -> replace(element.node, it, request.getString("text"))
+                        "add" -> add(it, request.getString("text"))
+                        else -> enter(it)
+                    }
+                }
+            }
             done(when (op) {
                 "tap" -> element.tap && same && element.node.performAction(Node.ACTION_CLICK)
-                // The agent does not know the text that is cut, so it cannot put it back.
-                "type" -> element.type && same && (value == "anyway" || !element.cut) &&
-                    type(element.node, request.getString("text"))
-                "enter" -> element.type && same && enter(element.node)
                 "scroll" -> element.scroll && element.node.performAction(
                     if (value == "forward") Node.ACTION_SCROLL_FORWARD else Node.ACTION_SCROLL_BACKWARD)
                 else -> false
@@ -231,30 +241,56 @@ class AssistanceService : AccessibilityService() {
             return true
         }
 
-        /** The connection that a keyboard has to [node], or null while the field does not have the focus. */
-        private fun keyboard(node: Node) = inputMethod
-            ?.takeIf { node.isFocused && it.currentInputEditorInfo?.packageName == node.packageName }
-            ?.currentInputConnection?.takeIf { it.getSurroundingText(1, 1, 0) != null }
+        /**
+         * Gives [node] the focus and runs [edit] through the connection that a keyboard has to it, so that the app takes this
+         * as typing of the owner. Android gives the connection some time after the focus.
+         */
+        private fun write(key: String, node: Node, tries: Int = 10, edit: (InputMethod.AccessibilityInputConnection) -> Boolean) {
+            val root = inFront()
+            if (session !== this) return
+            // A field in a web view keeps its own focus when another field of the app gets the keyboard, and Android's cache
+            // then gives either of them.
+            setCacheEnabled(false)
+            val focus = root?.findFocus(Node.FOCUS_INPUT)
+            setCacheEnabled(true)
+            val field = inputMethod?.currentInputConnection?.takeIf {
+                inputMethod?.currentInputEditorInfo?.packageName == node.packageName && node.refresh() && node.isFocused &&
+                    focus != null && (focus == node || !focus.isEditable) && it.getSurroundingText(1, 1, 0) != null
+            }
+            if (field != null || tries == 0) return finish(key, if (field != null && edit(field)) "performed" else "unavailable")
+            if (tries == 10) node.performAction(Node.ACTION_FOCUS)
+            handler.postDelayed({
+                runCatching { write(key, node, tries - 1, edit) }.onFailure { finish(key, "unavailable") }
+            }, 300)
+        }
 
-        /** Puts [text] in place of everything in the field, and leaves the focus there for [enter]. */
-        private fun type(node: Node, text: String): Boolean {
-            val field = keyboard(node)
-            if (field != null) {
-                // One edit: an app can set its own text when a field becomes empty, and Android then drops the next edit.
-                field.performContextMenuAction(android.R.id.selectAll)
+        /** Puts [text] in place of everything in the field, as one edit: an app can fill a field that becomes empty. */
+        private fun replace(node: Node, field: InputMethod.AccessibilityInputConnection, text: String): Boolean {
+            field.performContextMenuAction(android.R.id.selectAll)
+            val all = field.getSurroundingText(1, 1, 0)
+            if (all != null && all.selectionStart == 0 && all.selectionEnd == all.text.length) {
                 field.commitText(text, 1, null)
                 return true
             }
-            // The focus first: an address bar shows another text when it gets the focus.
-            node.performAction(Node.ACTION_FOCUS)
+            // Some fields move or refuse a selection. A page gets no event for this in an editor that is not a form field.
             return node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             })
         }
 
+        /** Puts [text] after everything in the field. */
+        private fun add(field: InputMethod.AccessibilityInputConnection, text: String): Boolean {
+            field.performContextMenuAction(android.R.id.selectAll)
+            val all = field.getSurroundingText(MAX_FIELD, MAX_FIELD, 0) ?: return false
+            // The text of a web editor can end with a line break that is not a position for the cursor.
+            val end = maxOf(all.offset, 0) + if (all.selectionStart < all.selectionEnd) all.selectionEnd else all.text.length
+            field.setSelection(end, end)
+            field.commitText(text, 1, null)
+            return true
+        }
+
         /** The key at the end of a keyboard. A field's own action for it does not tell the app which action it is. */
-        private fun enter(node: Node): Boolean {
-            val field = keyboard(node) ?: return false
+        private fun enter(field: InputMethod.AccessibilityInputConnection): Boolean {
             val options = inputMethod?.currentInputEditorInfo?.imeOptions ?: return false
             val action = options and (EditorInfo.IME_MASK_ACTION or EditorInfo.IME_FLAG_NO_ENTER_ACTION)
             if (action in EditorInfo.IME_ACTION_GO..EditorInfo.IME_ACTION_PREVIOUS) field.performEditorAction(action)

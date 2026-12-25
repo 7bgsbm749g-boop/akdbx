@@ -90,7 +90,7 @@ internal class Screen(
 
     private fun name(node: Node): String = when {
         !isPassword(node) -> (node.text?.ifBlank { null } ?: node.contentDescription?.ifBlank { null } ?: node.hintText ?: "")
-            .toString().trim()
+            .toString().let { if (node.isEditable) it else it.trim() }
         node.isContentInvalid -> "Password field, error"
         else -> "Password field"
     }

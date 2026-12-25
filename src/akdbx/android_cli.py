@@ -43,8 +43,8 @@ def _webview_page_arg(args, caps):
 
 COMMAND = 'android'
 # The actions of `remote`, with the least and the most values of each.
-REMOTE_VALUES = dict(status=(0, 1), view=(0, 0), tap=(1, 2), type=(2, 3), enter=(1, 2), scroll=(2, 2), back=(0, 0),
-                     home=(0, 0), apps=(0, 0), open=(1, 1))
+REMOTE_VALUES = dict(status=(0, 1), view=(0, 0), tap=(1, 2), type=(2, 3), add=(2, 3), enter=(1, 2), scroll=(2, 2),
+                     back=(0, 0), home=(0, 0), apps=(0, 0), open=(1, 1))
 FILL_ERROR = re.compile(r"(autofill (not started|outcome uncertain|failed)|vault locked|identity record|card record"
                         r"|passwordless record|captured secret record|save outcome uncertain|request failed"
                         r"|mode must|unknown or expired handle|invalid handle|fill budget reached"
@@ -86,9 +86,10 @@ def add_parser(commands):
     remote.add_argument('op', choices=REMOTE_VALUES)
     remote.add_argument('values', nargs='*', metavar='VALUE',
                         help='tap or enter: an element REF of the last view, then "anyway" if only a clock or timer '
-                             'changed; type: a REF, then the text that replaces the content of the field, or - to read '
-                             'it from standard input; scroll: a REF, then forward or back; open: a package name from '
-                             'apps; status: an optional request ID')
+                             'changed; type: a REF, then the plain text that replaces the content of the field, or - to '
+                             'read it from standard input ("anyway" after it also replaces a text that the list shows '
+                             'cut); add: the same, for a text at the end of the content; scroll: a REF, then forward or '
+                             'back; open: a package name from apps; status: an optional request ID')
     sub.add_parser('unpair', help='revoke Android provider or Remote access').add_argument('code')
     sub.add_parser('pairing-status', help='check active Android provider rights and pending approval').add_argument('code')
     sub.add_parser('devices', help='list configured devices and whether each is reachable')
@@ -218,8 +219,8 @@ PAIRING_URL = re.compile(r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-z
 REMOTE_ERRORS = {
     'unavailable': 'the screen changed, the area is at its end, or the phone could not do this; view it again (anyway '
                    'works beside a clock, timer or progress bar, but not on an element whose own text or state changes). '
-                   'type needs anyway to replace a text that the list shows cut. home, apps and open need a session for '
-                   'the whole device, and open needs a package from apps',
+                   'add puts a text at the end; type needs anyway to replace a text that the list shows cut. home, apps '
+                   'and open need a session for the whole device, and open needs a package from apps',
     'paused': 'a screen outside the session is in front on the phone; ask the user to finish there or to return (in a '
               'session for the whole device, back and home also leave it)',
     'protected': 'the app does not allow pictures of this screen; the user must do this step',
@@ -279,7 +280,7 @@ def _remote(args, request):
         result = _remote_request(request, code, 'status')
         print(json.dumps({name: result[name] for name in ('ok', 'online', 'busy', 'seconds_left')}))
         return 0
-    text = values.pop(1) if op == 'type' else None
+    text = values.pop(1) if op in ('type', 'add') else None
     if text == '-':
         try:
             # Windows PowerShell can put a byte order mark before the text.

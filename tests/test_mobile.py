@@ -834,6 +834,7 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     for argv, value, target, text in (
             (('tap', ref), None, ref, None), (('tap', ref, 'anyway'), 'anyway', ref, None),
             (('type', ref, 'Hello'), None, ref, 'Hello'), (('type', ref, '', 'anyway'), 'anyway', ref, ''),
+            (('add', ref, ' more'), None, ref, ' more'), (('add', ref, 'x', 'anyway'), 'anyway', ref, 'x'),
             (('type', ref, '-'), None, ref, '-private "é\u4e2d\nline 2'), (('type', ref, 'x' * 4000), None, ref, 'x' * 4000),
             (('enter', ref), None, ref, None), (('enter', ref, 'anyway'), 'anyway', ref, None),
             (('scroll', ref, 'forward'), 'forward', ref, None), (('scroll', ref, 'back'), 'back', ref, None),
@@ -848,7 +849,8 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
         assert reply['state'] == state and reply['error']
     for argv in (('tap',), ('tap', 'Next'), ('tap', ref, 'now'), ('scroll', 'forward'), ('scroll', ref),
                  ('scroll', ref, 'down'), ('view', 'screen.jpg'), ('type', ref), ('type', 'Next', 'Hello'),
-                 ('type', ref, 'Hello', 'now'), ('type', ref, 'x' * 4001), ('enter',), ('enter', ref, 'now'),
+                 ('type', ref, 'Hello', 'now'), ('type', ref, 'x' * 4001), ('add', ref), ('add', ref, 'x' * 4001),
+                 ('enter',), ('enter', ref, 'now'),
                  ('home', ref), ('open',), ('open', 'Maps app'), ('apps', 'Maps')):
         assert run(*argv, code=1)[1] == []
 

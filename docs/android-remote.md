@@ -19,7 +19,7 @@ During a session, the agent can:
 - take a picture of the app in front, with a list of its texts and controls;
 - tap a control that it saw;
 - scroll an area that it saw;
-- type in a text field that it saw, and press Enter there;
+- type in a text field that it saw, add text at its end, and press Enter there;
 - go back.
 
 In a session for the whole device, it can also list your apps, open one and go to
@@ -160,6 +160,7 @@ akdbx android remote CODE view
 akdbx android remote CODE tap 4f09ac-3
 akdbx android remote CODE scroll 4f09ac-7 forward
 akdbx android remote CODE type 4f09ac-5 "Hello"
+akdbx android remote CODE add 4f09ac-5 " and goodbye"
 akdbx android remote CODE enter 4f09ac-5
 akdbx android remote CODE back
 ```
@@ -187,18 +188,24 @@ screen again after each action. `cut` is true when the element has more text tha
 list shows: 200 characters, or 4,000 for each of the first ten long text fields.
 
 `type` takes the `ref` of an element with `"type": true` and a text of at most 4,000
-characters. The text replaces everything in the field. To add to a text, send the old
-text and the new text together. When `cut` is true, `type` is refused, because the agent
-did not see all that it would replace. `anyway` after the text replaces it.
+characters. The text replaces everything in the field, also its bold text, links and
+pictures, which the list does not show. Ask the user before you replace such a text.
+When `cut` is true, `type` is refused, because the agent did not see all that it would
+replace. `anyway` after the text replaces it.
+
+`add` puts the text at the end of the field and changes nothing else, so use it to
+continue a note, a message or a document. For a new line, start the text with a line
+break.
 
 Other accounts on the computer can see the arguments of a running command, so send a
 private text through standard input, as UTF-8, with `-` in place of the text. `--`
 before the values permits a text that starts with `-`.
 
 `enter` presses the last key of the on-screen keyboard, such as Search, Send or Next,
-or a new line in a field with more lines. The field must have the focus: type or tap
-in it first, and view the screen again. If the app opens suggestions after the view,
+or a new line in a field with more lines. If the app opens suggestions after the view,
 Enter is refused: view the screen again.
+
+`type`, `add` and `enter` give the field the focus and act as the keyboard does.
 
 `back` is the Back of Android. In a session for one app, Back on the first page of the
 app leaves it. The session is then paused until you open the app again.
