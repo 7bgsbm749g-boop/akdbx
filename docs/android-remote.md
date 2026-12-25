@@ -55,6 +55,9 @@ Some things stay out of reach:
   Remote recognizes a store by its right to install apps without a question from
   Android, as Google Play has. A store that must ask for each install can be opened,
   and the session is paused at that question.
+  Remote cannot recognize each app that changes the phone in its own way. A security
+  app of the phone's maker or the settings page of a home screen app stays in a
+  session for the whole device.
 - **Protected screens.** An app can forbid pictures of a screen, as many
   banking apps do. The agent then gets neither the picture nor the list.
 - **Your vault.** The pairing gives Remote no passwords, passkeys or codes.
