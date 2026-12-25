@@ -141,7 +141,8 @@ between sessions.
 
 A session for the whole device also contains an app that you install while it runs.
 Remote decides by the name of the app's package, so an app with the same package in a
-work profile counts as the same app.
+work profile counts as the same app. An app that is only in the work profile pauses the
+session.
 
 The app or the home screen opens, with a bar at the top that says what the agent
 uses and has a **Stop** button.
