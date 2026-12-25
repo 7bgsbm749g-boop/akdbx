@@ -231,14 +231,13 @@ class AssistanceService : AccessibilityService() {
                 val text = request.optString("text")
                 var end: Int? = null
                 return write(key, element.node, text.takeIf { op == "type" }) {
-                    when (op) {
-                        "type" -> replace(element.node, it, text)
-                        // A web editor hears a selection some time later. A text that comes before that replaces everything.
-                        "add" -> when (val cursor = end) {
-                            null -> { end = toEnd(it); null }
-                            else -> add(it, text, cursor)
-                        }
-                        else -> enter(it)
+                    val cursor = end
+                    when {
+                        op == "type" -> replace(element.node, it, text)
+                        cursor != null -> atEnd(it, cursor, text.takeIf { op == "add" })
+                        op == "enter" && action(it) -> true
+                        // A web editor hears a selection some time later. A text or key that comes before that replaces everything.
+                        else -> { end = toEnd(it); null }
                     }
                 }
             }
@@ -318,28 +317,28 @@ class AssistanceService : AccessibilityService() {
         }
 
         /**
-         * Puts [text] at the cursor, which must still be at [end]. Slate can select everything again: then the cursor goes
-         * back to the end, because the next key would replace the whole text.
+         * Puts [text] at the cursor, or presses Enter there without one. The cursor must be at [end]: only line breaks can
+         * follow it, because an editor can move it in an empty line that ends the text. Slate can select everything again:
+         * then the cursor goes back to the end, because the text or key would replace everything.
          */
-        private fun add(field: InputMethod.AccessibilityInputConnection, text: String, end: Int): Boolean? {
+        private fun atEnd(field: InputMethod.AccessibilityInputConnection, end: Int, text: String?): Boolean? {
             val now = field.getSurroundingText(MAX_FIELD, MAX_FIELD, 0) ?: return false
             if (now.selectionStart != now.selectionEnd) {
                 field.setSelection(end, end)
                 return null
             }
-            if (maxOf(now.offset, 0) + now.selectionEnd != end && !now.empty) return false
-            field.commitText(text, 1, null)
-            return true
-        }
-
-        /** The key at the end of a keyboard. A field's own action for it does not tell the app which action it is. */
-        private fun enter(field: InputMethod.AccessibilityInputConnection): Boolean {
-            val options = inputMethod?.currentInputEditorInfo?.imeOptions ?: return false
-            val action = options and (EditorInfo.IME_MASK_ACTION or EditorInfo.IME_FLAG_NO_ENTER_ACTION)
-            if (action in EditorInfo.IME_ACTION_GO..EditorInfo.IME_ACTION_PREVIOUS) field.performEditorAction(action)
+            if (maxOf(now.offset, 0) + now.selectionEnd != end && now.text.drop(now.selectionEnd).any { it != '\n' }) return false
+            if (text != null) field.commitText(text, 1, null)
             else for (press in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP))
                 field.sendKeyEvent(KeyEvent(press, KeyEvent.KEYCODE_ENTER))
             return true
+        }
+
+        /** The action at the end of a keyboard, such as Search. A field's own action for it does not tell the app which one it is. */
+        private fun action(field: InputMethod.AccessibilityInputConnection): Boolean {
+            val options = inputMethod?.currentInputEditorInfo?.imeOptions ?: return false
+            val action = options and (EditorInfo.IME_MASK_ACTION or EditorInfo.IME_FLAG_NO_ENTER_ACTION)
+            return (action in EditorInfo.IME_ACTION_GO..EditorInfo.IME_ACTION_PREVIOUS).also { if (it) field.performEditorAction(action) }
         }
 
         private fun view(key: String, root: Node) {
