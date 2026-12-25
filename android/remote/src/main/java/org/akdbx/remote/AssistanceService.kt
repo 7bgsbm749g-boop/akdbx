@@ -25,6 +25,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.SurroundingText
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -126,7 +127,7 @@ class AssistanceService : AccessibilityService() {
         private val passwords = mutableSetOf<Node>()
         private var view: Screen? = null
         private var viewKey = ""
-        private var lastApp = ""
+        private var lastWindow = -1
 
         /** The active window of an app in the scope, or null while the session is paused. Ends the session when the phone locks. */
         fun inFront(): Node? {
@@ -137,10 +138,9 @@ class AssistanceService : AccessibilityService() {
                 return null
             }
             val front = rootInActiveWindow
-            val name = front?.packageName?.toString()
-            // Android turns off the connection of the last app when another one comes to the front, and leaves it off.
-            if (name != null && name != lastApp) {
-                lastApp = name
+            // When a window of another process comes to the front, Android turns off the connection of the last one for good.
+            if (front != null && front.windowId != lastWindow) {
+                lastWindow = front.windowId
                 keyboard(false)
                 keyboard(true)
             }
@@ -259,7 +259,7 @@ class AssistanceService : AccessibilityService() {
         /**
          * Gives [node] the focus and runs [edit] through the connection that a keyboard has to it, so that the app takes this
          * as typing of the owner. Android gives the connection some time after the focus. If [edit] gives null, it runs again.
-         * If no connection comes, a field with one line gets [whole].
+         * If no connection comes, a field that takes [setText] gets [whole].
          */
         private fun write(key: String, node: Node, whole: String?, tries: Int = 10, edit: (InputMethod.AccessibilityInputConnection) -> Boolean?) {
             val root = inFront()
@@ -279,7 +279,7 @@ class AssistanceService : AccessibilityService() {
                 // After a change of app, Firefox can have no focus or connection for its pages. It still takes a whole text.
                 else -> whole != null && root?.windowId == node.windowId && node.refresh() && setText(node, whole)
             }
-            if (done != null) return finish(key, if (done) "performed" else "unavailable")
+            if (done != null || tries <= 0) return finish(key, if (done == true) "performed" else "unavailable")
             // The app's view first, then the field: Firefox needs both, and some toolkits take the focus only from a tap.
             if (field == null && tries > 8) node.performAction(if (tries == 10) Node.ACTION_FOCUS else Node.ACTION_CLICK)
             handler.postDelayed({
@@ -291,33 +291,43 @@ class AssistanceService : AccessibilityService() {
         private fun replace(node: Node, field: InputMethod.AccessibilityInputConnection, text: String): Boolean {
             field.performContextMenuAction(android.R.id.selectAll)
             val all = field.getSurroundingText(1, MAX_FIELD, 0)
-            // A web editor can report line breaks and its placeholder, which are not positions for the cursor.
-            if (all?.selectionStart == 0 && (all.selectionEnd > 0 || all.text.all { it == '\n' })) {
+            // The text after the selection does not count: a web editor can report its placeholder there.
+            if (all?.selectionStart == 0 && (all.selectionEnd > 0 || all.empty)) {
                 field.commitText(text, 1, null)
                 return true
             }
-            // Some fields move or refuse a selection. A web editor changes with this action, but its page gets no event.
+            // Some fields move or refuse a selection. In Chrome, a web editor changes with this action, but its page gets no event.
             return setText(node, text)
         }
+
+        /** An empty web editor reports line breaks. Its cursor cannot go to each of these positions, and does not stay at some. */
+        private val SurroundingText.empty get() = text.all { it == '\n' }
 
         private fun setText(node: Node, text: String) = !node.isMultiLine && node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
             putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         })
 
-        /** Puts the cursor after everything in the field and gives its position, or -1. */
-        private fun toEnd(field: InputMethod.AccessibilityInputConnection): Int {
+        /** Puts the cursor after everything in the field and gives its position. */
+        private fun toEnd(field: InputMethod.AccessibilityInputConnection): Int? {
             field.performContextMenuAction(android.R.id.selectAll)
-            val all = field.getSurroundingText(MAX_FIELD, MAX_FIELD, 0) ?: return -1
+            val all = field.getSurroundingText(MAX_FIELD, MAX_FIELD, 0) ?: return null
             // Without a selection, only the length tells where the end is.
-            val end = maxOf(all.offset, 0) + if (all.selectionStart < all.selectionEnd) all.selectionEnd else all.text.length
+            val end = maxOf(all.offset, 0) + if (all.selectionStart < all.selectionEnd || all.empty) all.selectionEnd else all.text.length
             field.setSelection(end, end)
             return end
         }
 
-        /** Puts [text] at the cursor, which must still be at [end] with nothing selected. */
-        private fun add(field: InputMethod.AccessibilityInputConnection, text: String, end: Int): Boolean {
-            val now = field.getSurroundingText(MAX_FIELD, 1, 0) ?: return false
-            if (now.selectionStart != now.selectionEnd || maxOf(now.offset, 0) + now.selectionEnd != end) return false
+        /**
+         * Puts [text] at the cursor, which must still be at [end]. Slate can select everything again: then the cursor goes
+         * back to the end, because the next key would replace the whole text.
+         */
+        private fun add(field: InputMethod.AccessibilityInputConnection, text: String, end: Int): Boolean? {
+            val now = field.getSurroundingText(MAX_FIELD, MAX_FIELD, 0) ?: return false
+            if (now.selectionStart != now.selectionEnd) {
+                field.setSelection(end, end)
+                return null
+            }
+            if (maxOf(now.offset, 0) + now.selectionEnd != end && !now.empty) return false
             field.commitText(text, 1, null)
             return true
         }

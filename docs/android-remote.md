@@ -217,8 +217,8 @@ editor in Firefox drops the text. An editor that hears the cursor later than 0.3
 can replace its text when you `add`. View the screen before you type again.
 
 After a change of app, Firefox can stop taking text on a page until the user touches the
-field. `type` still works there in a field with one line. If `add`, `enter` or a field
-with more lines stays refused, open the page again or ask the user to touch the field.
+field. `type` still works there, but not in a text area. If `add`, `enter` or a text area
+stays refused, open the page again or ask the user to touch the field.
 
 `back` is the Back of Android. In a session for one app, Back on the first page of the
 app leaves it. The session is then paused until you open the app again.
