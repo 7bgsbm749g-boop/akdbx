@@ -25,7 +25,6 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.SurroundingText
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -229,15 +228,12 @@ class AssistanceService : AccessibilityService() {
                 // The agent does not know the text that is cut, so it cannot put it back.
                 if (!element.type || !same || op == "type" && element.cut && value != "anyway") return done(false)
                 val text = request.optString("text")
-                var end: Int? = null
+                var moved = false
                 return write(key, element.node, text.takeIf { op == "type" }) {
-                    val cursor = end
                     when {
                         op == "type" -> replace(element.node, it, text)
-                        cursor != null -> atEnd(it, cursor, text.takeIf { op == "add" })
                         op == "enter" && action(it) -> true
-                        // A web editor hears a selection some time later. A text or key that comes before that replaces everything.
-                        else -> { end = toEnd(it); null }
+                        else -> atEnd(element.node, it, text.takeIf { op == "add" }, moved).also { moved = true }
                     }
                 }
             }
@@ -291,7 +287,7 @@ class AssistanceService : AccessibilityService() {
             field.performContextMenuAction(android.R.id.selectAll)
             val all = field.getSurroundingText(1, MAX_FIELD, 0)
             // The text after the selection does not count: a web editor can report its placeholder there.
-            if (all?.selectionStart == 0 && (all.selectionEnd > 0 || all.empty)) {
+            if (all?.selectionStart == 0 && (all.selectionEnd > 0 || all.text.empty)) {
                 field.commitText(text, 1, null)
                 return true
             }
@@ -299,38 +295,39 @@ class AssistanceService : AccessibilityService() {
             return setText(node, text)
         }
 
-        /** An empty web editor reports line breaks. Its cursor cannot go to each of these positions, and does not stay at some. */
-        private val SurroundingText.empty get() = text.all { it == '\n' }
+        /** An empty web editor, and an empty line in one, can report line breaks and characters without a width. */
+        private val CharSequence.empty get() = all { it in "\n\u200B\uFEFF" }
 
         private fun setText(node: Node, text: String) = !node.isMultiLine && node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
             putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         })
 
-        /** Puts the cursor after everything in the field and gives its position. */
-        private fun toEnd(field: InputMethod.AccessibilityInputConnection): Int? {
-            field.performContextMenuAction(android.R.id.selectAll)
-            val all = field.getSurroundingText(MAX_FIELD, MAX_FIELD, 0) ?: return null
-            // Without a selection, only the length tells where the end is.
-            val end = maxOf(all.offset, 0) + if (all.selectionStart < all.selectionEnd || all.empty) all.selectionEnd else all.text.length
-            field.setSelection(end, end)
-            return end
+        private fun press(field: InputMethod.AccessibilityInputConnection, key: Int, with: Int = 0) {
+            for (press in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) field.sendKeyEvent(KeyEvent(0, 0, press, key, 0, with))
         }
 
         /**
-         * Puts [text] at the cursor, or presses Enter there without one. The cursor must be at [end]: only line breaks can
-         * follow it, because an editor can move it in an empty line that ends the text. Slate can select everything again:
-         * then the cursor goes back to the end, because the text or key would replace everything.
+         * Puts [text] at the end, or presses Enter there without one. The key Ctrl+End goes to the end: a selection of
+         * everything would tell where the end is, but some web editors do not hear when it ends, and the next text or key
+         * then replaces the whole document. A web editor hears the new place of the cursor some time later, so [moved] is
+         * for the next try. Only line breaks and characters without a width can follow the cursor: editors put these in
+         * empty lines and can keep the cursor before them. Then Enter needs no move, which a terminal would take as input.
          */
-        private fun atEnd(field: InputMethod.AccessibilityInputConnection, end: Int, text: String?): Boolean? {
+        private fun atEnd(node: Node, field: InputMethod.AccessibilityInputConnection, text: String?, moved: Boolean): Boolean? {
             val now = field.getSurroundingText(MAX_FIELD, MAX_FIELD, 0) ?: return false
-            if (now.selectionStart != now.selectionEnd) {
-                field.setSelection(end, end)
-                return null
+            // The text of the node leaves out a placeholder, which Slate has after the cursor. Chrome can also give no text there
+            // for an editor that has some, so it counts only after the move.
+            val last = now.selectionStart == now.selectionEnd && (moved && node.text?.empty == true || now.text.drop(now.selectionEnd).empty)
+            when {
+                last && text != null && moved -> field.commitText(text, 1, null)
+                last && text == null -> press(field, KeyEvent.KEYCODE_ENTER)
+                else -> {
+                    // Jetpack Compose and a field with one line in Firefox do not know Ctrl+End.
+                    if (moved) (maxOf(now.offset, 0) + now.text.length).let { field.setSelection(it, it) }
+                    else press(field, KeyEvent.KEYCODE_MOVE_END, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+                    return null
+                }
             }
-            if (maxOf(now.offset, 0) + now.selectionEnd != end && now.text.drop(now.selectionEnd).any { it != '\n' }) return false
-            if (text != null) field.commitText(text, 1, null)
-            else for (press in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP))
-                field.sendKeyEvent(KeyEvent(press, KeyEvent.KEYCODE_ENTER))
             return true
         }
 

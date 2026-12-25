@@ -194,21 +194,30 @@ When `cut` is true, `type` is refused, because the agent did not see all that it
 replace. `anyway` after the text replaces it.
 
 `add` puts the text at the end of the field and changes nothing else, so use it to
-continue a note, a message or a document. In an app, put a line break in the text for a
-new line. On a web page, use `enter` and then `add`: some editors drop a line break, make
-it a space, or drop all the text after it. In a chat, `enter` can send the message, so send
-all lines with one `type` there.
+continue a note, a message or a document. For a new line in an app's own text field, put
+a line break in the text. On a web page, or when you are not sure, use `enter` and then
+`add`: some editors drop a line break, make it a space, or drop all the text after it. In
+a chat, `enter` can send the message, so send all lines with one `type` there, and view
+the text before you send it.
 
 Other accounts on the computer can see the arguments of a running command, so send a
 private text through standard input, as UTF-8, with `-` in place of the text. `--`
 before the values permits a text that starts with `-`.
 
 `enter` presses the last key of the on-screen keyboard, such as Search, Send or Next. In
-a field with more lines it presses Enter at the end of the text. If the app opens
+a field without such a key it presses Enter at the end of the text. If the app opens
 suggestions after the view, Enter is refused: view the screen again.
 
-An editor can keep the cursor before the end of its text. Then `add` and a new line are
-refused, or go into the empty line where the cursor is when only empty lines follow it.
+An editor can keep the cursor before the end of its text, for example when the text starts
+or ends with a card. Then `add` and a new line are refused, do not arrive although the
+answer is `performed`, or go into the empty line where the cursor is when only empty lines
+follow it.
+
+A code editor on a web page can hold more text than the list shows, also when `cut` is
+false. `type` can then replace all of its text, or not reach the document. `add` puts the
+text at the real end. `enter` breaks the line at the cursor when the editor shows Android
+no text after it. In a terminal on a web page, use `type` and then `enter`: `add` also
+sends the key Ctrl+End, which a program there can take as input.
 
 `type`, `add` and `enter` give the field the focus, with a tap in it when the app needs
 one, and act as the keyboard does.
@@ -218,8 +227,7 @@ web page that forbids a selection. `type` is then refused and the text stays, be
 Android does not say if the page would notice the new text.
 
 `performed` says that Android took the text, not that the app kept it. An empty Slate
-editor in Firefox drops the text. An editor that hears the cursor later than 0.3 seconds
-can replace its text when you `add` or press Enter. View the screen before you type again.
+editor in Firefox drops the text. View the screen before you type again.
 
 After a change of app, Firefox can stop taking text on a page until the user touches the
 field. `type` still works there, but not in a text area. If `add`, `enter` or a text area
