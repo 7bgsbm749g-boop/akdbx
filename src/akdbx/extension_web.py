@@ -252,7 +252,7 @@ def handle_pairing(handler, state):
             send(HTTPStatus.OK, approved.body, approved.title)
             return True
         if mobile:
-            step = ('Choose an app in AKDBX Remote on the phone to start a session. The pairing' if app != 'AKDBX'
+            step = ('Start a session in AKDBX Remote on the phone. The pairing' if app != 'AKDBX'
                     else 'Select Check approval on the phone to finish the pairing. It')
             send(HTTPStatus.OK, f'<p>Approved. {step} lasts until the vault locks or the broker restarts.</p>',
                  'Android approval granted')

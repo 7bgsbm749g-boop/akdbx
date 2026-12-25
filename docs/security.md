@@ -227,14 +227,20 @@ your user then cannot read its memory or its files, change its code or settings,
 
 ## AKDBX Remote
 
-[AKDBX Remote](android-remote.md) shows an app on a phone to the agent, and the agent taps and scrolls in it.
+[AKDBX Remote](android-remote.md) shows a phone to the agent, and the agent taps, scrolls and types on it.
 It is a separate app with its own pairing.
 
 - The pairing gives no vault access. Remote's key signs only Remote requests, and the broker refuses them on every
   other route. The key needs no unlock of the phone and has no attestation, because a session asks the broker for
   work all the time and Remote also runs on emulators.
-- Only the phone can start a session. The owner allows it once, for one app and for at most 60 minutes. After that
-  nothing asks before an action, so text on the screen that misleads the agent can cause a tap.
+- Only the phone can start a session. The owner allows it once, for one app or for the whole device, and for at most
+  60 minutes. After that nothing asks before an action, so text on the screen that misleads the agent can cause a tap
+  or a message.
+- The app on the phone decides what is in the session, not the broker. For the whole device, that is the home screen and
+  the apps with an icon, except AKDBX, Android settings, and apps that can install others or grant permissions without a
+  question from Android. Each other window pauses the session, so the agent cannot answer a permission request, an
+  install or a passkey prompt. It can leave such a window with Back or Home. An agent that can open each app can read
+  sign-in codes and reset the password of an account, so the owner must trust it as a person who holds the unlocked phone.
 - The agent, and the service that runs it, receive what the app shows. Remote covers the password fields that Android
   reports, and keeps a field that it saw covered when the app shows its text in the same field. It lists nothing that is
   inside such a field, because Android does not tell a label from a part that shows a character. It cannot recognize a

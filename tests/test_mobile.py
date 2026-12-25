@@ -3,6 +3,7 @@ import base64
 import functools
 import hashlib
 from http.client import HTTPSConnection
+import io
 import json
 import os
 import shutil
@@ -768,14 +769,17 @@ def remote(device):
 
 def screen(size=200_000, **changes):
     image = b'\xff\xd8\xff' + os.urandom(size)
-    return dict(dict(width=720, height=1600, truncated=False, image=base64.b64encode(image).decode(),
-                     elements=[dict(text='Next "é\u4e2d', box=[1, 2, 30, 40], tap=True, scroll=False)]), **changes)
+    return dict(dict(app='org.example.mail', width=720, height=1600, truncated=False, image=base64.b64encode(image).decode(),
+                     elements=[dict(text='Next "é\u4e2d', box=[1, 2, 30, 40], tap=True, scroll=False, type=False)]), **changes)
+
+
+APPS = [dict(package='org.example.mail', name='Mail "é\u4e2d'), dict(package='org.example.maps', name='Maps')]
 
 
 def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path, capsys, monkeypatch):
     from akdbx import android_cli, cli
     d = remote
-    assert b'Choose an app in AKDBX Remote' in d.page
+    assert b'Start a session in AKDBX Remote' in d.page
     monkeypatch.setenv('LOCALAPPDATA' if os.name == 'nt' else 'XDG_STATE_HOME', str(tmp_path))
     if os.name == 'nt':
         # Other users can read a new file in this folder.
@@ -784,13 +788,14 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     def run(*argv, code=0, act=None):
         """One command, answered by a phone that polls as the app does; no approval step exists."""
         seen, stop = [], threading.Event()
+        sent = dict(view=dict(screen=shown), apps=dict(apps=APPS))
 
         def phone():
             while not stop.is_set():
                 request = d.next()
                 if request and request not in seen:
                     seen.append(request)
-                    d.finish(request['id'], *(act or ()), **({'screen': shown} if request['op'] == 'view' else {}))
+                    d.finish(request['id'], *(act or ()), **sent.get(request['op'], {}))
         worker = threading.Thread(target=phone)
         worker.start()
         try:
@@ -810,6 +815,7 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     assert os.listdir(output.parent) == [output.name]
     ref = seen[0]['id'][:6] + '-1'
     assert reply['image'] == str(output) and (reply['width'], reply['height']) == (720, 1600)
+    assert reply['app'] == 'org.example.mail'
     assert reply['elements'] == [dict(shown['elements'][0], ref=ref)]
     if os.name == 'posix':
         assert output.stat().st_mode & 0o777 == 0o600
@@ -822,23 +828,33 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     else:
         from akdbx import windows_security
         windows_security.read_private(output)
-    for argv, sent in ((('tap', ref), ('tap', None, ref)), (('tap', ref, 'anyway'), ('tap', 'anyway', ref)),
-                       (('scroll', ref, 'forward'), ('scroll', 'forward', ref)),
-                       (('scroll', ref, 'back'), ('scroll', 'back', ref))):
+    monkeypatch.setattr('sys.stdin', io.TextIOWrapper(io.BytesIO('-private "é\u4e2d\nline 2\r\n'.encode())))
+    for argv, value, target, text in (
+            (('tap', ref), None, ref, None), (('tap', ref, 'anyway'), 'anyway', ref, None),
+            (('type', ref, 'Hello'), None, ref, 'Hello'), (('type', ref, '', 'anyway'), 'anyway', ref, ''),
+            (('type', ref, '-'), None, ref, '-private "é\u4e2d\nline 2'), (('type', ref, 'x' * 4000), None, ref, 'x' * 4000),
+            (('enter', ref), None, ref, None), (('enter', ref, 'anyway'), 'anyway', ref, None),
+            (('scroll', ref, 'forward'), 'forward', ref, None), (('scroll', ref, 'back'), 'back', ref, None),
+            (('back',), None, None, None), (('home',), None, None, None),
+            (('open', 'org.example.maps'), 'org.example.maps', None, None)):
         reply, seen = run(*argv)
-        assert reply['state'] == 'performed' and [(r['op'], r['value'], r['ref']) for r in seen] == [sent]
+        assert reply == dict(ok=True, id=seen[0]['id'], state='performed')
+        assert seen == [dict(id=reply['id'], op=argv[0], value=value, ref=target, text=text)]
+    assert run('apps')[0]['apps'] == APPS
     for state in ('unavailable', 'paused', 'protected'):
         reply, _ = run('tap', ref, code=1, act=(state,))
         assert reply['state'] == state and reply['error']
     for argv in (('tap',), ('tap', 'Next'), ('tap', ref, 'now'), ('scroll', 'forward'), ('scroll', ref),
-                 ('scroll', ref, 'down'), ('view', 'screen.jpg')):
+                 ('scroll', ref, 'down'), ('view', 'screen.jpg'), ('type', ref), ('type', 'Next', 'Hello'),
+                 ('type', ref, 'Hello', 'now'), ('type', ref, 'x' * 4001), ('enter',), ('enter', ref, 'now'),
+                 ('home', ref), ('open',), ('open', 'Maps app'), ('apps', 'Maps')):
         assert run(*argv, code=1)[1] == []
 
 
 def test_remote_pairing_outlives_its_sessions(remote):
     d = remote
     for _ in range(2):
-        assert 'allow the session' in d.ask('view')['error']
+        assert 'start one in AKDBX Remote' in d.ask('view')['error']
         d.start()
         assert d.ask('status')['online'] and d.ask('status')['seconds_left'] > 3500
         key = d.ask('view')['id']
@@ -916,8 +932,10 @@ def test_remote_large_body_only_for_a_requested_screen(remote):
 
 @pytest.mark.parametrize('changes', [
     dict(image=base64.b64encode(b'<html>').decode()), dict(image='?'), dict(width=0), dict(truncated='no'),
-    dict(elements=[dict(text='x' * 201, box=[0, 0, 1, 1], tap=True, scroll=False)]),
-    dict(elements=[dict(text='x', box=[0, 0, 1], tap=True, scroll=False)]), dict(elements=[{}] * 301)])
+    dict(elements=[dict(text='x' * 201, box=[0, 0, 1, 1], tap=True, scroll=False, type=False)]),
+    dict(elements=[dict(text='x', box=[0, 0, 1], tap=True, scroll=False, type=False)]),
+    dict(elements=[dict(text='x', box=[0, 0, 1, 1], tap=True, scroll=False, type=1)]), dict(elements=[{}] * 301),
+    dict(app='Mail app')])
 def test_remote_refuses_a_malformed_screen(changes):
     room = android_remote.Assistance()
     session = room.phone(dict(kind='remote-start'), 0)['session']
@@ -927,6 +945,17 @@ def test_remote_refuses_a_malformed_screen(changes):
                            screen=screen(9, **changes)), 1) == dict(ok=True)
     assert room.control(dict(op='status', value=key), 1)['state'] == 'unavailable'
     assert not room.control(dict(op='screen', value=key, part=0), 1)['ok']
+
+
+@pytest.mark.parametrize('apps', [None, [{}], [dict(package='a/b', name='x')], [dict(package='a.b', name='x' * 101)],
+                                  [dict(package='a.b', name=1)], [dict(package='a.b', name='x')] * 1001])
+def test_remote_refuses_a_malformed_list_of_apps(apps):
+    room = android_remote.Assistance()
+    session = room.phone(dict(kind='remote-start'), 0)['session']
+    key = room.control(dict(op='apps'), 0)['id']
+    room.phone(dict(kind='remote-next', session=session), 0)
+    assert room.phone(dict(kind='remote-result', session=session, id=key, result='performed', apps=apps), 1) == dict(ok=True)
+    assert room.control(dict(op='status', value=key), 1)['state'] == 'unavailable'
 
 
 def test_remote_request_outcomes_and_session_end():

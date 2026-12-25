@@ -1,8 +1,9 @@
 """One paired device's assistance sessions, without vault access.
 
-The user allows a session once, on the phone, for one app. Until it ends the
-agent can view that app's screen and act in it with no further question. The
-broker holds one request and one screen at a time, in memory only.
+The user allows a session once, on the phone, for one app or for the whole
+device. Until it ends the agent can view the screen and act in it with no
+further question. The phone decides what is in the session. The broker holds
+one request and one screen at a time, in memory only.
 Mobile.lock serializes the CLI and the phone.
 """
 from __future__ import annotations
@@ -22,17 +23,46 @@ MAX_RECEIPTS = 64
 MAX_SCREEN_BODY = 1024 * 1024
 MAX_IMAGE = 512 * 1024
 MAX_ELEMENTS = 300
+MAX_APPS = 1000
+MAX_TEXT = 4000
 # A part stays below the local socket's message limit after JSON escapes its quotes.
 PART = 24_000
 RESULTS = {'performed', 'unavailable', 'paused', 'protected'}
+USAGE = ('use view, tap REF [anyway], type REF TEXT [anyway] (at most 4000 characters), enter REF [anyway], '
+         'scroll REF forward|back, back, home, apps, open PACKAGE or status [ID]')
 STATES = RESULTS | {'pending', 'expired', 'uncertain'}
 # The first digits of the view's request ID, then the element's number: a reference to an older screen cannot match.
 REF = re.compile('[0-9a-f]{6}-[1-9][0-9]{0,2}')
 ID = re.compile('[0-9a-f]{32}')
+PACKAGE = re.compile('[A-Za-z0-9_.]{1,255}')
 
 
 def _refuse(error):
     return dict(ok=False, error=error)
+
+
+def _package(value):
+    if not isinstance(value, str) or not PACKAGE.fullmatch(value):
+        raise ValueError
+    return value
+
+
+def _apps(apps):
+    """The phone's list of apps as text for the CLI; raises for anything else."""
+    if len(apps) > MAX_APPS or any(not isinstance(app['name'], str) or len(app['name']) > 100 for app in apps):
+        raise ValueError
+    return json.dumps(dict(apps=[dict(package=_package(app['package']), name=app['name']) for app in apps]))
+
+
+def _valid(op, value, ref, text):
+    """One request of the agent: what it acts on, and the only values that this action takes."""
+    if op == 'open':
+        return ref is text is None and isinstance(value, str) and PACKAGE.fullmatch(value)
+    if op in ('view', 'apps', 'home', 'back'):
+        return value is ref is text is None
+    values = dict(tap=(None, 'anyway'), enter=(None, 'anyway'), type=(None, 'anyway'), scroll=('forward', 'back'))
+    return (isinstance(op, str) and op in values and value in values[op] and isinstance(ref, str) and REF.fullmatch(ref)
+            and (isinstance(text, str) and len(text) <= MAX_TEXT if op == 'type' else text is None))
 
 
 def _screen(key, screen):
@@ -45,13 +75,14 @@ def _screen(key, screen):
         raise ValueError
     elements = []
     for number, item in enumerate(screen['elements'], 1):
-        text, box, tap, scroll = item['text'], item['box'], item['tap'], item['scroll']
-        if (not isinstance(text, str) or len(text) > 200 or type(tap) is not bool or type(scroll) is not bool
+        text, box = item['text'], item['box']
+        uses = {use: item[use] for use in ('tap', 'scroll', 'type')}
+        if (not isinstance(text, str) or len(text) > 200 or any(type(use) is not bool for use in uses.values())
                 or len(box) != 4 or any(type(edge) is not int or not 0 <= edge <= 4096 for edge in box)):
             raise ValueError
-        elements.append(dict(ref=f'{key[:6]}-{number}', text=text, box=box, tap=tap, scroll=scroll))
-    return json.dumps(dict(width=width, height=height, truncated=screen['truncated'], elements=elements,
-                           image=base64.b64encode(image).decode()))
+        elements.append(dict(ref=f'{key[:6]}-{number}', text=text, box=box, **uses))
+    return json.dumps(dict(app=_package(screen['app']), width=width, height=height, truncated=screen['truncated'],
+                           elements=elements, image=base64.b64encode(image).decode()))
 
 
 class Assistance:
@@ -89,7 +120,7 @@ class Assistance:
     def control(self, request, now):
         """The local CLI: status, the parts of a screen, or one new request for the phone."""
         self._tick(now)
-        op, value, ref = request.get('op'), request.get('value'), request.get('ref')
+        op, value, ref, text = (request.get(name) for name in ('op', 'value', 'ref', 'text'))
         if op == 'status' and value is None:
             return dict(ok=True, online=bool(self.session), busy=bool(self.pending),
                         seconds_left=max(0, int(self.expires - now)) if self.session else 0)
@@ -97,24 +128,21 @@ class Assistance:
             state = self.receipts.get(value) if isinstance(value, str) else None
             return dict(ok=True, id=value, state=state) if state else _refuse('no request with this ID')
         if op == 'screen':
-            key, text = self.screen
-            part, parts = request.get('part'), -(-len(text) // PART)
+            key, data = self.screen
+            part, parts = request.get('part'), -(-len(data) // PART)
             if not key or value != key or type(part) is not int or not 0 <= part < parts:
                 return _refuse('the screen is no longer available; view it again')
             if part == parts - 1:
                 self.screen = ('', '')
-            return dict(ok=True, id=key, part=part, parts=parts, data=text[part * PART:(part + 1) * PART])
-        valid = (op == 'view' and value is None and ref is None
-                 or (op == 'tap' and value in (None, 'anyway') or op == 'scroll' and value in ('forward', 'back'))
-                 and isinstance(ref, str) and REF.fullmatch(ref))
-        if not valid:
-            return _refuse('use view, tap REF [anyway] or scroll REF forward|back')
+            return dict(ok=True, id=key, part=part, parts=parts, data=data[part * PART:(part + 1) * PART])
+        if not _valid(op, value, ref, text):
+            return _refuse(USAGE)
         if not self.session:
-            return _refuse('no session: ask the user to choose an app in AKDBX Remote and allow the session')
+            return _refuse('no session: ask the user to start one in AKDBX Remote and allow it')
         if self.pending:
             return _refuse('another request is in progress')
         key = secrets.token_hex(16)
-        self.pending = dict(id=key, op=op, value=value, ref=ref)
+        self.pending = dict(id=key, op=op, value=value, ref=ref, text=text)
         self.sent, self.screen = False, ('', '')
         self.deadline = min(self.expires, now + REQUEST_SECONDS)
         self.receipts[key] = 'pending'
@@ -146,9 +174,11 @@ class Assistance:
             return dict(ok=False)
         # The phone sends a result again when it lost the reply; the first one counts.
         if self.pending.get('id') == key:
-            if self.pending['op'] == 'view' and result == 'performed':
+            op = self.pending['op']
+            if op in ('view', 'apps') and result == 'performed':
                 try:
-                    self.screen, self.screen_until = (key, _screen(key, request['screen'])), now + SCREEN_SECONDS
+                    data = _screen(key, request['screen']) if op == 'view' else _apps(request['apps'])
+                    self.screen, self.screen_until = (key, data), now + SCREEN_SECONDS
                 except (KeyError, TypeError, ValueError):
                     result = 'unavailable'
             self._settle(result)
