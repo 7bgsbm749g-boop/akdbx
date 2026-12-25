@@ -205,7 +205,13 @@ before the values permits a text that starts with `-`.
 or a new line in a field with more lines. If the app opens suggestions after the view,
 Enter is refused: view the screen again.
 
-`type`, `add` and `enter` give the field the focus and act as the keyboard does.
+`type`, `add` and `enter` give the field the focus, with a tap in it when the app needs
+one, and act as the keyboard does.
+
+Some fields with more lines do not let Remote select all their text, for example on a
+web page that forbids a selection. `type` is then refused and the text stays, because
+Android does not say if the page would notice the new text. `add` can still work
+there. Check the next picture.
 
 `back` is the Back of Android. In a session for one app, Back on the first page of the
 app leaves it. The session is then paused until you open the app again.

@@ -258,7 +258,8 @@ class AssistanceService : AccessibilityService() {
                     focus != null && (focus == node || !focus.isEditable) && it.getSurroundingText(1, 1, 0) != null
             }
             if (field != null || tries == 0) return finish(key, if (field != null && edit(field)) "performed" else "unavailable")
-            if (tries == 10) node.performAction(Node.ACTION_FOCUS)
+            // The app's view first, then the field: Firefox needs both, and some toolkits take the focus only from a tap.
+            if (tries > 8) node.performAction(if (tries == 10) Node.ACTION_FOCUS else Node.ACTION_CLICK)
             handler.postDelayed({
                 runCatching { write(key, node, tries - 1, edit) }.onFailure { finish(key, "unavailable") }
             }, 300)
@@ -267,15 +268,14 @@ class AssistanceService : AccessibilityService() {
         /** Puts [text] in place of everything in the field, as one edit: an app can fill a field that becomes empty. */
         private fun replace(node: Node, field: InputMethod.AccessibilityInputConnection, text: String): Boolean {
             field.performContextMenuAction(android.R.id.selectAll)
-            val all = field.getSurroundingText(1, 1, 0)
-            // The text of a web editor can end with a line break that is not a position for the cursor.
-            val rest = all?.text?.drop(all.selectionEnd)
-            if (all?.selectionStart == 0 && (rest == "" || rest == "\n" && all.selectionEnd > 0)) {
+            val all = field.getSurroundingText(1, MAX_FIELD, 0)
+            // A web editor can report line breaks and its placeholder, which are not positions for the cursor.
+            if (all?.selectionStart == 0 && (all.selectionEnd > 0 || all.text.all { it == '\n' })) {
                 field.commitText(text, 1, null)
                 return true
             }
-            // Some fields move or refuse a selection. A page gets no event for this in an editor that is not a form field.
-            return node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
+            // Some fields move or refuse a selection. A web editor changes with this action, but its page gets no event.
+            return !node.isMultiLine && node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             })
         }
