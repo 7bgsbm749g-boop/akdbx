@@ -46,10 +46,12 @@ Some things stay out of reach:
   session is paused while another app is in front.
 - **System screens.** The session is paused on each screen that is not an app from
   your app list or the home screen: permission requests, app installs, the share
-  sheet, passkey and Google account prompts, and the notification panel. You do
-  these steps yourself. In a session for the whole device, the agent can only leave
-  such a screen, with Back or Home. For a permission request, Back is the same as
-  no answer or a refusal.
+  sheet, passkey and Google account prompts, the notification panel and the list of
+  recent apps. You do these steps yourself. In a session for the whole device, the
+  agent can only leave such a screen, with Back or Home. For a permission request,
+  Back is the same as no answer or a refusal. A home screen app that is not based on
+  Android's own can show recent apps in a way that Remote does not recognize. The
+  picture then contains small pictures of your last apps.
 - **AKDBX, Android settings and app stores.** A session for the whole device is also
   paused in these, because an agent there could change the protection of the phone.
   Remote recognizes a store by its right to install apps without a question from
@@ -57,7 +59,7 @@ Some things stay out of reach:
   and the session is paused at that question.
   Remote cannot recognize each app that changes the phone in its own way. A security
   app of the phone's maker or the settings page of a home screen app stays in a
-  session for the whole device.
+  session for the whole device. The home screen app itself is always in it.
 - **Protected screens.** An app can forbid pictures of a screen, as many
   banking apps do. The agent then gets neither the picture nor the list.
 - **Your vault.** The pairing gives Remote no passwords, passkeys or codes.
@@ -137,6 +139,10 @@ between sessions.
    opens there.
 2. Read what the agent can do and select **Allow session**.
 
+A session for the whole device also contains an app that you install while it runs.
+Remote decides by the name of the app's package, so an app with the same package in a
+work profile counts as the same app.
+
 The app or the home screen opens, with a bar at the top that says what the agent
 uses and has a **Stop** button.
 The display stays on. The session ends when you select **Stop**, lock the
@@ -171,22 +177,30 @@ the package name of the app in front as `app`, and the elements of the screen as
 `elements`:
 
 ```json
-{"ref": "4f09ac-3", "text": "Next", "box": [42, 316, 678, 412], "tap": true, "scroll": false, "type": false}
+{"ref": "4f09ac-3", "text": "Next", "cut": false, "box": [42, 316, 678, 412], "tap": true, "scroll": false, "type": false}
 ```
 
 `box` gives the left, top, right and bottom edges in the picture. `tap` takes the
 `ref` of an element with `"tap": true`. A `ref` works until the next `view`. View the
-screen again after each action.
+screen again after each action. `cut` is true when the element has more text than the
+list shows: 200 characters, or 4,000 for each of the first ten long text fields.
 
 `type` takes the `ref` of an element with `"type": true` and a text of at most 4,000
-characters. The text replaces everything in the field. Other accounts on the computer
-can see the arguments of a running command, so send a private text through standard
-input, as UTF-8, with `-` in place of the text. `--` before the values permits a text
-that starts with `-`.
+characters. The text replaces everything in the field. To add to a text, send the old
+text and the new text together. When `cut` is true, `type` is refused, because the agent
+did not see all that it would replace. `anyway` after the text replaces it.
+
+Other accounts on the computer can see the arguments of a running command, so send a
+private text through standard input, as UTF-8, with `-` in place of the text. `--`
+before the values permits a text that starts with `-`.
 
 `enter` presses the last key of the on-screen keyboard, such as Search, Send or Next,
 or a new line in a field with more lines. The field must have the focus: type or tap
-in it first, and view the screen again.
+in it first, and view the screen again. If the app opens suggestions after the view,
+Enter is refused: view the screen again.
+
+`back` is the Back of Android. In a session for one app, Back on the first page of the
+app leaves it. The session is then paused until you open the app again.
 
 A tap, a text or Enter is refused when any text, checkbox or selection on the screen
 changed after the `view`, because the same button can then belong to another item. If

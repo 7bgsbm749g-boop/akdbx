@@ -218,7 +218,8 @@ PAIRING_URL = re.compile(r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-z
 REMOTE_ERRORS = {
     'unavailable': 'the screen changed, the area is at its end, or the phone could not do this; view it again (anyway '
                    'works beside a clock, timer or progress bar, but not on an element whose own text or state changes). '
-                   'home, apps and open need a session for the whole device',
+                   'type needs anyway to replace a text that the list shows cut. home, apps and open need a session for '
+                   'the whole device, and open needs a package from apps',
     'paused': 'a screen outside the session is in front on the phone; ask the user to finish there or to return (in a '
               'session for the whole device, back and home also leave it)',
     'protected': 'the app does not allow pictures of this screen; the user must do this step',
@@ -281,7 +282,8 @@ def _remote(args, request):
     text = values.pop(1) if op == 'type' else None
     if text == '-':
         try:
-            text = sys.stdin.buffer.read().decode().removesuffix('\n').removesuffix('\r')
+            # Windows PowerShell can put a byte order mark before the text.
+            text = sys.stdin.buffer.read().decode('utf-8-sig').removesuffix('\n').removesuffix('\r')
         except UnicodeDecodeError:
             raise AndroidError('the text must be UTF-8') from None
     ref, value = (None, *values) if op == 'open' else (*values, None, None)[:2]

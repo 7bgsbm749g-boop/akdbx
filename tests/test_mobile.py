@@ -770,7 +770,9 @@ def remote(device):
 def screen(size=200_000, **changes):
     image = b'\xff\xd8\xff' + os.urandom(size)
     return dict(dict(app='org.example.mail', width=720, height=1600, truncated=False, image=base64.b64encode(image).decode(),
-                     elements=[dict(text='Next "é\u4e2d', box=[1, 2, 30, 40], tap=True, scroll=False, type=False)]), **changes)
+                     elements=[dict(text='Next "é\u4e2d', box=[1, 2, 30, 40], tap=True, scroll=False, type=False, cut=False),
+                               dict(text='x' * 4000, box=[1, 50, 30, 90], tap=True, scroll=False, type=True, cut=True)]),
+                **changes)
 
 
 APPS = [dict(package='org.example.mail', name='Mail "é\u4e2d'), dict(package='org.example.maps', name='Maps')]
@@ -816,7 +818,7 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     ref = seen[0]['id'][:6] + '-1'
     assert reply['image'] == str(output) and (reply['width'], reply['height']) == (720, 1600)
     assert reply['app'] == 'org.example.mail'
-    assert reply['elements'] == [dict(shown['elements'][0], ref=ref)]
+    assert reply['elements'] == [dict(shown['elements'][0], ref=ref), dict(shown['elements'][1], ref=ref[:-1] + '2')]
     if os.name == 'posix':
         assert output.stat().st_mode & 0o777 == 0o600
         # As on a disk that keeps no file modes.
@@ -828,7 +830,7 @@ def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path
     else:
         from akdbx import windows_security
         windows_security.read_private(output)
-    monkeypatch.setattr('sys.stdin', io.TextIOWrapper(io.BytesIO('-private "é\u4e2d\nline 2\r\n'.encode())))
+    monkeypatch.setattr('sys.stdin', io.TextIOWrapper(io.BytesIO('\ufeff-private "é\u4e2d\nline 2\r\n'.encode())))
     for argv, value, target, text in (
             (('tap', ref), None, ref, None), (('tap', ref, 'anyway'), 'anyway', ref, None),
             (('type', ref, 'Hello'), None, ref, 'Hello'), (('type', ref, '', 'anyway'), 'anyway', ref, ''),
@@ -896,7 +898,8 @@ def test_an_approval_works_only_for_the_app_that_the_page_named(device):
     phone = RemotePhone(device)
     # The password manager's code, approved on the page of Remote, and the reverse.
     path = phone.link(code=device.code)
-    assert 'Nothing in your vault' in device.broker.mobile.pairing_code(path.split('token=')[1])
+    page = device.broker.mobile.pairing_code(path.split('token=')[1])
+    assert all(text in page for text in ('Nothing in your vault', 'tap, scroll and type', 'One app or the whole device'))
     assert device.approve(path, attest=False) == 200
     assert device.send(dict(public=device.public)) == mobile.DENIED
     assert phone.approve(phone.link('android-pair'), attest=False) == 200
@@ -932,9 +935,10 @@ def test_remote_large_body_only_for_a_requested_screen(remote):
 
 @pytest.mark.parametrize('changes', [
     dict(image=base64.b64encode(b'<html>').decode()), dict(image='?'), dict(width=0), dict(truncated='no'),
-    dict(elements=[dict(text='x' * 201, box=[0, 0, 1, 1], tap=True, scroll=False, type=False)]),
-    dict(elements=[dict(text='x', box=[0, 0, 1], tap=True, scroll=False, type=False)]),
-    dict(elements=[dict(text='x', box=[0, 0, 1, 1], tap=True, scroll=False, type=1)]), dict(elements=[{}] * 301),
+    dict(elements=[dict(text='x' * 201, box=[0, 0, 1, 1], tap=True, scroll=False, type=False, cut=False)]),
+    dict(elements=[dict(text='x' * 4001, box=[0, 0, 1, 1], tap=True, scroll=False, type=True, cut=True)]),
+    dict(elements=[dict(text='x', box=[0, 0, 1], tap=True, scroll=False, type=False, cut=False)]),
+    dict(elements=[dict(text='x', box=[0, 0, 1, 1], tap=True, scroll=False, type=1, cut=False)]), dict(elements=[{}] * 301),
     dict(app='Mail app')])
 def test_remote_refuses_a_malformed_screen(changes):
     room = android_remote.Assistance()

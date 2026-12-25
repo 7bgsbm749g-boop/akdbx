@@ -2,7 +2,6 @@ package org.akdbx.remote
 
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -160,25 +159,13 @@ class MainActivity : Activity() {
 
     private fun choose(broker: BrokerLink) {
         header("What can your agent use?")
-        fun apps(intent: Intent) = packageManager.queryIntentActivities(intent, 0).map { it.activityInfo.applicationInfo }
-        // An agent there could change the protection of the phone.
-        val settings = apps(Intent(Settings.ACTION_SETTINGS)).map { it.packageName }.toSet()
-        val apps = apps(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).distinctBy { it.packageName }
-            .filter {
-                it.packageName !in settings && !it.packageName.startsWith("org.akdbx.") &&
-                    packageManager.getLaunchIntentForPackage(it.packageName) != null
-            }.map { it.packageName to it.loadLabel(packageManager).toString() }.sortedBy { it.second }
-        button("Whole device") {
-            // These apps can install others or give them access, and Android does not ask the user.
-            val strong = listOf("android.permission.INSTALL_PACKAGES", "android.permission.GRANT_RUNTIME_PERMISSIONS")
-            allow(broker, Scope("this device", apps.filter { (app, _) ->
-                strong.none { packageManager.checkPermission(it, app) == PackageManager.PERMISSION_GRANTED }
-            }.toMap(), apps(HOME).map { it.packageName }.toSet() - settings), HOME)
-        }
+        val apps = Apps(applicationContext.packageManager)
+        button("Whole device") { allow(broker, Scope("this device", apps), HOME) }
         text("Or only one app. Android settings and AKDBX are not in the list.")
-        if (apps.isEmpty()) text("No apps found.")
-        for ((app, label) in apps) button("$label\n$app", false) {
-            allow(broker, Scope(label, mapOf(app to label)), packageManager.getLaunchIntentForPackage(app))
+        val all = apps.all().toList().sortedBy { it.second }
+        if (all.isEmpty()) text("No apps found.")
+        for ((app, label) in all) button("$label\n$app", false) {
+            allow(broker, Scope(label, apps, app), packageManager.getLaunchIntentForPackage(app))
         }
         button("Back") { home() }
     }
@@ -194,8 +181,9 @@ class MainActivity : Activity() {
             "details, also in a password manager that is unlocked. " else "$label shows, such as messages and account details. ") +
             "Remote covers the password fields that it recognizes, but the agent can get a password that you or the agent " +
             "makes visible. Select Stop before you show one.")
-        text(if (scope.whole) "The session pauses in AKDBX, Android settings, the app store, permission requests and other " +
-            "screens of the system. You do these steps yourself." else "The session pauses while another app is in front.")
+        text(if (scope.whole) "The session pauses in AKDBX, Android settings, Google Play, permission requests and other " +
+            "screens of the system. The agent can only leave them, with Back or Home. You do these steps yourself."
+            else "The session pauses while another app is in front.")
         text("Select Stop in the bar at the top of the screen, or lock the phone, to end the session.")
         button("Allow session") {
             work("Starting session…", { broker.call(JSONObject().put("kind", "remote-start")) }) { result ->

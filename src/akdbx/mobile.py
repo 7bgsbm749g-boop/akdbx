@@ -276,9 +276,10 @@ class Mobile:
             if not item or item.until <= self.broker.clock():
                 return None
             if item.remote:
-                return (item.shown, ['Show an app to your agent and let it tap and scroll there, each time you allow '
-                                     'a session on the phone'],
-                        ['One app for each session, which you choose on the phone', 'Nothing in your vault'])
+                return (item.shown, ['Show the phone to your agent and let it tap, scroll and type there, each time you '
+                                     'allow a session on the phone'],
+                        ['One app or the whole device: you choose on the phone for each session',
+                         'Nothing in your vault'])
             rights = ['Sign in with passkeys']
             if item.register:
                 rights.append('Create passkeys')

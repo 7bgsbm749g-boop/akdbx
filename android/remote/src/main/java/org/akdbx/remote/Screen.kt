@@ -13,7 +13,8 @@ internal fun isPasswordType(type: Int) = type and (InputType.TYPE_MASK_CLASS or 
 
 /** An element the agent may refer to, as it was when the agent saw it. */
 internal class Element(
-    val node: Node, val text: String, val state: List<Any>, val box: Rect, val tap: Boolean, val scroll: Boolean, val type: Boolean)
+    val node: Node, val text: String, val state: List<Any>, val box: Rect, val tap: Boolean, val scroll: Boolean, val type: Boolean,
+    val cut: Boolean)
 
 /**
  * What an app's active window shows, and which parts of its picture to cover.
@@ -30,6 +31,7 @@ internal class Screen(
     var truncated = false
         private set
     private var remaining = 3000
+    private var long = 0
 
     private val app = root.packageName
     private val window = root.box()
@@ -55,9 +57,13 @@ internal class Screen(
         val name = name(node)
         val state = listOf(name, node.stateDescription?.toString() ?: "", node.isChecked, node.isSelected)
         if (visible && elements.size < LIMIT && state != PLAIN) shown += state
-        val text = (if (tap) label(node) else name).take(200)
+        val full = if (tap) label(node) else name
+        // The agent needs the complete text of a field to change a part of it. With more than ten long texts, the answer
+        // can be too large for the broker.
+        val text = full.take(if (type && full.length > 200 && long++ < 10) 4000 else 200)
         if (tap || scroll || type || visible && text.isNotEmpty() && text !in within) {
-            if (elements.size < LIMIT) elements += Element(node, text, state, box, tap, scroll, type) else truncated = true
+            if (elements.size < LIMIT) elements += Element(node, text, state, box, tap, scroll, type, text != full)
+            else truncated = true
         }
         // Android does not tell a label or a button in a password field from a part that shows a character.
         if (password) return

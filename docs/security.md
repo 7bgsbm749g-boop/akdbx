@@ -239,7 +239,8 @@ It is a separate app with its own pairing.
 - The app on the phone decides what is in the session, not the broker. For the whole device, that is the home screen and
   the apps with an icon, except AKDBX, Android settings, and apps that can install others or grant permissions without a
   question from Android. Each other window pauses the session, so the agent cannot answer a permission request, an
-  install or a passkey prompt. It can leave such a window with Back or Home. An agent that can open each app can read
+  install or a passkey prompt. The list of recent apps also pauses it, when the home screen app is based on Android's
+  own. The agent can leave such a window with Back or Home. An agent that can open each app can read
   sign-in codes and reset the password of an account, so the owner must trust it as a person who holds the unlocked phone.
 - The agent, and the service that runs it, receive what the app shows. Remote covers the password fields that Android
   reports, and keeps a field that it saw covered when the app shows its text in the same field. It lists nothing that is

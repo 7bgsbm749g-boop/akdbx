@@ -76,8 +76,9 @@ def _screen(key, screen):
     elements = []
     for number, item in enumerate(screen['elements'], 1):
         text, box = item['text'], item['box']
-        uses = {use: item[use] for use in ('tap', 'scroll', 'type')}
-        if (not isinstance(text, str) or len(text) > 200 or any(type(use) is not bool for use in uses.values())
+        uses = {use: item[use] for use in ('tap', 'scroll', 'type', 'cut')}
+        if (any(type(use) is not bool for use in uses.values())
+                or not isinstance(text, str) or len(text) > (MAX_TEXT if uses['type'] else 200)
                 or len(box) != 4 or any(type(edge) is not int or not 0 <= edge <= 4096 for edge in box)):
             raise ValueError
         elements.append(dict(ref=f'{key[:6]}-{number}', text=text, box=box, **uses))

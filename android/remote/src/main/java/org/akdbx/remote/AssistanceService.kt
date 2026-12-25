@@ -2,7 +2,6 @@ package org.akdbx.remote
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
-import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -36,17 +35,6 @@ import java.io.IOException
 import java.util.Base64
 import kotlin.math.roundToInt
 
-/**
- * What the agent may use in a session: one app, or each of [apps] and the [home] screen when the user allowed the whole
- * device. A window of any other package pauses the session, such as a permission request or the notification panel.
- */
-internal class Scope(val label: String, val apps: Map<String, String>, private val home: Set<String>? = null) {
-    val whole get() = home != null
-    operator fun contains(app: String) = app in apps || home != null && app in home
-}
-
-private const val MAX_FIELD = 100_000
-
 /** Runs the session that the user allowed in [MainActivity]. Rebinding never restores one. */
 class AssistanceService : AccessibilityService() {
     companion object {
@@ -79,7 +67,7 @@ class AssistanceService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) { session?.inFront() }
 
-    /** The connection to the text field that has the focus, as a keyboard has it. */
+    /** The connection to the text field that has the focus, as a keyboard has it. Android renews it only while this is on. */
     private fun keyboard(on: Boolean) {
         val info = serviceInfo ?: return
         val editor = AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
@@ -100,6 +88,7 @@ class AssistanceService : AccessibilityService() {
         check(!active && current === this)
         val running = Session(broker, id, SystemClock.elapsedRealtime() + seconds * 1000, scope)
         session = running
+        keyboard(true)
         windows.addView(running.bar, WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -143,7 +132,7 @@ class AssistanceService : AccessibilityService() {
                 stop()
                 return null
             }
-            val root = rootInActiveWindow?.takeIf { it.packageName.toString() in scope }
+            val root = rootInActiveWindow?.takeIf { it.packageName.toString() in scope && !showsRecents(it) }
             state.text = getString(when {
                 root != null -> R.string.visible
                 scope.whole -> R.string.paused_device
@@ -151,6 +140,10 @@ class AssistanceService : AccessibilityService() {
             }, scope.label)
             return root
         }
+
+        // Most home apps also show the recent apps. Their small pictures have no covers, and can be of an app outside the scope.
+        private fun showsRecents(root: Node) =
+            root.findAccessibilityNodeInfosByViewId("${root.packageName}:id/overview_panel").any { it.isVisibleToUser }
 
         // One lost connection must not cost the user another approval: try again for a while.
         private fun send(body: JSONObject, until: Long = ends, done: (JSONObject?) -> Unit) {
@@ -210,7 +203,7 @@ class AssistanceService : AccessibilityService() {
                 "view" -> return view(key, root)
                 "open" -> return done(open(request.getString("value")))
                 "apps" -> return finish(key, "performed", "apps", JSONArray(
-                    scope.apps.map { (app, name) -> JSONObject().put("package", app).put("name", name.take(100)) }))
+                    scope.apps.safe().map { (app, name) -> JSONObject().put("package", app).put("name", name.take(100)) }))
             }
             val (prefix, number) = request.getString("ref").split('-')
             val last = view?.takeIf { prefix == viewKey.take(6) } ?: return finish(key, "unavailable")
@@ -222,8 +215,10 @@ class AssistanceService : AccessibilityService() {
             val same = value == "anyway" || screen.shown == last.shown
             done(when (op) {
                 "tap" -> element.tap && same && element.node.performAction(Node.ACTION_CLICK)
-                "type" -> if (element.type && same) return type(key, element.node, request.getString("text")) else false
-                "enter" -> if (element.type && same && element.node.isFocused) return enter(key, element.node) else false
+                // The agent does not know the text that is cut, so it cannot put it back.
+                "type" -> element.type && same && (value == "anyway" || !element.cut) &&
+                    type(element.node, request.getString("text"))
+                "enter" -> element.type && same && enter(element.node)
                 "scroll" -> element.scroll && element.node.performAction(
                     if (value == "forward") Node.ACTION_SCROLL_FORWARD else Node.ACTION_SCROLL_BACKWARD)
                 else -> false
@@ -231,61 +226,41 @@ class AssistanceService : AccessibilityService() {
         }
 
         private fun open(app: String): Boolean {
-            if (app !in scope.apps) return false
+            if (app !in scope.apps.safe(app)) return false
             startActivity(packageManager.getLaunchIntentForPackage(app) ?: return false)
             return true
         }
 
-        /**
-         * Runs [use] with the connection that a keyboard has to [node], the field with the focus, or with null when that
-         * is dead: Android ends the connection when the text of a field with the focus is set, and gives no new one.
-         */
-        private fun keyboard(key: String, node: Node, use: (EditorInfo, InputMethod.AccessibilityInputConnection?) -> Boolean) {
-            keyboard(true)
-            handler.postDelayed({
-                if (session !== this) return@postDelayed
-                val editor = inputMethod?.currentInputEditorInfo?.takeIf { it.packageName == node.packageName }
-                val field = inputMethod?.currentInputConnection?.takeIf { it.getSurroundingText(1, 1, 0) != null }
-                val done = inFront() != null && editor != null && node.refresh() && node.isFocused && use(editor, field)
-                if (session !== this) return@postDelayed
-                keyboard(false)
-                finish(key, if (done) "performed" else "unavailable")
-            }, 500)
-        }
+        /** The connection that a keyboard has to [node], or null while the field does not have the focus. */
+        private fun keyboard(node: Node) = inputMethod
+            ?.takeIf { node.isFocused && it.currentInputEditorInfo?.packageName == node.packageName }
+            ?.currentInputConnection?.takeIf { it.getSurroundingText(1, 1, 0) != null }
 
-        private fun type(key: String, node: Node, text: String) {
-            fun set() = node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
+        /** Puts [text] in place of everything in the field, and leaves the focus there for [enter]. */
+        private fun type(node: Node, text: String): Boolean {
+            val field = keyboard(node)
+            if (field != null) {
+                // One edit: an app can set its own text when a field becomes empty, and Android then drops the next edit.
+                field.performContextMenuAction(android.R.id.selectAll)
+                field.commitText(text, 1, null)
+                return true
+            }
+            // The focus first: an address bar shows another text when it gets the focus.
+            node.performAction(Node.ACTION_FOCUS)
+            return node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             })
-            if (!node.isFocused) {
-                val done = set()
-                node.performAction(Node.ACTION_FOCUS)
-                return finish(key, if (done) "performed" else "unavailable")
-            }
-            keyboard(key, node) { _, field ->
-                field?.run {
-                    deleteSurroundingText(MAX_FIELD, MAX_FIELD)
-                    commitText(text, 1, null)
-                    true
-                } ?: set()
-            }
         }
 
         /** The key at the end of a keyboard. A field's own action for it does not tell the app which action it is. */
-        private fun enter(key: String, node: Node) = keyboard(key, node) { editor, field ->
-            val action = editor.imeOptions and (EditorInfo.IME_MASK_ACTION or EditorInfo.IME_FLAG_NO_ENTER_ACTION)
-            when {
-                field == null -> node.performAction(Node.AccessibilityAction.ACTION_IME_ENTER.id)
-                action in EditorInfo.IME_ACTION_GO..EditorInfo.IME_ACTION_PREVIOUS -> {
-                    field.performEditorAction(action)
-                    true
-                }
-                else -> {
-                    for (press in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP))
-                        field.sendKeyEvent(KeyEvent(press, KeyEvent.KEYCODE_ENTER))
-                    true
-                }
-            }
+        private fun enter(node: Node): Boolean {
+            val field = keyboard(node) ?: return false
+            val options = inputMethod?.currentInputEditorInfo?.imeOptions ?: return false
+            val action = options and (EditorInfo.IME_MASK_ACTION or EditorInfo.IME_FLAG_NO_ENTER_ACTION)
+            if (action in EditorInfo.IME_ACTION_GO..EditorInfo.IME_ACTION_PREVIOUS) field.performEditorAction(action)
+            else for (press in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP))
+                field.sendKeyEvent(KeyEvent(press, KeyEvent.KEYCODE_ENTER))
+            return true
         }
 
         private fun view(key: String, root: Node) {
@@ -342,7 +317,7 @@ class AssistanceService : AccessibilityService() {
                 .put("image", Base64.getEncoder().encodeToString(bytes))
                 .put("elements", JSONArray(screen.elements.map {
                     JSONObject().put("text", it.text).put("tap", it.tap).put("scroll", it.scroll)
-                        .put("type", it.type).put("box", JSONArray(listOf(
+                        .put("type", it.type).put("cut", it.cut).put("box", JSONArray(listOf(
                         edge(it.box.left - window.left, small.width), edge(it.box.top - window.top, small.height),
                         edge(it.box.right - window.left, small.width), edge(it.box.bottom - window.top, small.height))))
                 }))
