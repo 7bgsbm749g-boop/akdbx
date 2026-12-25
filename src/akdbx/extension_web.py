@@ -46,7 +46,8 @@ def handle_pairing(handler, state):
     def send(status, body, title=FORM_TITLE):
         if mobile and status == HTTPStatus.NOT_FOUND:
             body = ('<p>This Android link has expired or is invalid. Use <code>akdbx android pair</code> '
-                    'with the code on the device for a new ten-minute link.</p>')
+                    '(or <code>akdbx android remote-pair</code> for AKDBX Remote) with the code on the device '
+                    'for a new ten-minute link.</p>')
         if mobile and title == FORM_TITLE:
             title = 'Pair an Android device'
         if approver and status == HTTPStatus.NOT_FOUND:
@@ -60,6 +61,7 @@ def handle_pairing(handler, state):
     identity = handler._identity()
     token = handler._token()
     code = hub.pairing_code(token)
+    app = 'AKDBX Remote' if mobile and hub.remote_pairing(token) else 'AKDBX'
     if not identity or code is None or handler.command not in {'GET', 'POST'}:
         send(HTTPStatus.NOT_FOUND, '<p>This pairing link is not valid any more. A link expires after one hour '
                                    'or when the broker restarts, the unlock link is blocked or a new unlock link is made.</p><p>Click the akdbx extension button again, then '
@@ -98,14 +100,14 @@ def handle_pairing(handler, state):
             def items(values):
                 return ''.join(f'<li>{html.escape(value)}</li>' for value in values)
             size = '' if SHORT_CODE.fullmatch(shown) else ' is-long'
-            prompt = ('<p>Pair only your own phone with the official AKDBX app. Check that AKDBX on the '
+            prompt = (f'<p>Pair only your own phone with the official {app} app. Check that {app} on the '
                       'phone shows this code:</p>'
                       f'<p class="pairing-code{size}">{html.escape(shown)}</p>'
                       f'<p class="permission-heading">This phone can</p><ul class="permission-list">{items(rights)}</ul>'
                       f'<p class="permission-heading">On</p><ul class="permission-list">{items(scope)}</ul>')
             confirm = 'My phone shows this code and I approve these permissions'
             label, busy, wait = 'Pair Android', 'Pairing Android…', 'Pairing Android…'
-            unconfirmed = 'Check the pairing in AKDBX on your phone.'
+            unconfirmed = f'Check the pairing in {app} on your phone.'
         else:
             prompt = ('<p>A browser extension wants to fill from your vault. Continue only if the akdbx '
                       f'extension popup on this computer shows this code:</p><p class="pairing-code">{html.escape(code)}</p>')
@@ -250,8 +252,10 @@ def handle_pairing(handler, state):
             send(HTTPStatus.OK, approved.body, approved.title)
             return True
         if mobile:
-            send(HTTPStatus.OK, '<p>Approved. Select Check approval on the phone to finish the pairing. It lasts '
-                                'until the vault locks or the broker restarts.</p>', 'Android approval granted')
+            step = ('Choose an app in AKDBX Remote on the phone to start a session. The pairing' if app != 'AKDBX'
+                    else 'Select Check approval on the phone to finish the pairing. It')
+            send(HTTPStatus.OK, f'<p>Approved. {step} lasts until the vault locks or the broker restarts.</p>',
+                 'Android approval granted')
             return True
         send(HTTPStatus.OK, '<p>The extension stays paired until the browser or the broker restarts. '
                             'You may close this page.</p>', SUCCESS_TITLE)

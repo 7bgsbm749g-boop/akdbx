@@ -1,4 +1,5 @@
 """Real loopback TLS and KDBX, synthetic device and relying party."""
+import base64
 import functools
 import hashlib
 from http.client import HTTPSConnection
@@ -8,7 +9,7 @@ import shutil
 import ssl
 import subprocess
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import urlsplit, urlencode
 
 import pytest
@@ -18,7 +19,7 @@ from fido2.server import Fido2Server
 from fido2.webauthn import PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity
 from pykeepass import PyKeePass
 
-from akdbx import android_attestation, mobile, passkeys as pk
+from akdbx import android_attestation, android_remote, mobile, passkeys as pk
 from akdbx.broker import Broker
 from akdbx.broker_identity import Identity
 from akdbx.local_https import start_local_unlock_server
@@ -339,6 +340,28 @@ def test_native_registration_and_browser_assertion(device):
     assert reply['response']['signature'] not in json.dumps(line)
     reply['response']['clientDataJSON'] = pk.b64url(data)
     assert rp.authenticate_complete(state, [cred], reply) == cred
+
+
+def test_unpair_waits_for_a_registration_that_already_runs(device, monkeypatch):
+    d = device
+    assert d.approve(d.pair(register=True)) == 200
+    rp = Fido2Server(PublicKeyCredentialRpEntity(id=RP, name='Test'), verify_origin=APP.__eq__)
+    opts, _ = rp.register_begin(PublicKeyCredentialUserEntity(id=b'1234', name='Alice'))
+    save, saving, resume = d.broker.passkey_window._save, threading.Event(), threading.Event()
+
+    def slow(*args, **options):
+        saving.set()
+        assert resume.wait(10)
+        return save(*args, **options)
+    monkeypatch.setattr(d.broker.passkey_window, '_save', slow)
+    with ThreadPoolExecutor(2) as pool:
+        created = pool.submit(d.call, kind='create', origin=APP, options=json.dumps(dict(opts.public_key)))
+        assert saving.wait(10)
+        unpaired = pool.submit(d.broker.dispatch, dict(action='android-unpair', device=d.code))
+        assert not wait([unpaired], timeout=0.5).done
+        resume.set()
+        assert created.result(10)['ok'] and unpaired.result(10)['ok']
+    assert d.send(dict(public=d.public)) == mobile.DENIED
 
 
 def test_webview_host_assertion_for_a_browser_passkey(device):
@@ -701,3 +724,241 @@ def test_selection_invalid_after_same_metadata_revision(device):
     selection = d.call(**request)['choices'][0]['selection']
     d.broker.writes.invalidate_revision()
     assert d.call(**request, selection=selection) == mobile.DENIED
+
+
+class RemotePhone(Device):
+    """AKDBX Remote: its own signing domain and no attestation."""
+    def __init__(self, other):
+        self.broker, self.server, self.cert = other.broker, other.server, other.cert
+        self.key = pk.new_key()
+        public = self.key.public_key().public_bytes(serialization.Encoding.DER,
+                                                     serialization.PublicFormat.SubjectPublicKeyInfo)
+        self.public = pk.b64url(public)
+        self.code = hashlib.sha256(android_remote.DOMAIN + self.server.context.mobile_tls_key + public).hexdigest()[:32]
+
+    def link(self, action='android-remote-pair', code=None):
+        url = urlsplit(self.broker.dispatch(dict(action=action, device=code or self.code))['pairing_url'])
+        return url.path + '?' + url.query
+
+    def signed(self, request):
+        nonce = self.send(dict(public=self.public, remote=True))['nonce']
+        message = json.dumps(dict(request, nonce=nonce))
+        sig = self.key.sign(android_remote.DOMAIN + message.encode(), ec.ECDSA(hashes.SHA256()))
+        return dict(public=self.public, remote=True, message=message, signature=pk.b64url(sig))
+
+    def ask(self, op, **fields):
+        return self.broker.dispatch(dict(action='android-remote', device=self.code, op=op, **fields))
+
+    def start(self):
+        self.session = self.call(kind='remote-start')['session']
+
+    def next(self):
+        return self.call(kind='remote-next', session=self.session)['request']
+
+    def finish(self, key, result='performed', **fields):
+        return self.call(kind='remote-result', session=self.session, id=key, result=result, **fields)
+
+
+@pytest.fixture
+def remote(device):
+    phone = RemotePhone(device)
+    assert phone.approve(phone.link(), attest=False) == 200
+    return phone
+
+
+def screen(size=200_000, **changes):
+    image = b'\xff\xd8\xff' + os.urandom(size)
+    return dict(dict(width=720, height=1600, truncated=False, image=base64.b64encode(image).decode(),
+                     elements=[dict(text='Next "é\u4e2d', box=[1, 2, 30, 40], tap=True, scroll=False)]), **changes)
+
+
+def test_remote_session_needs_one_approval_and_shows_the_screen(remote, tmp_path, capsys, monkeypatch):
+    from akdbx import android_cli, cli
+    d = remote
+    assert b'Choose an app in AKDBX Remote' in d.page
+    monkeypatch.setenv('LOCALAPPDATA' if os.name == 'nt' else 'XDG_STATE_HOME', str(tmp_path))
+    if os.name == 'nt':
+        # Other users can read a new file in this folder.
+        subprocess.run(['icacls', str(tmp_path), '/grant', '*S-1-5-32-545:(OI)(CI)R'], check=True, capture_output=True)
+
+    def run(*argv, code=0, act=None):
+        """One command, answered by a phone that polls as the app does; no approval step exists."""
+        seen, stop = [], threading.Event()
+
+        def phone():
+            while not stop.is_set():
+                request = d.next()
+                if request and request not in seen:
+                    seen.append(request)
+                    d.finish(request['id'], *(act or ()), **({'screen': shown} if request['op'] == 'view' else {}))
+        worker = threading.Thread(target=phone)
+        worker.start()
+        try:
+            args = cli.parser().parse_args(['android', 'remote', d.code, *argv])
+            assert android_cli.run(args, d.broker.dispatch) == code
+        finally:
+            stop.set()
+            worker.join()
+        return json.loads(capsys.readouterr().out), seen
+
+    d.start()
+    output = tmp_path / 'akdbx' / 'remote' / f'{d.code}.jpg'
+    for _ in range(2):
+        shown = screen()
+        reply, seen = run('view')
+        assert output.read_bytes() == base64.b64decode(shown['image'])
+    assert os.listdir(output.parent) == [output.name]
+    ref = seen[0]['id'][:6] + '-1'
+    assert reply['image'] == str(output) and (reply['width'], reply['height']) == (720, 1600)
+    assert reply['elements'] == [dict(shown['elements'][0], ref=ref)]
+    if os.name == 'posix':
+        assert output.stat().st_mode & 0o777 == 0o600
+        # As on a disk that keeps no file modes.
+        output.parent.chmod(0o755)
+        kept, shown = output.read_bytes(), screen()
+        reply, _ = run('view', code=1)
+        assert str(output.parent) in reply['error'] and output.read_bytes() == kept
+        output.parent.chmod(0o700)
+    else:
+        from akdbx import windows_security
+        windows_security.read_private(output)
+    for argv, sent in ((('tap', ref), ('tap', None, ref)), (('tap', ref, 'anyway'), ('tap', 'anyway', ref)),
+                       (('scroll', ref, 'forward'), ('scroll', 'forward', ref)),
+                       (('scroll', ref, 'back'), ('scroll', 'back', ref))):
+        reply, seen = run(*argv)
+        assert reply['state'] == 'performed' and [(r['op'], r['value'], r['ref']) for r in seen] == [sent]
+    for state in ('unavailable', 'paused', 'protected'):
+        reply, _ = run('tap', ref, code=1, act=(state,))
+        assert reply['state'] == state and reply['error']
+    for argv in (('tap',), ('tap', 'Next'), ('tap', ref, 'now'), ('scroll', 'forward'), ('scroll', ref),
+                 ('scroll', ref, 'down'), ('view', 'screen.jpg')):
+        assert run(*argv, code=1)[1] == []
+
+
+def test_remote_pairing_outlives_its_sessions(remote):
+    d = remote
+    for _ in range(2):
+        assert 'allow the session' in d.ask('view')['error']
+        d.start()
+        assert d.ask('status')['online'] and d.ask('status')['seconds_left'] > 3500
+        key = d.ask('view')['id']
+        assert d.finish(key)['ok']
+        assert d.call(kind='remote-stop', session=d.session)['ok']
+        assert d.call(kind='remote-next', session=d.session) == mobile.DENIED
+        assert not d.ask('status')['online']
+    old = d.session
+    d.start()
+    assert d.call(kind='remote-next', session=old) == mobile.DENIED
+    d.broker.lock()
+    assert 'not paired' in d.ask('status')['error']
+    assert d.send(dict(public=d.public, remote=True)) == mobile.DENIED
+
+
+def test_remote_works_while_the_vault_is_busy_and_does_not_keep_it_open(remote):
+    d = remote
+    d.start()
+    idle = d.broker.session.deadline
+    with d.broker._vault_lock:
+        d.ask('scroll', value='forward', ref='abcdef-1')
+        assert d.finish(d.next()['id'])['ok']
+    assert d.broker.session.deadline == idle
+
+
+def test_remote_unpairs_while_the_vault_is_busy(remote):
+    with ThreadPoolExecutor(1) as pool, remote.broker._vault_lock:
+        assert pool.submit(remote.broker.dispatch, dict(action='android-unpair', device=remote.code)).result(5)['ok']
+    assert 'not paired' in remote.ask('status')['error']
+
+
+@pytest.mark.parametrize('kind', ['get', 'create', 'password', 'totp', 'status'])
+def test_remote_has_no_vault_access(remote, kind):
+    remote.start()
+    assert remote.call(kind=kind, origin=WEB, session=remote.session) == mobile.DENIED
+
+
+def test_an_approval_works_only_for_the_app_that_the_page_named(device):
+    phone = RemotePhone(device)
+    # The password manager's code, approved on the page of Remote, and the reverse.
+    path = phone.link(code=device.code)
+    assert 'Nothing in your vault' in device.broker.mobile.pairing_code(path.split('token=')[1])
+    assert device.approve(path, attest=False) == 200
+    assert device.send(dict(public=device.public)) == mobile.DENIED
+    assert phone.approve(phone.link('android-pair'), attest=False) == 200
+    assert phone.send(dict(public=phone.public, remote=True)) == mobile.DENIED
+    assert 'not paired' in phone.ask('status')['error']
+
+
+def test_remote_large_body_only_for_a_requested_screen(remote):
+    d = remote
+    d.start()
+
+    def refused(key):
+        """The broker does not read the large body that it refuses, so the phone can also see a closed connection."""
+        try:
+            return d.finish(key, screen=screen()) == mobile.DENIED
+        except (ConnectionError, ssl.SSLError):
+            return True
+    assert refused('0' * 32)
+    key = d.ask('tap', ref='abcdef-1')['id']
+    assert d.next()['id'] == key
+    assert refused(key)
+    assert d.finish(key)['ok']
+    key = d.ask('view')['id']
+    assert refused(key)  # The phone has not taken the request.
+    assert d.next()['id'] == key
+    assert d.finish(key, screen=screen())['ok']
+    assert d.ask('status', value=key)['state'] == 'performed'
+    # A new request drops the screen that nobody read.
+    assert d.ask('screen', value=key, part=0)['ok']
+    d.ask('scroll', value='back', ref='abcdef-1')
+    assert 'no longer available' in d.ask('screen', value=key, part=0)['error']
+
+
+@pytest.mark.parametrize('changes', [
+    dict(image=base64.b64encode(b'<html>').decode()), dict(image='?'), dict(width=0), dict(truncated='no'),
+    dict(elements=[dict(text='x' * 201, box=[0, 0, 1, 1], tap=True, scroll=False)]),
+    dict(elements=[dict(text='x', box=[0, 0, 1], tap=True, scroll=False)]), dict(elements=[{}] * 301)])
+def test_remote_refuses_a_malformed_screen(changes):
+    room = android_remote.Assistance()
+    session = room.phone(dict(kind='remote-start'), 0)['session']
+    key = room.control(dict(op='view'), 0)['id']
+    room.phone(dict(kind='remote-next', session=session), 0)
+    assert room.phone(dict(kind='remote-result', session=session, id=key, result='performed',
+                           screen=screen(9, **changes)), 1) == dict(ok=True)
+    assert room.control(dict(op='status', value=key), 1)['state'] == 'unavailable'
+    assert not room.control(dict(op='screen', value=key, part=0), 1)['ok']
+
+
+def test_remote_request_outcomes_and_session_end():
+    room = android_remote.Assistance()
+    session = room.phone(dict(kind='remote-start'), 0)['session']
+    poll = dict(kind='remote-next', session=session)
+    scroll = dict(op='scroll', value='back', ref='abcdef-1')
+
+    def state(key, now):
+        return room.control(dict(op='status', value=key), now)['state']
+    # The phone never took the first request. It took the second one and gave no result.
+    first = room.control(scroll, 0)['id']
+    assert not room.control(scroll, 1)['ok']
+    assert state(first, 29) == 'pending' and state(first, 30) == 'expired'
+    room.phone(dict(kind='remote-start'), 30)
+    session = room.phone(dict(kind='remote-start'), 30)['session']
+    poll = dict(kind='remote-next', session=session)
+    second = room.control(scroll, 30)['id']
+    assert room.phone(poll, 31)['request'] == room.phone(poll, 32)['request'] is not None
+    room.phone(poll, 50)
+    assert state(second, 60) == 'uncertain'
+    # A late or repeated result neither ends the session nor changes the outcome.
+    late = dict(kind='remote-result', session=session, id=second, result='performed')
+    assert room.phone(late, 61) == dict(ok=True) and state(second, 61) == 'uncertain'
+    # A silent phone loses its session, and so does one at the time limit.
+    assert room.control(dict(op='status'), 90)['online'] and not room.control(dict(op='status'), 91)['online']
+    assert room.phone(poll, 91) == dict(ok=False)
+    session = room.phone(dict(kind='remote-start'), 100)['session']
+    for now in range(100, 100 + android_remote.SESSION_SECONDS, 20):
+        assert room.phone(dict(kind='remote-next', session=session), now)['ok']
+    assert room.phone(dict(kind='remote-next', session=session), 100 + android_remote.SESSION_SECONDS) == dict(ok=False)
+    for now in range(2 * android_remote.MAX_RECEIPTS):
+        session = room.phone(dict(kind='remote-start'), 5000 + now)['session']
+        room.control(scroll, 5000 + now)
+    assert len(room.receipts) == android_remote.MAX_RECEIPTS

@@ -413,6 +413,34 @@ def test_macos_acl_entries_are_the_ones_that_macos_shows_and_inherits(tmp_path):
 
 
 @native
+def test_a_remote_picture_is_not_saved_where_new_files_are_shared(tmp_path, monkeypatch):
+    import base64
+    import json
+    import pwd
+    from akdbx import android_cli, macos_acl
+    screen = json.dumps(dict(image=base64.b64encode(b'synthetic').decode(), elements=[]))
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path.resolve()))
+    folder = tmp_path.resolve() / 'akdbx' / 'remote'
+
+    def save():
+        reply = android_cli._remote_screen(lambda request: dict(ok=True, parts=1, data=screen), 'c' * 32, 'k')
+        return Path(reply['image'])
+    output = save()
+    assert output.parent == folder and output.read_bytes() == b'synthetic'
+    assert stat_mode(output) == 0o600 and _shown(output) == []
+    fd = _opened(folder)
+    try:
+        assert macos_acl.add(fd, pwd.getpwnam('daemon').pw_uid, macos_acl.FILE,
+                             macos_acl.FILE_INHERIT | macos_acl.ONLY_INHERIT)
+    finally:
+        os.close(fd)
+    output.unlink()
+    with pytest.raises(android_cli.AndroidError, match='must be a folder that you own'):
+        save()
+    assert not list(folder.iterdir())
+
+
+@native
 def test_macos_acl_reads_entries_that_chmod_wrote(tmp_path):
     import pwd
     from akdbx import macos_acl

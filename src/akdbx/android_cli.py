@@ -3,6 +3,7 @@
 Commands take no secret argument. Fill commands print only a receipt.
 """
 import argparse
+import base64
 import contextlib
 import json
 import os
@@ -13,7 +14,7 @@ import time
 
 from urllib.parse import urlsplit
 
-from . import android_lifecycle, android_setup, page_lifetime
+from . import android_lifecycle, android_remote, android_setup, page_lifetime, relay
 from .identities import BDAY_FIELDS, supports_tel_national
 from .mobile import DEVICE, parse_code, short_code
 from .android_route import (Adb, AndroidError, CHROME_DELIVERY, DELIVERY, FILL_REPLY_TIMEOUT, MODES, PROTOCOL,
@@ -75,7 +76,15 @@ def add_parser(commands):
     pair.add_argument('--group', action='append', default=[], metavar='PATH',
                       help='allow only entries in this vault group and its subgroups, e.g. Internet/Shopping '
                            '(repeatable)')
-    sub.add_parser('unpair', help='revoke Android provider access').add_argument('code')
+    sub.add_parser('remote-pair', help='pair AKDBX Remote, which shows an app to the agent; no vault access'
+                   ).add_argument('code', help='the 32-digit device code shown by AKDBX Remote')
+    remote = sub.add_parser('remote', help='view, tap and scroll in the app of a session allowed on the phone')
+    remote.add_argument('code', help='the 32-digit device code shown by AKDBX Remote')
+    remote.add_argument('op', choices=['status', 'view', 'tap', 'scroll'])
+    remote.add_argument('values', nargs='*', metavar='VALUE',
+                        help='tap: an element REF of the last view, then "anyway" if only a clock or timer changed; '
+                             'scroll: a REF, then forward or back; status: an optional request ID')
+    sub.add_parser('unpair', help='revoke Android provider or Remote access').add_argument('code')
     sub.add_parser('pairing-status', help='check active Android provider rights and pending approval').add_argument('code')
     sub.add_parser('devices', help='list configured devices and whether each is reachable')
     inspect = sub.add_parser('inspect', help='read-only: the focused app, its verified site and its text fields')
@@ -200,9 +209,99 @@ def pairing_status(request, code):
     return result
 
 
+PAIRING_URL = re.compile(r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}')
+REMOTE_ERRORS = {
+    'unavailable': 'the screen changed, the area is at its end, or the phone could not do this; view it again (tap REF '
+                   'anyway works beside a clock, timer or progress bar, but not on an element whose own text or state changes)',
+    'paused': 'another app is in front on the phone; ask the user to return to the app of the session',
+    'protected': 'the app does not allow pictures of this screen; the user must do this step',
+    'expired': 'the phone did not take the request in time; check the session',
+    'uncertain': 'the phone took the request but sent no result; view the screen before you try again',
+}
+
+
+def _remote_request(request, code, op, **fields):
+    result = request(dict(action='android-remote', device=code, op=op, **fields))
+    if not isinstance(result, dict) or result.get('ok') is not True:
+        error = result.get('error') if isinstance(result, dict) else None
+        raise AndroidError(error[:300] if isinstance(error, str) else 'Remote request refused')
+    return result
+
+
+def _remote_state(request, code, key):
+    result = _remote_request(request, code, 'status', value=key)
+    if result.get('id') != key or result.get('state') not in android_remote.STATES:
+        raise AndroidError('invalid Remote result')
+    return result['state']
+
+
+class _Pictures(relay.PrivateFolder):
+    error = AndroidError
+
+
+def _remote_screen(request, code, key):
+    """Save the picture in akdbx's own private folder, in place of the last one; return its path and the elements."""
+    parts, total = [], 1
+    while len(parts) < total:
+        result = _remote_request(request, code, 'screen', value=key, part=len(parts))
+        total = result['parts']
+        parts.append(result['data'])
+    screen = json.loads(''.join(parts))
+    folder, name = _Pictures(relay.default_directory().with_name('remote')), f'{code}.jpg'
+    try:
+        folder._write(name, base64.b64decode(screen.pop('image'), validate=True))
+    except OSError as exc:
+        raise AndroidError(f'the picture could not be saved in {folder.directory} ({exc.strerror or exc})') from None
+    return dict(image=str(folder.directory / name), **screen)
+
+
+def _remote(args, request):
+    code, op, values = parse_code(args.code), args.op, args.values
+    if code is None or not DEVICE.fullmatch(code):
+        raise AndroidError('use the 32-digit device code shown by AKDBX Remote')
+    least, most = dict(status=(0, 1), view=(0, 0), tap=(1, 2), scroll=(2, 2))[op]
+    if not least <= len(values) <= most:
+        raise AndroidError('use view, tap REF [anyway], scroll REF forward|back or status [ID]')
+    if op == 'status':
+        if values:
+            print(json.dumps(dict(ok=True, id=values[0], state=_remote_state(request, code, values[0]))))
+            return 0
+        result = _remote_request(request, code, 'status')
+        print(json.dumps({name: result[name] for name in ('ok', 'online', 'busy', 'seconds_left')}))
+        return 0
+    ref, value = (*values, None, None)[:2]
+    key = _remote_request(request, code, op, value=value, ref=ref).get('id')
+    if not isinstance(key, str) or not android_remote.ID.fullmatch(key):
+        raise AndroidError('invalid Remote result')
+    # The broker settles each request within this time, also when the phone is gone.
+    deadline = time.monotonic() + android_remote.REQUEST_SECONDS + 5
+    while (state := _remote_state(request, code, key)) == 'pending' and time.monotonic() < deadline:
+        time.sleep(0.2)
+    if state != 'performed':
+        print(json.dumps(dict(ok=False, id=key, state=state, error=REMOTE_ERRORS.get(state, 'no result yet'))))
+        return 1
+    screen = _remote_screen(request, code, key) if op == 'view' else {}
+    print(json.dumps(dict(ok=True, id=key, state=state, **screen)))
+    return 0
+
+
 def run(args, request):
     command = args.android_command
     try:
+        if command == 'remote':
+            return _remote(args, request)
+        if command == 'remote-pair':
+            code = parse_code(args.code)
+            if code is None or not DEVICE.fullmatch(code):
+                raise AndroidError('use the 32-digit device code shown by AKDBX Remote')
+            result = request(dict(action='android-remote-pair', device=code))
+            if isinstance(result, dict) and result.get('ok') is False and isinstance(result.get('error'), str):
+                raise AndroidError(result['error'][:300])
+            if (not isinstance(result, dict) or result.get('ok') is not True or result.get('device') != code
+                    or not PAIRING_URL.fullmatch(str(result.get('pairing_url')))):
+                raise AndroidError('Remote pairing request failed. Update akdbx on the broker.')
+            print(json.dumps(dict(ok=True, device=code, pairing_url=result['pairing_url'])))
+            return 0
         if command in ('pair', 'unpair', 'pairing-status'):
             code = parse_code(args.code)
             if code is None:
@@ -236,9 +335,7 @@ def run(args, request):
                     or (result.get('code') != code or not isinstance(result.get('device'), str)
                         or not DEVICE.fullmatch(result['device']) or short_code(result['device']) != code if short
                         else result.get('device') != code) or
-                    (command == 'pair' and not re.fullmatch(
-                        r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}',
-                        str(result.get('pairing_url'))))):
+                    (command == 'pair' and not PAIRING_URL.fullmatch(str(result.get('pairing_url'))))):
                 raise AndroidError('Android pairing request failed. Check the broker HTTPS listener and unlock block.')
             reply = dict(ok=True, device=result['device'], **({'code': code} if short else {}))
             if command == 'pair':

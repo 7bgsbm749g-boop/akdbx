@@ -225,6 +225,25 @@ your user then cannot read its memory or its files, change its code or settings,
   is locked.
   Use the browser extension route (`--route extension`) or the CDP route for these sites.
 
+## AKDBX Remote
+
+[AKDBX Remote](android-remote.md) shows an app on a phone to the agent, and the agent taps and scrolls in it.
+It is a separate app with its own pairing.
+
+- The pairing gives no vault access. Remote's key signs only Remote requests, and the broker refuses them on every
+  other route. The key needs no unlock of the phone and has no attestation, because a session asks the broker for
+  work all the time and Remote also runs on emulators.
+- Only the phone can start a session. The owner allows it once, for one app and for at most 60 minutes. After that
+  nothing asks before an action, so text on the screen that misleads the agent can cause a tap.
+- The agent, and the service that runs it, receive what the app shows. Remote covers the password fields that Android
+  reports, and keeps a field that it saw covered when the app shows its text in the same field. It lists nothing that is
+  inside such a field, because Android does not tell a label from a part that shows a character. It cannot recognize a
+  password that becomes visible before the agent's first view of it, or that the app shows in another field. The
+  same applies to a PIN pad that an app draws itself, and to a field that an app hides from accessibility services. The
+  Allow page tells the owner to stop the session before they show a password. The agent can also tap an eye icon.
+- The broker holds the last screen in memory only, and a vault lock ends the session and the pairing. The `view` command
+  saves the last picture in `akdbx/remote` in the private state folder, with the same checks as the relay key.
+
 ## Visibility checks: what they stop
 
 The broker checks the exact HTTPS origin before a fill or a read. The page at

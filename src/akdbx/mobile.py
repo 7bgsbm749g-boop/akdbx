@@ -11,6 +11,10 @@ device key (android_attestation): the key is in the phone's secure hardware,
 needs the user's biometric or screen lock for each use, and belongs to the
 official app. Until it does, the grant answers nothing. Each password, code
 or passkey sign-in that the phone receives adds a line to the fill log.
+
+AKDBX Remote is another app with its own signing domain. Its grant reaches
+only android_remote: no vault entry, and no attested key, because it answers
+the broker with no user at the screen and also runs on emulators.
 """
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ import threading
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import android_attestation, passkeys as pk, totp
+from . import android_attestation, android_remote, passkeys as pk, totp
 from .broker_identity import canonical_origin
 from .passkey_window import _usable
 from .versions import _in_groups, live_entries
@@ -171,10 +175,23 @@ class Mobile:
                             register=bool(grant and grant.register), passwords=bool(grant and grant.passwords))
         base = self.broker.writes.public_base
         if request['action'] == 'android-unpair':
-            with self.broker._vault_lock, self.lock:
-                self.grants.pop(device, None)
+            with self.lock:
+                grant = self.grants.pop(device, None)
                 self.pending = {k: p for k, p in self.pending.items() if p.device != device}
+            if grant and not grant.remote:
+                # A request that already has the vault ends before the reply. It also needs self.lock: do not hold it here.
+                with self.broker._vault_lock:
+                    pass
             return dict(ok=True, device=device, **({'code': code} if code else {}))
+        if request['action'] == 'android-remote':
+            with self.lock:
+                grant = self._active_grant(device)
+                if not grant or not grant.remote:
+                    return dict(ok=False, error='this device is not paired: run akdbx android remote-pair CODE')
+                return grant.remote.control(request, self.broker.clock())
+        remote = request['action'] == 'android-remote-pair'
+        if remote:
+            request = dict(passwords=False, register=False)
         limits = pairing_limits(request)
         if isinstance(limits, str):
             return dict(ok=False, error=limits)
@@ -200,7 +217,7 @@ class Mobile:
                                                    key=secrets.token_bytes(32), selections={}, attested=None,
                                                    passwords=request.get('passwords', True) is True,
                                                    register=request.get('register', True) is True,
-                                                   sites=sites, groups=groups, group_ids=(),
+                                                   sites=sites, groups=groups, group_ids=(), remote=remote,
                                                    shown=code or ' '.join(re.findall('....', device)))
         return dict(ok=True, device=device, pairing_url=base + PAIR + '?token=' + token, sites=list(sites),
                     groups=list(groups), **({'code': code} if code else {}))
@@ -258,6 +275,10 @@ class Mobile:
             item = self.pending.get(token)
             if not item or item.until <= self.broker.clock():
                 return None
+            if item.remote:
+                return (item.shown, ['Show an app to your agent and let it tap and scroll there, each time you allow '
+                                     'a session on the phone'],
+                        ['One app for each session, which you choose on the phone', 'Nothing in your vault'])
             rights = ['Sign in with passkeys']
             if item.register:
                 rights.append('Create passkeys')
@@ -280,6 +301,10 @@ class Mobile:
         shown, rights, scope = view
         return shown + ' — ' + ', '.join(rights) + '; ' + ', '.join(scope)
 
+    def remote_pairing(self, token):
+        with self.lock:
+            return token in self.pending and self.pending[token].remote
+
     def approve(self, token):
         with self.broker._vault_lock, self.lock:
             item = self.pending.pop(token, None)
@@ -288,12 +313,19 @@ class Mobile:
             item.group_ids = _groups(self.broker.vault, item.groups)
             if isinstance(item.group_ids, str):
                 return item.group_ids
+            item.remote = android_remote.Assistance() if item.remote else None
             self.grants[item.device] = item
             try:
                 self.broker.pairing_notifications.publish(subject=item.device)
             except Exception:
                 pass  # A notification failure must not undo the approved pairing.
             return True
+
+    def body_limit(self):
+        with self.lock:
+            now = self.broker.clock()
+            waiting = any(grant.remote and grant.remote.awaits_screen(now) for grant in self.grants.values())
+            return android_remote.MAX_SCREEN_BODY if waiting else MAX_BODY
 
     def revoke_pairings(self, *, all_devices=False):
         with self.lock:
@@ -309,13 +341,16 @@ class Mobile:
             public = pk.unb64url(body['public'])
             if len(public) != 91 or not tls_key:
                 return DENIED
-            device = hashlib.sha256(DOMAIN + tls_key + public).hexdigest()[:32]
-            if set(body) == {'public', 'announce'}:
+            remote = body.pop('remote', None) is True
+            domain = android_remote.DOMAIN if remote else DOMAIN
+            device = hashlib.sha256(domain + tls_key + public).hexdigest()[:32]
+            if set(body) == {'public', 'announce'} and not remote:
                 # The phone asks for its short code before the pairing; this grants nothing.
                 return self.announce(device) if body['announce'] is True else DENIED
             with self.lock:
                 grant = self.grants.get(device)
-                if not grant:
+                # The approval page named what one app may do: the other app cannot use that approval.
+                if not grant or bool(grant.remote) != remote:
                     return DENIED
                 now = self.broker.clock()
                 if set(body) == {'public'}:
@@ -329,11 +364,17 @@ class Mobile:
             if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
                 return DENIED
             message = body['message'].encode()
-            key.verify(pk.unb64url(body['signature']), DOMAIN + message, ec.ECDSA(hashes.SHA256()))
+            key.verify(pk.unb64url(body['signature']), domain + message, ec.ECDSA(hashes.SHA256()))
             request = json.loads(message)
             with self.lock:
                 if grant.challenges.pop(request.pop('nonce'), 0) <= self.broker.clock():
                     return DENIED
+            if remote:
+                # No vault access: a merge that holds the vault for minutes does not end the session.
+                with self.lock:
+                    if self._active_grant(device) is not grant:
+                        return DENIED
+                    return grant.remote.phone(request, self.broker.clock())
             chain = request.pop('attestation', None)
             if grant.attested is None:
                 # Only a status call with the key's attestation runs before the key is attested.
@@ -471,7 +512,7 @@ def handle_mobile(handler, state):
                 and handler.headers.get_all('Content-Type') == ['application/json']
                 and len(handler.headers.get_all('Content-Length', [])) == 1):
             size = int(handler.headers['Content-Length'])
-            if 0 < size <= MAX_BODY:
+            if 0 < size <= state.broker.mobile.body_limit():
                 raw = read_body(handler, size)
                 if len(raw) == size and not handler._expired():
                     result = state.broker.mobile.call(json.loads(raw), handler.connection.context.mobile_tls_key)
