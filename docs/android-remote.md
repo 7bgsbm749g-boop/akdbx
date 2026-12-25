@@ -210,8 +210,15 @@ one, and act as the keyboard does.
 
 Some fields with more lines do not let Remote select all their text, for example on a
 web page that forbids a selection. `type` is then refused and the text stays, because
-Android does not say if the page would notice the new text. `add` can still work
-there. Check the next picture.
+Android does not say if the page would notice the new text.
+
+`performed` says that Android took the text, not that the app kept it. An empty Slate
+editor in Firefox drops the text. An editor that hears the cursor later than 0.3 seconds
+can replace its text when you `add`. View the screen before you type again.
+
+After a change of app, Firefox can stop taking text on a page until the user touches the
+field. `type` still works there in a field with one line. If `add`, `enter` or a field
+with more lines stays refused, open the page again or ask the user to touch the field.
 
 `back` is the Back of Android. In a session for one app, Back on the first page of the
 app leaves it. The session is then paused until you open the app again.
