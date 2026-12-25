@@ -268,7 +268,9 @@ class AssistanceService : AccessibilityService() {
         private fun replace(node: Node, field: InputMethod.AccessibilityInputConnection, text: String): Boolean {
             field.performContextMenuAction(android.R.id.selectAll)
             val all = field.getSurroundingText(1, 1, 0)
-            if (all != null && all.selectionStart == 0 && all.selectionEnd == all.text.length) {
+            // The text of a web editor can end with a line break that is not a position for the cursor.
+            val rest = all?.text?.drop(all.selectionEnd)
+            if (all?.selectionStart == 0 && (rest == "" || rest == "\n" && all.selectionEnd > 0)) {
                 field.commitText(text, 1, null)
                 return true
             }
@@ -282,7 +284,7 @@ class AssistanceService : AccessibilityService() {
         private fun add(field: InputMethod.AccessibilityInputConnection, text: String): Boolean {
             field.performContextMenuAction(android.R.id.selectAll)
             val all = field.getSurroundingText(MAX_FIELD, MAX_FIELD, 0) ?: return false
-            // The text of a web editor can end with a line break that is not a position for the cursor.
+            // Without a selection, only the length tells where the end is.
             val end = maxOf(all.offset, 0) + if (all.selectionStart < all.selectionEnd) all.selectionEnd else all.text.length
             field.setSelection(end, end)
             field.commitText(text, 1, null)
