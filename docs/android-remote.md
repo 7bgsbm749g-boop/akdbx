@@ -209,9 +209,9 @@ a field without such a key it presses Enter at the end of the text. If the app o
 suggestions after the view, Enter is refused: view the screen again.
 
 An editor can keep the cursor before the end of its text, for example when the text starts
-or ends with a card. Then `add` and a new line are refused, do not arrive although the
-answer is `performed`, or go into the empty line where the cursor is when only empty lines
-follow it. The text of `add` can also go to the end of the last line with text.
+or ends with a card or a mention. Then `add` and a new line are refused, do not arrive
+although the answer is `performed`, or go into the empty line where the cursor is when only
+empty lines follow it. The text of `add` can also go to the end of the last line with text.
 
 A code editor on a web page can hold more text than the list shows, also when `cut` is
 false. `type` can then replace all of its text, put the new text at the cursor, or not
