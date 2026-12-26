@@ -109,6 +109,9 @@ delete it.
 - Remote is a separate application. Verify the signature and checksum of
   `akdbx-android-remote-VERSION.apk` before installing it. The provider and
   Remote use the [same release signing certificate](android-provider.md).
+- Use the same akdbx version for Remote and for the broker, and update both
+  together. Remote 0.103.0 does not work with a broker from 0.104.0 on: each
+  `view` is refused as `unavailable`.
 - Android gives an accessibility service broad permission to read and interact
   with other apps. Enable this only on a device you control and with a broker
   you trust. Remote uses it only during a session, for what you chose.
