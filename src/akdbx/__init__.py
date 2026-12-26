@@ -1,4 +1,4 @@
 """Agent-safe KeePass autofill broker."""
 
-__version__ = "0.102.9"
+__version__ = "0.103.0"
 
