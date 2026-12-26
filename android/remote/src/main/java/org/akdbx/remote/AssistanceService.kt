@@ -230,6 +230,7 @@ class AssistanceService : AccessibilityService() {
                 val text = request.optString("text")
                 var moved = false
                 return write(key, element.node, text.takeIf { op == "type" }) {
+                    if (op == "enter") endWord(it)
                     when {
                         op == "type" -> replace(element.node, it, text)
                         op == "enter" && action(it) -> true
@@ -301,6 +302,12 @@ class AssistanceService : AccessibilityService() {
         private fun setText(node: Node, text: String) = !node.isMultiLine && node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
             putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         })
+
+        /** Ends a word that the keyboard still composes, because a web page leaves Enter to the keyboard until then. Only a text does that. */
+        private fun endWord(field: InputMethod.AccessibilityInputConnection) {
+            val now = field.getSurroundingText(1, 1, 0) ?: return
+            if (now.selectionStart == now.selectionEnd) field.commitText("", 1, null)
+        }
 
         private fun press(field: InputMethod.AccessibilityInputConnection, key: Int, with: Int = 0) {
             for (press in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) field.sendKeyEvent(KeyEvent(0, 0, press, key, 0, with))

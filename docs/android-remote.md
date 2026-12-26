@@ -211,13 +211,14 @@ suggestions after the view, Enter is refused: view the screen again.
 An editor can keep the cursor before the end of its text, for example when the text starts
 or ends with a card. Then `add` and a new line are refused, do not arrive although the
 answer is `performed`, or go into the empty line where the cursor is when only empty lines
-follow it.
+follow it. The text of `add` can also go to the end of the last line with text.
 
 A code editor on a web page can hold more text than the list shows, also when `cut` is
-false. `type` can then replace all of its text, or not reach the document. `add` puts the
-text at the real end. `enter` breaks the line at the cursor when the editor shows Android
-no text after it. In a terminal on a web page, use `type` and then `enter`: `add` also
-sends the key Ctrl+End, which a program there can take as input.
+false. `type` can then replace all of its text, put the new text at the cursor, or not
+reach the document. `add` puts the text at the real end. `enter` breaks the line at the
+cursor when the editor shows Android no text after it. In a terminal on a web page, use
+`type` and then `enter`: `add` also sends the key Ctrl+End, which a program there can
+take as input.
 
 `type`, `add` and `enter` give the field the focus, with a tap in it when the app needs
 one, and act as the keyboard does.
@@ -227,7 +228,9 @@ web page that forbids a selection. `type` is then refused and the text stays, be
 Android does not say if the page would notice the new text.
 
 `performed` says that Android took the text, not that the app kept it. An empty Slate
-editor in Firefox drops the text. View the screen before you type again.
+editor in Firefox drops the text. When a part of the text is selected on a slow page, a
+web editor can replace that part with the text of `add` or a new line. View the screen
+before you type again.
 
 After a change of app, Firefox can stop taking text on a page until the user touches the
 field. `type` still works there, but not in a text area. If `add`, `enter` or a text area
