@@ -2001,6 +2001,7 @@ def test_a_qr_read_pin_reaches_a_chromium_or_firefox_extension_from_its_minimum_
     assert status['extension_qr_capture_firefox_min_version'] == '0.14.2'
     assert status['extension_read_focus_min_version'] == '0.25.0'  # Read pins focus their element (0.61.6).
     assert status['extension_totp_alternation_min_version'] == '0.25.1'  # GitHub's sudo TOTP box (0.61.7).
+    assert status['extension_totp_split_min_version'] == '0.33.0'  # One box per digit.
     assert status['extension_focus_refusal_min_version'] == '0.26.0'  # Pins say the page has no focus (0.61.9).
     assert status['pin_focus_refusal_protocol'] == 1
 
