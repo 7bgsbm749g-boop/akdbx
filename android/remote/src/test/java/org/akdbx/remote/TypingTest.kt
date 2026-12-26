@@ -236,14 +236,17 @@ class TypingTest {
     }
 
     @Test
-    fun `a field without suggestions is not a password field`() {
+    fun `a type for a password counts with each flag`() {
         val text = InputType.TYPE_CLASS_TEXT
-        val visible = text or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-        for (type in listOf(visible, text or InputType.TYPE_TEXT_VARIATION_PASSWORD,
-            text or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
-            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)) assertTrue(isPasswordForKeyboard(type))
-        for (more in listOf(0, InputType.TYPE_TEXT_FLAG_MULTI_LINE, InputType.TYPE_TEXT_FLAG_CAP_SENTENCES))
-            assertFalse(isPasswordForKeyboard(visible or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or more))
+        val number = InputType.TYPE_CLASS_NUMBER
+        for (flags in listOf(0, InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, InputType.TYPE_TEXT_FLAG_AUTO_CORRECT,
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)) {
+            for (secret in listOf(InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)) assertTrue(isPasswordType(text or secret or flags))
+            for (plain in listOf(0, InputType.TYPE_TEXT_VARIATION_URI)) assertFalse(isPasswordType(text or plain or flags))
+        }
+        assertTrue(isPasswordType(number or InputType.TYPE_NUMBER_VARIATION_PASSWORD or InputType.TYPE_NUMBER_FLAG_SIGNED))
+        assertFalse(isPasswordType(number))
     }
 
     @Test

@@ -222,7 +222,8 @@ REMOTE_ERRORS = {
                    'works beside a clock, timer or progress bar, but not on an element whose own text or state changes). '
                    'add puts a text at the end; type needs anyway to replace a text that the list shows cut, and cannot '
                    'replace the text of a field with more lines that Remote cannot select as a whole. No '
-                   'text goes in a password field',
+                   'text goes in a password field, or in a field for which the app asks for a password keyboard, as '
+                   'some apps do in a search or number field: ask the user to fill it',
     'paused': 'a screen outside the session is in front on the phone; ask the user to finish there or to return (in a '
               'session for the whole device, back and home also leave it)',
     'protected': 'the app does not allow pictures of this screen; the user must do this step',

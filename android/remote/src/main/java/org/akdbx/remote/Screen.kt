@@ -11,14 +11,6 @@ internal fun isPasswordType(type: Int) = type and (InputType.TYPE_MASK_CLASS or 
     InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
     InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
 
-/**
- * True when an app tells the keyboard that a field is for a password, as Chrome does for one that the page shows as text.
- * With NO_SUGGESTIONS, a visible password is only a field without suggestions: Flutter sets both.
- */
-internal fun isPasswordForKeyboard(type: Int) = isPasswordType(type) &&
-    type and (InputType.TYPE_MASK_VARIATION or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) !=
-    (InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
-
 internal val Node.isSecret get() = isPassword || isPasswordType(inputType)
 
 /** The text of a field. Android can give the hint of an empty field as its text. */

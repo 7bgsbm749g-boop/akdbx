@@ -63,10 +63,17 @@ Some things stay out of reach:
 - **Protected screens.** An app can forbid pictures of a screen, as many
   banking apps do. The agent then gets neither the picture nor the list.
 - **Your vault.** The pairing gives Remote no passwords, passkeys or codes.
-- **Typing in a password field.** The agent cannot enter text there. This is also true
-  for a field whose text is visible while the app tells the keyboard that it is for a
-  password, as Chrome does for a web password that you made visible. You fill it, for
-  example with [AKDBX for Android](android-provider.md).
+- **Typing in a password field.** The agent cannot enter text there, and also not in a
+  field for which the app asks for a password keyboard. For some passwords this is the
+  only sign that Android gives, for example for a web password that you made visible in
+  Chrome. You fill these fields, for example with
+  [AKDBX for Android](android-provider.md). An app can also show a password with no
+  sign at all. Remote then sees an ordinary field.
+- **Typing in some ordinary fields.** Some apps ask for the password keyboard in a
+  field that is not for a password, for example a search, name, address or number field
+  in an app made with Flutter or Jetpack Compose. Android gives the same data for both,
+  so the agent sees the field but `type`, `add` and `enter` are refused there. You fill
+  it yourself.
 - **Suggestions.** A list that opens under a text field while you type is a
   separate window. The picture and the list do not contain it.
 
@@ -235,7 +242,10 @@ Android does not say if the page would notice the new text.
 After `type` and `add`, Remote looks for the text in the field. The answer is `unseen`
 when the field does not show it: the app can have changed, cut or sent the text, or
 dropped it, as an empty Slate editor in Firefox does. Remote does not notice when only
-spaces or line breaks are missing. A terminal or a code editor on a web page can answer
+spaces or line breaks are missing. `performed` means that the field showed the text in
+about the first second. Remote does not notice when the app changes it later. After
+`type` with an empty text, check the picture, because an app can put its own value in the
+field. A terminal or a code editor on a web page can answer
 `unseen` for a text that arrived. When a part of the text is selected on a slow page, a
 web editor can replace that part with the text of `add` or a new line. View the screen
 before you type again.

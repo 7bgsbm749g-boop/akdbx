@@ -268,7 +268,9 @@ class AssistanceService : AccessibilityService() {
             setCacheEnabled(true)
             val there = node.refresh()
             val info = inputMethod?.currentInputEditorInfo?.takeIf { it.packageName == node.packageName && node.isFocused }
-            val secret = isPasswordForKeyboard(info?.inputType ?: 0)
+            // Some apps and web pages tell only the keyboard that a field is for a password. Others ask for this keyboard in
+            // ordinary fields, with the same data.
+            val secret = isPasswordType(info?.inputType ?: 0)
             val connection = inputMethod?.currentInputConnection?.takeIf {
                 there && info != null && !secret && focus != null && node.isIn(focus) && it.getSurroundingText(1, 1, 0) != null
             }
