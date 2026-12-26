@@ -753,8 +753,9 @@ pin. In a Chromium browser, use `pin-password-target --mode totp` with the
 CDP route (Linux/Windows/macOS) or paired extension route (Linux/Windows/macOS), then
 `fill-totp HANDLE --target-url EXACT_CHALLENGE_URL --target PIN [--pending]`.
 Require `browser_totp_protocol: 1`; extension also needs
-`extension_totp_protocol: 1` and fill extension 0.10.0+. Only one whole-code
-input is supported; no split fields or keyboard fallback. A `pattern` such as
+`extension_totp_protocol: 1` and fill extension 0.10.0+. One whole-code
+input, or from 0.103.0 (extension 0.33.0+, `extension_totp_split_min_version`) one
+box per digit: focus and pin the first box. No keyboard fallback. A `pattern` such as
 GitHub's sudo box `([0-9]{6})|(recovery code)` fills from 0.61.7 (extension
 0.25.1+, `extension_totp_alternation_min_version`); see
 [TOTP](references/totp.md). The exact challenge

@@ -151,6 +151,105 @@ def test_unsupported_and_split_controls_never_receive_code(browser):
         assert b.evaluate('document.getElementById("otp").value === ""'), attributes
 
 
+# A page that keeps the code in its own state, as React's controlled inputs do: each edit builds the
+# next code from the last drawn one, redraws every box from it and moves the focus to the next box.
+SPLIT_PAGE = """(() => {
+  const {boxes, attributes, halves, style, extra} = ARGS;
+  const row = Array.from({length: boxes}, (_, i) =>
+    `<div><input id="b${i}" maxlength=1 ${attributes} ${(extra || {})[i] || ''}></div>`);
+  document.body.innerHTML = '<input id="key" disabled value="unrelated"><div id="group" style="display:flex;gap:4px;' + (style || '') + '">' +
+    (halves ? [row.slice(0, boxes / 2), row.slice(boxes / 2)].map(h => '<div style="display:flex">' + h.join('') + '</div>').join('<b>-</b>') : row.join('')) + '</div>';
+  const all = [...document.querySelectorAll('#group input')];
+  window.splitBoxes = all; window.keyEvents = 0; window.completed = []; window.edits = 0; window.closeAfter = null;
+  document.onkeydown = () => keyEvents++;
+  let code = Array(boxes).fill('');
+  all.forEach((e, i) => {
+    e.style.width = '20px';
+    e.addEventListener('input', () => {
+      edits++;
+      code = code.map((d, n) => n === i ? e.value : d);
+      all.forEach((other, n) => { other.value = code[n]; });
+      if (closeAfter === i) all.forEach(other => { other.disabled = true; });
+      if (code.join('').length === boxes) { completed.push(code.join('')); all.forEach(other => { other.disabled = true; }); }
+      else if (i + 1 < boxes) all[i + 1].focus();
+    });
+  });
+  all[0].focus();
+})()"""
+NUMERIC_BOX = 'type=text inputmode=numeric pattern="[0-9]*" placeholder=0'
+
+
+def split_page(b, boxes=6, attributes=NUMERIC_BOX, **options):
+    b.evaluate(SPLIT_PAGE.replace('ARGS', json.dumps(dict(boxes=boxes, attributes=attributes, **options))))
+
+
+@pytest.mark.parametrize('options', [
+    {}, dict(halves=True), dict(attributes='type=tel autocomplete=one-time-code'), dict(attributes='type=password aria-label="OTP digit"'),
+    dict(attributes=r'type=text pattern="\d{1}" autocomplete=off'), dict(boxes=8), dict(boxes=8, halves=True),
+])
+def test_a_code_split_over_one_box_per_digit_fills_in_order(browser, options):
+    b = browser
+    digits, now, expected = (8, 1111111100, '07081804') if options.get('boxes') == 8 else (6, 1111111111, '050471')
+    b.entry.otp = URI + '&digits=' + str(digits)
+    b.broker.wall_clock = lambda: now
+    split_page(b, **options)
+    pin = b.pin(selector='#b0')
+    assert pin['ok'], pin
+    result = b.fill(pin)
+    assert result == dict(ok=True, filled='totp', target_delivery=b.delivery), result
+    assert b.evaluate(f'completed.length === 1 && completed[0] === {json.dumps(expected)} && edits === {digits} && keyEvents === 0')
+    assert b.evaluate('key.value === "unrelated"')
+    assert not b.fill(pin)['ok']
+
+
+@pytest.mark.parametrize('selector,options', [
+    ('#b1', {}),  # Not the first box.
+    ('#b0', dict(boxes=4)), ('#b0', dict(boxes=5)), ('#b0', dict(boxes=7)), ('#b0', dict(boxes=9)),
+    ('#b0', dict(boxes=8)),  # Eight boxes and a six-digit code.
+    ('#b0', dict(boxes=8, attributes='type=text inputmode=text pattern="[A-Za-z0-9]*"')),  # Recovery code boxes.
+    ('#b0', dict(attributes='type=text pattern="[A-Za-z0-9]*"')), ('#b0', dict(attributes='type=text pattern="[0-9]{6}"')),
+    ('#b0', dict(attributes='type=text autocomplete=cc-number')), ('#b0', dict(extra={'3': 'aria-label="Card number"'})),
+    ('#b0', dict(extra={'3': 'style="opacity:0"'})), ('#b0', dict(extra={'3': 'disabled'})), ('#b0', dict(extra={'3': 'readonly'})),
+    ('#b0', dict(extra={'5': 'type=hidden'}, attributes='')),
+    ('#b0', dict(style='flex-direction:row-reverse')), ('#b0', dict(style='flex-direction:column')),
+])
+def test_boxes_that_are_not_one_whole_split_code_never_receive_a_digit(browser, selector, options):
+    b = browser
+    split_page(b, **options)
+    b.evaluate(f'document.querySelector({json.dumps(selector)}).focus()')
+    pin = b.pin(selector=selector)
+    if pin['ok']:
+        assert not b.fill(pin)['ok'], options
+    assert b.evaluate('splitBoxes.every(e => e.value === "") && edits === 0 && keyEvents === 0'), options
+
+
+@pytest.mark.parametrize('change', [
+    'b3.remove()', 'b3.outerHTML="<input id=b3 maxlength=1>"', 'b3.maxLength=2;b3.maxLength=1', 'b3.disabled=true',
+    'b3.style.display="none"', 'b3.setAttribute("aria-label","Card number")', 'b1.focus()',
+    'group.insertAdjacentHTML("beforeend","<input maxlength=1>")', 'group.style.flexDirection="row-reverse"',
+])
+def test_a_split_code_pin_retains_every_box(browser, change):
+    b = browser
+    split_page(b)
+    pin = b.pin(selector='#b0')
+    assert pin['ok'], pin
+    b.evaluate(change)
+    assert not b.fill(pin)['ok']
+    assert b.evaluate('splitBoxes.every(e => e.value === "") && edits === 0')
+
+
+@pytest.mark.parametrize('stop', ['closeAfter = 2', 'b2.addEventListener("input", () => b3.remove())',
+                                  'b2.addEventListener("input", () => history.pushState(null, "", "/other"))'])
+def test_a_page_that_stops_a_split_code_gets_no_further_digit(browser, stop):
+    b = browser
+    split_page(b)
+    b.evaluate(stop)
+    pin = b.pin(selector='#b0')
+    assert pin['ok'], pin
+    assert b.fill(pin) == failure(True)
+    assert b.evaluate('edits === 3 && completed.length === 0 && splitBoxes.slice(3).every(e => e.value === "")')
+
+
 @pytest.mark.parametrize('change', [
     'other.focus()', 'other.focus();otp.focus()',
     'otp.outerHTML="<input id=otp>";otp.focus()',

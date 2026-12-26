@@ -859,7 +859,7 @@ def expected_extension_capabilities():
             "extension_popup_totp_protocol": 1, "extension_popup_totp_min_version": "0.12.0",
             "extension_popup_sms_protocol": 1, "extension_popup_sms_min_version": "0.15.0",
             "extension_code_protocol": 1, "extension_code_min_version": "0.13.0",
-            "extension_qr_capture_min_version": "0.14.0", "extension_qr_capture_firefox_min_version": "0.14.2", "extension_read_focus_min_version": "0.25.0", "extension_totp_alternation_min_version": "0.25.1",
+            "extension_qr_capture_min_version": "0.14.0", "extension_qr_capture_firefox_min_version": "0.14.2", "extension_read_focus_min_version": "0.25.0", "extension_totp_alternation_min_version": "0.25.1", "extension_totp_split_min_version": "0.33.0",
             "extension_focus_refusal_min_version": "0.26.0",
             "extension_capture_protocol": 1, "extension_capture_delivery": "extension-dom-read-v1",
             "extension_id": "jjoamaejjkldcjcpgncoomoaagdfimhg", "fill_routes": ["cdp", "extension"],
