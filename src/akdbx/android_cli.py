@@ -84,7 +84,8 @@ def add_parser(commands):
     remote = sub.add_parser('remote', help='see and use an app or the whole device in a session allowed on the phone')
     remote.add_argument('code', help='the 32-digit device code shown by AKDBX Remote')
     remote.add_argument('op', choices=REMOTE_VALUES)
-    remote.add_argument('values', nargs='*', metavar='VALUE',
+    # A text can start with a dash.
+    remote.add_argument('values', nargs=argparse.REMAINDER, metavar='VALUE',
                         help='tap or enter: an element REF of the last view, then "anyway" if only a clock or timer '
                              'changed; type: a REF, then the plain text that replaces the content of the field, or - to '
                              'read it from standard input ("anyway" after it also replaces a text that the list shows '
@@ -220,12 +221,16 @@ REMOTE_ERRORS = {
     'unavailable': 'the screen changed, the area is at its end, or the phone could not do this; view it again (anyway '
                    'works beside a clock, timer or progress bar, but not on an element whose own text or state changes). '
                    'add puts a text at the end; type needs anyway to replace a text that the list shows cut, and cannot '
-                   'replace the text of a field with more lines that Remote cannot select as a whole. home, apps '
-                   'and open need a session for the whole device, and open needs a package from apps',
+                   'replace the text of a field with more lines that Remote cannot select as a whole. No '
+                   'text goes in a password field',
     'paused': 'a screen outside the session is in front on the phone; ask the user to finish there or to return (in a '
               'session for the whole device, back and home also leave it)',
     'protected': 'the app does not allow pictures of this screen; the user must do this step',
     'expired': 'the phone did not take the request in time; check the session',
+    'open': 'open needs a package from apps: Android settings, AKDBX, app stores and apps without an icon are not in the '
+            'session',
+    'unseen': 'Android took the text, but the field does not show it: the app can have changed, sent or dropped it. View '
+              'the screen before you type again',
     'uncertain': 'the phone took the request but sent no result; view the screen before you try again',
 }
 
@@ -268,7 +273,10 @@ def _remote_reply(request, code, key):
 
 
 def _remote(args, request):
-    code, op, values = parse_code(args.code), args.op, args.values
+    code, op, values = parse_code(args.code), args.op, list(args.values)
+    if '--' in values:
+        # The first one only says that no option follows.
+        values.remove('--')
     if code is None or not DEVICE.fullmatch(code):
         raise AndroidError('use the 32-digit device code shown by AKDBX Remote')
     least, most = REMOTE_VALUES[op]
@@ -279,7 +287,7 @@ def _remote(args, request):
             print(json.dumps(dict(ok=True, id=values[0], state=_remote_state(request, code, values[0]))))
             return 0
         result = _remote_request(request, code, 'status')
-        print(json.dumps({name: result[name] for name in ('ok', 'online', 'busy', 'seconds_left')}))
+        print(json.dumps({name: result[name] for name in ('ok', 'online', 'whole_device', 'busy', 'seconds_left')}))
         return 0
     text = values.pop(1) if op in ('type', 'add') else None
     if text == '-':
@@ -296,8 +304,12 @@ def _remote(args, request):
     deadline = time.monotonic() + android_remote.REQUEST_SECONDS + 5
     while (state := _remote_state(request, code, key)) == 'pending' and time.monotonic() < deadline:
         time.sleep(0.2)
+    if state == 'unseen':
+        print(json.dumps(dict(ok=True, id=key, state=state, note=REMOTE_ERRORS[state])))
+        return 0
     if state != 'performed':
-        print(json.dumps(dict(ok=False, id=key, state=state, error=REMOTE_ERRORS.get(state, 'no result yet'))))
+        error = REMOTE_ERRORS.get('open' if (op, state) == ('open', 'unavailable') else state, 'no result yet')
+        print(json.dumps(dict(ok=False, id=key, state=state, error=error)))
         return 1
     reply = _remote_reply(request, code, key) if op in ('view', 'apps') else {}
     print(json.dumps(dict(ok=True, id=key, state=state, **reply)))

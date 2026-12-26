@@ -27,7 +27,7 @@ MAX_APPS = 1000
 MAX_TEXT = 4000
 # A part stays below the local socket's message limit after JSON escapes its quotes.
 PART = 24_000
-RESULTS = {'performed', 'unavailable', 'paused', 'protected'}
+RESULTS = {'performed', 'unseen', 'unavailable', 'paused', 'protected'}
 USAGE = ('use view, tap REF [anyway], type or add REF TEXT [anyway] (at most 4000 characters), enter REF [anyway], '
          'scroll REF forward|back, back, home, apps, open PACKAGE or status [ID]')
 STATES = RESULTS | {'pending', 'expired', 'uncertain'}
@@ -76,7 +76,7 @@ def _screen(key, screen):
     elements = []
     for number, item in enumerate(screen['elements'], 1):
         text, box = item['text'], item['box']
-        uses = {use: item[use] for use in ('tap', 'scroll', 'type', 'cut')}
+        uses = {use: item[use] for use in ('tap', 'scroll', 'type', 'empty', 'cut')}
         if (any(type(use) is not bool for use in uses.values())
                 or not isinstance(text, str) or len(text) > (MAX_TEXT if uses['type'] else 200)
                 or len(box) != 4 or any(type(edge) is not int or not 0 <= edge <= 4096 for edge in box)):
@@ -91,7 +91,7 @@ class Assistance:
         self.session = ''
         self.expires = self.contact = self.deadline = self.screen_until = 0
         self.pending = {}
-        self.sent = False
+        self.sent = self.whole = False
         self.receipts = {}
         self.screen = ('', '')
 
@@ -114,16 +114,17 @@ class Assistance:
             self.screen = ('', '')
 
     def awaits_screen(self, now):
-        """Only then may the phone send a body as large as a screen."""
+        """Only then may the phone send a body as large as a screen, or as a long list of apps."""
         self._tick(now)
-        return self.sent and self.pending.get('op') == 'view'
+        return self.sent and self.pending.get('op') in ('view', 'apps')
 
     def control(self, request, now):
         """The local CLI: status, the parts of a screen, or one new request for the phone."""
         self._tick(now)
         op, value, ref, text = (request.get(name) for name in ('op', 'value', 'ref', 'text'))
         if op == 'status' and value is None:
-            return dict(ok=True, online=bool(self.session), busy=bool(self.pending),
+            return dict(ok=True, online=bool(self.session), whole_device=bool(self.session) and self.whole,
+                        busy=bool(self.pending),
                         seconds_left=max(0, int(self.expires - now)) if self.session else 0)
         if op == 'status':
             state = self.receipts.get(value) if isinstance(value, str) else None
@@ -140,6 +141,8 @@ class Assistance:
             return _refuse(USAGE)
         if not self.session:
             return _refuse('no session: ask the user to start one in AKDBX Remote and allow it')
+        if op in ('home', 'open', 'apps') and not self.whole:
+            return _refuse('the user allowed one app: home, apps and open need a session for the whole device')
         if self.pending:
             return _refuse('another request is in progress')
         key = secrets.token_hex(16)
@@ -158,7 +161,7 @@ class Assistance:
         if kind == 'remote-start':
             # The app holds one session: a new one means that the last one is gone.
             self._end()
-            self.session = secrets.token_hex(16)
+            self.session, self.whole = secrets.token_hex(16), request.get('whole') is True
             self.expires, self.contact = now + SESSION_SECONDS, now + CONTACT_SECONDS
             return dict(ok=True, session=self.session, seconds=SESSION_SECONDS)
         if not self.session or request.get('session') != self.session:

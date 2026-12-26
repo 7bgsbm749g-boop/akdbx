@@ -11,10 +11,15 @@ internal fun isPasswordType(type: Int) = type and (InputType.TYPE_MASK_CLASS or 
     InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
     InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
 
+internal val Node.isSecret get() = isPassword || isPasswordType(inputType)
+
+/** The text of a field. Android can give the hint of an empty field as its text. */
+internal val Node.ownText get() = text?.takeUnless { isShowingHintText } ?: ""
+
 /** An element the agent may refer to, as it was when the agent saw it. */
 internal class Element(
     val node: Node, val text: String, val state: List<Any>, val box: Rect, val tap: Boolean, val scroll: Boolean, val type: Boolean,
-    val cut: Boolean)
+    val empty: Boolean, val cut: Boolean)
 
 /**
  * What an app's active window shows, and which parts of its picture to cover.
@@ -62,7 +67,8 @@ internal class Screen(
         // can be too large for the broker.
         val text = full.take(if (type && full.length > 200 && long++ < 10) 4000 else 200)
         if (tap || scroll || type || visible && text.isNotEmpty() && text !in within) {
-            if (elements.size < LIMIT) elements += Element(node, text, state, box, tap, scroll, type, text != full)
+            if (elements.size < LIMIT) elements += Element(node, text, state, box, tap, scroll, type,
+                type && node.ownText.isBlank(), text != full)
             else truncated = true
         }
         // Android does not tell a label or a button in a password field from a part that shows a character.
@@ -84,7 +90,7 @@ internal class Screen(
     private fun readable(node: Node) = node.packageName == app && !node.isAccessibilityDataSensitive
 
     private fun isPassword(node: Node): Boolean {
-        if (node.isPassword || isPasswordType(node.inputType)) passwords += node
+        if (node.isSecret) passwords += node
         return node in passwords
     }
 

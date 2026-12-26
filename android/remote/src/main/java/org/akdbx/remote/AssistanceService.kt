@@ -70,7 +70,6 @@ class AssistanceService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) { session?.inFront() }
 
-    /** True while the keyboard composes a word at the cursor: a web page then leaves Enter to the keyboard. */
     private var composing = false
 
     override fun onCreateInputMethod() = object : InputMethod(this) {
@@ -213,6 +212,8 @@ class AssistanceService : AccessibilityService() {
         private fun run(key: String, request: JSONObject) {
             clearCache()
             val root = inFront()
+            // The phone can be locked since the last look.
+            if (session !== this) return
             val op = request.getString("op")
             fun done(done: Boolean) = finish(key, if (done) "performed" else "unavailable")
             if (!scope.whole && op in setOf("home", "open", "apps")) return done(false)
@@ -237,17 +238,7 @@ class AssistanceService : AccessibilityService() {
             if (op in setOf("type", "add", "enter")) {
                 // The agent does not know the text that is cut, so it cannot put it back.
                 if (!element.type || !same || op == "type" && element.cut && value != "anyway") return done(false)
-                val text = request.optString("text")
-                var moved = false
-                return write(key, element.node, text.takeIf { op == "type" }) {
-                    // Only a text ends the word. An empty one would delete a selection, and can move the cursor of a web editor.
-                    if (op == "enter" && composing) it.commitText("", 1, null)
-                    when {
-                        op == "type" -> replace(element.node, it, text)
-                        op == "enter" && action(it) -> true
-                        else -> atEnd(element.node, it, text.takeIf { op == "add" }, moved).also { moved = true }
-                    }
-                }
+                return write(key, element.node, Typing(op, request.optString("text")))
             }
             done(when (op) {
                 "tap" -> element.tap && same && element.node.performAction(Node.ACTION_CLICK)
@@ -264,11 +255,10 @@ class AssistanceService : AccessibilityService() {
         }
 
         /**
-         * Gives [node] the focus and runs [edit] through the connection that a keyboard has to it, so that the app takes this
-         * as typing of the owner. Android gives the connection some time after the focus. If [edit] gives null, it runs again.
-         * If no connection comes, a field that takes [setText] gets [whole].
+         * Gives [node] the focus and does the steps of [typing] through the connection that a keyboard has to it, so that the
+         * app takes this as typing of the owner. Android gives the connection some time after the focus.
          */
-        private fun write(key: String, node: Node, whole: String?, tries: Int = 10, edit: (InputMethod.AccessibilityInputConnection) -> Boolean?) {
+        private fun write(key: String, node: Node, typing: Typing, tries: Int = 10) {
             val root = inFront()
             if (session !== this) return
             // A field in a web view keeps its own focus when another field of the app gets the keyboard, and Android's cache
@@ -276,78 +266,62 @@ class AssistanceService : AccessibilityService() {
             setCacheEnabled(false)
             val focus = root?.findFocus(Node.FOCUS_INPUT)
             setCacheEnabled(true)
-            val field = inputMethod?.currentInputConnection?.takeIf {
-                inputMethod?.currentInputEditorInfo?.packageName == node.packageName && node.refresh() && node.isFocused &&
-                    focus != null && (focus == node || !focus.isEditable) && it.getSurroundingText(1, 1, 0) != null
+            val there = node.refresh()
+            val info = inputMethod?.currentInputEditorInfo?.takeIf { it.packageName == node.packageName && node.isFocused }
+            // Some apps and web pages tell only the keyboard that a field is for a password.
+            val secret = isPasswordType(info?.inputType ?: 0)
+            val connection = inputMethod?.currentInputConnection?.takeIf {
+                there && info != null && !secret && focus != null && node.isIn(focus) && it.getSurroundingText(1, 1, 0) != null
             }
-            val done = when {
-                field != null -> edit(field)
-                tries > 0 -> null
-                // After a change of app, Firefox can have no focus or connection for its pages. It still takes a whole text.
-                else -> whole != null && root?.windowId == node.windowId && node.refresh() && setText(node, whole)
+            val field = TextField(node, connection, info)
+            // Android tells about a composed word in a message of its own. It came with the text that was read above.
+            handler.post {
+                // A late text would go in after the agent looked at the screen again.
+                if (key != last || SystemClock.elapsedRealtime() > taken + 30_000) return@post
+                val result = runCatching {
+                    when {
+                        typing.sent -> typing.seen(field)
+                        node.isSecret || node.isFocused && !typing.same(field) -> "unavailable"
+                        connection != null -> typing.step(field)
+                        tries > 0 -> null
+                        // After a change of app, Firefox can have no focus or connection for its pages. It still takes a whole text.
+                        there && !secret && root?.windowId == node.windowId -> typing.whole(field)
+                        else -> "unavailable"
+                    }
+                }.getOrElse { typing.failed }
+                if (result != null || tries <= 0 && !typing.sent) return@post finish(key, result ?: "unavailable")
+                // The app's view first, then the field: Firefox needs both, and some toolkits take the focus only from a tap.
+                if (connection == null && !typing.sent && tries > 8)
+                    node.performAction(if (tries == 10) Node.ACTION_FOCUS else Node.ACTION_CLICK)
+                handler.postDelayed({
+                    runCatching { write(key, node, typing, tries - 1) }.onFailure { finish(key, typing.failed) }
+                }, 300)
             }
-            if (done != null || tries <= 0) return finish(key, if (done == true) "performed" else "unavailable")
-            // The app's view first, then the field: Firefox needs both, and some toolkits take the focus only from a tap.
-            if (field == null && tries > 8) node.performAction(if (tries == 10) Node.ACTION_FOCUS else Node.ACTION_CLICK)
-            handler.postDelayed({
-                runCatching { write(key, node, whole, tries - 1, edit) }.onFailure { finish(key, "unavailable") }
-            }, 300)
         }
 
-        /** Puts [text] in place of everything in the field, as one edit: an app can fill a field that becomes empty. */
-        private fun replace(node: Node, field: InputMethod.AccessibilityInputConnection, text: String): Boolean {
-            field.performContextMenuAction(android.R.id.selectAll)
-            val all = field.getSurroundingText(1, MAX_FIELD, 0)
-            // The text after the selection does not count: a web editor can report its placeholder there.
-            if (all?.selectionStart == 0 && (all.selectionEnd > 0 || all.text.empty)) {
-                field.commitText(text, 1, null)
-                return true
+        /** True when [focus] is this field, or a view that has it inside, which then does not tell the field. */
+        private fun Node.isIn(focus: Node) =
+            this == focus || !focus.isEditable && generateSequence(parent) { it.parent }.take(500).any { it == focus }
+
+        private inner class TextField(
+            private val node: Node, private val connection: InputMethod.AccessibilityInputConnection?, private val info: EditorInfo?
+        ) : Field {
+            override val text get() = node.ownText
+            override val multiLine get() = node.isMultiLine
+            override val composing get() = this@AssistanceService.composing
+            override val action get() = info?.let { actionOf(it.imeOptions, it.actionLabel, it.actionId) }
+            override fun around() = connection?.getSurroundingText(MAX_FIELD, MAX_FIELD, 0)
+                ?.let { Around(it.text, it.selectionStart, it.selectionEnd, it.offset) }
+            override fun selectAll() { connection?.performContextMenuAction(android.R.id.selectAll) }
+            override fun select(place: Int) { connection?.setSelection(place, place) }
+            override fun commit(text: String) { connection?.commitText(text, 1, null) }
+            override fun press(key: Int, with: Int) {
+                for (press in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) connection?.sendKeyEvent(KeyEvent(0, 0, press, key, 0, with))
             }
-            // Some fields move or refuse a selection. In Chrome, a web editor changes with this action, but its page gets no event.
-            return setText(node, text)
-        }
-
-        /** An empty web editor, and an empty line in one, can report line breaks and characters without a width. */
-        private val CharSequence.empty get() = all { it in "\n\u200B\uFEFF" }
-
-        private fun setText(node: Node, text: String) = !node.isMultiLine && node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
-            putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        })
-
-        private fun press(field: InputMethod.AccessibilityInputConnection, key: Int, with: Int = 0) {
-            for (press in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) field.sendKeyEvent(KeyEvent(0, 0, press, key, 0, with))
-        }
-
-        /**
-         * Puts [text] at the end, or presses Enter there without one. The key Ctrl+End goes to the end: a selection of
-         * everything would tell where the end is, but some web editors do not hear when it ends, and the next text or key
-         * then replaces the whole document. A web editor hears the new place of the cursor some time later, so [moved] is
-         * for the next try. Only line breaks and characters without a width can follow the cursor: editors put these in
-         * empty lines and can keep the cursor before them. Then Enter needs no move, which a terminal would take as input.
-         */
-        private fun atEnd(node: Node, field: InputMethod.AccessibilityInputConnection, text: String?, moved: Boolean): Boolean? {
-            val now = field.getSurroundingText(MAX_FIELD, MAX_FIELD, 0) ?: return false
-            // The text of the node leaves out a placeholder, which Slate has after the cursor. Chrome can also give no text there
-            // for an editor that has some, so it counts only after the move.
-            val last = now.selectionStart == now.selectionEnd && (moved && node.text?.empty == true || now.text.drop(now.selectionEnd).empty)
-            when {
-                last && text != null && moved -> field.commitText(text, 1, null)
-                last && text == null -> press(field, KeyEvent.KEYCODE_ENTER)
-                else -> {
-                    // Jetpack Compose and a field with one line in Firefox do not know Ctrl+End.
-                    if (moved) (maxOf(now.offset, 0) + now.text.length).let { field.setSelection(it, it) }
-                    else press(field, KeyEvent.KEYCODE_MOVE_END, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
-                    return null
-                }
-            }
-            return true
-        }
-
-        /** The action at the end of a keyboard, such as Search. A field's own action for it does not tell the app which one it is. */
-        private fun action(field: InputMethod.AccessibilityInputConnection): Boolean {
-            val options = inputMethod?.currentInputEditorInfo?.imeOptions ?: return false
-            val action = options and (EditorInfo.IME_MASK_ACTION or EditorInfo.IME_FLAG_NO_ENTER_ACTION)
-            return (action in EditorInfo.IME_ACTION_GO..EditorInfo.IME_ACTION_PREVIOUS).also { if (it) field.performEditorAction(action) }
+            override fun perform(action: Int) { connection?.performEditorAction(action) }
+            override fun set(text: String) = node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            })
         }
 
         private fun view(key: String, root: Node) {
@@ -404,7 +378,7 @@ class AssistanceService : AccessibilityService() {
                 .put("image", Base64.getEncoder().encodeToString(bytes))
                 .put("elements", JSONArray(screen.elements.map {
                     JSONObject().put("text", it.text).put("tap", it.tap).put("scroll", it.scroll)
-                        .put("type", it.type).put("cut", it.cut).put("box", JSONArray(listOf(
+                        .put("type", it.type).put("empty", it.empty).put("cut", it.cut).put("box", JSONArray(listOf(
                         edge(it.box.left - window.left, small.width), edge(it.box.top - window.top, small.height),
                         edge(it.box.right - window.left, small.width), edge(it.box.bottom - window.top, small.height))))
                 }))

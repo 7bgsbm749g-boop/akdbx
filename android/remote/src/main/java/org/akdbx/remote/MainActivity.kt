@@ -186,7 +186,7 @@ class MainActivity : Activity() {
             else "The session pauses while another app is in front.")
         text("Select Stop in the bar at the top of the screen, or lock the phone, to end the session.")
         button("Allow session") {
-            work("Starting session…", { broker.call(JSONObject().put("kind", "remote-start")) }) { result ->
+            work("Starting session…", { broker.call(JSONObject().put("kind", "remote-start").put("whole", scope.whole)) }) { result ->
                 val service = AssistanceService.current
                 result.fold({ reply ->
                     val session = reply.getString("session")
