@@ -42,6 +42,9 @@ def _webview_page_arg(args, caps):
     return page
 
 COMMAND = 'android'
+# The actions of `remote`, with the least and the most values of each.
+REMOTE_VALUES = dict(status=(0, 1), view=(0, 0), tap=(1, 2), type=(2, 3), add=(2, 3), enter=(1, 2), scroll=(2, 2),
+                     back=(0, 0), home=(0, 0), apps=(0, 0), open=(1, 1))
 FILL_ERROR = re.compile(r"(autofill (not started|outcome uncertain|failed)|vault locked|identity record|card record"
                         r"|passwordless record|captured secret record|save outcome uncertain|request failed"
                         r"|mode must|unknown or expired handle|invalid handle|fill budget reached"
@@ -76,14 +79,18 @@ def add_parser(commands):
     pair.add_argument('--group', action='append', default=[], metavar='PATH',
                       help='allow only entries in this vault group and its subgroups, e.g. Internet/Shopping '
                            '(repeatable)')
-    sub.add_parser('remote-pair', help='pair AKDBX Remote, which shows an app to the agent; no vault access'
+    sub.add_parser('remote-pair', help='pair AKDBX Remote, which shows a phone to the agent; no vault access'
                    ).add_argument('code', help='the 32-digit device code shown by AKDBX Remote')
-    remote = sub.add_parser('remote', help='view, tap and scroll in the app of a session allowed on the phone')
+    remote = sub.add_parser('remote', help='see and use an app or the whole device in a session allowed on the phone')
     remote.add_argument('code', help='the 32-digit device code shown by AKDBX Remote')
-    remote.add_argument('op', choices=['status', 'view', 'tap', 'scroll'])
-    remote.add_argument('values', nargs='*', metavar='VALUE',
-                        help='tap: an element REF of the last view, then "anyway" if only a clock or timer changed; '
-                             'scroll: a REF, then forward or back; status: an optional request ID')
+    remote.add_argument('op', choices=REMOTE_VALUES)
+    # A text can start with a dash.
+    remote.add_argument('values', nargs=argparse.REMAINDER, metavar='VALUE',
+                        help='tap or enter: an element REF of the last view, then "anyway" if only a clock or timer '
+                             'changed; type: a REF, then the plain text that replaces the content of the field, or - to '
+                             'read it from standard input ("anyway" after it also replaces a text that the list shows '
+                             'cut); add: the same, for a text at the end of the content; scroll: a REF, then forward or '
+                             'back; open: a package name from apps; status: an optional request ID')
     sub.add_parser('unpair', help='revoke Android provider or Remote access').add_argument('code')
     sub.add_parser('pairing-status', help='check active Android provider rights and pending approval').add_argument('code')
     sub.add_parser('devices', help='list configured devices and whether each is reachable')
@@ -211,11 +218,20 @@ def pairing_status(request, code):
 
 PAIRING_URL = re.compile(r'https://[a-zA-Z0-9.\[\]:-]+/android/pair[?]token=[a-zA-Z0-9_-]{43}')
 REMOTE_ERRORS = {
-    'unavailable': 'the screen changed, the area is at its end, or the phone could not do this; view it again (tap REF '
-                   'anyway works beside a clock, timer or progress bar, but not on an element whose own text or state changes)',
-    'paused': 'another app is in front on the phone; ask the user to return to the app of the session',
+    'unavailable': 'the screen changed, the area is at its end, or the phone could not do this; view it again (anyway '
+                   'works beside a clock, timer or progress bar, but not on an element whose own text or state changes). '
+                   'add puts a text at the end; type needs anyway to replace a text that the list shows cut, and cannot '
+                   'replace the text of a field with more lines that Remote cannot select as a whole. No '
+                   'text goes in a password field, or in a field for which the app asks for a password keyboard, as '
+                   'some apps do in a search or number field: ask the user to fill it',
+    'paused': 'a screen outside the session is in front on the phone; ask the user to finish there or to return (in a '
+              'session for the whole device, back and home also leave it)',
     'protected': 'the app does not allow pictures of this screen; the user must do this step',
     'expired': 'the phone did not take the request in time; check the session',
+    'open': 'open needs a package from apps: Android settings, AKDBX, app stores and apps without an icon are not in the '
+            'session',
+    'unseen': 'Android took the text, but the field does not show it: the app can have changed, sent or dropped it. View '
+              'the screen before you type again',
     'uncertain': 'the phone took the request but sent no result; view the screen before you try again',
 }
 
@@ -239,49 +255,65 @@ class _Pictures(relay.PrivateFolder):
     error = AndroidError
 
 
-def _remote_screen(request, code, key):
-    """Save the picture in akdbx's own private folder, in place of the last one; return its path and the elements."""
+def _remote_reply(request, code, key):
+    """What the phone sent. The picture goes to akdbx's own private folder, in place of the last one."""
     parts, total = [], 1
     while len(parts) < total:
         result = _remote_request(request, code, 'screen', value=key, part=len(parts))
         total = result['parts']
         parts.append(result['data'])
-    screen = json.loads(''.join(parts))
+    reply = json.loads(''.join(parts))
+    if 'image' not in reply:
+        return reply
     folder, name = _Pictures(relay.default_directory().with_name('remote')), f'{code}.jpg'
     try:
-        folder._write(name, base64.b64decode(screen.pop('image'), validate=True))
+        folder._write(name, base64.b64decode(reply.pop('image'), validate=True))
     except OSError as exc:
         raise AndroidError(f'the picture could not be saved in {folder.directory} ({exc.strerror or exc})') from None
-    return dict(image=str(folder.directory / name), **screen)
+    return dict(image=str(folder.directory / name), **reply)
 
 
 def _remote(args, request):
-    code, op, values = parse_code(args.code), args.op, args.values
+    code, op, values = parse_code(args.code), args.op, list(args.values)
+    if '--' in values:
+        # The first one only says that no option follows.
+        values.remove('--')
     if code is None or not DEVICE.fullmatch(code):
         raise AndroidError('use the 32-digit device code shown by AKDBX Remote')
-    least, most = dict(status=(0, 1), view=(0, 0), tap=(1, 2), scroll=(2, 2))[op]
+    least, most = REMOTE_VALUES[op]
     if not least <= len(values) <= most:
-        raise AndroidError('use view, tap REF [anyway], scroll REF forward|back or status [ID]')
+        raise AndroidError(android_remote.USAGE)
     if op == 'status':
         if values:
             print(json.dumps(dict(ok=True, id=values[0], state=_remote_state(request, code, values[0]))))
             return 0
         result = _remote_request(request, code, 'status')
-        print(json.dumps({name: result[name] for name in ('ok', 'online', 'busy', 'seconds_left')}))
+        print(json.dumps({name: result[name] for name in ('ok', 'online', 'whole_device', 'busy', 'seconds_left')}))
         return 0
-    ref, value = (*values, None, None)[:2]
-    key = _remote_request(request, code, op, value=value, ref=ref).get('id')
+    text = values.pop(1) if op in ('type', 'add') else None
+    if text == '-':
+        try:
+            # Windows PowerShell can put a byte order mark before the text.
+            text = sys.stdin.buffer.read().decode('utf-8-sig').removesuffix('\n').removesuffix('\r')
+        except UnicodeDecodeError:
+            raise AndroidError('the text must be UTF-8') from None
+    ref, value = (None, *values) if op == 'open' else (*values, None, None)[:2]
+    key = _remote_request(request, code, op, value=value, ref=ref, text=text).get('id')
     if not isinstance(key, str) or not android_remote.ID.fullmatch(key):
         raise AndroidError('invalid Remote result')
     # The broker settles each request within this time, also when the phone is gone.
     deadline = time.monotonic() + android_remote.REQUEST_SECONDS + 5
     while (state := _remote_state(request, code, key)) == 'pending' and time.monotonic() < deadline:
         time.sleep(0.2)
+    if state == 'unseen':
+        print(json.dumps(dict(ok=True, id=key, state=state, note=REMOTE_ERRORS[state])))
+        return 0
     if state != 'performed':
-        print(json.dumps(dict(ok=False, id=key, state=state, error=REMOTE_ERRORS.get(state, 'no result yet'))))
+        error = REMOTE_ERRORS.get('open' if (op, state) == ('open', 'unavailable') else state, 'no result yet')
+        print(json.dumps(dict(ok=False, id=key, state=state, error=error)))
         return 1
-    screen = _remote_screen(request, code, key) if op == 'view' else {}
-    print(json.dumps(dict(ok=True, id=key, state=state, **screen)))
+    reply = _remote_reply(request, code, key) if op in ('view', 'apps') else {}
+    print(json.dumps(dict(ok=True, id=key, state=state, **reply)))
     return 0
 
 
