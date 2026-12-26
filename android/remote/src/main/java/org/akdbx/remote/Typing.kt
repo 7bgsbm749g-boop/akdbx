@@ -8,8 +8,8 @@ internal class Around(val text: CharSequence, val start: Int, val end: Int, val 
 
 /** A text field with the focus, through the connection that a keyboard has to it. */
 internal interface Field {
-    /** The text in the data of the screen: without a placeholder, but some time late. */
-    val text: CharSequence
+    /** The text in the data of the screen: without a placeholder, but some time late. Null when the app gives none. */
+    val text: CharSequence?
     val multiLine: Boolean
     /** True while the keyboard composes a word at the cursor. */
     val composing: Boolean
@@ -29,7 +29,7 @@ internal interface Field {
 private val CharSequence.empty get() = all { it in "\n\u200B\uFEFF" }
 
 /** For a comparison: an app can change the spaces and the line breaks of a text. */
-private fun CharSequence.bare() = filterNot { it.isWhitespace() || it in "\u200B\uFEFF" }.toString()
+private fun CharSequence?.bare() = (this ?: "").filterNot { it.isWhitespace() || it in "\u200B\uFEFF" }.toString()
 
 /** The key of a keyboard as Android's own one chooses it: the app can give it a label and an [id] of its own. */
 internal fun actionOf(options: Int, label: CharSequence?, id: Int): Int? = when {
@@ -41,6 +41,7 @@ internal fun actionOf(options: Int, label: CharSequence?, id: Int): Int? = when 
 /** One `type`, `add` or `enter` of the agent. [step] and [seen] give its result, or null to look again some time later. */
 internal class Typing(private val op: String, private val text: String) {
     private var first: String? = null
+    private var focused = false
     private var looked = false
     private var moved = false
     private var before = ""
@@ -52,12 +53,13 @@ internal class Typing(private val op: String, private val text: String) {
     val failed get() = if (sent) "unseen" else "unavailable"
 
     /**
-     * False when the text of a field with the focus changed while it waited for the connection: `type` would replace a text
-     * that the agent did not see. A field can change its text when it gets the focus, as the address bar of Chrome does.
+     * False when the text of the field changed while it waited for the connection: `type` would replace a text that the agent
+     * did not see. A field can change its text when it gets the focus, as the address bar of Chrome does.
      */
-    fun same(field: Field): Boolean {
+    fun same(field: Field, focus: Boolean): Boolean {
         val now = field.text.bare()
-        if (first == null) first = now
+        if (first == null || focus && !focused) first = now
+        focused = focused || focus
         return op != "type" || now.isEmpty() || now == first
     }
 
@@ -86,10 +88,7 @@ internal class Typing(private val op: String, private val text: String) {
         field.selectAll()
         val all = field.around()
         // The text after the selection does not count: a web editor can report its placeholder there.
-        if (all?.start == 0 && (all.end > 0 || all.text.empty)) {
-            put(field, all)
-            return seen(field)
-        }
+        if (all?.start == 0 && (all.end > 0 || all.text.empty)) return put(field, all)
         // Some fields move or refuse a selection. In Chrome, a web editor changes with this action, but its page gets no event.
         return whole(field)
     }
@@ -99,13 +98,15 @@ internal class Typing(private val op: String, private val text: String) {
         before = field.text.bare()
         if (op != "type" || field.multiLine || !field.set(text)) return "unavailable"
         sent = true
-        return seen(field)
+        return null
     }
 
-    private fun put(field: Field, now: Around) {
+    /** An app can refuse the text a short time after the field took it, so the first look comes with the next step. */
+    private fun put(field: Field, now: Around): String? {
         before = now.text.take(now.end).bare()
         field.commit(text)
         sent = true
+        return null
     }
 
     /**
@@ -120,13 +121,10 @@ internal class Typing(private val op: String, private val text: String) {
         val rest = now.text.drop(now.end).let { if (moved) it.removePrefix("\uFFFC") else it }
         // The field's own text leaves out a placeholder, which Slate has after the cursor. Chrome can also give no text there
         // for an editor that has some, so it counts only after the move.
-        val last = now.start == now.end && (rest.empty || moved && field.text.empty)
+        val last = now.start == now.end && (rest.empty || moved && field.text?.empty == true)
         when {
             last && op == "enter" -> return enter(field, now) { field.press(KeyEvent.KEYCODE_ENTER) }
-            last && moved -> {
-                put(field, now)
-                return seen(field)
-            }
+            last && moved -> return put(field, now)
             // Jetpack Compose and a field with one line in Firefox do not know Ctrl+End.
             moved -> field.select(maxOf(now.offset, 0) + now.text.length)
             else -> field.press(KeyEvent.KEYCODE_MOVE_END, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
@@ -142,7 +140,10 @@ internal class Typing(private val op: String, private val text: String) {
         val now = (field.around()?.let { it.text.take(it.start) } ?: field.text).bare()
         val new = text.bare()
         return when {
-            new.isEmpty() || now.endsWith(new) && (now != before || op == "type" && now == new) -> "performed"
+            // Some apps set the text that they changed, and the cursor is then before it.
+            op == "type" && (now == new || field.text.bare() == new) -> "performed"
+            // Spaces and line breaks do not count, so this does not notice when only these are missing.
+            if (new.isEmpty()) op == "add" else now.endsWith(new) && now != before -> "performed"
             looks++ < 3 -> null
             else -> failed
         }

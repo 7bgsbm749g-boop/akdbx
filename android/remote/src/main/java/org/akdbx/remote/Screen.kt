@@ -11,10 +11,18 @@ internal fun isPasswordType(type: Int) = type and (InputType.TYPE_MASK_CLASS or 
     InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
     InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
 
+/**
+ * True when an app tells the keyboard that a field is for a password, as Chrome does for one that the page shows as text.
+ * With NO_SUGGESTIONS, a visible password is only a field without suggestions: Flutter sets both.
+ */
+internal fun isPasswordForKeyboard(type: Int) = isPasswordType(type) &&
+    type and (InputType.TYPE_MASK_VARIATION or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) !=
+    (InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+
 internal val Node.isSecret get() = isPassword || isPasswordType(inputType)
 
 /** The text of a field. Android can give the hint of an empty field as its text. */
-internal val Node.ownText get() = text?.takeUnless { isShowingHintText } ?: ""
+internal val Node.ownText: CharSequence? get() = if (isShowingHintText) "" else text
 
 /** An element the agent may refer to, as it was when the agent saw it. */
 internal class Element(
@@ -68,7 +76,7 @@ internal class Screen(
         val text = full.take(if (type && full.length > 200 && long++ < 10) 4000 else 200)
         if (tap || scroll || type || visible && text.isNotEmpty() && text !in within) {
             if (elements.size < LIMIT) elements += Element(node, text, state, box, tap, scroll, type,
-                type && node.ownText.isBlank(), text != full)
+                type && node.ownText.isNullOrBlank(), text != full)
             else truncated = true
         }
         // Android does not tell a label or a button in a password field from a part that shows a character.

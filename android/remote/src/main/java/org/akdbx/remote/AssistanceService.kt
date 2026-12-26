@@ -268,34 +268,34 @@ class AssistanceService : AccessibilityService() {
             setCacheEnabled(true)
             val there = node.refresh()
             val info = inputMethod?.currentInputEditorInfo?.takeIf { it.packageName == node.packageName && node.isFocused }
-            // Some apps and web pages tell only the keyboard that a field is for a password.
-            val secret = isPasswordType(info?.inputType ?: 0)
+            val secret = isPasswordForKeyboard(info?.inputType ?: 0)
             val connection = inputMethod?.currentInputConnection?.takeIf {
                 there && info != null && !secret && focus != null && node.isIn(focus) && it.getSurroundingText(1, 1, 0) != null
             }
             val field = TextField(node, connection, info)
             // Android tells about a composed word in a message of its own. It came with the text that was read above.
             handler.post {
-                // A late text would go in after the agent looked at the screen again.
-                if (key != last || SystemClock.elapsedRealtime() > taken + 30_000) return@post
-                val result = runCatching {
-                    when {
+                // The broker gives the result up 30 seconds after the agent asked. A later text would go in after the agent
+                // looked at the screen again.
+                if (key != last || SystemClock.elapsedRealtime() > taken + 20_000) return@post
+                runCatching {
+                    val result = when {
                         typing.sent -> typing.seen(field)
-                        node.isSecret || node.isFocused && !typing.same(field) -> "unavailable"
+                        node.isSecret || !typing.same(field, node.isFocused) -> "unavailable"
                         connection != null -> typing.step(field)
                         tries > 0 -> null
                         // After a change of app, Firefox can have no focus or connection for its pages. It still takes a whole text.
                         there && !secret && root?.windowId == node.windowId -> typing.whole(field)
                         else -> "unavailable"
                     }
-                }.getOrElse { typing.failed }
-                if (result != null || tries <= 0 && !typing.sent) return@post finish(key, result ?: "unavailable")
-                // The app's view first, then the field: Firefox needs both, and some toolkits take the focus only from a tap.
-                if (connection == null && !typing.sent && tries > 8)
-                    node.performAction(if (tries == 10) Node.ACTION_FOCUS else Node.ACTION_CLICK)
-                handler.postDelayed({
-                    runCatching { write(key, node, typing, tries - 1) }.onFailure { finish(key, typing.failed) }
-                }, 300)
+                    if (result != null || tries <= 0 && !typing.sent) return@post finish(key, result ?: "unavailable")
+                    // The app's view first, then the field: Firefox needs both, and some toolkits take the focus only from a tap.
+                    if (connection == null && !typing.sent && tries > 8)
+                        node.performAction(if (tries == 10) Node.ACTION_FOCUS else Node.ACTION_CLICK)
+                    handler.postDelayed({
+                        runCatching { write(key, node, typing, tries - 1) }.onFailure { finish(key, typing.failed) }
+                    }, 300)
+                }.onFailure { finish(key, typing.failed) }
             }
         }
 

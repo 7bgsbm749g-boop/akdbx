@@ -205,7 +205,8 @@ a chat, `enter` can send the message, so send all lines with one `type` there, a
 the text before you send it.
 
 Other accounts on the computer can see the arguments of a running command, so send a
-private text through standard input, as UTF-8, with `-` in place of the text.
+private text through standard input, as UTF-8, with `-` in place of the text. The first
+`--` among the values is not a part of the text.
 
 `enter` presses the last key of the on-screen keyboard, such as Search, Send, Next or a
 key that the app defines. In a field without such a key it presses Enter at the end of
@@ -218,11 +219,11 @@ into the empty line where the cursor is when only empty lines follow it. The tex
 `add` can also go to the end of the last line with text.
 
 A code editor on a web page can hold more text than the list shows, also when `cut` is
-false. `type` can then replace all of its text, put the new text at the cursor, or not
-reach the document. `add` puts the text at the real end. `enter` breaks the line at the
-cursor when the editor shows Android no text after it. In a terminal on a web page, use
-`type` and then `enter`: `add` also sends the key Ctrl+End, which a program there can
-take as input.
+false or `empty` is true. `type` can then replace all of its text, put the new text at
+the cursor, or not reach the document. `add` puts the text at the real end. `enter`
+breaks the line at the cursor when the editor shows Android no text after it. In a
+terminal on a web page, use `type` and then `enter`: `add` also sends the key Ctrl+End,
+which a program there can take as input.
 
 `type`, `add` and `enter` give the field the focus, with a tap in it when the app needs
 one, and act as the keyboard does.
@@ -233,10 +234,11 @@ Android does not say if the page would notice the new text.
 
 After `type` and `add`, Remote looks for the text in the field. The answer is `unseen`
 when the field does not show it: the app can have changed, cut or sent the text, or
-dropped it, as an empty Slate editor in Firefox does. A terminal or a code editor on a
-web page can answer `unseen` for a text that arrived. When a part of the text is
-selected on a slow page, a web editor can replace that part with the text of `add` or a
-new line. View the screen before you type again.
+dropped it, as an empty Slate editor in Firefox does. Remote does not notice when only
+spaces or line breaks are missing. A terminal or a code editor on a web page can answer
+`unseen` for a text that arrived. When a part of the text is selected on a slow page, a
+web editor can replace that part with the text of `add` or a new line. View the screen
+before you type again.
 
 After a change of app, Firefox can stop taking text on a page until the user touches the
 field. `type` still works there, but not in a text area. If `add`, `enter` or a text area

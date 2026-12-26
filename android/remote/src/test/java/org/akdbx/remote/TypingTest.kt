@@ -1,5 +1,6 @@
 package org.akdbx.remote
 
+import android.text.InputType
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import org.junit.Assert.assertEquals
@@ -14,12 +15,17 @@ private class Editor(
     override val multiLine: Boolean = true, override var composing: Boolean = false, override val action: Int? = null,
     private val selects: Boolean = true, private val knowsEnd: Boolean = true, private val placeholder: Boolean = false,
     private val sets: Boolean = true, private val keeps: (String) -> String = { it }, private val late: Int = 0,
-    private val completes: String = ""
+    private val completes: String = "", private val rejects: Boolean = false, private val cursorFirst: Boolean = false,
+    private val hidesText: Boolean = false
 ) : Field {
     val did = mutableListOf<String>()
     private var waiting = 0
     private var shown = content
-    override val text get() = shown
+    private val old = content
+    override val text get() = shown.takeUnless { hidesText }
+
+    /** Time goes by. An app can set its old text again some milliseconds after a new one. */
+    fun later() { if (rejects && "commit" in did) { content = old; shown = old; start = old.length; end = start } }
 
     override fun around(): Around {
         if (waiting > 0 && --waiting == 0) shown = content
@@ -31,9 +37,8 @@ private class Editor(
     override fun commit(text: String) {
         did += "commit"
         composing = false
-        if (text.isEmpty()) return
         content = content.replaceRange(start, end, keeps(text))
-        start += keeps(text).length
+        start = if (cursorFirst) 0 else start + keeps(text).length
         end = start
         content += completes
         end += completes.length
@@ -58,7 +63,10 @@ private class Editor(
 class TypingTest {
     private fun run(op: String, field: Editor, text: String = "", steps: Int = 10): String? {
         val typing = Typing(op, text)
-        repeat(steps) { (if (typing.sent) typing.seen(field) else typing.step(field))?.let { return it } }
+        repeat(steps) {
+            (if (typing.sent) typing.seen(field) else typing.step(field))?.let { return it }
+            field.later()
+        }
         return null
     }
 
@@ -96,8 +104,10 @@ class TypingTest {
     @Test
     fun `without a connection only type works, in a field with one line`() {
         for ((op, lines, result) in listOf(Triple("type", false, "performed"), Triple("type", true, "unavailable"),
-            Triple("add", false, "unavailable"), Triple("enter", false, "unavailable")))
-            assertEquals(result, Typing(op, "new").whole(Editor("old", multiLine = lines)))
+            Triple("add", false, "unavailable"), Triple("enter", false, "unavailable"))) {
+            val field = Editor("old", multiLine = lines)
+            assertEquals(result, Typing(op, "new").run { whole(field) ?: seen(field) })
+        }
     }
 
     @Test
@@ -120,6 +130,9 @@ class TypingTest {
             assertEquals("old", field.content)
             assertFalse(field.did.any { it == "commit" || it.startsWith("enter") })
         }
+        // Only an empty text says that a placeholder follows, not a missing one.
+        assertNull(run("add", Editor("", tail = "x", hidesText = true), "new"))
+        assertEquals("performed", run("add", Editor("", tail = "x"), "new"))
     }
 
     @Test
@@ -191,7 +204,15 @@ class TypingTest {
         // An address bar completes the text and selects what it added.
         assertEquals("performed", run("type", Editor("old", completes = ".org"), "example"))
         assertEquals("performed", run("type", Editor("old"), ""))
+        assertEquals("unseen", run("type", Editor("25", keeps = { "0.00" }), ""))
         assertEquals("performed", run("add", Editor("old"), "\n"))
+        // Some apps set the text that they formatted, and the cursor is then before it.
+        assertEquals("performed", run("type", Editor("old", cursorFirst = true), "new"))
+    }
+
+    @Test
+    fun `a text that the app takes back is unseen`() {
+        for (op in listOf("type", "add")) assertEquals("unseen", run(op, Editor("12", rejects = true), "x"))
     }
 
     @Test
@@ -201,14 +222,28 @@ class TypingTest {
 
     @Test
     fun `type does not replace a text that changed while it waited`() {
-        val typing = Typing("type", "new")
-        val field = Editor("the address")
-        assertTrue(typing.same(field))
-        assertTrue(typing.same(field))
-        field.commit(" of the owner")
-        assertFalse(typing.same(field))
-        assertTrue(Typing("add", "new").run { same(Editor("a")) && same(Editor("b")) })
-        assertTrue(Typing("type", "new").run { same(Editor("a hint")) && same(Editor("")) })
+        for (focus in listOf(false, true)) {
+            val typing = Typing("type", "new")
+            val field = Editor("the address")
+            repeat(2) { assertTrue(typing.same(field, focus)) }
+            field.commit(" of the owner")
+            assertFalse(typing.same(field, focus))
+        }
+        // A field can change its text when it gets the focus.
+        assertTrue(Typing("type", "new").run { same(Editor("a.org"), false) && same(Editor("https://a.org"), true) })
+        assertTrue(Typing("type", "new").run { same(Editor("a hint"), true) && same(Editor(""), true) })
+        assertTrue(Typing("add", "new").run { same(Editor("a"), true) && same(Editor("b"), true) })
+    }
+
+    @Test
+    fun `a field without suggestions is not a password field`() {
+        val text = InputType.TYPE_CLASS_TEXT
+        val visible = text or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        for (type in listOf(visible, text or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            text or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)) assertTrue(isPasswordForKeyboard(type))
+        for (more in listOf(0, InputType.TYPE_TEXT_FLAG_MULTI_LINE, InputType.TYPE_TEXT_FLAG_CAP_SENTENCES))
+            assertFalse(isPasswordForKeyboard(visible or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or more))
     }
 
     @Test
