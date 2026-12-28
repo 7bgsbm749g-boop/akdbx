@@ -135,6 +135,31 @@ def navigate(cdp, session, address):
     wait_for(cdp, session, "document.readyState === 'complete' && document.title === 'AKDBX: Unlock vault'")
 
 
+def test_background_drift_redraws_at_most_five_times_a_second(synthetic_chromium, portal_lab):
+    _, _, cdp, session, _, _ = synthetic_chromium
+    navigate(cdp, session, portal_lab[0])
+    # Each new position of a light redraws the blurred sheet above it, so count the positions in two
+    # seconds of animation time, at the start and at the fastest part, and compare the two lights.
+    changes = cdp.evaluate("""(() => {
+      const lights = [...document.querySelectorAll('.light')];
+      const animations = lights.map(light => light.getAnimations()[0]);
+      animations.forEach(animation => animation.pause());
+      return [0, 11000].map(start => lights.map((light, i) => {
+        const at = []; let last = null;
+        for (let t = start + 5; t < start + 2000; t += 10) {
+          animations[i].currentTime = t;
+          const now = getComputedStyle(light).transform;
+          if (last !== null && now !== last) at.push(t);
+          last = now;
+        }
+        return at;
+      }));
+    })()""", session)
+    for first, second in changes:
+        assert 1 <= len(first) <= 10
+        assert first == second  # The lights move together, so they share each redraw.
+
+
 @pytest.mark.parametrize('reduced', [False, True])
 def test_unlock_visibility_pending_failure_and_success(synthetic_chromium, portal_lab, tmp_path, reduced):
     _, _, cdp, session, _, _ = synthetic_chromium
