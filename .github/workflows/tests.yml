@@ -509,7 +509,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The release install job also checks macOS when the release has a macOS change.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
