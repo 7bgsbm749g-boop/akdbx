@@ -978,6 +978,9 @@ capability checks and recovery. In short:
   0.31.0+): you get one `password` reference and the commit needs one fill.
   The field's origin must be the entry's main URL origin or one of its
   `additional_urls` (needs `generated_additional_urls: true`, 0.31.2+).
+  If the commit refuses with `state: "pending"` because the entry changed, the
+  site has the new password and the broker still holds it: do not reset again,
+  run the commit once more with `--as-new-entry` (0.106.0+).
 - **User-chosen password:** `create-entry` or `update-password` return a private
   page where the user types it. With `blank_entry_protocol: 1`, run `create-entry`
   without options when the user should also enter the account details and choose

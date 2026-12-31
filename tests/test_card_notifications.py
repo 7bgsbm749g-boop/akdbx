@@ -97,7 +97,7 @@ def test_terminal_form_results_resume_waiter(deployed, events, result):
         assert broker.dispatch(dict(action='cancel-write', write_handle=handle))['state'] == result
     elif result == 'failed':
         with broker._vault_lock:
-            broker.writes.invalidate_revision()
+            broker.writes.entry_saved()
     else:
         # Exercise the real one-shot deadline, not a polling job.
         manager.status(receipt['subscription_id'], cancel=True)

@@ -723,7 +723,7 @@ def test_selection_invalid_after_same_metadata_revision(device):
     assert d.approve(d.pair(passwords=True)) == 200
     request = dict(kind='password', origin=WEB)
     selection = d.call(**request)['choices'][0]['selection']
-    d.broker.writes.invalidate_revision()
+    d.broker.writes.entry_saved()
     assert d.call(**request, selection=selection) == mobile.DENIED
 
 

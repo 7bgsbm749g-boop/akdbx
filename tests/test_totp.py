@@ -184,7 +184,7 @@ def test_private_post_rechecks_revision_after_reading_body(deployed, monkeypatch
         values = original(value, *args, **kwargs)
         if 'confirmed' in values:
             with broker._vault_lock:
-                broker.writes.invalidate_revision()
+                broker.writes.entry_saved()
         return values
 
     monkeypatch.setattr(web_unlock, 'parse_qs', invalidate_during_body_parse)
@@ -216,7 +216,7 @@ def test_setup_refuses_stale_cancelled_expired_or_changed_vault(deployed, reason
     elif reason == 'expire':
         broker.clock = lambda: math.inf
     elif reason == 'stale':
-        broker.writes.invalidate_revision()
+        broker.writes.entry_saved()
     elif reason == 'external':
         vault = reopened(path)
         vault.find_entries(title='Unrelated', first=True).notes = 'synthetic external change'

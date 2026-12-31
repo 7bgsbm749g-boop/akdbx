@@ -11,7 +11,7 @@ Password fills also require integer `password_fill_protocol: 1`,
 - `update-password SEARCH_HANDLE --title TITLE --username ACCOUNT --url SITE --group GROUP`
 - `generate-password SEARCH_HANDLE --title TITLE --username ACCOUNT --url SITE --group GROUP [--length 24] [--symbols '!@#$%*-_+=?'] [--single-field]`
 - `fill-generated --target-url VERIFIED_RESET_URL --target TARGET_FROM_FRESH_PIN -- SINGLE_USE_FILL_HANDLE`
-- `commit-password --site-accepted -- WRITE_HANDLE`
+- `commit-password --site-accepted [--as-new-entry] -- WRITE_HANDLE`
 - `write-status -- WRITE_HANDLE`
 - `cancel-write -- WRITE_HANDLE`
 - `subscribe-write WRITE_HANDLE --webhook-url-file FILE` (0.53.0): one event when a private page has a result
@@ -41,6 +41,15 @@ entry's main URL origin or, from 0.31.2 (status `generated_additional_urls:
 true`), one of its exact additional URL origins; a new entry has only its main
 URL. The pinned field document must have exactly the target origin.
 No operation exports, shows, logs or copies passwords.
+
+From 0.106.0 (status `generated_as_new_entry: true`), a generated password that is
+already set on its site survives other saves in the vault. The commit checks again
+that its own entry, with all its fields, and its group are unchanged, and that the
+same account was not added in the meantime. If so, it saves; if not, it saves nothing
+and keeps the password for about five minutes, and `commit-password --site-accepted
+--as-new-entry` saves it as a new entry in the same group, titled `TITLE (new
+password)`. A private page of another write still ends with each save, and a lock, a
+merge and a change of the file by another program still end every pending write.
 
 Writes expire after five minutes and vanish on restart. Site rejection requires
 cancellation, not a vault overwrite. Saves serialize against fills/searches,

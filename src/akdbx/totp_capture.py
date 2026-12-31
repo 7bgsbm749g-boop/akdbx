@@ -134,7 +134,7 @@ class TotpCaptures:
         broker.vault = broker.vault._akdbx_store.commit(
             broker.vault, lambda candidate: mutate(selected(candidate)),
             verify_candidate=lambda candidate: verify(selected(candidate), password))
-        broker.writes.invalidate_revision()
+        broker.writes.entry_saved()
 
     # ---- capture -------------------------------------------------------
     def capture(self, request, ready):

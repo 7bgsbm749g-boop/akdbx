@@ -278,7 +278,7 @@ class SecretCaptures:
             return dict(ok=False, error='secret save failed; vault update not confirmed')
         finally:
             value = password = None
-        broker.writes.invalidate_revision()
+        broker.writes.entry_saved()
         saved = selected(broker.vault)
         length = len(saved.get_custom_property(field))
         return dict(ok=True, state='saved', created=create, field=field, length=length,

@@ -714,6 +714,9 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument('write_handle')
         if name == 'commit-password':
             command.add_argument('--site-accepted', action='store_true', required=True)
+            command.add_argument('--as-new-entry', action='store_true',
+                                 help='after a commit that was refused because the entry changed: save the filled '
+                                      'password as a new entry in the same group (broker 0.106.0+)')
     generated = commands.add_parser('fill-generated', help='fill a single-use generated password reference into a verified focused field')
     generated.add_argument('handle')
     generated.add_argument('--target-url', required=True, help='independently verified reset site URL')
@@ -1632,6 +1635,9 @@ def _command(args, *, blank_entry: bool) -> int:
         payload['write_handle'] = args.write_handle
         if args.command == 'commit-password':
             payload['site_accepted'] = args.site_accepted
+            if args.as_new_entry:
+                # Older brokers never see the option unless they report it.
+                payload['as_new_entry'] = True
     elif args.command in {'fill-generated', 'fill-totp'}:
         payload.update(handle=args.handle, target_url=args.target_url, start_deadline=time.monotonic() + FILL_START_TIMEOUT)
         if args.command == 'fill-totp' and args.pending:
@@ -1730,6 +1736,12 @@ def _command(args, *, blank_entry: bool) -> int:
                                    expected_unlock_origin=args.unlock_origin)
             if capabilities.get('ok') is not True or capabilities.get('generated_single_field') is not True:
                 print(json.dumps({'ok': False, 'error': 'broker lacks generated single-field support; require broker 0.31.0 or newer; generation not sent'}))
+                return 1
+        if args.command == 'commit-password' and args.as_new_entry:
+            capabilities = request(args.socket, {'action': 'ping'}, broker_uid=args.broker_uid,
+                                   expected_unlock_origin=args.unlock_origin)
+            if capabilities.get('ok') is not True or capabilities.get('generated_as_new_entry') is not True:
+                print(json.dumps({'ok': False, 'error': 'broker lacks --as-new-entry; require broker 0.106.0 or newer; commit not sent'}))
                 return 1
         # Older shape brokers accept arbitrary field names and can return
         # labels containing a date. Check before any browser handoff.
