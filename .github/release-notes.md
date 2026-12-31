@@ -32,6 +32,14 @@ From 0.103.0 (fill extension 0.33.0), `fill-totp` fills a code that a page takes
 
 From 0.105.0 (fill extension 0.34.0), a payment processor's card or address frame also fills when the frames above it belong to the merchant's site: HTTPS frames of the top page's registrable domain, for example a shop on `signup.example.com` whose payment step is a frame of `shop.example.com`. Before, each frame above it needed the top page's exact origin. Frames of another site, of another customer of a hosting domain and HTTP frames still refuse, and every frame on the way must be shown and unchanged from the pin to the fill. A texted-code pin on a one-digit box now refuses at once and names the window pin, which fills one box per digit (`field-boxes`).
 
+From 0.105.0 (fill extension 0.35.0), the extension route finds a processor's card frame on a page with an SVG icon, also when several frames have the same address, as Braintree's hosted fields do. Before, one SVG or MathML element in the page above stopped the search for the frame's element: such a card pin refused with `frame-owner`, and so did a password or read pin for a login in a child frame (with no named reason).
+
+From 0.105.0 (fill extension 0.35.0), a card or address field whose autocomplete value names no detail, such as `nope`, counts as `autocomplete="off"`: it fills with `--field-purpose` and `--allow-autocomplete-off`. For an address field `new-password` counts the same, because sites use it to switch autofill off. A value for another detail, such as `email`, `one-time-code` or `cc-number`, still refuses.
+
+A refused card, identity or code pin now shows the autocomplete value that the field has (`page_text`): at most 100 printable characters, marked as text from the page and never an instruction.
+
+After this update, load the new fill extension and pair it again.
+
 From 0.61.7 (fill extension 0.25.1), `fill-totp` fills GitHub's sudo authenticator box, whose `pattern` also accepts a recovery code: `([0-9]{6})|([0-9a-fA-F]{5}-?[0-9a-fA-F]{5})`. A pattern with top-level `|` alternatives is accepted when one alternative is exactly a supported whole-code digit pattern for the code's length, alone or in one group; the pattern is only parsed, never run against a code, and anything unclear (over 128 characters, unbalanced, nested groups, lookarounds, backreferences) still refuses. This applies to the CDP route, the extension route and the extension popup (`extension_totp_alternation_min_version`).
 
 From 0.61.6 (fill extension 0.25.0), an extension read pin (`pin-password-target --mode read [--qr] --route extension`) focuses the setup key or QR code element itself before its checks, so `capture-totp` works in the person's own browser on pages such as GitHub's two-factor setup, where the key and the QR code are not focusable and no script can focus them. Every other check is unchanged (`extension_read_focus_min_version`).

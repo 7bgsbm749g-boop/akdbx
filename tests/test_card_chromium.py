@@ -802,7 +802,7 @@ def test_tel_national_requires_a_distinct_pin_and_delivers_only_national_digits(
     fixture = load(Path(__file__).parent / 'page_shapes' / 'identity-tel-national.json')
     evaluate(chrome, 'document.body.innerHTML = ' + json.dumps(render(fixture['shape'])) + ';s2.focus()')
     assert capture(chrome, **fixture['request'])['reasons'] == ['token-conflict']
-    assert shape_pin(chrome, fixture['request']) == reasons.refusal('token-conflict', 'identity fill')
+    assert shape_pin(chrome, fixture['request'])['reason'] == 'token-conflict'
     request = dict(kind='identity', field='tel-national', selector='#s2')
     assert capture(chrome, **request)['reasons'] == []
     override = dict(request, field_purpose='tel-national', allow_autocomplete_off=True)
@@ -1263,6 +1263,79 @@ def test_tel_national_checks_the_exact_token_type_and_digits_in_the_content_scri
     run('phone.maxLength = 10')
     assert run("write('7000000000')") == 'filled'
     assert run("phone.value === '7000000000' && document.getElementById('other').value === ''")
+
+
+# The autofill names of the HTML standard, and words that sites use for the same details.
+DETAIL_VALUES = """name honorific-prefix given-name additional-name family-name honorific-suffix nickname username
+current-password one-time-code organization-title organization street-address address-line1 address-line2 address-line3
+address-level4 address-level3 address-level2 address-level1 country country-name postal-code cc-name cc-given-name
+cc-additional-name cc-family-name cc-number cc-exp cc-exp-month cc-exp-year cc-csc cc-type transaction-currency
+transaction-amount language bday bday-day bday-month bday-year sex url photo tel tel-country-code tel-national
+tel-area-code tel-local tel-extension email impp webauthn address city zip phone cvc password otp""".split()
+OFF_VALUES = ('nope', 'none', 'false', 'off nope', 'disabled', 'no-autofill', 'xq-17')
+
+
+def test_only_a_value_that_names_no_detail_counts_as_autocomplete_off(chrome):
+    from akdbx.field_rules import FIELD_RULES
+
+    def token(kind, field, value, attested=True, allow=True):
+        return evaluate(chrome, '(() => { const rules = ' + FIELD_RULES + ", el = document.createElement('input');"
+                        f"el.setAttribute('autocomplete', {json.dumps(value)});"
+                        f"return rules.purpose(el, {json.dumps(kind)}, {json.dumps(field)}, {json.dumps(attested)}, {json.dumps(allow)});"
+                        '})()')
+
+    for kind, field in (('identity', 'postal-code'), ('identity', 'address-level2'), ('card', 'cc-number')):
+        for value in OFF_VALUES:
+            assert token(kind, field, value) is None, (field, value)
+            # Both the purpose and the allow option, as for autocomplete=off.
+            assert token(kind, field, value, allow=False) == token(kind, field, value, attested=False) == 'token-off', value
+        for value in DETAIL_VALUES:
+            if value != field:
+                assert token(kind, field, value) == 'token-conflict', (field, value)
+    # Sites write new-password on a text field to switch autofill off; card data never goes to such a field.
+    assert token('identity', 'postal-code', 'new-password') is None
+    assert token('identity', 'postal-code', 'new-password', allow=False) == 'token-off'
+    assert token('card', 'cc-number', 'new-password') == 'token-conflict'
+    assert token('identity', 'tel-national', 'nope') == 'token-off'
+    assert token('username', None, 'nope') == 'token-conflict'
+
+
+@pytest.mark.parametrize('kind,field', [('identity', 'address-line1'), ('card', 'cc-number')])
+def test_a_value_that_names_no_detail_pins_with_its_purpose_and_a_refusal_shows_the_value(chrome, kind, field):
+    """The same result over CDP and in the extension's content script."""
+    evaluate(chrome, "document.body.innerHTML = '<form><input id=line placeholder=\"Address *\"></form>'")
+    run, manager = content_world(chrome), getattr(chrome.broker, kind + '_targets')
+    allowed = dict(field_purpose=field, allow_autocomplete_off=True)
+
+    def both(value, options):
+        evaluate(chrome, f"line.setAttribute('autocomplete', {json.dumps(value)}); line.focus()")
+        arguments = json.dumps([kind, dict(selector='#line', field=field, **options), chrome.url, chrome.url, False])
+        held = run(f'globalThis.__akdbxContent.pin(...{arguments})')
+        answer = chrome.broker.dispatch(dict(action=f'pin-{kind}-target', **{kind + '_protocol': 1}, page_id=chrome.page,
+                                             frame_id=chrome.frame, top_url=chrome.url, frame_url=chrome.url,
+                                             field=field, selector='#line', **options))
+        assert (held is not None) is answer['ok'], (value, held, answer)
+        if answer['ok']:
+            run(f'globalThis.__akdbxContent.release({json.dumps(held)})')
+            manager._close(manager.consume(answer['target']))
+            return None, None
+        found = run(f'globalThis.__akdbxContent.diagnose(...{arguments})')[0]
+        assert reasons.split(found) == (answer['reason'], answer.get('page_text')), (value, found, answer)
+        assert reasons.valid_refusal(answer, kind + ' fill')
+        return answer['reason'], answer.get('page_text')
+
+    for value in ('nope', 'off nope', 'off'):
+        assert both(value, allowed) == (None, None)
+        assert both(value, dict(field_purpose=field))[0] == 'token-off'
+    assert both('new-password', allowed) == ((None, None) if kind == 'identity' else
+                                             ('token-conflict', 'autocomplete=new-password'))
+    for value in ('one-time-code', 'email', 'city'):
+        assert both(value, allowed) == ('token-conflict', 'autocomplete=' + value)
+    assert both('nope', {}) == ('token-off', 'autocomplete=nope')
+    assert both('off', {}) == ('token-off', None)
+    # Bounded, printable, and one line.
+    reason, text = both('email\n\u202e<b> "x" ' + 'y' * 300, allowed)
+    assert reason == 'token-conflict' and text.startswith('autocomplete=email?<b> "x" y') and len(text) == 100
 
 
 @pytest.mark.parametrize('kind,field,selector,change,reason', [
@@ -1898,9 +1971,9 @@ def hintless_pin(chrome, page, selector, field, **changes):
     return pin(chrome, field, selector, top_url=page.url, frame_url=page.url, frame_id=page.frame, **changes)
 
 
-def refused(reason):
+def refused(reason, page_text=None):
     """A card pin refused before any entry was read, with its named reason."""
-    return reasons.refusal(reason, 'card fill')
+    return reasons.refusal(reason, 'card fill', page_text)
 
 
 @pytest.mark.parametrize('field,selector,expected', [
@@ -1920,8 +1993,10 @@ def test_a_card_field_without_a_hint_fills_only_with_its_purpose(chrome, field, 
 def test_a_card_purpose_never_overrides_another_hint_or_off(chrome):
     page = hintless(chrome)
     # A hint for another detail, or with a section the card grammar refuses, still refuses.
-    assert hintless_pin(chrome, page, '#conflict', 'cc-number', field_purpose='cc-number') == refused('token-conflict')
-    assert hintless_pin(chrome, page, '#sub-hint', 'cc-number', field_purpose='cc-number') == refused('token-conflict')
+    for selector in ('#conflict', '#sub-hint'):
+        value = evaluate(chrome, f'document.querySelector("{selector}").getAttribute("autocomplete")')
+        assert hintless_pin(chrome, page, selector, 'cc-number', field_purpose='cc-number') == refused(
+            'token-conflict', 'autocomplete=' + value)
     # A purpose for another field, or one that is not a card detail, refuses.
     assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-number', field_purpose='cc-csc') == failure()
     assert hintless_pin(chrome, page, '#pidlInput_accountToken', 'cc-number', field_purpose='postal-code') == failure()

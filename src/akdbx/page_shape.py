@@ -21,7 +21,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from . import browser_slots, card_hit_test, card_processor
+from . import browser_slots, card_hit_test, card_processor, reasons
 from .field_rules import DIAGNOSE, IDENTITY_FIELDS
 from .identities import BDAY_FIELDS
 
@@ -289,7 +289,8 @@ def capture(cards, request):
                                        request.get('allow_autocomplete_off', False), digit])
             if not isinstance(diagnosed, list):
                 raise ShapeError()
-            diagnosed = [r for r in diagnosed if isinstance(r, str)]
+            # Codes only: a shape holds no text of the page beyond its own fields.
+            diagnosed = [code for code, _ in map(reasons.split, diagnosed) if code]
             # The page cannot see a closed shadow root; the pins see it over CDP (0.69.0).
             if (kind in ('card', 'identity', 'code') and not (CHANGED | NO_FIELD) & set(diagnosed)
                     and _closed_root(cdp, session, context, request['selector'])):

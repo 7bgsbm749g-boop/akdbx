@@ -802,6 +802,9 @@
       ? dom.openOrClosedShadowRoot(el) : el.openOrClosedShadowRoot;
   }
 
+  // The prototype's getter: a control named "namespaceURI" hides the property of its form.
+  const namespaceOf = Object.getOwnPropertyDescriptor(Element.prototype, "namespaceURI").get;
+
   // Every open or closed shadow root of this document; null when the page is too large.
   function shadowRoots(doc = document) {
     const found = [];
@@ -811,6 +814,8 @@
       const root = pending.pop();
       for (const el of root.querySelectorAll("*")) {
         if (++seen > MAX_NODES) return null;
+        // Only HTML elements host shadow roots: chrome.dom throws for an SVG or MathML element.
+        if (namespaceOf.call(el) !== "http://www.w3.org/1999/xhtml") continue;
         const shadow = shadowRootOf(el);
         if (shadow === undefined) return null;  // An unavailable closed-root check refuses the pin.
         if (shadow) {

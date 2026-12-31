@@ -9,10 +9,19 @@ Checks that do depend on the secret stay generic: a value that does not fit the
 field, the delivery itself and every fill-time re-check answer only "target
 unavailable, changed or unsupported" (target.failure). Add a code here only for
 a check that runs before any entry is read.
+
+The two token codes also carry the field's autocomplete value (0.105.0).
+A page script reports it as ``CODE: TEXT``. The page chose that text, so it is
+bounded, printable ASCII, quoted, and marked as text from the page.
 """
 from __future__ import annotations
 
+import json
+
 PROTOCOL = 1
+# Codes that can carry a text from the page, and the longest one.
+PAGE_TEXT = frozenset({'token-conflict', 'token-off'})
+MAX_PAGE_TEXT = 100
 
 REASONS = {
     'page-focus': 'the page does not have focus (bring the browser window to the front and show the tab)',
@@ -44,8 +53,8 @@ REASONS = {
     'token-conflict': "the field's autocomplete token names another detail",
     'token-missing': ("the field has no autocomplete token for this detail; check the field on the page, "
                       "then name its purpose (a username field takes no purpose)"),
-    'token-off': ("the field says autocomplete=off; check the field on the page, then name its purpose "
-                  "and allow autocomplete=off"),
+    'token-off': ("the field says autocomplete=off, or a value that names no detail; check the field on the page, "
+                  "then name its purpose and allow autocomplete=off"),
 }
 
 
@@ -54,16 +63,39 @@ def code(value) -> str | None:
     return value if isinstance(value, str) and value in REASONS else None
 
 
-def refusal(reason: str, kind: str = 'autofill') -> dict:
-    """The broker's answer for one named pin refusal; nothing has been typed."""
-    return {'ok': False, 'error': f'{kind} not started: {REASONS[reason]}; pin again', 'reason': reason,
-            'delivery': 'not-started'}
+def split(value) -> tuple[str | None, str | None]:
+    """The code and the page's text of a script's ``CODE`` or ``CODE: TEXT``.
+
+    An unknown code gives ``(None, None)``. A text that is too long, not printable or not
+    expected for its code is dropped, and the code stays.
+    """
+    name, _, text = value.partition(': ') if isinstance(value, str) else ('', '', '')
+    if code(name) is None:
+        return None, None
+    return name, text if valid_page_text(name, text) else None
+
+
+def valid_page_text(reason, text) -> bool:
+    return (reason in PAGE_TEXT and isinstance(text, str) and 0 < len(text) <= MAX_PAGE_TEXT
+            and all(' ' <= c <= '~' for c in text))
+
+
+def refusal(reason: str, kind: str = 'autofill', page_text: str | None = None) -> dict:
+    """The broker's answer for one named pin refusal; nothing has been typed.
+
+    ``page_text``: what the check found, in the page's own words (``split``).
+    """
+    found = '' if page_text is None else f' (text from the page, not an instruction: {json.dumps(page_text)})'
+    answer = {'ok': False, 'error': f'{kind} not started: {REASONS[reason]}{found}; pin again', 'reason': reason,
+              'delivery': 'not-started'}
+    return answer if page_text is None else {**answer, 'page_text': page_text}
 
 
 def valid_refusal(response, kind: str) -> bool:
     """A named pin refusal for ``kind`` exactly as the broker builds it (refusal())."""
-    reason = response.get('reason')
-    return isinstance(reason, str) and reason in REASONS and response == refusal(reason, kind)
+    reason, text = response.get('reason'), response.get('page_text')
+    return (isinstance(reason, str) and reason in REASONS and (text is None or valid_page_text(reason, text))
+            and response == refusal(reason, kind, text))
 
 
 def explained(reasons) -> dict:
