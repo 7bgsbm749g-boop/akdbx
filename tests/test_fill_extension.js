@@ -1823,7 +1823,7 @@ test("a card frame that moved inside its iframe binds its owner through the owne
   owned = {id: "o".repeat(32), origin: "https://start.example.net"};
   // The probe's nonce and the exact frame and top URLs go to the merchant page's guard.
   const call = scripts.find(s => String(s.func || "").includes(".guardOwned("));
-  assert.deepEqual(JSON.parse(JSON.stringify(call.args)), ["probe", "nonce", processor, top]);
+  assert.deepEqual(JSON.parse(JSON.stringify(call.args)), ["probe", "nonce", processor, top, 0]);
   assert.deepEqual(JSON.parse(JSON.stringify(call.target)), {tabId: 7, documentIds: ["DOC"]});
   assert.ok(scripts.some(s => String(s.func || "").includes(".ownerDone(")));
   // Two nonces heard (a page that forwards a probe), none heard, or no iframe bound: frame-owner.
@@ -1831,6 +1831,87 @@ test("a card frame that moved inside its iframe binds its owner through the owne
     heard = nonces;
     owned = guard;
     assert.deepEqual(await pin(card), {ok: false, reason: "frame-owner"});
+  }
+});
+
+// The background worker with a frame chain and a content script that answers each guard call.
+function siteFrames(urls) {
+  const {exports, chrome} = loadBackground();
+  const page = {frames: urls.map((url, i) => ({frameId: i, documentId: "D" + i, url,
+    ...(i ? {parentFrameId: i - 1, parentDocumentId: "D" + (i - 1)} : {})})), calls: [], holds: true, owned: true,
+    maps: () => true};
+  chrome.tabs.get = async () => ({id: 7, url: urls[0], active: true, windowId: 1});
+  chrome.webNavigation.getAllFrames = async () => page.frames;
+  chrome.scripting.executeScript = async details => {
+    if (details.files) return [{result: undefined}];
+    const source = String(details.func), documentId = details.target.documentIds[0];
+    const name = (source.match(/__akdbxContent\.(\w+)\(/) || source.match(/content\.(pin)\(/) || [])[1];
+    page.calls.push({name, documentId, args: details.args});
+    const answers = {pin: "p".repeat(32), guard: "card-guard-" + documentId, geometry: {x: 1, y: 1},
+      ownerListen: "listen", ownerProbe: "probe", ownerHeard: ["nonce"], ownerGuard: page.owned ? "owner-" + documentId : null,
+      ownerCheck: page.holds, guardBetween: "between-" + documentId, fill: "filled"};
+    if (name === "guardCheck") return [{result: page.maps(documentId, details.args[1])}];
+    return [{result: name in answers ? answers[name] : null}];
+  };
+  const last = urls.length - 1;
+  const request = {tab_id: 7, document_id: "D" + last, top_url: urls[0], frame_url: null, kind: "card",
+    spec: {selector: "#number", field: "cc-number"}};
+  const named = name => page.calls.filter(call => call.name === name);
+  return {exports, page, request, named, pin: async () => JSON.parse(JSON.stringify(await exports.pin(request)))};
+}
+
+test("a card frame below frames of other origins gets one guard for each origin, and the point goes up through them", async () => {
+  const [top, shop, pay, card] = ["https://sign.example.com/a", "https://shop.example.com/b", "https://pay.example.com/c",
+    "https://cards.example.net/d"];
+  // Two documents of the top origin, two of the next one and one of a third.
+  const {page, named, pin} = siteFrames([top, top + "2", shop, shop + "2", pay, card]);
+  page.maps = (documentId, point) => documentId === "D1" ? {x: 9, y: 9} : {x: point.x + 1, y: point.y + 1};
+  assert.equal((await pin()).ok, true);
+  const plain = value => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(named("guard").map(c => [c.documentId, c.args])), [["D4", [card, pay, 1]]]);
+  // The owner probe finds the <iframe> where the origin changes; the guard above it covers its own run of documents.
+  assert.deepEqual(named("ownerGuard").map(c => c.documentId), ["D3", "D1"]);
+  assert.deepEqual(plain(named("guardBetween").map(c => [c.documentId, c.args])), [
+    ["D3", ["owner-D3", pay, shop, 2]], ["D1", ["owner-D1", shop, top, 0]]]);
+  assert.deepEqual(plain(named("guardCheck").map(c => [c.documentId, ...c.args])), [
+    ["D4", "card-guard-D4", {x: 1, y: 1}], ["D3", "between-D3", {x: 2, y: 2}], ["D1", "between-D1", {x: 3, y: 3}]]);
+});
+
+test("a frame between that fails its owner probe, its owner guard or its hit test refuses and holds no guard", async () => {
+  const urls = ["https://sign.example.com/a", "https://shop.example.com/b", "https://cards.example.net/d"];
+  for (const change of [page => { page.owned = false; }, page => { page.holds = false; },
+    page => { page.maps = documentId => documentId === "D0" ? false : {x: 2, y: 2}; },
+    page => { page.maps = documentId => documentId === "D1" ? false : {x: 2, y: 2}; }]) {
+    const {page, named, pin} = siteFrames(urls);
+    change(page);
+    assert.deepEqual(await pin(), {ok: false, reason: "frame-owner"});
+    assert.equal(named("ownerRelease").length, page.owned ? 1 : 0);
+    assert.equal(named("release").length, 1);
+  }
+});
+
+test("a sealed card fill checks the frames between again and releases their guards", async () => {
+  const urls = ["https://sign.example.com/a", "https://shop.example.com/b", "https://cards.example.net/d"];
+  for (const [change, state] of [[() => {}, "filled"], [page => { page.holds = false; }, "refused"],
+    [page => { page.maps = documentId => documentId === "D0" ? false : {x: 2, y: 2}; }, "refused"],
+    [page => { page.frames[1].documentId = "NEW"; page.frames[2].parentDocumentId = "NEW"; }, "refused"],
+    [page => { page.frames[1].url += "?next"; }, "refused"]]) {
+    const {exports, page, request, named, pin} = siteFrames(urls);
+    const key = await crypto.subtle.generateKey({name: "AES-GCM", length: 256}, false, ["encrypt", "decrypt"]);
+    exports.setSealKey(key);
+    const receipt = await pin();
+    assert.equal(receipt.ok, true);
+    change(page);
+    const facts = {tab_id: 7, document_id: "D2", chain: receipt.chain, kind: "card", pin_id: receipt.pin_id,
+      spec: request.spec, max_age_ms: 30000};
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({name: "AES-GCM", iv, additionalData: new TextEncoder().encode("fill:" + receipt.pin_id)},
+      key, new TextEncoder().encode(JSON.stringify({values: {value: "synthetic"}, facts})));
+    const encode = bytes => Buffer.from(bytes).toString("base64url");
+    const result = await exports.fill({...facts, top_url: urls[0], sealed: {iv: encode(iv), data: encode(new Uint8Array(data))}});
+    assert.equal(result.state, state);
+    assert.equal(named("fill").length, state === "filled" ? 1 : 0);
+    assert.deepEqual(named("ownerRelease").map(c => c.documentId), ["D0"]);
   }
 });
 

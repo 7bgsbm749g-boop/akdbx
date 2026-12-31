@@ -66,7 +66,8 @@ is sealed with AES-256-GCM to the extension, so the native host relays only
 ciphertext. This adds `cryptography` as a runtime dependency. Origin
 and frame identity come from the browser, never from page content; cards go
 only to a frame of the merchant's own site or of a processor origin on the
-built-in list or the user's approved list, below frames of the top page's origin. On
+built-in list or the user's approved list, below frames of the top page's origin
+or, from fill extension 0.34.0, of its site. On
 Linux, Chromium-family hosts use the browser’s `NativeMessagingHosts` folder.
 Run `akdbx extension info` to see each location. From 0.49.0,
 `extension_host_browsers` in `status` lists the supported installer names. From 0.31.1 the Linux and macOS launcher names the folder

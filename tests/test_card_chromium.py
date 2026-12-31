@@ -26,8 +26,8 @@ from akdbx import cli, extension_host, reasons
 from test_cards import CARD
 from test_writes import deployed, template
 from test_target import isolated_x11
-from card_form_fixtures import (AMAZON_FRAME_PATH, AMAZON_FRAME_QUERY, AMAZON_POST_PATH, AMAZON_REDIRECT_PATH, HINTLESS,
-                                amazon_page)
+from card_form_fixtures import (AMAZON_FRAME_PATH, AMAZON_FRAME_QUERY, AMAZON_POST_PATH, AMAZON_REDIRECT_PATH,
+                                CHAIN_HOSTS, HINTLESS, amazon_page, chain_page)
 
 HTML = b'''<!doctype html><title>Synthetic card destination test</title>
 <style>input,select{display:block;width:230px;height:25px;margin:5px}</style>
@@ -164,6 +164,8 @@ def chrome(tmp_path, request):
             amazon = amazon_page(self.headers.get('Host'), self.path)
             if amazon is not None:
                 body = amazon
+            elif chain_page(self.path) is not None:
+                body = chain_page(self.path)
             elif self.path == '/hintless':
                 body = HINTLESS.encode()
             elif self.path == '/framed':
@@ -286,7 +288,7 @@ def chrome(tmp_path, request):
         ',MAP www.computop-paygate.com 127.0.0.1:' + str(server.server_port) +
         ',MAP js.stripe.com 127.0.0.1:' + str(server.server_port) +
         ',MAP checkout.stripe.com 127.0.0.1:' + str(server.server_port) +
-        ''.join(f',MAP {host} 127.0.0.1:{server.server_port}' for host in UNLISTED_HOSTS) +
+        ''.join(f',MAP {host} 127.0.0.1:{server.server_port}' for host in UNLISTED_HOSTS + CHAIN_HOSTS) +
         ',MAP login.example.test 127.0.0.1:' + str(server.server_port) +
         ''.join(f',MAP {host}.amazon.{domain} 127.0.0.1:{server.server_port}'
                 for host in ('www', 'apx-security') for domain in ('co.uk', 'com', 'de')),

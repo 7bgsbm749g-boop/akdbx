@@ -253,13 +253,25 @@ The table is data, kept short and reviewed: the origin that receives the card
 number decides, never the frame's path, so any page of a listed origin counts.
 Another host of the same company (`m.stripe.network`,
 `checkoutshopper-test.adyen.com`), a look-alike (`js.stripe.com.evil.test`),
-HTTP, another port and a user name in the URL refuse. Every frame between the
-top page and the card frame must have the top page's own origin: a listed
-frame below a frame of another site refuses. This is stricter than framed
-passwords: a frame of another origin of the same site between them refuses
-too, because the visibility check maps the field through each frame above it
-from the top page's own origin. An unlisted processor refuses until the user
-approves it (0.64.0, below). Do not look for another workaround.
+HTTP, another port and a user name in the URL refuse. An unlisted processor
+refuses until the user approves it (0.64.0, below). Do not look for another
+workaround.
+
+Every frame between the top page and the card frame must be the merchant's:
+
+- From 0.105.0, each one may have the top page's own origin or another HTTPS
+  origin of its site (rule 2 above). Example: the top page is
+  `signup.example.com`, the frame between is `shop.example.com`, and the card
+  form in it is the processor's. The extension route needs fill extension
+  0.34.0 or newer for such a page; the broker refuses an older one.
+- Before 0.105.0, each one must have the top page's own origin.
+- A frame of another site between them refuses (`frame-cross-site`), also when
+  the processor is listed or approved. So do a frame of another customer of a
+  hosting domain (`two.github.io` under `one.github.io`), an HTTP frame, and a
+  card frame of the top page's own origin below a frame of another origin.
+- Each frame on the way must show the next one: a hidden, clipped, rotated or
+  covered `<iframe>` refuses (`frame-owner`), and so does the fill when one of
+  them is replaced, loads another page or gets a `sandbox` attribute after the pin.
 
 ### The user's approved processors (0.64.0)
 

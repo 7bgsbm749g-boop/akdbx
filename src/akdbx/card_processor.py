@@ -14,20 +14,28 @@ No card values or keyboard here. A card field may be in a document of:
   list in the vault (``processor_list``), where only the user's approval on a
   private page with the master password adds an origin.
 
-Every frame between the top page and the card frame must have the top page's
-own origin: the merchant-side owner guard below reads each of them. Inside the
-frame, fields bind by their standard autocomplete token or the agent's field
-purpose, the same rule as in the merchant's own page; nothing depends on a
-vendor, a frame path or an input table.
+Every frame between the top page and the card frame must have the top page's own
+origin, or be another HTTPS document of the top page's own site under the rule of
+framed passwords (``password_frames.check_chain``: one registrable domain, no
+opaque origin). The merchant-side guard below reads each of those documents.
+Documents of one origin read each other, so one guard maps the field's point
+through all of them in one task. No document reads one of another origin, so
+each change of origin starts a guard of its own there, and only the point and the
+viewport size go from one guard to the next. Inside the card frame, fields bind by
+their standard autocomplete token or the agent's field purpose, the same rule as
+in the merchant's own page; nothing depends on a vendor, a frame path or an input
+table.
 """
 import hashlib
 import json
 import re
+from contextlib import contextmanager
 from importlib import resources
 from urllib.parse import urlsplit
 
-from . import card_hit_test
+from . import card_hit_test, password_frames
 from .public_suffix import registrable_domain
+from .target import Refusal, TargetError
 
 
 PROTOCOL = 1
@@ -42,9 +50,8 @@ def processor_origin(value):
     path, query, user name or trailing slash, lower case, port 443 omitted, a
     DNS host that is not an IP address and not a public suffix.
     """
-    from .password_frames import canonical_origin
     try:
-        if canonical_origin(value) != value:
+        if password_frames.canonical_origin(value) != value:
             return None
     except Exception:
         return None
@@ -258,8 +265,9 @@ def resolve_frame(cdp, session, request, error):
     pending = [cdp.call('Page.getFrameTree', session=session)['frameTree']]
     for _ in range(256):
         if not pending:
+            # An out-of-process frame. prove() then checks that it is in this tab.
             info = cdp.call('Target.getTargetInfo', {'targetId': request['frame_id']})['targetInfo']
-            if info.get('type') != 'iframe' or info.get('parentId') != request['page_id']:
+            if info.get('type') != 'iframe':
                 raise error('frame-changed')
             url = info.get('url')
             break
@@ -331,7 +339,14 @@ def frame_kind(top_url, frame_url, approved=()):
 # Executed on the actual iframe element in its merchant parent's isolated world.
 # Retain the owner element, parent, document and same-origin ancestor chain.
 # Only coordinates and booleans cross contexts; no card value enters this guard.
-GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false) {
+# `documents`: 0 maps the point to the tab's top page, whose URL is topURL. A number
+# maps it through that many documents of the iframe's own origin, to the outermost
+# one, whose URL is then topURL: a frame of another origin of the site holds that
+# document, and a guard in its parent goes on from the returned point.
+# `between`: the iframe holds a frame between the top page and the card frame. The
+# caller proved which iframe that is and holds the password route's OWNER_GUARD on it,
+# so its src need not name the document, as for a frame of the top page's origin.
+GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false, documents=0, between=false) {
   __STYLE_GUARD__
   const frame = this, doc = document, parent = frame.parentElement;
   if (!(frame instanceof HTMLIFrameElement) || frame.getRootNode() !== doc) return null;
@@ -368,20 +383,25 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false) {
       return false;
     }
   }
-  const posted = !owned && (source === '' || source === 'about:blank');
+  const posted = !owned && !between && (source === '' || source === 'about:blank');
   const forms = posted ? postForms() : [];
-  if (owned ? !secure(source) || !secure(frameURL) : posted ? forms.length !== 1 : source !== frameURL) return null;
+  if (between ? !secure(frameURL) : owned ? !secure(source) || !secure(frameURL) :
+      posted ? forms.length !== 1 : source !== frameURL) return null;
   const post = forms[0], postParent = post?.parentElement;
   const postAttributes = post ? ['method','target','action'].map(k=>post.getAttribute(k)) : null;
   const ancestors = [];
   let view = window;
   for (let i=0;; ++i) {
-    if (i >= 16 || view.location.origin !== window.top.location.origin) return null;
-    const owner=view.frameElement;
+    // A document of another origin throws here: the caller then has no guard.
+    if (i >= 16 || view.location.origin !== (documents ? location : window.top.location).origin) return null;
+    const last=documents ? i === documents-1 : view === view.top;
+    if (documents && view === view.top) return null;
+    const owner=last ? null : view.frameElement;
+    if (!last && !owner) return null;
     ancestors.push({view, doc:view.document, url:view.location.href,
       root:view.document.documentElement, owner, ownerParent:owner?.parentElement,
       attributes:owner ? ['src','srcdoc','sandbox','name'].map(k=>owner.getAttribute(k)) : null});
-    if (view === view.top) break;
+    if (last) break;
     view = view.parent;
   }
   function shown(node, owner) {
@@ -394,7 +414,7 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false) {
     return owner.visibilityState === 'visible';
   }
   return {node() { return frame; }, check(point) {
-    if (!point || window.top.location.href !== topURL || !frame.isConnected ||
+    if (!point || view.location.href !== topURL || !frame.isConnected ||
         frame.ownerDocument !== doc || frame.getRootNode() !== doc ||
         frame.parentElement !== parent || frame.contentWindow !== childWindow ||
         frame.src !== source || frame.hasAttribute('srcdoc') ||
@@ -408,7 +428,7 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false) {
         postForms().length !== 1 || postForms()[0] !== post)) return false;
     for (const a of ancestors) {
       if (a.view.document !== a.doc || a.doc.documentElement !== a.root ||
-          a.view.location.href !== a.url || a.view.frameElement !== a.owner) return false;
+          a.view.location.href !== a.url || a.view !== view && a.view.frameElement !== a.owner) return false;
       if (a.owner && (a.owner.parentElement !== a.ownerParent ||
           a.attributes.some((v,i)=>a.owner.getAttribute(['src','srcdoc','sandbox','name'][i]) !== v))) return false;
     }
@@ -419,7 +439,8 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false) {
       x=box.left+(ownerFrame.clientLeft+x)*box.width/ownerFrame.offsetWidth;
       y=box.top+(ownerFrame.clientTop+y)*box.height/ownerFrame.offsetHeight;
       if (a.doc.elementFromPoint(x,y) !== ownerFrame) return false;
-      if (a.view === a.view.top) return {x,y,rootX:x+a.view.scrollX,rootY:y+a.view.scrollY};
+      if (a.view === view) return {x,y,width:view.innerWidth,height:view.innerHeight,
+        rootX:x+view.scrollX,rootY:y+view.scrollY};
       ownerFrame=a.owner;
     }
     return false;
@@ -434,175 +455,239 @@ def _object(result, error):
     return obj['objectId']
 
 
-def _merchant_chain(parents, request, secure_url, error):
-    """Every frame from the top page to the card frame's parent has the top page's origin."""
-    if not parents or len(parents) > 16 or any(
-            secure_url(document_url(f)) != secure_url(request['top_url']) for f in parents):
+MAX_PARENTS = 16
+
+
+@contextmanager
+def _named(error, default=None):
+    """A refusal of the framed password code as this route's error, with its reason or the ``default``."""
+    try:
+        yield
+    except TargetError as exc:
+        raise error(exc.reason if isinstance(exc, Refusal) else default) from None
+
+
+def merchant_documents(parents, request, secure_url, error):
+    """The rule for every document from the top page to the card frame's parent.
+
+    Each has the top page's origin, or all of them are HTTPS documents of one
+    registrable domain: the framed password rule, with its browser facts. A frame
+    of another origin that this rule does not take is one of another site.
+    """
+    if not parents or len(parents) > MAX_PARENTS:
         raise error('frame-cross-site')
-    return [(f['id'], document_url(f)) for f in parents]
+    top, origins = secure_url(request['top_url']), [secure_url(document_url(p['frame'])) for p in parents]
+    if any(origin != top for origin in origins):
+        with _named(error, 'frame-cross-site'):
+            password_frames.check_chain(parents, request['top_url'], parents[-1]['frame'].get('securityOrigin'))
 
 
-def route(cdp, top_session, request, secure_url, error):
-    """Prove an out-of-process card frame belongs to this tab through merchant parents."""
-    info = cdp.call('Target.getTargetInfo', {'targetId':request['frame_id']})['targetInfo']
-    if info.get('type') != 'iframe' or info.get('url') != request['frame_url'] or not info.get('parentFrameId'):
-        raise error('frame-changed')
-    if info.get('parentId') != request['page_id']:
-        # Drawn by another out-of-process frame: a frame of another site is between it and the page.
-        parent = cdp.call('Target.getTargetInfo', {'targetId':info.get('parentId')})['targetInfo']
-        raise error('frame-cross-site' if parent.get('type') == 'iframe' else 'frame-changed')
-    tree = cdp.call('Page.getFrameTree', session=top_session)['frameTree']
-    if document_url(tree['frame']) != request['top_url']:
-        raise error('page-changed')
-    pending = [(tree, ())]
-    for _ in range(256):
-        if not pending:
-            break
-        node, parents = pending.pop()
-        frame = node['frame']
-        chain = parents + (frame,)
-        if frame['id'] == info['parentFrameId']:
-            return {'parent_id':frame['id'], 'chain':_merchant_chain(chain, request, secure_url, error)}
-        pending.extend((child,chain) for child in node.get('childFrames', []))
-    raise error('frame-changed')
+def _attach(cdp, request, frames, sessions):
+    """Reach a card frame that the tab's own process does not draw.
 
-
-def prove(cdp, top_session, request, secure_url, error):
-    """Prove the card frame and its merchant parents, wherever the browser draws it.
-
-    A same-site frame is usually drawn in the merchant's own process: it is then
-    in the tab's frame tree, and the tab's own session reaches it. A frame of
-    another site is an out-of-process target (``route``). The frame id is the
-    browser's own, so the exact frame is known either way.
+    Adds its frames and sessions to the tab's own. Usually the frame is a direct
+    child target of the tab. Else another out-of-process frame draws it, or holds
+    the frame that does: the framed password route's walk finds those.
     """
-    tree = cdp.call('Page.getFrameTree', session=top_session)['frameTree']
-    if document_url(tree['frame']) != request['top_url']:
-        raise error('page-changed')
-    pending, found = [(tree, ())], None
-    for _ in range(256):
-        if not pending:
-            break
-        node, parents = pending.pop()
-        children = node.get('childFrames') or []
-        if not isinstance(children, list):
-            raise error()
-        frame = node['frame']
-        if frame['id'] == request['frame_id']:
-            if found is not None:
-                raise error()
-            found = (frame, parents)
-        pending.extend((child, parents + (frame,)) for child in children)
-    if pending:
-        raise error()  # An unfinished walk proves nothing.
-    if found is None:
-        return route(cdp, top_session, request, secure_url, error)
-    frame, parents = found
-    if document_url(frame) != request['frame_url'] or frame.get('parentId') != (parents[-1]['id'] if parents else None):
-        raise error('frame-changed')
-    return {'parent_id':parents[-1]['id'], 'chain':_merchant_chain(parents, request, secure_url, error),
-            'in_process':True}
+    page, wanted = request['page_id'], request['frame_id']
+    targets = cdp.call('Target.getTargets')['targetInfos']
+    if any(t.get('targetId') == wanted and t.get('type') == 'iframe' and t.get('parentId') == page for t in targets):
+        session = cdp.call('Target.attachToTarget', {'targetId':wanted,'flatten':True})['sessionId']
+        password_frames.add_tree(frames, cdp.call('Page.getFrameTree', session=session)['frameTree'], session, wanted)
+        sessions[wanted] = session
+        return
+    found, reached = password_frames.forest(cdp, sessions[page], page)
+    used = {hop['target'] for hop in password_frames.chain(found, wanted, MAX_PARENTS)}
+    for target, session in reached.items():
+        if target in used:
+            sessions[target] = session
+        elif target != page:
+            password_frames.detach(cdp, session)
+    frames.clear()
+    frames.update(found)
 
 
-def merchant_guard(cdp, top_session, request, proof, error, reason=None):
-    """The merchant-side guard on the card frame's <iframe> owner: ``(guard object, owner node)``.
+def reach(cdp, sessions, request, error):
+    """The documents from the tab's top page to the requested frame: one record for each.
 
-    ``reason``: the refusal when the owner is not the frame element it must be.
+    Only browser facts count: the frame trees and targets, never the page. A
+    record has the ``frame``, its ``session`` and the ``target`` that draws it.
+    ``sessions`` maps a target to its session. It starts with the tab's own and
+    gains those of the out-of-process frames on the way; a later call uses them again.
+
+    A same-site frame is usually drawn in the merchant's own process: the tab's
+    session reaches it. A frame of another site, or one whose origin asks for its
+    own process, is an out-of-process target. Any frame on the way can be either.
     """
-    parent_context = cdp.call('Page.createIsolatedWorld',
-        {'frameId':proof['parent_id'],'worldName':'akdbx-card-parent-v1'},top_session)['executionContextId']
-    owner = cdp.call('DOM.getFrameOwner',{'frameId':request['frame_id']},top_session)['backendNodeId']
-    owner_obj = cdp.call('DOM.resolveNode',{'backendNodeId':owner,'executionContextId':parent_context},top_session)['object']['objectId']
-    result = cdp.call('Runtime.callFunctionOn', {'objectId':owner_obj,
-        'functionDeclaration':GUARD, 'arguments':[{'value':request['frame_url']},{'value':request['top_url']}],
-        'silent':True},top_session)
-    obj = result.get('result', {})
-    if 'exceptionDetails' in result or obj.get('subtype') == 'null' or not obj.get('objectId'):
-        raise error(reason)
-    return obj['objectId'], owner
+    with _named(error):
+        frames, page = {}, request['page_id']
+        for target, session in sessions.items():
+            tree = cdp.call('Page.getFrameTree', session=session)['frameTree']
+            if target == page and document_url(tree['frame']) != request['top_url']:
+                raise error('page-changed')
+            password_frames.add_tree(frames, tree, session, target)
+        if request['frame_id'] not in frames:
+            _attach(cdp, request, frames, sessions)
+        path = password_frames.chain(frames, request['frame_id'], MAX_PARENTS)
+    if path[0]['target'] != page or document_url(path[-1]['frame']) != request['frame_url']:
+        raise error('frame-changed')
+    for parent, child in zip(path, path[1:]):
+        if child['target'] == parent['target']:
+            continue
+        info = cdp.call('Target.getTargetInfo', {'targetId':child['target']})['targetInfo']
+        if (info.get('type') != 'iframe' or child['frame']['id'] != child['target']
+                or info.get('url') != document_url(child['frame']) or info.get('parentId') != parent['target']
+                or info.get('parentFrameId') != parent['frame']['id']):
+            raise error('frame-changed')
+    return path
+
+
+def prove(cdp, sessions, request, secure_url, error):
+    """Prove the card frame and every document above it (``reach``): ``(proof, path)``.
+
+    A later call with the same ``sessions`` must give the same ``proof``.
+    """
+    path = reach(cdp, sessions, request, error)
+    merchant_documents(path[:-1], request, secure_url, error)
+    return tuple((hop['frame']['id'], document_url(hop['frame']), hop['frame'].get('parentId'), hop['target'])
+                 for hop in path), path
+
+
+def _runs(parents):
+    """The documents above the card frame, split where the origin changes.
+
+    The innermost run comes first; each run lists its outermost document first.
+    """
+    runs = []
+    for hop in parents:
+        origin = https_origin(document_url(hop['frame']))
+        if not runs or runs[-1][0] != origin:
+            runs.append((origin, []))
+        runs[-1][1].append(hop)
+    return [run for _, run in reversed(runs)]
+
+
+def merchant_guards(cdp, path, request, error, reason=None, *, track=True):
+    """The guards on the <iframe> elements above the card frame: ``(guards, owners)``.
+
+    One guard for each run of documents of one origin, innermost first; a card frame
+    whose parents all have the top page's origin has one. Each is in the isolated
+    world of the document that holds the <iframe> of the card frame, or of the frame
+    where the next inner run ends. ``owners``: the framed password route's guards on
+    those latter elements. With ``track`` they notice a change that is undone
+    later, and the caller must release them (``password_frames.release_guards``).
+    ``reason``: the refusal when an owner is not the frame element it must be.
+    """
+    guards, owners, child, runs = [], [], path[-1], _runs(path[:-1])
+    try:
+        for run in runs:
+            parent, outer = run[-1], run[0]
+            session, whole, between = parent['session'], run is runs[-1], child is not path[-1]
+            if between:
+                try:
+                    password_frames.owner_guards(cdp, (parent, child), track, owners)
+                except TargetError:
+                    raise error(reason) from None
+            context = cdp.call('Page.createIsolatedWorld',
+                {'frameId':parent['frame']['id'],'worldName':'akdbx-card-parent-v1'},session)['executionContextId']
+            owner = cdp.call('DOM.getFrameOwner',{'frameId':child['frame']['id']},session)['backendNodeId']
+            node = cdp.call('DOM.resolveNode',{'backendNodeId':owner,'executionContextId':context},session)['object']['objectId']
+            arguments = [document_url(child['frame']), request['top_url'] if whole else document_url(outer['frame']),
+                         None, False, 0 if whole else len(run), between]
+            result = cdp.call('Runtime.callFunctionOn', {'objectId':node, 'functionDeclaration':GUARD,
+                'arguments':[{'value':value} for value in arguments], 'silent':True},session)
+            obj = result.get('result', {})
+            if 'exceptionDetails' in result or obj.get('subtype') == 'null' or not obj.get('objectId'):
+                raise error(reason)
+            above = path[path.index(outer)-1] if not whole else None
+            guards.append({'session':session, 'obj':obj['objectId'], 'owner':owner, 'frame':parent['frame']['id'],
+                           # The browser's hit test runs in the coordinates of a target's root document.
+                           'root':whole or above['target'] != outer['target']})
+            child = outer
+    except BaseException:
+        password_frames.release_guards(cdp, owners)
+        raise
+    return guards, owners
 
 
 def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose=False, allow_off=False,
         diagnose=None, *, identity=False):
-    proof = prove(cdp, top_session, request, secure_url, error)
+    sessions = {request['page_id']:top_session}
+    proof, path = prove(cdp, sessions, request, secure_url, error)
     # With named reasons: the frame passed its own checks, its owner on the merchant page did not.
     owner_reason = 'frame-owner' if diagnose is not None else None
-    if proof.get('in_process'):
-        # The frame shares the tab's renderer: the tab's own session reaches it.
-        session = top_session
-    else:
-        session = cdp.call('Target.attachToTarget', {'targetId':request['frame_id'],'flatten':True})['sessionId']
-        frame = cdp.call('Page.getFrameTree', session=session)['frameTree']['frame']
-        if (frame['id'] != request['frame_id'] or document_url(frame) != request['frame_url']
-                or frame.get('parentId') != proof['parent_id']):
-            raise error()
-    guard, owner = merchant_guard(cdp, top_session, request, proof, error, owner_reason)
-    context = cdp.call('Page.createIsolatedWorld',
-        {'frameId':request['frame_id'],'worldName':'akdbx-card-frame-v1'},session)['executionContextId']
-    # The pin script's cross-origin mode: the merchant guard above checks the ancestors.
-    arguments = [request[k] for k in ('selector','field','frame_url','top_url')] + [True, identity, purpose, allow_off]
-    expression = '(' + pin_script + ')(' + ','.join(map(json.dumps, arguments)) + ')'
-    result = cdp.call('Runtime.evaluate',{'expression':expression,'contextId':context,
-        'silent':True,'timeout':1000},session)
-    # The browser's pin clock starts just before the reply. This upper bound
-    # maps its age conservatively and excludes later merchant verification.
-    created = clock()
-    # A refusal by the pin script itself may name its reason (``diagnose``); every other one stays generic.
-    if diagnose is not None and 'exceptionDetails' not in result and result.get('result', {}).get('subtype') == 'null':
-        raise error(diagnose(session, context))
-    obj = _object(result,error)
-    input_node = card_hit_test.retained_node(cdp,session,obj)
-    state={'session':session,'obj':obj,'top_session':top_session,'guard':guard,
-           'proof':proof,'created':created,'input_node':input_node,'owner_node':owner}
-    held = check(cdp,state,request,secure_url,error)
-    if not held:
-        # A cause in the field's own frame: only a closed shadow root that draws the field is named (0.69.0).
-        if held is None and diagnose is not None and card_hit_test.closed_root(cdp, session, obj):
-            raise error('field-shadow')
-        raise error(owner_reason if held is False else None)
+    # The tab's own session when the frame shares the tab's renderer, else that of the target that draws it.
+    session = path[-1]['session']
+    guards, owners = merchant_guards(cdp, path, request, error, owner_reason)
+    try:
+        context = cdp.call('Page.createIsolatedWorld',
+            {'frameId':request['frame_id'],'worldName':'akdbx-card-frame-v1'},session)['executionContextId']
+        # The pin script's cross-origin mode: the merchant guards above check the ancestors.
+        arguments = [request[k] for k in ('selector','field','frame_url','top_url')] + [True, identity, purpose, allow_off]
+        expression = '(' + pin_script + ')(' + ','.join(map(json.dumps, arguments)) + ')'
+        result = cdp.call('Runtime.evaluate',{'expression':expression,'contextId':context,
+            'silent':True,'timeout':1000},session)
+        # The browser's pin clock starts just before the reply. This upper bound
+        # maps its age conservatively and excludes later merchant verification.
+        created = clock()
+        # A refusal by the pin script itself may name its reason (``diagnose``); every other one stays generic.
+        if diagnose is not None and 'exceptionDetails' not in result and result.get('result', {}).get('subtype') == 'null':
+            raise error(diagnose(session, context))
+        obj = _object(result,error)
+        input_node = card_hit_test.retained_node(cdp,session,obj)
+        state={'session':session,'obj':obj,'sessions':sessions,'guards':guards,'owners':owners,
+               'proof':proof,'created':created,'input_node':input_node}
+        held = check(cdp,state,request,secure_url,error)
+        if not held:
+            # A cause in the field's own frame: only a closed shadow root that draws the field is named (0.69.0).
+            if held is None and diagnose is not None and card_hit_test.closed_root(cdp, session, obj):
+                raise error('field-shadow')
+            raise error(owner_reason if held is False else None)
+    except BaseException:
+        password_frames.release_guards(cdp, owners)
+        raise
     return state
 
 
 def check(cdp, state, request, secure_url, error):
     """True when the field still holds; False when the merchant side refuses, None for a cause in the field's frame."""
-    if prove(cdp,state['top_session'],request,secure_url,error) != state['proof']:
+    proof, path = prove(cdp,state['sessions'],request,secure_url,error)
+    if proof != state['proof']:
         raise error()
-    if state['proof'].get('in_process'):
-        return _check_in_process(cdp, state, request)
-    frame=cdp.call('Page.getFrameTree',session=state['session'])['frameTree']['frame']
-    if (frame['id'] != request['frame_id'] or document_url(frame) != request['frame_url']
-            or frame.get('parentId') != state['proof']['parent_id']):
-        raise error()
-    geometry=card_hit_test.input_point(cdp,state['session'],state['obj'],
-        state['input_node'],request['frame_id'])
+    session, obj = state['session'], state['obj']
+    if path[-1]['target'] == request['frame_id']:
+        geometry = card_hit_test.input_point(cdp,session,obj,state['input_node'],request['frame_id'])
+    else:
+        # The frame shares a renderer with its parent: the hit test there must land on the input itself.
+        geometry = None if card_hit_test.closed_shadow(cdp,session,obj) else card_hit_test.point(cdp,session,obj)
     if geometry is None:
         return None
-    # The card frame cannot see the merchant page: check its owner's ancestors there.
-    if card_hit_test.closed_shadow(cdp,state['top_session'],state['guard']):
+    if not password_frames.guards_hold(cdp,state['owners']):
         return False
-    checked=cdp.call('Runtime.callFunctionOn',{'objectId':state['guard'],
-        'functionDeclaration':'function(point) { return this.check(point); }',
-        'arguments':[{'value':geometry}],'returnByValue':True,'silent':True},state['top_session'])
-    return ('exceptionDetails' not in checked and card_hit_test.hit(cdp,state['top_session'],
-        checked.get('result',{}).get('value'),state['owner_node'],state['proof']['parent_id']))
+    return _shown_above(cdp, state, geometry, request['frame_id'])
 
 
-def _check_in_process(cdp, state, request):
-    """An in-process card frame: one native hit test in the tab's coordinates.
+def _shown_above(cdp, state, point, frame):
+    """Follow the field's point from its frame's viewport to the tab's top page.
 
-    The frame's own point is in its viewport. The merchant guard maps it through
-    the retained <iframe> owner to the top document, and the browser's hit test
-    there must land on the retained input itself, inside this frame.
+    Each guard maps the point through its documents: every iframe there is shown,
+    keeps the style guard and is what ``elementFromPoint`` finds at the point. Where
+    a guard ends at the root document of a browser target, the browser's own hit test
+    must land there on the element that leads to the field: the retained input, or the
+    retained <iframe> of the next target. The tab's top page is the last such root, so
+    no document on the way is left out.
     """
-    session, top = state['session'], state['top_session']
-    if card_hit_test.closed_shadow(cdp,session,state['obj']):
-        return None
-    if card_hit_test.closed_shadow(cdp,top,state['guard']):
-        return False
-    geometry=card_hit_test.point(cdp,session,state['obj'])
-    if geometry is None:
-        return None
-    checked=cdp.call('Runtime.callFunctionOn',{'objectId':state['guard'],
-        'functionDeclaration':'function(point) { return this.check(point); }',
-        'arguments':[{'value':geometry}],'returnByValue':True,'silent':True},top)
-    return ('exceptionDetails' not in checked and card_hit_test.hit(cdp,top,
-        checked.get('result',{}).get('value'),state['input_node'],request['frame_id']))
+    session, node = state['session'], state['input_node']
+    for guard in state['guards']:
+        if guard['session'] != session:
+            # The point left a target, whose own hit test passed: its <iframe> stands for it here.
+            session, node, frame = guard['session'], guard['owner'], guard['frame']
+        if card_hit_test.closed_shadow(cdp,session,guard['obj']):
+            return False
+        checked = cdp.call('Runtime.callFunctionOn',{'objectId':guard['obj'],
+            'functionDeclaration':'function(point) { return this.check(point); }',
+            'arguments':[{'value':point}],'returnByValue':True,'silent':True},session)
+        point = checked.get('result',{}).get('value') if 'exceptionDetails' not in checked else None
+        if not isinstance(point, dict) or guard['root'] and not card_hit_test.hit(cdp,session,point,node,frame):
+            return False
+    return True

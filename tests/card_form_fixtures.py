@@ -197,3 +197,31 @@ def amazon_page(host, target):
     return (f'<!doctype html><title>Checkout</title><div id=popover style="position:absolute;left:24px;top:24px">'
             f'<iframe id=apx src="{nested if layout == "nested" else src}" style="width:560px;height:480px;border:0">'
             f'</iframe></div>{extra}').encode()
+
+
+# A checkout whose top page and card form have frames between them. `/chain/B/C` on host A is a page of A with a
+# frame of B, that has a frame of C. The last host serves the form: a processor's hosted card page, with the
+# number in a `tel` input that has autocomplete off, inside a clipping container, as such pages have it.
+CHAIN_HOSTS = ('signup.cloud.example.com', 'shop.example.com', 'pay.example.com', 'example.com', 'ads.example.net',
+               'one.github.io', 'two.github.io', 'cards.processor.test')
+HOSTED_CARD = """<!doctype html><title>Synthetic hosted card page</title>
+<style>input,select{display:block;width:230px;height:25px;margin:5px}</style>
+<div style="overflow:hidden"><form><fieldset>
+<input id=card_number name=card_number type=tel autocomplete=off aria-required=true>
+<select id=card_expiry_month autocomplete=cc-exp-month><option value=""></option><option value="09">09</option></select>
+<select id=card_expiry_year autocomplete=cc-exp-year><option value=""></option><option value="2031">2031</option></select>
+<input id=card_cvn name=card_cvn type=tel maxlength=4>
+<input id=bill_to_address_postal_code autocomplete="billing postal-code">
+</fieldset></form></div>"""
+
+
+def chain_page(path):
+    """The page of a `/chain/...` path, else None."""
+    if not path.startswith('/chain/'):
+        return None
+    hosts = [host for host in path[len('/chain/'):].split('/') if host]
+    if not hosts:
+        return HOSTED_CARD.encode()
+    size = 300 + 50 * len(hosts)  # Each frame holds the next one whole.
+    return (f'<!doctype html><iframe id=next src="https://{hosts[0]}/chain/{"/".join(hosts[1:])}" '
+            f'style="width:{size}px;height:{size}px"></iframe>').encode()

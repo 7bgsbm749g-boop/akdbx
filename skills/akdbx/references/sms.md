@@ -204,7 +204,9 @@ requesting diagnostics. An older broker or an unscoped wait may also omit
    from the broker to the pinned element and fills it once.
 
    For six one-digit boxes, use
-   a window pin (on Linux this requires X11 or XWayland; on Windows use an HWND): `pin-target --pid ... --window ...`, then
+   a window pin. A page pin takes one whole-code input: from 0.105.0 it refuses
+   such a box with `field-boxes`, which names this route (before 0.105.0 the pin
+   succeeded and the fill refused). The window pin (on Linux this requires X11 or XWayland; on Windows use an HWND): `pin-target --pid ... --window ...`, then
    `fill-sms-code MESSAGE_ID --target WINDOW_PIN --target-url-file URL_FILE`
    (a mode-0600 file with the verified challenge URL; use `--target-url URL`
    only for a URL that holds no token).

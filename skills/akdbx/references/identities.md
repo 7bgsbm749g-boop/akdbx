@@ -144,8 +144,10 @@ For a user-authorized checkout only, when the processor hosts the address or
 contact field, use `--address-processor` with the exact frame URL on
 `pin-identity-target` or `capture-page-shape --kind identity` (0.78.0+).
 Verify the shop, processor and intended recipient first. The processor must
-be on the built-in or user-approved list. All ancestors must share the top
-origin. A sibling domain alone does not qualify. Dates of birth, phone-digit
+be on the built-in or user-approved list. All frames above it must share the top
+origin or, from 0.105.0 (fill extension 0.34.0), be HTTPS frames of the top page's
+[site](cards.md#card-frames-one-rule-0630). A sibling domain alone does not qualify
+for the address field itself. Dates of birth, phone-digit
 challenges and verification codes cannot use this option. On the extension route use fill
 extension 0.30.0 or later. Use `--frame-url-file` for long URLs up to 256 KiB.
 Keep the entire query and fragment.

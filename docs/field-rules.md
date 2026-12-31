@@ -36,14 +36,19 @@ element that draws the field) and check each same-origin frame element on its
 parent page (shown, style guard, and the hit test at the field's centre mapped
 through each frame: `frame-owner`). A card frame of another origin cannot see
 its parents, so the broker checks its `<iframe>` element on the merchant page
-and the browser's hit test at the field's mapped point (`frame-owner`). The broker checks
+and the browser's hit test at the field's mapped point (`frame-owner`). From
+0.105.0 the merchant page may itself be in frames of several origins of its
+site. Then the same check runs once for each origin on the way: each one maps
+the point through its own frames and hands only that point to the next one. The broker checks
 the request against the tab first: an HTTP page (`page-insecure`), another page
 or frame (`page-changed`, `frame-changed`), and the frame rule (`frame-cross-site`
-for an identity or code field outside the top page's origin, or below a frame
-of another site; `frame-not-processor` for a card frame of another site that is
+for an identity or code field outside the top page's origin, for any field below a frame
+of another site, or for a card frame of the top page's own origin below a frame
+of another origin; `frame-not-processor` for a card frame of another site that is
 not a listed or approved processor). From 0.78.0, an identity pin with
 `--address-processor` and an exact frame URL may also target a listed or
-approved checkout processor below top-origin ancestors. Dates of birth
+approved checkout processor below frames of the top page's origin (from 0.105.0, or
+of its site). Dates of birth
 are excluded. The processor field still needs focus
 and the owner checks. The extension route requires fill extension 0.30.0.
 A box of a split phone-digit challenge
@@ -55,6 +60,12 @@ can see closed roots, so it checks their wrappers' styles instead. The few
 checks that these codes cannot describe stay generic: the custom dropdown's
 list, a closed-root check that cannot finish, and a frame walk that cannot
 finish (a parent frame of another origin).
+
+A code pin on the page fills one input with the whole code. An input that takes
+one character (`maxlength="1"`) is one box of a code with a box for each digit,
+so `pin-code-target` refuses it and names the route that fills such boxes, a
+window pin (`field-boxes`, 0.105.0; before it, the pin was accepted and the
+fill refused).
 
 ## Date of birth
 

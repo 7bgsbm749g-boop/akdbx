@@ -87,7 +87,7 @@ def _site(frame):
     return site
 
 
-def _add_tree(frames, tree, session, target):
+def add_tree(frames, tree, session, target):
     pending = [tree]
     while pending:
         node = pending.pop()
@@ -107,7 +107,7 @@ def forest(cdp, top_session, page_id, *, attach=True):
     page are attached. The caller detaches sessions it does not retain.
     """
     frames, sessions = {}, {page_id: top_session}
-    _add_tree(frames, cdp.call('Page.getFrameTree', session=top_session)['frameTree'], top_session, page_id)
+    add_tree(frames, cdp.call('Page.getFrameTree', session=top_session)['frameTree'], top_session, page_id)
     if not attach:
         return frames, sessions
     infos = [t for t in cdp.call('Target.getTargets')['targetInfos'] if t.get('type') == 'iframe']
@@ -130,19 +130,26 @@ def forest(cdp, top_session, page_id, *, attach=True):
             root = tree.get('frame', {})
             if root.get('id') != target or root.get('parentId') != info['parentFrameId']:
                 raise TargetError()
-            _add_tree(frames, tree, session, target)
+            add_tree(frames, tree, session, target)
             progress = True
     return frames, sessions
 
 
-def chain(frames, frame_id):
+def detach(cdp, session):
+    try:
+        cdp.call('Target.detachFromTarget', {'sessionId': session})
+    except Exception:
+        pass
+
+
+def chain(frames, frame_id, depth=MAX_DEPTH):
     """Top-to-frame list of frame records, or refuse an unknown/detached frame."""
     found = frames.get(frame_id)
     if found is None:
         raise Refusal('frame-changed')
     path = [found]
     while path[-1]['frame'].get('parentId'):
-        if len(path) > MAX_DEPTH:
+        if len(path) > depth:
             raise TargetError()
         parent = frames.get(path[-1]['frame']['parentId'])
         if parent is None:
@@ -278,10 +285,7 @@ def resolve(cdp, top_session, page_id, top_url, frame_id, frame_origin):
     used = {hop['target'] for hop in path}
     for target, session in sessions.items():
         if target not in used:
-            try:
-                cdp.call('Target.detachFromTarget', {'sessionId': session})
-            except Exception:
-                pass
+            detach(cdp, session)
     return dict(proof=proof, path=path, sessions={t: sessions[t] for t in used}, field_session=path[-1]['session'],
                 top_session=top_session)
 
@@ -294,7 +298,7 @@ def verify(cdp, route, top_url, frame_origin, guards):
             info = cdp.call('Target.getTargetInfo', {'targetId': target})['targetInfo']
             if info.get('type') != 'iframe':
                 return False
-        _add_tree(frames, cdp.call('Page.getFrameTree', session=session)['frameTree'], session, target)
+        add_tree(frames, cdp.call('Page.getFrameTree', session=session)['frameTree'], session, target)
     path = chain(frames, route['proof'][-1][0])
     if check_chain(path, top_url, frame_origin) != route['proof']:
         return False

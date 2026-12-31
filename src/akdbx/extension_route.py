@@ -40,8 +40,8 @@ Security model:
   same frame policies as the CDP route: logins need the exact credential
   origin in a same-site frame chain; cards go only to a frame of the merchant's
   own site or of a listed processor origin (``card_processor.frame_kind``),
-  below frames of the top origin; identities and verification codes go only to
-  frames of the top origin.
+  below frames of the top origin or of its site (``checkout_parents``);
+  identities and verification codes go only to frames of the top origin.
 * Values exist only in the broker, the relay, the extension's memory and the
   field that receives them. There is no clipboard, no storage and no logging.
 * Secret capture (``pin-password-target --mode read`` and ``capture-secret``)
@@ -134,6 +134,9 @@ CARD_PURPOSE_VERSION = (0, 18, 0)
 # never asked for one when the frame URL shows it.
 CARD_FRAME_VERSION = (0, 27, 0)
 CHECKOUT_FRAME_VERSION = (0, 30, 0)
+# Card and address frames below a frame of another origin of the top page's site: each document
+# on the way holds its own guard on the <iframe> below it. An older build refuses such a chain.
+SITE_PARENT_VERSION = (0, 34, 0)
 # The toolbar popup offers the inbox's texted codes for a focused one-time-code field.
 POPUP_SMS_VERSION = (0, 15, 0)
 MAX_POPUP_TEXTS = 8
@@ -356,27 +359,40 @@ def login_origin(chain):
     return origins[-1]
 
 
+def checkout_parents(chain):
+    """The rule for the documents above a checkout frame; True when each has the top page's own origin.
+
+    Else all of them must be HTTPS documents of the top page's own site, by the
+    rule of framed logins (``login_origin``).
+    """
+    top, origins = _secure(chain[0]['url']), [_secure(hop['url']) for hop in chain[:-1]]
+    if all(origin == top for origin in origins):
+        return True
+    login_origin(chain[:-1])
+    return False
+
+
 def card_route(chain, approved=()):
     """One rule for card frames, on pins and the popup.
 
-    Every frame above the card frame has the top page's origin; the card frame
-    has it too, or is another origin of the top page's site, or a processor
-    origin on the built-in list or in ``approved``, the user's vault list
-    (``card_processor.frame_kind``). The browser reports the chain, never the page.
+    Every frame above the card frame has the top page's origin or is on its site
+    (``checkout_parents``); the card frame is another origin of the top page's
+    site, or a processor origin on the built-in list or in ``approved``, the
+    user's vault list (``card_processor.frame_kind``). It may also have the top
+    page's own origin, but then so must every frame above it: the pin reads them
+    all from inside the card frame. The browser reports the chain, never the page.
     """
     from . import card_processor
-    top = _secure(chain[0]['url'])
-    if (len(chain) > 16 or any(_secure(hop['url']) != top for hop in chain[:-1])
-            or card_processor.frame_kind(chain[0]['url'], chain[-1]['url'], approved) is None):
+    kind = card_processor.frame_kind(chain[0]['url'], chain[-1]['url'], approved)
+    if len(chain) > 16 or kind is None or (not checkout_parents(chain) and kind == 'merchant'):
         raise ExtensionError()
 
 
 def address_route(chain, approved):
-    """Only a trusted payment frame directly below same-origin ancestors."""
+    """Only a trusted payment frame, below frames that a card frame may have above it."""
     from . import card_processor
-    top = _secure(chain[0]['url'])
-    if (any(_secure(hop['url']) != top for hop in chain[:-1])
-            or not card_processor.address_allowed(chain[0]['url'], chain[-1]['url'], approved)):
+    checkout_parents(chain)
+    if not card_processor.address_allowed(chain[0]['url'], chain[-1]['url'], approved):
         raise ExtensionError()
 
 
@@ -391,11 +407,16 @@ def route_reason(kind, chain, approved=()):
     from . import card_processor
     from .browser_card import CardTargetError, relation_reason, secure_url
     try:
-        top = secure_url(chain[0]['url'])
-        if any(secure_url(hop['url']) != top for hop in chain[:-1]):
-            return 'frame-cross-site'
-        secure_url(chain[-1]['url'])
-        return relation_reason(kind, card_processor.frame_kind(chain[0]['url'], chain[-1]['url'], approved))
+        top, *origins = [secure_url(hop['url']) for hop in chain]
+        relation = card_processor.frame_kind(chain[0]['url'], chain[-1]['url'], approved)
+        if any(origin != top for origin in origins[:-1]):
+            if kind != 'card' or relation == 'merchant':
+                return 'frame-cross-site'
+            try:
+                checkout_parents(chain)
+            except ExtensionError:
+                return 'frame-cross-site'
+        return relation_reason(kind, relation)
     except CardTargetError as exc:
         return exc.reason  # page-insecure for a frame that is not HTTPS, else None
     except Exception:
@@ -1700,6 +1721,10 @@ class ExtensionHub:
             # another origin; an older extension pins it under other rules.
             if (kind == 'card' and _secure(chain[-1]['url']) != _secure(chain[0]['url'])
                     and not channel.supports(CARD_FRAME_VERSION)):
+                raise ExtensionError()
+            # Only this build proves a frame of another origin between the top page and the checkout frame.
+            if ((kind == 'card' or spec.get('address_processor')) and not checkout_parents(chain)
+                    and not channel.supports(SITE_PARENT_VERSION)):
                 raise ExtensionError()
         except ExtensionError:
             channel.notify('release', tab_id=tab_id, document_id=request['frame_id'], pin_id=pin_id, chain=chain)

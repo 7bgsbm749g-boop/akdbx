@@ -80,6 +80,8 @@ FIELD_RULES = r'''(() => {
   // the agent or the user named (a password purpose names its token), or false.
   function purpose(el, kind, field, attested=false, allowOff=false) {
     if (!fits(el, kind, field)) return 'field-kind';
+    // One box for each character never holds a code: the fill writes the whole code to the one pinned field.
+    if (kind === 'code' && field === 'one-time-code' && el.maxLength === 1) return 'field-boxes';
     if (kind === 'identity' && BDAY.includes(field) && !(el instanceof HTMLInputElement) && !attested)
       return 'token-missing';
     const wrong = token(el, kind, field, attested, allowOff);

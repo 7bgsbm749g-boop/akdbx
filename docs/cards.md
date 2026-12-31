@@ -162,7 +162,7 @@ processors, kept as data and listed in `status` as `card_processor_origins`:
 `https://checkoutshopper-live.adyen.com`, `https://js.stripe.com` (Stripe
 Elements, Checkout and its "habanero" card form) and
 `https://www.computop-paygate.com`. Every frame above the card frame must have
-the top page's origin. Inside the frame, fields bind by their standard
+the top page's origin (from 0.105.0, or its site: see below). Inside the frame, fields bind by their standard
 autocomplete token or the agent's `--field-purpose`, as on the merchant's own
 page; the per-vendor path patterns, input tables and expiry-format rules are
 gone. A POST-loaded blank frame and a moved (translated) dialog pass the owner
@@ -172,6 +172,18 @@ and receipts are unchanged. Frames of other sites, shadow DOM and unrecognised
 fields remain unsupported. Native applications use native field pins (0.44.0+). Merchant verification uses part of the pin's
 lifetime, while the four-second fill deadline starts with the fill request.
 An already expired pin is not issued.
+
+From 0.105.0 the frames between the top page and the card frame may also have
+another HTTPS origin of the top page's own site, by the same registrable
+domain rule: for example a shop on `signup.example.com`, its payment step in a
+frame of `shop.example.com`, and the processor's card form in that frame. A
+frame of another site, of another customer of a hosting domain (a public
+suffix such as `github.io`), or an HTTP frame on the way still refuses. The
+visibility, style, clipping and cover checks run in each frame on the way,
+and hold for a frame of the site exactly as for one of the top page's own
+origin. A card frame of the top page's own origin still needs that origin in
+every frame above it. The rule is the same for `--address-processor` and on
+the extension route, which needs fill extension 0.34.0 for such a page.
 
 From 0.78.0, `pin-identity-target --address-processor` can fill a focused
 checkout contact or address field in an exact listed or user-approved payment

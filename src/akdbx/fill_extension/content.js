@@ -882,11 +882,14 @@
   }
 
   // Card frames of another origin: retain the merchant's iframe owner and check its chain.
-  function guard(frameURL, topURL) {
+  // `documents`: 0 when this document and all above it have the top page's origin. Else the
+  // number of documents of one origin from this one up to `topURL`; the point that guardCheck
+  // returns then goes on to the guard in that document's parent (guardBetween).
+  function guard(frameURL, topURL, documents = 0) {
     const frames = Array.from(document.querySelectorAll("iframe")).slice(0, 256);
     const found = frames.map(frame => {
       try {
-        const state = GUARD.call(frame, frameURL, topURL, shadowRootOf);
+        const state = GUARD.call(frame, frameURL, topURL, shadowRootOf, false, documents);
         return state ? {state, frame} : null;
       } catch {
         return null;
@@ -903,7 +906,7 @@
   // holds the card frame's window, and the card guard binds that iframe with the
   // same checks. Its src must be HTTPS; the broker accepts the src's origin only
   // on the card frame's own site (registrable domain).
-  function guardOwned(probeId, nonce, frameURL, topURL) {
+  function guardOwned(probeId, nonce, frameURL, topURL, documents = 0) {
     const sent = ownerProbes.get(probeId);
     ownerProbes.delete(probeId);
     const view = sent && sent.get(nonce);
@@ -913,7 +916,7 @@
     if (frames.length !== 1) return null;
     let state;
     try {
-      state = GUARD.call(frames[0], frameURL, topURL, shadowRootOf, true);
+      state = GUARD.call(frames[0], frameURL, topURL, shadowRootOf, true, documents);
     } catch {
       state = null;
     }
@@ -925,10 +928,27 @@
     return {id, origin: new URL(frames[0].src).origin};
   }
 
+  // A frame between the top page and a card frame, of another origin than its parent: the
+  // card guard on the <iframe> that an owner guard of this document holds (ownerGuard).
+  function guardBetween(ownerId, frameURL, topURL, documents = 0) {
+    const item = owners.get(ownerId);
+    let state;
+    try {
+      state = item ? GUARD.call(item.frame, frameURL, topURL, shadowRootOf, false, documents, true) : null;
+    } catch {
+      state = null;
+    }
+    if (!state) return null;
+    const id = randomId();
+    remember(guards, MAX_PINS, id, {state, frame: item.frame});
+    return id;
+  }
+
+  // False, or the field's point in the outermost document of the guard.
   function guardCheck(id, point) {
     const item = guards.get(id);
     try {
-      return Boolean(item && point && item.state.check(point));
+      return Boolean(item && point) && item.state.check(point);
     } catch {
       return false;
     }
@@ -1380,7 +1400,7 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    namecheapLayout: 5, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    namecheapLayout: 5, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardBetween, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,

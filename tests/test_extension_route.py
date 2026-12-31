@@ -549,6 +549,98 @@ def test_card_pin_refuses_frames_outside_the_rule(case):
         assert 'pin' not in extension.calls  # Refused before the extension is asked.
 
 
+STEP = 'https://pay.example.com/step'
+# Frames between the top page and the card frame (inner frame last), and the reason of the refusal.
+BETWEEN = {
+    'merchant-site': ([STEP], None),
+    'moved-merchant-site': ([STEP, 'https://shop.example.com/pay', 'https://www.example.com/last'], None),
+    'other-site': (['https://ads.example.net/'], 'frame-cross-site'),
+    'other-site-above': (['https://ads.example.net/', STEP], 'frame-cross-site'),
+    'lookalike': (['https://shop.example.com.evil.test/'], 'frame-cross-site'),
+    'insecure': (['http://pay.example.com/step'], 'page-insecure'),
+    'opaque': (['about:blank'], ''),  # Not a URL of a page: refused without a reason.
+}
+
+
+def below(top, between, leaf):
+    documents = [Document('TOP', top)]
+    for i, url in enumerate((*between, leaf)):
+        documents.append(Document('CARD' if i == len(between) else f'STEP{i}', url, documents[-1].id))
+    return documents
+
+
+@pytest.mark.parametrize('case', BETWEEN)
+def test_a_processor_frame_takes_a_card_only_below_frames_of_the_merchant_site(case):
+    between, reason = BETWEEN[case]
+    broker = make_broker([CardEntry()])
+    channel, extension = attach(broker, {5: below(TOP, between, HABANERO)})
+    chain = extension.chain(5, 'CARD')
+    match = popup(broker, channel, 'match', kind='card', **facts('CARD', top=TOP, chain=chain, tab=5))
+    if reason is None:
+        fills_card_number(broker, channel, 'CARD')
+        fills_card_number(broker, channel, 'CARD', frame_url=HABANERO)
+        assert match['ok'] is True
+    else:
+        assert card_pin(broker, channel, 'CARD') == (refusal(reason, 'card fill') if reason else card_failure())
+        assert not broker.extension.pins and not extension.pins and not extension.filled
+        assert match['ok'] is False
+
+
+def test_two_customers_of_a_hosting_domain_are_two_sites():
+    """github.io and co.uk are public suffixes: no name below them is the site of its neighbour."""
+    broker = make_broker([CardEntry()])
+    for top, step in (('https://one.github.io/checkout', 'https://two.github.io/step'),
+                      ('https://one.co.uk/checkout', 'https://two.co.uk/step'),
+                      ('https://192.0.2.7/checkout', 'https://192.0.2.8/step')):
+        channel, extension = attach(broker, {5: below(top, [step], HABANERO)})
+        assert card_pin(broker, channel, 'CARD', top_url=top) == refusal('frame-cross-site', 'card fill'), top
+        assert not broker.extension.pins and not extension.pins
+
+
+def test_a_card_frame_of_the_merchant_site_below_a_frame_of_its_site():
+    broker = make_broker([CardEntry()])
+    channel, extension = attach(broker, {5: below(TOP, [STEP], 'https://cards.example.com/form')})
+    fills_card_number(broker, channel, 'CARD')
+    # No origin on the way back to the top page's own origin has a guard for this frame.
+    channel, extension = attach(broker, {5: below(TOP, [STEP], 'https://shop.example.com/form')})
+    assert card_pin(broker, channel, 'CARD') == refusal('frame-cross-site', 'card fill')
+
+
+@pytest.mark.parametrize('version,fills', [('0.33.0.7', False), (BUILT, True)])
+def test_only_an_extension_that_proves_the_frames_between_gets_the_pin(version, fills):
+    broker = make_broker([CardEntry(), IdentityEntry(title='Home')])
+    channel, extension = attach(broker, {5: [*below(TOP, [STEP], HABANERO), Document('DIRECT', HABANERO, 'TOP')]})
+    channel.version = version
+    address = dict(action='pin-identity-target', identity_protocol=1, page_id=f'{channel.id}.5', frame_id='CARD',
+                   top_url=TOP, frame_url=HABANERO, selector='#given', field='given-name', route='extension',
+                   address_processor=True)
+    assert card_pin(broker, channel, 'CARD')['ok'] is fills
+    assert broker.dispatch(address)['ok'] is fills
+    assert len(extension.pins) == len(broker.extension.pins) == (2 if fills else 0)
+    fills_card_number(broker, channel, 'DIRECT')  # Either one proves an <iframe> of the top page.
+
+
+@pytest.mark.parametrize('change', ['document', 'url', 'site', 'gone', 'added'])
+def test_a_frame_between_that_changes_after_the_pin_gets_no_card(change):
+    broker = make_broker([CardEntry()])
+    tabs = {5: below(TOP, [STEP], HABANERO)}
+    channel, extension = attach(broker, tabs)
+    pin = card_pin(broker, channel, 'CARD')
+    assert pin['ok']
+    top, step, card = tabs[5]
+    tabs[5] = {
+        'document': [top, Document('NEW', STEP, 'TOP'), Document('CARD', HABANERO, 'NEW')],
+        'url': [top, Document(step.id, STEP + '?other', 'TOP'), card],
+        'site': [top, Document(step.id, 'https://ads.example.net/', 'TOP'), card],
+        'gone': [top, Document('CARD', HABANERO, 'TOP')],
+        'added': [top, step, Document('STEP1', STEP, step.id), Document('CARD', HABANERO, 'STEP1')],
+    }[change]
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+    receipt = broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=pin['target'],
+                                   field='cc-number'))
+    assert receipt == card_failure() and not extension.filled and not broker.extension.pins
+
+
 AMAZON_TOP = 'https://www.amazon.co.uk/checkout/p/p-1/pay?pipelineType=Chewbacca&cartItemCount=1'
 AMAZON_FRAME = 'https://apx-security.amazon.co.uk/cpe/pm/register?widgetInstanceId=w-1'
 
@@ -2701,7 +2793,7 @@ def test_checkout_address_opt_in_binds_processor_and_rechecks_approval(monkeypat
     tabs = {5: [Document('TOP', TOP), Document('PAY', HABANERO, 'TOP'),
                 Document('SIBLING', 'https://pay.example.com/form', 'TOP'),
                 Document('CUSTOM', custom + '/address', 'TOP'),
-                Document('NESTED', HABANERO, 'CUSTOM')]}
+                Document('NESTED', HABANERO, 'CUSTOM'), Document('BELOW', HABANERO, 'SIBLING')]}
     channel, extension = attach(broker, tabs)
 
     def pin(frame, **options):
@@ -2720,6 +2812,9 @@ def test_checkout_address_opt_in_binds_processor_and_rechecks_approval(monkeypat
         assert not pin(frame, address_processor=True, frame_url=extension.chain(5, frame)[-1]['url'])['ok']
     assert not pin('PAY', address_processor=True, frame_url=HABANERO, field='tel', phone_digit=1, of_last=4)['ok']
     assert fill(pin('PAY', address_processor=True, frame_url=HABANERO))['ok']
+    # A frame of the merchant's site may stand between the top page and the processor frame.
+    assert fill(pin('BELOW', address_processor=True, frame_url=HABANERO))['ok'] and extension.filled.pop()
+    assert not pin('BELOW', frame_url=HABANERO)['ok']
     # An owner that the probe bound: an iframe src on the frame's site keeps the pin, another site refuses.
     extension.owner_origin = 'https://m.stripe.com'
     assert fill(pin('PAY', address_processor=True, frame_url=HABANERO))['ok']

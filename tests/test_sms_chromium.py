@@ -3,8 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from akdbx import reasons
 from akdbx.sms import SmsInbox
-from test_card_chromium import chrome, evaluate  # noqa: F401
+from test_card_chromium import capture, chrome, evaluate  # noqa: F401
 from test_target import isolated_x11  # noqa: F401
 
 FIELDS = ('<input id="otp" autocomplete="one-time-code" inputmode="numeric" maxlength="6">'
@@ -44,18 +45,22 @@ def test_code_fills_only_the_pinned_focused_input_and_returns_no_code(page):
     assert evaluate(page, '[...document.querySelectorAll("input")].filter(e => e.type !== "checkbox" && e.value).length') == 1
 
 
-def test_unfocused_wrong_type_and_too_short_inputs_are_refused(page):
+def test_unfocused_and_wrong_type_inputs_are_refused(page):
     evaluate(page, 'document.activeElement.blur(); true')
     assert pin(page, '#otp', focus=False)['ok'] is False
     assert pin(page, '#check')['ok'] is False
     assert pin(page, '#hook')['ok'] is False  # a URL input is not a code field
-    # Six one-digit boxes need X11 keyboard delivery: the DOM fill refuses and keeps the text.
-    target = pin(page, '#boxes')
-    assert target['ok'] is True
+
+
+def test_one_box_for_each_digit_refuses_the_page_pin_and_names_the_window_pin(page):
+    # Such boxes need keyboard delivery. The refusal comes before any text is read, so none is used up.
     message_id = message(page)
-    refused = page.broker.dispatch(dict(action='fill-sms-code', sms_protocol=1, message=message_id,
-                                        target=target['target'], target_protocol=1))
-    assert refused['ok'] is False and evaluate(page, 'document.querySelector("#boxes").value') == ''
+    refused = pin(page, '#boxes')
+    assert refused == reasons.refusal('field-boxes', 'code fill')
+    assert 'pin-target --pid PID --window WINDOW' in refused['error'] and '--target-url-file' in refused['error']
+    shape = capture(page, '#boxes', 'code', 'one-time-code')
+    assert shape['ok'] and shape['reasons'] == ['field-boxes'], shape
+    assert evaluate(page, 'document.querySelector("#boxes").value') == ''
     assert [m['id'] for m in page.broker.dispatch(dict(action='sms-wait', sms_protocol=1))['messages']] == [message_id]
 
 

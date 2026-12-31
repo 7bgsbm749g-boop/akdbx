@@ -530,13 +530,76 @@ async function frames(message) {
   return {ok: true, tabs: result};
 }
 
-// True: the merchant's <iframe> holds the field's point. False: it does not (frame-owner). Null: the card
-// frame gives no field point (its field changed, not its owner).
-async function frameGuardCheck(tabId, chain, pinId, guardId) {
-  const point = await run(tabId, chain[chain.length - 1].document_id, id => globalThis.__akdbxContent.geometry(id), [pinId]);
+// True: every <iframe> above the card frame holds the field's point (checkoutGuards). False: one does
+// not (frame-owner). Null: the card frame gives no field point (its field changed, not its owner).
+async function frameGuardCheck(tabId, chain, pinId, guards) {
+  let point = await run(tabId, chain[chain.length - 1].document_id, id => globalThis.__akdbxContent.geometry(id), [pinId]);
   if (!point) return null;
-  return (await run(tabId, chain[chain.length - 2].document_id,
-    (id, p) => globalThis.__akdbxContent.guardCheck(id, p), [guardId, point])) === true;
+  for (const guard of guards) {
+    point = await run(tabId, guard.documentId, (id, p) => globalThis.__akdbxContent.guardCheck(id, p), [guard.id, point]);
+    if (!point) return false;
+  }
+  return true;
+}
+
+// A card or address frame of another origin than the top page (the merchant's site or a
+// payment processor; the broker decides which may take cards): the documents above it hold
+// its iframe owners. From the browser's own chain, never the page.
+function crossCheckout(chain, kind, spec) {
+  return (kind === "card" || (kind === "identity" && spec?.address_processor === true)) && chain.length > 1 &&
+    new URL(chain[chain.length - 1].url).origin !== new URL(chain[0].url).origin;
+}
+
+// The documents above the card frame, split where the origin changes, innermost first. Documents of
+// one origin read each other, so one guard maps the field's point through all of them in one task.
+function originRuns(chain) {
+  const runs = [];
+  for (let i = chain.length - 2; i >= 0; --i) {
+    const origin = new URL(chain[i].url).origin, last = runs[runs.length - 1];
+    if (last && last.origin === origin) last.outer = i;
+    else runs.push({origin, inner: i, outer: i});
+  }
+  return runs;
+}
+
+// One guard for each run, on the <iframe> of the card frame or of the document where the next inner
+// run ends. The latter is found and held by the owner guards of framed passwords (`owners`).
+// Null when an <iframe> does not pass; `ownerOrigin` as in ownedGuard.
+async function checkoutGuards(tabId, chain) {
+  const guards = [], owners = [], frameURL = chain[chain.length - 1].url;
+  let ownerOrigin = null, complete = false;
+  try {
+    for (const {inner, outer} of originRuns(chain)) {
+      const parent = chain[inner].document_id, topURL = chain[outer].url;
+      const documents = outer === 0 ? 0 : inner - outer + 1;
+      let id = null;
+      await inject(tabId, parent);
+      if (inner === chain.length - 2) {
+        id = await run(tabId, parent, (url, top, count) => globalThis.__akdbxContent.guard(url, top, count),
+          [frameURL, topURL, documents]);
+        // No iframe whose src is the frame's URL: the hosted page may have navigated inside its iframe.
+        if (typeof id !== "string") {
+          const owned = await ownedGuard(tabId, chain, frameURL, topURL, documents);
+          id = owned ? owned.id : null;
+          // The frame's own origin keeps the reply of fill extension 0.30.1; only another one needs the broker's check.
+          ownerOrigin = owned && owned.origin !== new URL(frameURL).origin ? owned.origin : null;
+        }
+      } else {
+        const held = await holdOwners(tabId, [chain[inner], chain[inner + 1]]);
+        if (!held) return null;
+        owners.push(...held);
+        id = await run(tabId, parent,
+          (owner, url, top, count) => globalThis.__akdbxContent.guardBetween(owner, url, top, count),
+          [held[0].guard, chain[inner + 1].url, topURL, documents]);
+      }
+      if (typeof id !== "string") return null;
+      guards.push({documentId: parent, id});
+    }
+    complete = true;
+    return {guards, owners, ownerOrigin};
+  } finally {
+    if (!complete) await releaseOwners(tabId, owners);
+  }
 }
 
 // A bounded wait for a renderer call: a page that stops answering cannot hold the worker.
@@ -612,7 +675,7 @@ async function probeOwner(tabId, parent, child, listen, childOrigin) {
 // (the hosted page navigated inside its iframe): the owner probe finds the iframe
 // that holds the card frame's window. {id, origin}: the guard and the iframe src's
 // origin, which the broker checks against the frame's site. Null when no single iframe does.
-async function ownedGuard(tabId, chain, frameURL, topURL) {
+async function ownedGuard(tabId, chain, frameURL, topURL, documents) {
   const parent = chain[chain.length - 2], child = chain[chain.length - 1];
   const parentOrigin = new URL(parent.url).origin, childOrigin = new URL(child.url).origin;
   if (parentOrigin === "null" || childOrigin === "null") return null;
@@ -623,8 +686,8 @@ async function ownedGuard(tabId, chain, frameURL, topURL) {
   try {
     const {probe, nonce} = await probeOwner(tabId, parent.document_id, child.document_id, listen, childOrigin);
     const id = await run(tabId, parent.document_id,
-      (probeId, heard, url, top) => globalThis.__akdbxContent.guardOwned(probeId, heard, url, top),
-      [probe, nonce, frameURL, topURL]);
+      (probeId, heard, url, top, count) => globalThis.__akdbxContent.guardOwned(probeId, heard, url, top, count),
+      [probe, nonce, frameURL, topURL, documents]);
     return id && typeof id.id === "string" && typeof id.origin === "string" ? {id: id.id, origin: id.origin} : null;
   } catch {
     return null;
@@ -739,12 +802,7 @@ async function pin(message) {
     if (spec.frame_origin === null || spec.frame_origin === undefined) spec.frame_origin = origin;
     else if (spec.frame_origin !== origin) return {ok: false};
   }
-  // A card frame of another origin than the top page (the merchant's site or a
-  // payment processor; the broker decides which may take cards): its parent holds
-  // the merchant's iframe owner. From the browser's own chain, never the page.
-  const checkout = message.kind === "card" || (message.kind === "identity" && spec.address_processor === true);
-  const crossOrigin = checkout && chain.length > 1 &&
-    new URL(frameURL).origin !== new URL(chain[0].url).origin;
+  const crossOrigin = crossCheckout(chain, message.kind, spec);
   // The extension reads secrets only in the top document.
   if (message.kind === "read" && chain.length !== 1) return {ok: false};
   const qr = message.kind === "read" && spec.read_kind === "qr";
@@ -796,29 +854,22 @@ async function pin(message) {
   }
   let ownerOrigin = null;
   if (crossOrigin) {
-    let guardId = null, held = null;
+    let bound = null, held = null;
     try {
-      const parent = chain[chain.length - 2].document_id;
-      await inject(message.tab_id, parent);
-      guardId = await run(message.tab_id, parent, (url, top) => globalThis.__akdbxContent.guard(url, top),
-        [frameURL, message.top_url]);
-      // No iframe whose src is the frame's URL: the hosted page may have navigated inside its iframe.
-      if (typeof guardId !== "string") {
-        const owned = await ownedGuard(message.tab_id, chain, frameURL, message.top_url);
-        guardId = owned ? owned.id : null;
-        // The frame's own origin keeps the reply of fill extension 0.30.1; only another one needs the broker's check.
-        ownerOrigin = owned && owned.origin !== new URL(frameURL).origin ? owned.origin : null;
-      }
-      held = typeof guardId === "string" ? await frameGuardCheck(message.tab_id, chain, pinId, guardId) : false;
+      bound = await checkoutGuards(message.tab_id, chain);
+      held = Boolean(bound) && await ownersHold(message.tab_id, bound.owners) &&
+        await frameGuardCheck(message.tab_id, chain, pinId, bound.guards);
     } catch {
       held = null;
     }
+    if (bound) ({owners, ownerOrigin} = bound);
     if (held !== true) {
+      await releaseOwners(message.tab_id, owners);
       await release({tab_id: message.tab_id, document_id: message.document_id, pin_id: pinId, chain});
       // The card frame passed its own checks; frame-owner only when its owner on the merchant page did not.
       return refuse(held === false ? "frame-owner" : null);
     }
-    frameGuards.set(pinId, guardId);
+    frameGuards.set(pinId, bound.guards);
   }
   while (pinSpecs.size >= 32) pinSpecs.delete(pinSpecs.keys().next().value);
   pinSpecs.set(pinId, pinned);
@@ -839,8 +890,10 @@ async function currentFacts(message, facts) {
       tab.url !== facts.chain[0].url || !chain ||
       !sameChain(await checkoutChain(chain, facts.kind, facts.spec), facts.chain)) return null;
   const owners = ownerGuards.get(facts.pin_id);
-  if (facts.chain.length > 1 && (facts.kind === "password" || facts.kind === "read") &&
-      (!owners || owners.tabId !== facts.tab_id || !(await ownersHold(facts.tab_id, owners.held)))) return null;
+  // A card frame needs them only where a frame between has another origin than its parent.
+  const owned = facts.kind === "password" || facts.kind === "read" ? chain.length > 1
+    : crossCheckout(chain, facts.kind, facts.spec) && originRuns(chain).length > 1;
+  if (owned && (!owners || owners.tabId !== facts.tab_id || !(await ownersHold(facts.tab_id, owners.held)))) return null;
   return chain;
 }
 
@@ -899,13 +952,11 @@ async function fill(message) {
       await release({...message, tab_id: facts.tab_id, document_id: facts.document_id});
       return {state: "refused"};
     }
-    const guardId = frameGuards.get(facts.pin_id);
+    const guards = frameGuards.get(facts.pin_id);
     let result = "refused";
     // Cross-origin checkout requires the retained owner, even if a guard was lost.
-    const cross = (facts.kind === "card" || facts.spec?.address_processor === true) &&
-      new URL(chain[chain.length - 1].url).origin !== new URL(chain[0].url).origin;
-    const held = !cross || (guardId &&
-      await frameGuardCheck(facts.tab_id, chain, facts.pin_id, guardId).catch(() => false));
+    const held = !crossCheckout(chain, facts.kind, facts.spec) || (guards &&
+      await frameGuardCheck(facts.tab_id, chain, facts.pin_id, guards).catch(() => false));
     if (held) {
       try {
         // Before this call nothing reached the field; an error after it is uncertain.
