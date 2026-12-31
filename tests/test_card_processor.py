@@ -590,11 +590,22 @@ def test_popup_probe_finds_card_fields_by_their_tokens(chrome, page, endpoint, f
 @pytest.mark.parametrize('focus,before', [
     ('#payment-hiddenNumber', None),                                     # hidden field
     ('#payment-numberInput', "document.querySelector('#payment-numberInput').style.opacity = '0'"),
-    ('#payment-numberInput', "document.querySelector('#payment-numberInput').autocomplete = 'fake'"),
+    ('#payment-numberInput', "document.querySelector('#payment-numberInput').autocomplete = 'cc-type'"),
 ])
-def test_popup_probe_refuses_hidden_or_untokened_fields(chrome, focus, before):
+def test_popup_probe_refuses_hidden_fields_and_other_details(chrome, focus, before):
     _request, session = habanero(chrome, focus)
     assert popup_probe(chrome, session, focus, before) is None
+    assert empty(chrome, session)
+
+
+@pytest.mark.parametrize('value', ['off', 'fake'])
+def test_popup_probe_only_asks_which_detail_a_field_without_one_takes(chrome, value):
+    """A value that names no detail is the same as off: the popup gets the choices for the user, and no field to fill."""
+    focus = '#payment-numberInput'
+    _request, session = habanero(chrome, focus)
+    found = popup_probe(chrome, session, focus, f"document.querySelector('{focus}').autocomplete = '{value}'")
+    assert set(found) == {'t', 'choose'}
+    assert found['choose'] == ['cc-name', 'cc-number', 'cc-exp-month', 'cc-exp-year', 'cc-exp', 'cc-csc']
     assert empty(chrome, session)
 
 

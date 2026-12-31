@@ -55,7 +55,8 @@ def add_parsers(commands):
                    help='you verified on the page that the field takes this detail (the same value as --field); '
                         'accepts a field with no autocomplete token or only "on"; a token for another detail still refuses')
     p.add_argument('--allow-autocomplete-off', action='store_true',
-                   help='with --field-purpose: also accept autocomplete="off"')
+                   help='with --field-purpose: also accept autocomplete="off", or a value that names no detail, '
+                        'such as "nope"')
     p.add_argument('--phone-digit', type=int, metavar='N',
                    help='with --field tel and --of-last: pin one single-character box (maxlength 1) of a split '
                         '"last digits of your number" challenge; the fill writes only digit N, counted from 1, '

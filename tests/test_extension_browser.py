@@ -49,9 +49,14 @@ from windows_chromium_lab import FORM, ORIGIN, chromium_lab
 from test_writes import MASTER as WRITE_MASTER, template  # noqa: F401  (fixture)
 
 
-def named(reason, kind='card'):
+def named(reason, kind='card', page_text=None):
     """A pin refusal that names its check before any entry is read (fill extension 0.29.0, as the CDP route)."""
-    return refusal(reason, kind + ' fill')
+    return refusal(reason, kind + ' fill', page_text)
+
+
+def conflict(value, kind='card'):
+    """The refusal of a field whose autocomplete value names another detail; it shows the value."""
+    return named('token-conflict', kind, 'autocomplete=' + value)
 
 
 CARD = dict(name='Synthetic Cardholder', number='4111111111111111', month='09', year='2031', csc='123')
@@ -162,6 +167,8 @@ LOGIN_FRAME = ('<!doctype html><meta charset="utf-8"><h1>Outer page</h1>'
                '<iframe id="login-frame" src="https://auth.example.com/login" style="width:600px;height:300px;border:0;{}">'
                '</iframe><iframe id="decoy" src="https://auth.example.com/decoy" style="width:200px;height:100px;border:0">'
                '</iframe>')
+# An icon and a formula: chrome.dom throws for elements that are not HTML.
+ICON = '<svg width="16" height="16"><path d="M0 0h16v16z"/></svg><math><mi>x</mi></math>'
 PAGES = {
     '/settings/tools/apiaccess/whitelisted-ips': f'<!doctype html>{SECRET_STYLE}<main></main>',
     '/settings/tools/apiaccess/': f"""<!doctype html>{SECRET_STYLE}
@@ -233,6 +240,7 @@ PAGES = {
     '/drawer': DRAWER_PAGE,
     '/card-hintless': HINTLESS + DIGEST,
     '/framed-visible': LOGIN_FRAME.format(''),
+    '/framed-icon': LOGIN_FRAME.format('').replace('</h1>', ICON + '</h1>'),
     '/framed-hidden': LOGIN_FRAME.format('opacity:0'),
     '/decoy': '<!doctype html><meta charset="utf-8"><p>decoy</p>',
     # A view transition that never ends, with a white click-through root and no snapshot images:
@@ -289,6 +297,10 @@ chip.style.top = (box.bottom + scrollY - 30) + 'px';</script>''',
     # The same move from an iframe whose src names another host of the card frame's own site.
     '/checkout-moved-site': '''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
 <iframe id="stripe" src="https://m.stripe.com/moving-elsewhere" style="width:400px;height:200px;border:0"></iframe>''',
+    # One frame for each field, all with the same address, on a page with an icon and a formula.
+    '/checkout-icon': f'''<!doctype html><meta charset="utf-8"><h1>Merchant {ICON}</h1>
+<iframe id="stripe" src="{STRIPE}" style="width:400px;height:200px;border:0"></iframe>
+<iframe src="{STRIPE}" style="width:400px;height:200px;border:0"></iframe>''',
     # A frame between the merchant page and the processor frame: of the top origin, of another host of
     # its site, two such frames, and of another site.
     '/pay-step': f'''<!doctype html><meta charset="utf-8"><h1>Payment step</h1>
@@ -1074,9 +1086,9 @@ def test_amazon_card_frame_fills_its_four_inputs_on_the_extension_route(harness,
                                     frame_id=frame['frame_id'], top_url=url, field=field, route='extension',
                                     selector=selector or AMAZON_FIELD_SELECTORS[field], **extra))
     name = dict(field_purpose='cc-name')  # Its token is the generic `name`.
-    assert pin('cc-number', AMAZON_FIELD_SELECTORS['cc-csc']) == named('token-conflict')   # Another field.
-    assert pin('cc-name', AMAZON_FIELD_SELECTORS['cc-number'], **name) == named('token-conflict')
-    assert pin('cc-name') == named('token-conflict')                                     # No purpose for `name`.
+    assert pin('cc-number', AMAZON_FIELD_SELECTORS['cc-csc']) == conflict('cc-csc')   # Another field.
+    assert pin('cc-name', AMAZON_FIELD_SELECTORS['cc-number'], **name) == conflict('cc-number')
+    assert pin('cc-name') == conflict('name')                                     # No purpose for `name`.
     for field, options in (('cc-number', {}), ('cc-exp', {'format': 'MM/YY'}), ('cc-csc', {}), ('cc-name', {})):
         target = pin(field, **(name if field == 'cc-name' else {}))
         assert target['ok'] and target['card_delivery'] == route.DELIVERY, (field, target)
@@ -1101,8 +1113,8 @@ def test_card_element_fills_its_three_inputs_and_never_a_decoy(harness):
         return broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
                                     frame_id=frame['frame_id'], top_url=url, selector=selector, field=field,
                                     route='extension'))
-    assert pin('form > input:first-child', 'cc-number') == named('token-conflict')   # Decoy.
-    assert pin('input[name="cardnumber"]', 'cc-exp') == named('token-conflict')      # Wrong field.
+    assert pin('form > input:first-child', 'cc-number') == named('token-off', page_text='autocomplete=fake')   # Decoy.
+    assert pin('input[name="cardnumber"]', 'cc-exp') == conflict('cc-number')      # Wrong field.
     for name, field, options, expected in (('cardnumber', 'cc-number', {}, CARD['number']),
                                            ('exp-date', 'cc-exp', {'format': 'MM/YY'}, '09/31'),
                                            ('cvc', 'cc-csc', {}, CARD['csc'])):
@@ -1142,7 +1154,7 @@ def test_habanero_fills_its_four_fields_on_the_extension_route(harness):
                                          frame_id=frame['frame_id'], top_url=url, selector=selector, field=field,
                                          route='extension'), **extra))
     assert pin('#payment-hiddenNumber', 'cc-number') == named('field-hidden')        # Hidden field.
-    assert pin('#payment-nameInput', 'cc-number') == named('token-conflict')         # Another field's token.
+    assert pin('#payment-nameInput', 'cc-number') == conflict('cc-name')         # Another field's token.
     assert pin('#payment-numberInput', 'cc-number', top_url=url + '?other') == named('page-changed')   # Wrong top page.
     for field, selector, options, expected in (
             ('cc-number', '#payment-numberInput', {}, CARD['number']),
@@ -1628,13 +1640,14 @@ def test_an_identity_field_without_an_autocomplete_hint_fills_with_an_explicit_p
     url = lab.navigate('/phone')
     purpose = dict(field_purpose='tel')
     # Without the attestation, no hint, "on", "off", another detail and a sub-token all refuse, as before.
-    for selector, reason in (('#phone', 'token-missing'), ('#phone-on', 'token-missing'), ('#phone-off', 'token-off'),
-                             ('#phone-email', 'token-conflict'), ('#phone-national', 'token-conflict')):
-        assert identity_pin(harness, url, selector) == named(reason, 'identity'), selector
+    other = (('#phone-email', conflict('email', 'identity')), ('#phone-national', conflict('tel-national', 'identity')))
+    off = ('#phone-off', named('token-off', 'identity'))
+    missing = named('token-missing', 'identity')
+    for selector, expected in (('#phone', missing), ('#phone-on', missing), off, *other):
+        assert identity_pin(harness, url, selector) == expected, selector
     # With it, a conflicting hint and "off" (without its own flag) still refuse; a purpose for another field refuses.
-    for selector, reason in (('#phone-email', 'token-conflict'), ('#phone-national', 'token-conflict'),
-                             ('#phone-off', 'token-off')):
-        assert identity_pin(harness, url, selector, **purpose) == named(reason, 'identity'), selector
+    for selector, expected in (*other, off):
+        assert identity_pin(harness, url, selector, **purpose) == expected, selector
     assert identity_pin(harness, url, '#phone-email', field='email', **purpose) == card_failure(kind='identity')
     assert identity_pin(harness, url, '#phone', allow_autocomplete_off=True) == card_failure(kind='identity')
     assert lab.untouched()
@@ -1793,9 +1806,9 @@ def test_tel_national_rechecks_the_token_and_fills_only_national_digits_on_the_e
     url = lab.navigate('/phone')
     options = dict(field='tel-national', format='national', calling_code='44')
     refused = card_failure(kind='identity')
-    for selector, reason in (('#phone', 'token-missing'), ('#phone-on', 'token-missing'),
-                             ('#phone-off', 'token-off'), ('#phone-email', 'token-conflict')):
-        assert identity_pin(harness, url, selector, field='tel-national') == named(reason, 'identity')
+    for selector, expected in (('#phone', named('token-missing', 'identity')), ('#phone-on', named('token-missing', 'identity')),
+                               ('#phone-off', named('token-off', 'identity')), ('#phone-email', conflict('email', 'identity'))):
+        assert identity_pin(harness, url, selector, field='tel-national') == expected
 
     def pin():
         return identity_pin(harness, url, '#phone-national', field='tel-national')['target']
@@ -1955,7 +1968,7 @@ def test_a_hintless_card_field_and_an_aria_expiry_dropdown_fill_through_the_exte
         return broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
                                     field=field, **extra))
     assert pin('#pidlInput_accountToken', 'cc-number') == named('token-missing')
-    assert pin('#conflict', 'cc-number', field_purpose='cc-number') == named('token-conflict')
+    assert pin('#conflict', 'cc-number', field_purpose='cc-number') == conflict('cc-csc')
     assert pin('#plain-button', 'cc-exp-month', field_purpose='cc-exp-month') == card_failure()
     target = pin('#pidlInput_accountToken', 'cc-number', field_purpose='cc-number')
     assert target['ok'], target
@@ -2021,6 +2034,16 @@ def frame_password_pin(harness, url):
 
 def auth_handle(broker):
     return broker.dispatch(dict(action='search', query='auth.example.com'))['entries'][0]['handle']
+
+
+def test_a_child_frame_login_fills_on_a_page_with_an_icon(harness):
+    lab, broker = harness.lab, harness.broker
+    session, pin = frame_password_pin(harness, lab.navigate('/framed-icon'))
+    assert pin['ok'], pin
+    receipt = broker.dispatch(dict(action='fill', handle=auth_handle(broker), mode='password', target=pin['target'],
+                                   target_protocol=1))
+    assert receipt == dict(ok=True, filled='password', target_delivery=route.DELIVERY)
+    assert session(FRAME_DIGEST, True) == sha(PASSWORD)
 
 
 def test_a_child_frame_login_needs_a_visible_iframe_owner(harness):
@@ -2221,6 +2244,23 @@ def test_user_click_route_fills_a_processor_frame_below_a_frame_of_the_merchant_
             assert harness.worker_call(f'popupFill({{session: {json.dumps(found["session"])}, index: 0}})') == {'ok': True}
         expected = sha(CARD['number']) if fills else EMPTY
         assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == expected
+
+
+def test_processor_frames_with_one_address_fill_on_a_page_with_an_icon(harness):
+    """The extension finds the frame's element by its window, and searches the page's shadow roots for it."""
+    lab, broker = harness.lab, harness.broker
+    url = lab.navigate('/checkout-icon')
+    lab.wait("document.readyState === 'complete'")
+    harness.frame_session(STRIPE)
+    frames = harness.frames(url)
+    cards = [f for f in frames['frames'] if f['origin'] == 'https://js.stripe.com']
+    assert len(cards) == 2
+    for frame in cards:
+        target = broker.dispatch(dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'],
+                                      frame_id=frame['frame_id'], top_url=url, selector='#payment-numberInput',
+                                      field='cc-number', route='extension'))
+        assert target['ok'], target
+        assert card_fill(broker, target) == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
 
 
 def test_a_processor_field_refuses_an_opaque_cover_in_the_merchant_page(harness):

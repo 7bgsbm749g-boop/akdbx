@@ -21,7 +21,8 @@ The purpose rule takes, in this order:
   (``token-conflict``);
 - else, with no token or only ``on``, the purpose that the agent named after
   it checked the page, or that the user chose in the popup (``token-missing``
-  without one), and ``off`` only with its own flag (``token-off``).
+  without one), and ``off``, or on a card or identity field a value that names
+  no detail, only with its own flag (``token-off``).
 """
 from __future__ import annotations
 
@@ -206,6 +207,19 @@ FIELD_RULES = r'''(() => {
     return JSON.stringify([labels, context, dateGroup, ...['id','name','role','aria-labelledby','contenteditable','inputmode',
       'min','max','step','aria-valuemin','aria-valuemax','minlength','maxlength','pattern'].map(attr)]);
   }
+  // A value that names no detail says no more than `off`: sites invent one (`nope`) to switch
+  // autofill off, and on a text field some write `new-password` for that. A value with any word
+  // of DETAILS may name another detail, so it still refuses; a word too many there costs a
+  // refusal only. For a card `new-password` stays a password: a sign-up form can show its
+  // password as text, and card data must not go there.
+  const DETAILS = new RegExp('name|pass|code|user|log-?in|mail|phone|mobile|tel|fax|pager|address|street|line|city|town|' +
+    'locality|suburb|district|area|state|province|region|count[ry]|zip|post|card|\\bcc|num|csc|cvc|cvv|secur|verif|ssn|tax|' +
+    'exp|month|year|day|birth|dob|organi|company|title|' +
+    'honorific|currency|amount|language|sex|gender|url|photo|impp|webauthn|pin|otp|token|home|work|iban|account|shipping|billing');
+  function namesNothing(list, kind) {
+    return kind === 'identity' && list.length === 1 && list[0] === 'new-password' ||
+      ['card','identity'].includes(kind) && !DETAILS.test(list.join(' '));
+  }
   // The autocomplete part of purpose(): also for a custom dropdown, whose element
   // type the card pin checks itself.
   function token(el, kind, field, attested=false, allowOff=false) {
@@ -215,7 +229,8 @@ FIELD_RULES = r'''(() => {
     // A national phone pin always needs the field's own token, even with an attested purpose.
     if (kind === 'identity' && field === 'tel-national') attested = false;
     if (list.length === 0 || list.length === 1 && list[0] === 'on') return attested ? null : 'token-missing';
-    if (list.length === 1 && list[0] === 'off') return attested && allowOff === true ? null : 'token-off';
+    if (list.length === 1 && list[0] === 'off' || namesNothing(list, kind))
+      return attested && allowOff === true ? null : 'token-off';
     // A name on card is also marked with the generic full-name token.
     if (attested && kind === 'card' && field === 'cc-name' && list.length === 1 && list[0] === 'name') return null;
     return named(list, kind, field, kind === 'password' ? attested : false);
@@ -321,7 +336,10 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
   const wrong = digit ? (!digitBox(el, document) ? 'field-kind' :
     boxes !== null && boxes.length === digit.count && boxes[digit.index] === el ? null : 'field-place') :
     custom ? rules.token(el, kind, field, attested, allowOff) : rules.purpose(el, kind, field, attested, allowOff);
-  if (wrong) add(wrong);
+  const hint = (Element.prototype.getAttribute.call(el, 'autocomplete') || '').trim();
+  // The value itself, as text of the page (reasons.split): bounded and printable.
+  if (wrong) add(wrong === 'token-conflict' || wrong === 'token-off' && !/^off$/i.test(hint) ?
+    wrong + ': ' + ('autocomplete=' + hint).replace(/[^ -~]+/g, '?').slice(0, 100) : wrong);
   const hidden = rules.shown(el, true, false);  // page-focus is noted above
   if (hidden) add(hidden);
   else if (guarded && styleChain(el, document, false, shadowRootOf) === false) add('field-style');

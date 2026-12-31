@@ -366,6 +366,8 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   [card frame rule](cards.md#card-frames-one-rule-0630) (0.63.0). A frame of
   another origin needs fill extension 0.27.0 or newer, and one below a frame of
   another origin of the site needs 0.34.0; the broker refuses an older one. `--processor` is ignored.
+  From 0.35.0 a processor frame that shares its address with another one, and a login in a child frame, also pin
+  when the page above has an SVG or MathML element; before, both refused.
 - SMS codes (fill extension 0.13.0+): `pin-code-target --route extension`, then
   `fill-sms-code MESSAGE_ID --target PIN`. Require `extension_code_protocol: 1`
   and a paired browser in `extension_browsers` whose version is at least

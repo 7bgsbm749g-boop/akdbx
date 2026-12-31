@@ -28,7 +28,9 @@ From 0.35.1, `pin-identity-target --field-purpose FIELD` (with
 `--allow-autocomplete-off` for `off`) pins a field that has no autocomplete
 token after the agent verified its purpose; a token for another detail still
 refuses (`identity_field_purpose_protocol: 1`, fill extension 0.7.0 on the
-extension route). `fill-identity --field tel --format national
+extension route). From 0.105.0 (fill extension 0.35.0) a value that names no
+detail, such as `nope`, and `new-password` alone count as `off`, and a refusal
+shows the field's value ([field rules](field-rules.md#a-value-that-names-no-detail)). `fill-identity --field tel --format national
 [--calling-code CODE]` removes the `+` and country calling code for a phone
 input next to a separate country picker (`identity_tel_formats`). From
 0.36.1, `--format international [--calling-code CODE]` fills `+`, the code

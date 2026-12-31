@@ -98,7 +98,9 @@ From 0.54.0, `pin-card-target --field-purpose FIELD` (with
 `--allow-autocomplete-off` for `off`) pins a card field with no autocomplete
 token (from 0.63.0 in every frame the card frame rule accepts, and also for
 `cc-exp`) after the agent verified its purpose; a token
-for another detail still refuses. With `cc-exp-month` or `cc-exp-year` it also
+for another detail still refuses. From 0.105.0 (fill extension 0.35.0) a value
+that names no detail, such as `nope`, counts as `off`, and a refusal shows the
+field's value ([field rules](field-rules.md#a-value-that-names-no-detail)). With `cc-exp-month` or `cc-exp-year` it also
 pins an ARIA dropdown button that owns one listbox (`aria-controls` or
 `aria-owns`): the broker opens it and chooses the one option that names the
 saved month or year, or refuses and leaves the selection as it was

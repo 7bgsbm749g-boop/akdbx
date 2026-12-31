@@ -71,7 +71,8 @@ def add_parsers(commands):
                         'dropdown button, and for cc-name the generic "name" token; a token for another detail '
                         'still refuses')
     p.add_argument('--allow-autocomplete-off', action='store_true',
-                   help='with --field-purpose: also accept autocomplete="off"')
+                   help='with --field-purpose: also accept autocomplete="off", or a value that names no detail, '
+                        'such as "nope"')
     p.add_argument('--route', choices=ROUTES, help="cdp (debugging port) or extension (paired browser extension); default: the broker's")
     browser_slots.add_argument(p)
     p = commands.add_parser('fill-card', help='fill only the pinned card field; never types keys or submits')

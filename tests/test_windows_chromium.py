@@ -448,7 +448,7 @@ def test_card_save_through_private_page_then_dom_fill(lab, synthetic_vault, nati
         assert lab.digest('address') == EMPTY and lab.digest('password') == EMPTY
         # A non-card field, a password field and a login fill all refuse.
         for selector in ('#address', '#password'):
-            assert broker.dispatch(card_pin(selector, 'cc-number')) == refusal('token-conflict', 'card fill')
+            assert broker.dispatch(card_pin(selector, 'cc-number'))['reason'] == 'token-conflict'
         handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
         focus(lab, 'password')
         assert not broker.dispatch(dict(action='fill', handle=handle, mode='password',

@@ -289,12 +289,17 @@ NAMED_KINDS = frozenset({'card', 'identity', 'code'})
 
 
 class PageRefusal(ExtensionRefusal):
-    """A card, identity or code pin refused by a check before any entry is read: one code of reasons.REASONS."""
+    """A card, identity or code pin refused by a check before any entry is read: one code of reasons.REASONS.
 
-    def __init__(self, reason):
-        if reason not in reasons.REASONS:
+    ``found``: the code with the page's text, if any, as the extension reported it (``reasons.split``).
+    """
+
+    def __init__(self, found):
+        reason, _ = reasons.split(found)
+        if reason is None:
             raise ValueError('unknown refusal reason')
         super().__init__(reason)
+        self.found = found
 
 
 def _text(value, limit=4096):
@@ -1450,8 +1455,8 @@ class ExtensionHub:
             reason = result.get('reason')  # From the relay: only a code the extension itself can send.
             if reason == FOCUS_REASON and kind in {'password', 'read'}:
                 raise PageFocusError()  # The top document's focus and visibility only; see background.js pin().
-            if kind in NAMED_KINDS and isinstance(reason, str) and reason in reasons.REASONS:
-                raise PageRefusal(reason)  # Only a code of the fixed table, never page content.
+            if kind in NAMED_KINDS and reasons.split(reason)[0]:
+                raise PageRefusal(reason)  # A code of the fixed table; only its bounded text is from the page.
             raise ExtensionRefusal(reason if isinstance(reason, str) and reason in EXTENSION_REASONS else 'reply')
         created = self.clock()
         pin_id = result.get('pin_id')
@@ -1909,7 +1914,7 @@ class RoutedTargets:
                 return self.hub.pin_element(self.kind, {**request, 'route': 'extension'})
             except ExtensionError as exc:
                 # A named check before any entry is read (fill extension 0.29.0); any other refusal is generic.
-                raise CardTargetError(exc.reason if isinstance(exc, PageRefusal) else None) from None
+                raise CardTargetError(exc.found if isinstance(exc, PageRefusal) else None) from None
         if route != 'cdp':
             raise CardTargetError()
         return self.cdp.pin({k: v for k, v in request.items() if k != 'route'})

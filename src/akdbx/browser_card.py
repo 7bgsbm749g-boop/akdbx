@@ -28,11 +28,14 @@ MAX_PINS = 16
 
 
 class CardTargetError(Exception):
-    """A refused card, identity or code pin; ``reason`` names a check before any secret, or is None."""
+    """A refused card, identity or code pin; ``reason`` names a check before any secret, or is None.
+
+    ``page_text``: what that check found on the page (``reasons.split``), or None.
+    """
 
     def __init__(self, reason=None):
         super().__init__()
-        self.reason = reasons.code(reason)
+        self.reason, self.page_text = reasons.split(reason)
 
 
 def failure(started=False, *, kind='card'):
@@ -44,7 +47,7 @@ def failure(started=False, *, kind='card'):
 def pin_failure(exc, kind='card'):
     """A pin refusal: its named reason when it has one, else the generic answer."""
     reason = getattr(exc, 'reason', None)
-    return reasons.refusal(reason, f'{kind} fill') if reason else failure(kind=kind)
+    return reasons.refusal(reason, f'{kind} fill', exc.page_text) if reason else failure(kind=kind)
 
 
 def named_refusal(cdp, session, context, request, kind, cross_origin, purpose, allow_off):
@@ -64,7 +67,7 @@ def named_refusal(cdp, session, context, request, kind, cross_origin, purpose, a
     except Exception:
         return None
     found = result.get('result', {}).get('value') if 'exceptionDetails' not in result else None
-    return next((r for r in found if reasons.code(r)), None) if isinstance(found, list) else None
+    return next((r for r in found if reasons.split(r)[0]), None) if isinstance(found, list) else None
 
 
 # An app field (native or Android) has no page whose handlers could see the value.
@@ -247,7 +250,8 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
   if ((purpose !== false || segment) && purpose !== field) return null;
   // The shared field rule (field_rules): the element type the detail needs, then
   // the autocomplete token in the HTML grammar, or the purpose the agent named
-  // after it checked the page (no token or `on`; `off` only with its own flag).
+  // after it checked the page (no token or `on`; `off`, or a value that names
+  // no detail, only with its own flag).
   // A custom dropdown's element type is checked above (ariaList).
   const kind = identity ? 'identity' : 'card';
   const wrong = aria ? RULES.token(el, kind, field, purpose === field, allowOff) :
