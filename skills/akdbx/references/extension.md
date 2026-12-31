@@ -374,7 +374,8 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   `extension_code_min_version`; the CLI refuses before it sends otherwise. The
   pin takes the CDP code pin's options and its DOM checks: one focused,
   visible, enabled `text`, `tel`, `number` or `password` input for
-  `--field one-time-code`, or a `text` or `url` input for `--field webhook-url`
+  `--field one-time-code` (the first of one box per digit with fill extension
+  0.36.0+, `extension_code_split_min_version`), or a `text` or `url` input for `--field webhook-url`
   (`sms-add-source NAME --kind KIND --target PIN`). `--frame-url` is required
   and must be the document's exact URL; every document from the top page to
   the field must have the top page's exact origin. The code goes sealed to the

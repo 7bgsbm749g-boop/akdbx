@@ -345,10 +345,14 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
         document.querySelectorAll(selector).length !== 1 || document.querySelector(selector) !== el ||
         document.visibilityState !== 'visible') return false;
     if (identity && (!doc.hasFocus() || !focused() || (select && el.multiple))) return false;
-    if (!exposed(el, doc)) return false;
+    return place(el);
+  }
+  // Where the element shows on the page, or false when it or a frame above it is hidden or covered there.
+  function place(node) {
+    if (!exposed(node, doc)) return false;
     // A cross-origin card frame cannot inspect its parents. The retained
     // merchant-side guards and browser frame ancestry supply that check.
-    const rect = el.getBoundingClientRect();
+    const rect = node.getBoundingClientRect();
     let x = rect.left + rect.width/2, y = rect.top + rect.height/2;
     const point={x,y,width:innerWidth,height:innerHeight,rootX:x+scrollX,rootY:y+scrollY};
     if (crossOrigin) return point;
@@ -712,6 +716,10 @@ class BrowserCards:
             state = result.get('result', {}).get('value') if 'exceptionDetails' not in result else None
             if state == 'refused':
                 return self._failure()
+            if state == 'delivered':
+                # Each box of a split code took its digit. A page that takes the code can
+                # remove its boxes at once, so there is no field left to check.
+                return dict(ok=True, filled=field, **self._receipt())
             if state != 'filled':
                 return self._failure(True)
             if pin.get('cross_origin') and not card_processor.check(

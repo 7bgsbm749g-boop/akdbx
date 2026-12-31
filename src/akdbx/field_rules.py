@@ -36,6 +36,94 @@ IDENTITY_FIELDS = ('name', 'given-name', 'additional-name', 'family-name', 'addr
                    'address-line3', 'address-level2', 'address-level1', 'postal-code', 'country', 'country-name',
                    'tel', 'email', 'street-address')
 
+# The attributes of a field that takes a one-time code: ``e`` alone, or for a code of this many digits.
+CODE_FIELD = r'''(function(e, digits = null) {
+  const attribute = Element.prototype.getAttribute;
+  if (!(e instanceof HTMLInputElement) || !['text','tel','number','password'].includes(e.type)) return false;
+  const ac = (attribute.call(e, 'autocomplete') || '').trim().toLowerCase();
+  const tokens = ac.split(/[\t\n\f\r ]+/).filter(Boolean);
+  if (tokens[0]?.startsWith('section-')) tokens.shift();
+  if (tokens.length && !(tokens.length === 1 && ['one-time-code','on','off'].includes(tokens[0]))) return false;
+  const hints = ['id','name','aria-label'].map(k => attribute.call(e, k) || '');
+  if (hints.some(h => /(?:credit.?card|card[-_ ]?(?:number|holder|expir|security|verification|cvc|cvv)|cc[-_ ]?(?:name|number|csc|cvc|cvv|exp)|(?:^|[^a-z0-9])(?:cvc|cvv|csc)2?(?:$|[^a-z0-9]))/i.test(h) ||
+      /password/i.test(h) && !/(?:one[-_ ]?time|totp|otp)/i.test(h))) return false;
+  // Only a decimal whole-code format. Unsupported constraints fail closed.
+  if (['min','max','step'].some(k => e.hasAttribute(k)) ||
+      !['','numeric','decimal','tel'].includes(e.inputMode)) return false;
+  if (digits === null) return true;
+  if (![6,8].includes(digits)) return false;
+  const pattern = attribute.call(e, 'pattern');
+  if ((e.maxLength >= 0 && e.maxLength < digits) || e.minLength > digits) return false;
+  if (pattern !== null) {
+    // Do not evaluate arbitrary page patterns against a secret or support split codes.
+    // HTML matches a pattern as ^(?:pattern)$ (v flag), so a top-level alternative
+    // that is exactly a whole-code digit pattern, alone or in one group, admits the
+    // code whatever the other alternatives are (GitHub: a TOTP or a recovery code).
+    // The pattern is only parsed; anything this parser cannot split refuses.
+    if (pattern.length > 128) return false;
+    const branches = [];
+    let start = 0, depth = 0, classes = 0;
+    for (let i = 0; i < pattern.length; i++) {
+      const c = pattern[i];
+      if (c === '\\') {
+        // Backreferences (\1-\9, \k<name>) outside a class refuse.
+        if (++i >= pattern.length || !classes && /[1-9k]/.test(pattern[i])) return false;
+      } else if (classes) {
+        // v-flag classes nest: [[a-z]--[aeiou]].
+        if (c === '[') classes++;
+        else if (c === ']') classes--;
+      } else if (c === '[') classes = 1;
+      else if (c === ']') return false;
+      else if (c === '(') {
+        // One group level, plain or (?:...); lookarounds, named groups and modifiers refuse.
+        if (depth++ || pattern[i + 1] === '?' && pattern[i + 2] !== ':') return false;
+      } else if (c === ')') {
+        if (!depth--) return false;
+      } else if (c === '|' && !depth) {
+        branches.push(pattern.slice(start, i));
+        start = i + 1;
+      }
+    }
+    if (depth || classes) return false;
+    branches.push(pattern.slice(start));
+    if (!branches.some(branch => {
+      const group = /^\((?:\?:)?([^()]*)\)$/.exec(branch);
+      const match = /^(?:\\d|\[0-9\])(?:\+|\{(6|8)(?:,(6|8))?\})$/.exec(group ? group[1] : branch);
+      return match && !(match[1] && (digits < +match[1] || digits > +(match[2] || match[1])));
+    })) return false;
+  }
+  return true;
+})'''
+
+
+# The boxes of a code that a page takes one digit at a time, in reading order, or null.
+# ``e`` must be the first box. The nearest ancestor that holds one of ``counts`` single-character
+# inputs is the group; a page may nest them ("123-456" in two halves). Each box must pass
+# the code field rules and be visible and editable, and the boxes must stand in one row
+# in document order, so that the digits show in the order of the code.
+CODE_BOXES = r'''(function(e, counts) {
+  const box = n => n instanceof HTMLInputElement && n.maxLength === 1 && ['text','tel','number','password'].includes(n.type);
+  // One decimal digit only: a box that also takes letters belongs to a recovery code.
+  const digit = n => {
+    const pattern = Element.prototype.getAttribute.call(n, 'pattern');
+    return pattern === null || /^(?:\\d|\[0-9\])(?:[*+?]|\{1\})?$/.test(pattern);
+  };
+  if (!box(e)) return null;
+  let boxes = null;
+  for (let node = e.parentElement, i = 0; node && i < 8 && !boxes; node = node.parentElement, ++i) {
+    const found = [...node.querySelectorAll('input')].filter(box);
+    if (found.length > 8) return null;
+    if (counts.includes(found.length)) boxes = found;
+  }
+  if (!boxes || boxes[0] !== e || !boxes.every(n => codeField(n) && digit(n) && !shown(n, true, false))) return null;
+  const rects = boxes.map(n => n.getBoundingClientRect());
+  return rects.every((r, i) => !i || r.left >= rects[i - 1].right - 1 &&
+    r.top < rects[0].bottom && r.bottom > rects[0].top) ? boxes : null;
+})'''
+
+# The number of digits a verification text can hold (sms.py), so of boxes for them.
+SMS_BOXES = (4, 5, 6, 7, 8)
+
 FIELD_RULES = r'''(() => {
   const attribute = Element.prototype.getAttribute;
   const CARD = __CARD_FIELDS__, IDENTITY = __IDENTITY_FIELDS__, BDAY = __BDAY_FIELDS__;
@@ -81,8 +169,9 @@ FIELD_RULES = r'''(() => {
   // the agent or the user named (a password purpose names its token), or false.
   function purpose(el, kind, field, attested=false, allowOff=false) {
     if (!fits(el, kind, field)) return 'field-kind';
-    // One box for each character never holds a code: the fill writes the whole code to the one pinned field.
-    if (kind === 'code' && field === 'one-time-code' && el.maxLength === 1) return 'field-boxes';
+    // A single-character input holds a code only as the first of a whole group, one digit per box.
+    if (kind === 'code' && field === 'one-time-code' && el.maxLength === 1 && !codeBoxes(el, SMS_BOXES))
+      return 'field-box-group';
     if (kind === 'identity' && BDAY.includes(field) && !(el instanceof HTMLInputElement) && !attested)
       return 'token-missing';
     const wrong = token(el, kind, field, attested, allowOff);
@@ -264,8 +353,32 @@ FIELD_RULES = r'''(() => {
     }
     return null;
   }
-  return Object.freeze({CARD, IDENTITY, BDAY, birthBinding, birthSegment, fits, tokens, named, purpose, token, shown, detail});
-})()'''.replace('__CARD_FIELDS__', repr(list(CARD_FIELDS))).replace(
+  const codeField = __CODE_FIELD__;
+  const codeBoxes = __CODE_BOXES__, SMS_BOXES = __SMS_BOXES__;
+  // The page still shows exactly these boxes for the code.
+  function sameBoxes(boxes, counts) {
+    const now = boxes && codeBoxes(boxes[0], counts);
+    return Boolean(now) && now.length === boxes.length && now.every((e, i) => e === boxes[i]);
+  }
+  // One digit per box, each followed by its events: a page keeps the code in its own
+  // state and can redraw every box after each one, which clears digits that it was
+  // not told about. A box that the page took away or closed, or a new URL, stops the
+  // fill. True only when every box took its digit in time.
+  function fillBoxes(boxes, digits, url, deadline) {
+    const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    for (const [i, e] of boxes.entries()) {
+      if (i && (performance.now() >= deadline || location.href !== url || !e.isConnected || e.disabled || e.readOnly)) return false;
+      value.set.call(e, digits[i]);
+      if (value.get.call(e) !== digits[i]) return false;
+      e.dispatchEvent(new Event('input', {bubbles:true}));
+      e.dispatchEvent(new Event('change', {bubbles:true}));
+    }
+    return performance.now() < deadline;
+  }
+  return Object.freeze({CARD, IDENTITY, BDAY, SMS_BOXES, birthBinding, birthSegment, fits, tokens, named, purpose, token, shown,
+    detail, codeField, codeBoxes, sameBoxes, fillBoxes});
+})()'''.replace('__CODE_FIELD__', CODE_FIELD).replace('__CODE_BOXES__', CODE_BOXES).replace(
+    '__SMS_BOXES__', repr(list(SMS_BOXES))).replace('__CARD_FIELDS__', repr(list(CARD_FIELDS))).replace(
     '__IDENTITY_FIELDS__', repr(list(IDENTITY_FIELDS))).replace('__BDAY_FIELDS__', repr(list(BDAY_FIELDS)))
 
 

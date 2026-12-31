@@ -79,11 +79,16 @@ checks that these codes cannot describe stay generic: the custom dropdown's
 list, a closed-root check that cannot finish, and a frame walk that cannot
 finish (a parent frame of another origin).
 
-A code pin on the page fills one input with the whole code. An input that takes
-one character (`maxlength="1"`) is one box of a code with a box for each digit,
-so `pin-code-target` refuses it and names the route that fills such boxes, a
-window pin (`field-boxes`, 0.105.0; before it, the pin was accepted and the
-fill refused).
+A code pin on the page fills one input with the whole code, or from 0.106.0
+(fill extension 0.36.0, `extension_code_split_min_version`) one box per digit.
+An input that takes one character (`maxlength="1"`) must then be the first of a
+group of 4 to 8 such boxes, one per digit, by the rules of a split
+[authenticator code](fill-routes.md): one row in document order, and every box
+visible, editable and for a decimal digit. Every box also passes the style and
+hit checks of the pinned one. Another box refuses with `field-box-group`, which
+names the window pin. In 0.105.0 every such box refused (`field-boxes`), as a
+fill extension before 0.36.0 still does. The number of boxes must be the length
+of the code, or the fill refuses and the text stays in the inbox.
 
 ## Date of birth
 

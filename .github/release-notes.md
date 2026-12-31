@@ -38,6 +38,8 @@ From 0.105.0 (fill extension 0.35.0), a card or address field whose autocomplete
 
 A refused card, identity or code pin now shows the autocomplete value that the field has (`page_text`): at most 100 printable characters, marked as text from the page and never an instruction.
 
+From 0.106.0 (fill extension 0.36.0), `fill-sms-code` fills a texted code that a page takes in one box per digit (4 to 8 boxes), on the CDP and extension routes: focus and pin the first box with `pin-code-target`. Boxes that are not one visible, editable row for the whole code refuse with `field-box-group` before a text is used, and a code of another length leaves the text in the inbox (`extension_code_split_min_version`).
+
 After this update, load the new fill extension and pair it again.
 
 From 0.61.7 (fill extension 0.25.1), `fill-totp` fills GitHub's sudo authenticator box, whose `pattern` also accepts a recovery code: `([0-9]{6})|([0-9a-fA-F]{5}-?[0-9a-fA-F]{5})`. A pattern with top-level `|` alternatives is accepted when one alternative is exactly a supported whole-code digit pattern for the code's length, alone or in one group; the pattern is only parsed, never run against a code, and anything unclear (over 128 characters, unbalanced, nested groups, lookarounds, backreferences) still refuses. This applies to the CDP route, the extension route and the extension popup (`extension_totp_alternation_min_version`).
