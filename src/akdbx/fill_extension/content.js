@@ -1002,8 +1002,8 @@
   }
 
   // The card details the user may name in the popup for a field whose own
-  // autocomplete token names none (no token, `on` or `off`): those its element
-  // type can take, by the agent pin's rule with a named purpose.
+  // autocomplete token names none (no token, `on`, `off` or a value such as
+  // `nope`): those its element type can take, by the agent pin's rule with a named purpose.
   function cardChoices(el) {
     return RULES.CARD.filter(field => RULES.purpose(el, "card", field, true, true) === null);
   }

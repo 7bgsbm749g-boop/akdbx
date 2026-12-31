@@ -39,7 +39,9 @@ identity pin reads a value with no word of any detail as it reads `off`: it
 needs a named purpose and `--allow-autocomplete-off`, and refuses with
 `token-off` without them. A value that contains such a word anywhere (`email`,
 `cc-number`, `one-time-code`, `username`, `city`, `address`, `billing`) may
-name another detail and still refuses with `token-conflict`, with any flag.
+name another detail and still refuses with `token-conflict`, with any flag. The
+words are English, so the list cannot know every value: the check of the field
+on the page comes first.
 
 `new-password` alone is also a common way to switch autofill off on a text
 field, so an identity pin reads it as `off` too. A card pin still refuses it: a

@@ -21,7 +21,8 @@ The purpose rule takes, in this order:
   (``token-conflict``);
 - else, with no token or only ``on``, the purpose that the agent named after
   it checked the page, or that the user chose in the popup (``token-missing``
-  without one), and ``off`` only with its own flag (``token-off``).
+  without one), and ``off``, or on a card or identity field a value that names
+  no detail, only with its own flag (``token-off``).
 """
 from __future__ import annotations
 
@@ -211,8 +212,9 @@ FIELD_RULES = r'''(() => {
   // of DETAILS may name another detail, so it still refuses; a word too many there costs a
   // refusal only. For a card `new-password` stays a password: a sign-up form can show its
   // password as text, and card data must not go there.
-  const DETAILS = new RegExp('name|pass|code|user|log-?in|mail|phone|mobile|tel|fax|pager|address|street|city|town|' +
-    'state|province|region|count[ry]|zip|post|card|cc-|csc|cvc|cvv|exp|month|year|day|birth|dob|organi|company|title|' +
+  const DETAILS = new RegExp('name|pass|code|user|log-?in|mail|phone|mobile|tel|fax|pager|address|street|line|city|town|' +
+    'locality|suburb|district|area|state|province|region|count[ry]|zip|post|card|\\bcc|num|csc|cvc|cvv|secur|verif|ssn|tax|' +
+    'exp|month|year|day|birth|dob|organi|company|title|' +
     'honorific|currency|amount|language|sex|gender|url|photo|impp|webauthn|pin|otp|token|home|work|iban|account|shipping|billing');
   function namesNothing(list, kind) {
     return kind === 'identity' && list.length === 1 && list[0] === 'new-password' ||

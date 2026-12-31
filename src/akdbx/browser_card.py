@@ -250,7 +250,8 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
   if ((purpose !== false || segment) && purpose !== field) return null;
   // The shared field rule (field_rules): the element type the detail needs, then
   // the autocomplete token in the HTML grammar, or the purpose the agent named
-  // after it checked the page (no token or `on`; `off` only with its own flag).
+  // after it checked the page (no token or `on`; `off`, or a value that names
+  // no detail, only with its own flag).
   // A custom dropdown's element type is checked above (ariaList).
   const kind = identity ? 'identity' : 'card';
   const wrong = aria ? RULES.token(el, kind, field, purpose === field, allowOff) :

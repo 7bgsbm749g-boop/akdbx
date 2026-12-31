@@ -446,8 +446,8 @@ def test_a_refused_card_pin_names_its_reason_before_any_entry_is_read(chrome, mu
     if reason is None:
         assert 'reason' not in response and response['error'].startswith('card fill not started: target unavailable')
     else:
-        assert response['reason'] == reason
-        assert response['error'] == f'card fill not started: {reasons.REASONS[reason]}; pin again'
+        text = 'autocomplete=street-address' if reason == 'token-conflict' else None
+        assert response == reasons.refusal(reason, 'card fill', text)
     assert chrome.broker.card_targets.pins == {}
     assert evaluate(chrome, "Array.from(document.querySelectorAll('input')).every(e=>e.value==='')")
 
@@ -1271,7 +1271,8 @@ current-password one-time-code organization-title organization street-address ad
 address-level4 address-level3 address-level2 address-level1 country country-name postal-code cc-name cc-given-name
 cc-additional-name cc-family-name cc-number cc-exp cc-exp-month cc-exp-year cc-csc cc-type transaction-currency
 transaction-amount language bday bday-day bday-month bday-year sex url photo tel tel-country-code tel-national
-tel-area-code tel-local tel-extension email impp webauthn address city zip phone cvc password otp""".split()
+tel-area-code tel-local tel-extension email impp webauthn address city zip phone cvc password otp
+locality suburb district area line2 ccnumber cc_number ccnum number security-code verification ssn tax-id""".split()
 OFF_VALUES = ('nope', 'none', 'false', 'off nope', 'disabled', 'no-autofill', 'xq-17')
 
 
