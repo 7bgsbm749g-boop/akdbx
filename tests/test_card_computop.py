@@ -76,8 +76,21 @@ def test_computop_needs_the_purpose_and_its_off_flag(chrome):
     assert untouched(chrome, session) and not chrome.broker.card_targets.pins
 
 
+@pytest.mark.parametrize('value', ['off off', 'nope'])
+def test_a_value_that_names_no_detail_needs_the_same_flags_as_off(chrome, value):
+    request, session = prepare(chrome)
+    pinned = attested(chrome, 'cc-number', '#_KKnr', request)
+    child(chrome, session, f"_KKnr.autocomplete='{value}'")
+    assert not fill(chrome, pinned)['ok']  # The value changed after the pin.
+    refused = pin(chrome, 'cc-number', '#_KKnr', **dict(request, field_purpose='cc-number'))
+    assert refused['reason'] == 'token-off' and refused['page_text'] == 'autocomplete=' + value
+    assert untouched(chrome, session)
+    assert fill(chrome, attested(chrome, 'cc-number', '#_KKnr', request))['ok']
+    assert child(chrome, session, '_KKnr.value') == CARD['number']
+
+
 @pytest.mark.parametrize('mutation', [
-    "_KKnr.id='other'", "_KKnr.type='email'", "_KKnr.autocomplete='off off'",
+    "_KKnr.id='other'", "_KKnr.type='email'", "_KKnr.autocomplete='off cc-csc'",
     "_KKnr.autocomplete='cc-csc'", "_KKnr.autocomplete='shipping cc-number'", "_KKnr.readOnly=true",
     "_KKnr.disabled=true", "_KKnr.style.filter='opacity(0)'", "_KKnr.style.opacity='0'",
     "_KKnr.insertAdjacentHTML('afterend','<input id=_KKnr name=_KKnr autocomplete=off>')",
