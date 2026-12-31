@@ -16,7 +16,7 @@ from akdbx.broker import Broker, open_vault_with_password
 from akdbx.persistence import VaultStore
 from akdbx.versions import ARCHIVE_UUID
 from test_broker import x11_target_request as target_request, RecordingTyper, running_broker
-from test_writes import MASTER, OLD, CHOSEN, deployed, template, begin, private_post, reopened
+from test_writes import MASTER, OLD, CHOSEN, deployed, template, begin, commit, fills, private_post, reopened
 
 
 VALUES = dict(title='Synthetic SSO site', username='synthetic@example.test',
@@ -183,7 +183,7 @@ def test_duplicate_account_origin_anywhere_active(deployed, existing_sso):
     assert path.read_bytes() == before and typer.events == []
 
 
-def test_concurrent_creates_make_one_record_and_invalidate_stale_work(deployed):
+def test_concurrent_creates_make_one_record_and_end_stale_work_but_no_generated_password(deployed):
     broker, typer, path, socket = deployed
     handle = broker.dispatch(dict(action='search', query='Synthetic site'))['entries'][0]['handle']
     private = begin(broker)
@@ -194,8 +194,9 @@ def test_concurrent_creates_make_one_record_and_invalidate_stale_work(deployed):
     assert len(reopened(path).find_entries(username=VALUES['username'])) == 1
     assert not broker.dispatch(dict(**target_request(broker), action='fill', handle=handle, mode='password'))['ok']
     assert private_post(socket, private)[0] == 404
-    assert broker.writes.get(generated['write_handle']).password is None
     assert typer.events == []
+    # The generated password belongs to another entry, which did not change.
+    assert all(result['ok'] for result in fills(broker, generated)) and commit(broker, generated)['ok']
 
 
 @pytest.mark.parametrize('field,value', [

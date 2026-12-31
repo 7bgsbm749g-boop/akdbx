@@ -188,16 +188,14 @@ def test_staged_password_cannot_convert_marked_identity(deployed, stage):
     assert path.read_bytes() == before
 
 
-def test_save_invalidates_pending_generation_and_old_search(deployed):
+def test_save_ends_an_old_search_but_not_the_generated_password_of_another_entry(deployed):
     broker, typer, _, _ = deployed
     old = broker.dispatch(dict(action='search', query='Synthetic site'))['entries'][0]['handle']
     pending = begin(broker, 'generate-password')
     assert create(broker)['ok']
-    assert broker.writes.get(pending['write_handle']).password is None
-    assert not any(result['ok'] for result in fills(broker, pending))
-    assert not commit(broker, pending)['ok']
     assert not broker.dispatch(dict(action='fill', handle=old, **target_request(broker)))['ok']
     assert not typer.events
+    assert all(result['ok'] for result in fills(broker, pending)) and commit(broker, pending)['ok']
 
 
 @pytest.mark.parametrize('guard', ['missing-pin', 'deadline', 'controls', 'partial'])
