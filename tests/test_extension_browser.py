@@ -109,6 +109,7 @@ CARD_ELEMENT = 'https://js.stripe.com' + CARD_ELEMENT_PATH + '#__shared_params__
 # iframe, to its session URL on the same origin: the iframe's src no longer names the document.
 MOVING_PATH = '/v3/start-session.html'
 MOVING = 'https://js.stripe.com' + MOVING_PATH
+OPEN_BY_BLOB = "stripe.src = page('<script>location.replace(" + json.dumps(STRIPE) + ")</' + 'script>')"
 HABANERO_PATH = '/v3/elements-inner-habanero-' + 'e' * 32 + '.html'
 HABANERO = 'https://js.stripe.com' + HABANERO_PATH
 DIGEST = '''<script>
@@ -297,6 +298,25 @@ chip.style.top = (box.bottom + scrollY - 30) + 'px';</script>''',
     # The same move from an iframe whose src names another host of the card frame's own site.
     '/checkout-moved-site': '''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
 <iframe id="stripe" src="https://m.stripe.com/moving-elsewhere" style="width:400px;height:200px;border:0"></iframe>''',
+    # The page writes a document of its own into the iframe, and that opens the card page: the src stays
+    # its blob: URL. The same card page in an iframe whose src is a blob: URL of another origin, and beside
+    # an iframe that shows another document of the page.
+    **{'/checkout-blob' + name: f'''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
+{other}<iframe id="stripe" style="width:400px;height:200px;border:0"></iframe>
+<script>const page = text => URL.createObjectURL(new Blob([text], {{type: 'text/html'}}));
+{script}</script>''' for name, other, script in (
+        ('', '', OPEN_BY_BLOB),
+        ('-sandboxed', '', "stripe.setAttribute('sandbox', 'allow-scripts'); " + OPEN_BY_BLOB),
+        ('-foreign', '', "stripe.src = 'blob:https://js.stripe.com/0b6c2c5e-7d0f-4a57-9f0e-3c1f1c6f0a11';"
+                         f"setTimeout(() => stripe.contentWindow.location.replace({STRIPE!r}), 300)"),
+        ('-beside', '<iframe id="other" style="width:400px;height:40px;border:0"></iframe>',
+         f"other.src = page('A note'); stripe.src = {STRIPE!r}"),
+        # The other iframe has the size of the card frame, so its place on the page would pass for it.
+        ('-beside-moved', '<iframe id="other" style="width:400px;height:200px;border:0"></iframe>',
+         "other.src = page('A note'); stripe.src = 'https://evil.example.net/moving-elsewhere'"))},
+    '/pay-step-blob': f'''<!doctype html><meta charset="utf-8"><h1>Payment step</h1>
+<iframe id="stripe" style="width:400px;height:200px;border:0"></iframe>
+<script>const page = text => URL.createObjectURL(new Blob([text], {{type: 'text/html'}})); {OPEN_BY_BLOB}</script>''',
     # One frame for each field, all with the same address, on a page with an icon and a formula.
     '/checkout-icon': f'''<!doctype html><meta charset="utf-8"><h1>Merchant {ICON}</h1>
 <iframe id="stripe" src="{STRIPE}" style="width:400px;height:200px;border:0"></iframe>
@@ -313,7 +333,7 @@ chip.style.top = (box.bottom + scrollY - 30) + 'px';</script>''',
 <iframe id="next" src="{src}" style="width:520px;height:430px;border:0"></iframe>''' for name, src in {
         'top': ORIGIN + '/pay-step', 'site': 'https://auth.example.com/pay-step',
         'site-moved': 'https://auth.example.com/pay-step-moved', 'two': 'https://auth.example.com/pay-steps',
-        'other': 'https://evil.example.net/pay-step'}.items()},
+        'site-blob': 'https://auth.example.com/pay-step-blob', 'other': 'https://evil.example.net/pay-step'}.items()},
     # A card field in a same-origin child frame, and the same frame under an opaque cover in the top
     # page: the hit test through every parent document refuses it.
     '/card-field': ('<!doctype html><meta charset="utf-8"><form><input id="number" autocomplete="cc-number" '
@@ -2161,6 +2181,12 @@ def processor_pin(harness, page):
     url = lab.navigate(page)
     lab.wait("document.readyState === 'complete'")
     session = harness.frame_session(STRIPE)
+    # A frame that the page opens after its own load has its address before it has its fields.
+    deadline = time.monotonic() + 10
+    while not lab.observer.evaluate("document.readyState === 'complete' && !!document.getElementById('payment-numberInput')",
+                                    session):
+        assert time.monotonic() < deadline, 'the processor frame did not load'
+        time.sleep(.02)
     lab.observer.evaluate("document.getElementById('payment-numberInput').focus()", session)
     frames = harness.frames(url)
     stripe = {f['origin']: f for f in frames['frames']}['https://js.stripe.com']
@@ -2303,6 +2329,21 @@ def test_a_processor_frame_that_moved_from_another_host_of_its_site_fills(harnes
                                    field='cc-number'))
     assert receipt == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
     assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
+
+
+@pytest.mark.parametrize('page', ['/checkout-blob', '/checkout-below-site-blob', '/checkout-blob-beside'])
+def test_a_processor_frame_opened_by_a_document_of_the_page_fills(harness, page):
+    """The iframe's src is a blob: URL of the document that holds it; the owner probe binds the iframe."""
+    session, target = processor_pin(harness, page)
+    assert target['ok'], target
+    assert card_fill(harness.broker, target) == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
+    assert harness.lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
+
+
+@pytest.mark.parametrize('page', ['/checkout-blob-sandboxed', '/checkout-blob-foreign', '/checkout-blob-beside-moved'])
+def test_a_blob_src_of_another_origin_or_of_another_iframe_binds_no_processor_frame(harness, page):
+    assert processor_pin(harness, page)[1] == named('frame-owner')
+    assert_no_guard_left(harness)
 
 
 def test_a_long_token_wrapped_over_many_lines_reads(harness):

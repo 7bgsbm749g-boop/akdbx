@@ -348,6 +348,24 @@ def owner_on_site(owner_origin, frame_url):
     return site is not None and site == registrable_domain(https_origin(frame)[1])
 
 
+def owner_passes(owner_origin, chain):
+    """True when the broker accepts the src origin of a card frame's iframe that the owner probe bound.
+
+    The src is on the card frame's own site, or it is a blob: URL (``blob:`` and its origin)
+    of exactly the origin of the document that holds the iframe. Only a page of that origin
+    can create such a URL: the merchant's page then filled the iframe itself, and its
+    document opened the card form.
+    """
+    if len(chain) < 2:
+        return False
+    if isinstance(owner_origin, str) and owner_origin.startswith('blob:'):
+        try:
+            return owner_origin == 'blob:' + _origin(chain[-2]['url'])
+        except ExtensionError:
+            return False
+    return owner_on_site(owner_origin, chain[-1]['url'])
+
+
 def login_origin(chain):
     """Same-site-chain-v1 for browser-reported chains; return the field origin.
 
@@ -1479,7 +1497,7 @@ class ExtensionHub:
                 raise ExtensionRefusal('reply-chain') from None
             if frame_url is not None and chain[-1]['url'] != frame_url:
                 raise PageRefusal('frame-changed') if kind in NAMED_KINDS else ExtensionError()
-            if owned and (len(chain) < 2 or not owner_on_site(result['owner_origin'], chain[-1]['url'])):
+            if owned and not owner_passes(result['owner_origin'], chain):
                 raise PageRefusal('frame-owner')
         except ExtensionError:
             if isinstance(pin_id, str) and PIN_ID.fullmatch(pin_id):

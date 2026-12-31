@@ -1820,6 +1820,11 @@ test("a card frame that moved inside its iframe binds its owner through the owne
   assert.equal(reply.owner_origin, "https://start.example.net");
   owned = {id: "o".repeat(32), origin: "https://pay.example.net"};
   assert.equal("owner_origin" in await pin(card), false);
+  // A blob: src is marked, so that the broker compares it with the merchant page and not with the card frame.
+  for (const origin of ["blob:https://shop.example", "blob:https://pay.example.net"]) {
+    owned = {id: "o".repeat(32), origin};
+    assert.equal((await pin(card)).owner_origin, origin);
+  }
   owned = {id: "o".repeat(32), origin: "https://start.example.net"};
   // The probe's nonce and the exact frame and top URLs go to the merchant page's guard.
   const call = scripts.find(s => String(s.func || "").includes(".guardOwned("));

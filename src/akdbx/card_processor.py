@@ -346,7 +346,7 @@ def frame_kind(top_url, frame_url, approved=()):
 # `between`: the iframe holds a frame between the top page and the card frame. The
 # caller proved which iframe that is and holds the password route's OWNER_GUARD on it,
 # so its src need not name the document, as for a frame of the top page's origin.
-GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false, documents=0, between=false) {
+GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false, documents=0, between=false, proved=false) {
   __STYLE_GUARD__
   const frame = this, doc = document, parent = frame.parentElement;
   if (!(frame instanceof HTMLIFrameElement) || frame.getRootNode() !== doc) return null;
@@ -364,7 +364,17 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false, documents
   // inside its iframe after load (a redirect to a session URL) then binds by
   // that proof, and its src need only be an HTTPS URL: the caller reports the
   // src's origin, and the broker accepts it only on the frame document's own
-  // site (registrable domain). No src, or one that is not HTTPS, refuses here.
+  // site (registrable domain).
+  // `proved`: the browser itself named this iframe as the card frame's owner
+  // (CDP DOM.getFrameOwner). Its src stays the exact frame URL.
+  // With either proof the src may also be a blob: URL of this document's own
+  // origin: a page can write a small document, show it in the iframe and let it
+  // open the card page (a form post). Only a document of that origin can create
+  // such a URL, so it says that this page put the frame there. A sandbox without
+  // allow-same-origin refuses: there the page shows a document that it does not
+  // trust with its origin, and that document may have opened the card page.
+  // Without a proof the src says nothing about the document in the iframe.
+  // No src, or any other one, refuses here.
   // The prototype getters: a form control named action, method or target (or an
   // element named forms) must not hide the real values.
   const formGet = name => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get;
@@ -383,10 +393,20 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false, documents
       return false;
     }
   }
+  function ownBlob(a) {
+    try {
+      const url = new URL(a);
+      return url.protocol === 'blob:' && location.protocol === 'https:' && url.origin === location.origin &&
+        (!frame.hasAttribute('sandbox') || frame.sandbox.contains('allow-same-origin'));
+    } catch {
+      return false;
+    }
+  }
   const posted = !owned && !between && (source === '' || source === 'about:blank');
   const forms = posted ? postForms() : [];
-  if (between ? !secure(frameURL) : owned ? !secure(source) || !secure(frameURL) :
-      posted ? forms.length !== 1 : source !== frameURL) return null;
+  if (between ? !secure(frameURL) : owned ? !secure(source) && !ownBlob(source) || !secure(frameURL) :
+      posted ? forms.length !== 1 :
+      source !== frameURL && !(proved && ownBlob(source) && secure(frameURL))) return null;
   const post = forms[0], postParent = post?.parentElement;
   const postAttributes = post ? ['method','target','action'].map(k=>post.getAttribute(k)) : null;
   const ancestors = [];
@@ -593,7 +613,7 @@ def merchant_guards(cdp, path, request, error, reason=None, *, track=True):
             owner = cdp.call('DOM.getFrameOwner',{'frameId':child['frame']['id']},session)['backendNodeId']
             node = cdp.call('DOM.resolveNode',{'backendNodeId':owner,'executionContextId':context},session)['object']['objectId']
             arguments = [document_url(child['frame']), request['top_url'] if whole else document_url(outer['frame']),
-                         None, False, 0 if whole else len(run), between]
+                         None, False, 0 if whole else len(run), between, True]
             result = cdp.call('Runtime.callFunctionOn', {'objectId':node, 'functionDeclaration':GUARD,
                 'arguments':[{'value':value} for value in arguments], 'silent':True},session)
             obj = result.get('result', {})

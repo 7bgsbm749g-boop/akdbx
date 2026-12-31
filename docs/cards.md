@@ -187,6 +187,17 @@ origin. A card frame of the top page's own origin still needs that origin in
 every frame above it. The rule is the same for `--address-processor` and on
 the extension route, which needs fill extension 0.34.0 for such a page.
 
+From 0.106.0 a page may also open the card form through a document of its own:
+the `<iframe>` then has a `blob:` URL as its `src`, and the document in it goes
+on to the processor's page. The owner guard accepts such an `src` only when the
+browser proves that this `<iframe>` holds the card frame, and only with exactly
+the origin of the document that holds the `<iframe>`: no other origin can
+create a `blob:` URL of that origin. An `<iframe>` with a `sandbox` that has no
+`allow-same-origin` refuses: it can show HTML from somebody else, such as a
+message preview, and that HTML could open a card form. The processor rules for
+the card frame's own document do not change. The extension route needs fill
+extension 0.37.0 for it.
+
 From 0.78.0, `pin-identity-target --address-processor` can fill a focused
 checkout contact or address field in an exact listed or user-approved payment
 processor origin. It requires the exact frame URL. Other identity pins still

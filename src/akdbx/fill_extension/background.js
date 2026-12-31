@@ -674,7 +674,8 @@ async function probeOwner(tabId, parent, child, listen, childOrigin) {
 // The card guard of a card frame whose iframe src no longer names its document
 // (the hosted page navigated inside its iframe): the owner probe finds the iframe
 // that holds the card frame's window. {id, origin}: the guard and the iframe src's
-// origin, which the broker checks against the frame's site. Null when no single iframe does.
+// origin, which the broker checks against the frame's site ("blob:" and the origin for a blob: src,
+// against the document that holds the iframe). Null when no single iframe does.
 async function ownedGuard(tabId, chain, frameURL, topURL, documents) {
   const parent = chain[chain.length - 2], child = chain[chain.length - 1];
   const parentOrigin = new URL(parent.url).origin, childOrigin = new URL(child.url).origin;
