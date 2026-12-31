@@ -4,7 +4,8 @@ A card field may be in a frame of another site only when that frame's exact
 HTTPS origin belongs to a payment processor that akdbx trusts. There are two
 lists, and the rule is one: an origin on either list may take card fields on
 any shop, for every card. Each fill still goes only to the checkout page that
-the agent verified, below frames of that page's origin (`card_frame_rule:
+the agent verified, below frames of that page's origin or, from 0.105.0, of its
+site (HTTPS, the same registrable domain) (`card_frame_rule:
 "merchant-site-or-processor-origin-v1"`).
 
 | List | Where it lives | Who changes it |

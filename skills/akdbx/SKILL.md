@@ -853,7 +853,8 @@ option (0.63.0, one rule): it must be the merchant's own site (Amazon's
 origin (`card_processor_origins` in `status`: Adyen, Stripe with its
 "habanero" card form, Computop) or one the user approved (0.64.0: `akdbx
 processors approve`, a private page, see the card guide), below frames of the
-top origin; an unlisted, unapproved processor refuses. Fields bind by their autocomplete token, as on any page;
+top origin or, from 0.105.0 (extension 0.34.0+), of the top page's site; an
+unlisted, unapproved processor refuses. Fields bind by their autocomplete token, as on any page;
 `--processor` is ignored. A card field
 with no autocomplete hint (or only `on`) needs `--field-purpose FIELD` after
 you verify its purpose on the page (`autocomplete="off"` also needs

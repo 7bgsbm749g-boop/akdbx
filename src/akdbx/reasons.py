@@ -38,6 +38,9 @@ REASONS = {
     'field-form': 'the username and password fields are not in one form',
     'field-place': ('the box is not the one for this digit, or the page shows another number of boxes '
                     '(check --phone-digit and --of-last)'),
+    'field-boxes': ('the page takes the code in one box for each digit, and this pin fills one field; focus the first '
+                    'box and use a window pin on Linux or Windows (`akdbx pin-target --pid PID --window WINDOW`, then '
+                    '`akdbx fill-sms-code MESSAGE --target WINDOW_PIN --target-url-file FILE`)'),
     'token-conflict': "the field's autocomplete token names another detail",
     'token-missing': ("the field has no autocomplete token for this detail; check the field on the page, "
                       "then name its purpose (a username field takes no purpose)"),

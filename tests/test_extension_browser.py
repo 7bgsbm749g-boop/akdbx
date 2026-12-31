@@ -289,6 +289,19 @@ chip.style.top = (box.bottom + scrollY - 30) + 'px';</script>''',
     # The same move from an iframe whose src names another host of the card frame's own site.
     '/checkout-moved-site': '''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
 <iframe id="stripe" src="https://m.stripe.com/moving-elsewhere" style="width:400px;height:200px;border:0"></iframe>''',
+    # A frame between the merchant page and the processor frame: of the top origin, of another host of
+    # its site, two such frames, and of another site.
+    '/pay-step': f'''<!doctype html><meta charset="utf-8"><h1>Payment step</h1>
+<iframe id="next" src="{STRIPE}" style="width:400px;height:200px;border:0"></iframe>''',
+    '/pay-step-moved': f'''<!doctype html><meta charset="utf-8"><h1>Payment step</h1>
+<iframe id="next" src="{MOVING}" style="width:400px;height:200px;border:0"></iframe>''',
+    '/pay-steps': f'''<!doctype html><meta charset="utf-8"><h1>Payment steps</h1>
+<iframe id="next" src="{ORIGIN}/pay-step" style="width:460px;height:320px;border:0"></iframe>''',
+    **{'/checkout-below-' + name: f'''<!doctype html><meta charset="utf-8"><h1>Merchant</h1>
+<iframe id="next" src="{src}" style="width:520px;height:430px;border:0"></iframe>''' for name, src in {
+        'top': ORIGIN + '/pay-step', 'site': 'https://auth.example.com/pay-step',
+        'site-moved': 'https://auth.example.com/pay-step-moved', 'two': 'https://auth.example.com/pay-steps',
+        'other': 'https://evil.example.net/pay-step'}.items()},
     # A card field in a same-origin child frame, and the same frame under an opaque cover in the top
     # page: the hit test through every parent document refuses it.
     '/card-field': ('<!doctype html><meta charset="utf-8"><form><input id="number" autocomplete="cc-number" '
@@ -2133,6 +2146,83 @@ def processor_pin(harness, page):
                                          field='cc-number', route='extension'))
 
 
+def card_fill(broker, target):
+    handle = broker.dispatch(dict(action='search-cards', card_protocol=1))['entries'][0]['handle']
+    return broker.dispatch(dict(action='fill-card', card_protocol=1, handle=handle, target=target['target'],
+                                field='cc-number'))
+
+
+def assert_no_guard_left(harness):
+    # The broker does not wait for the release of a pin that it refuses.
+    deadline = time.monotonic() + 10
+    while harness.worker_call('frameGuards.size + ownerGuards.size'):
+        assert time.monotonic() < deadline, 'the worker kept a guard'
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize('between', ['site', 'site-moved', 'two'])
+def test_a_processor_frame_below_a_frame_of_the_merchant_site_fills(harness, between):
+    """Each origin on the way has its own guard; the owner probe finds the <iframe> of the frame between."""
+    session, target = processor_pin(harness, '/checkout-below-' + between)
+    assert target['ok'], target
+    assert card_fill(harness.broker, target) == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
+    assert harness.lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
+    assert_no_guard_left(harness)
+
+
+def test_a_processor_frame_below_a_frame_of_another_site_refuses(harness):
+    assert processor_pin(harness, '/checkout-below-other')[1] == named('frame-cross-site')
+    assert_no_guard_left(harness)
+
+
+@pytest.mark.parametrize('between', ['top', 'site'])
+def test_a_frame_between_that_is_not_shown_or_changes_refuses(harness, between):
+    """One of the merchant's site is held to the checks of one of the top page's own origin."""
+    lab, page = harness.lab, '/checkout-below-' + between
+    step = (ORIGIN if between == 'top' else 'https://auth.example.com') + '/pay-step'
+    frame = "const f = document.getElementById('next'); "
+    shown = {
+        'transparent': frame + "f.style.opacity = '0'",
+        'rotated': frame + "f.style.transform = 'rotate(20deg)'",
+        'masked': "document.body.style.maskImage = 'linear-gradient(transparent, transparent)'",
+        'covered': f"document.body.insertAdjacentHTML('beforeend', '<div style=\"{OPAQUE}\"></div>')",
+        'clipped': "document.body.style.cssText = 'height:5px;overflow:hidden;contain:paint'",
+        'scrolled-away': "document.body.style.paddingBottom = '5000px'; scrollTo(0, 3000)",
+    }
+    # A change that is undone counts only where another origin's document holds the <iframe>.
+    changed = {'moved': "const w = document.createElement('div'); f.replaceWith(w); w.append(f)",
+               'sandboxed': "f.setAttribute('sandbox', 'allow-scripts allow-same-origin')"}
+    if between == 'site':
+        changed['renamed-and-back'] = "f.setAttribute('name', 'x'); f.removeAttribute('name')"
+    for place in ('merchant', 'between'):
+        for name, script in {**shown, **{k: frame + v for k, v in changed.items()}}.items():
+            if place == 'between' and name == 'renamed-and-back':
+                continue
+            session, target = processor_pin(harness, page)
+            assert target['ok'], (place, name, target)
+            run = lab.evaluate if place == 'merchant' else same_site_frame(harness, step, ready='next')
+            run('(() => { ' + script + ' })()')
+            assert card_fill(harness.broker, target) == card_failure(), (place, name)
+            if name in shown:
+                assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == EMPTY
+
+
+def test_user_click_route_fills_a_processor_frame_below_a_frame_of_the_merchant_site(harness):
+    lab = harness.lab
+    for page, fills in (('/checkout-below-site', True), ('/checkout-below-other', False)):
+        lab.navigate(page)
+        lab.wait("document.readyState === 'complete'")
+        session = harness.frame_session(STRIPE)
+        lab.observer.evaluate("document.getElementById('payment-numberInput').focus()", session)
+        tab = "(await chrome.tabs.query({url: 'https://signup.example.com/*'}))[0].id"
+        found = harness.worker_call(f'(async () => popupProbe({{tab_id: {tab}}}))()')
+        assert found['ok'] is fills, found
+        if fills:
+            assert harness.worker_call(f'popupFill({{session: {json.dumps(found["session"])}, index: 0}})') == {'ok': True}
+        expected = sha(CARD['number']) if fills else EMPTY
+        assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == expected
+
+
 def test_a_processor_field_refuses_an_opaque_cover_in_the_merchant_page(harness):
     """The merchant-side owner guard hit-tests the field's point in the merchant page."""
     assert processor_pin(harness, '/checkout-opaque')[1] == named('frame-owner')
@@ -2594,11 +2684,9 @@ def test_an_sms_code_reaches_only_the_focused_pinned_field_once(harness, private
     assert code_pin(harness, url, '#check') == named('field-kind', 'code')
     harness.focus('hook')
     assert code_pin(harness, url, '#hook') == named('field-kind', 'code')
-    # A one-digit box pins, but the whole code does not fit: refused before any write, and the text stays.
+    # A one-digit box takes one digit, never the whole code: only a window pin fills a row of them.
     harness.focus('boxes')
-    pin = code_pin(harness, url, '#boxes')
-    assert pin['ok'], pin
-    assert fill_code(broker, fresh, pin) == CODE_REFUSED and sms_inbox(broker) == [fresh]
+    assert code_pin(harness, url, '#boxes') == named('field-boxes', 'code')
     # A webhook-URL pin never takes a code.
     harness.focus('hook')
     pin = code_pin(harness, url, '#hook', field='webhook-url')

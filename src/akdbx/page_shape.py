@@ -143,43 +143,24 @@ def _origin(url):
     return f'{parts.scheme}://{parts.netloc.rpartition("@")[2]}'
 
 
-def _frame_session(cdp, top, request):
-    """The session that reaches the requested frame of this tab, as the card pin finds it.
+def _frame_sessions(cdp, top, request):
+    """The sessions that reach the requested frame of this tab, as the card pin finds it, and the frame's own.
 
-    A frame in the tab's own process is in its frame tree; a frame of another
-    site runs in its own process, a child target of the tab. Anything else
-    (another tab's frame, a frame the tree no longer has) is not captured.
+    A frame of another process below another out-of-process frame is captured only
+    when every document above it passes the card pin's rule. Another tab's frame, or
+    one the tab no longer has, is not captured.
     """
-    tree = cdp.call('Page.getFrameTree', session=top)['frameTree']
-    if card_processor.document_url(tree['frame']) != request['top_url']:
-        raise _Unread('page-changed')
-    pending = [tree]
-    for _ in range(256):
-        if not pending:
-            break
-        node = pending.pop()
-        if node['frame']['id'] == request['frame_id']:
-            if card_processor.document_url(node['frame']) != request['frame_url']:
-                raise _Unread('frame-changed')
-            return top
-        pending.extend(node.get('childFrames') or [])
-    info = cdp.call('Target.getTargetInfo', dict(targetId=request['frame_id']))['targetInfo']
-    if info.get('type') != 'iframe':
-        raise ShapeError()
-    if info.get('parentId') != request['page_id']:
-        # Drawn by another out-of-process frame: a frame of another site is between it and the page (as the pin).
-        parent = cdp.call('Target.getTargetInfo', dict(targetId=info['parentId']))['targetInfo'] \
-            if isinstance(info.get('parentId'), str) else {}
-        if parent.get('type') == 'iframe':
-            raise _Unread('frame-cross-site')
-        raise ShapeError()
-    session = cdp.call('Target.attachToTarget', dict(targetId=request['frame_id'], flatten=True))['sessionId']
-    frame = cdp.call('Page.getFrameTree', session=session)['frameTree']['frame']
-    if frame['id'] != request['frame_id']:
-        raise ShapeError()
-    if card_processor.document_url(frame) != request['frame_url']:
-        raise _Unread('frame-changed')
-    return session
+    from .browser_card import CardTargetError, secure_url
+    sessions = {request['page_id']: top}
+    try:
+        path = card_processor.reach(cdp, sessions, request, CardTargetError)
+        if len(path) > 1 and path[-2]['target'] != request['page_id']:
+            card_processor.merchant_documents(path[:-1], request, secure_url, CardTargetError)
+    except CardTargetError as exc:
+        if exc.reason is None:
+            raise ShapeError() from None
+        raise _Unread(exc.reason) from None
+    return sessions, path[-1]['session']
 
 
 # The document is not the one read: no shape of it, and no further check.
@@ -203,17 +184,17 @@ def _closed_root(cdp, session, context, selector):
     return card_hit_test.closed_root(cdp, session, obj) is True
 
 
-def _merchant_reason(cdp, top, session, context, request, point=True):
+def _merchant_reason(cdp, sessions, session, context, request, point=True):
     """The card pin's merchant-side checks of a card frame, read only: a reason or None.
 
-    The proof of the frame and its <iframe> owner on the merchant page run as in
-    the pin; the browser's hit test at the field's mapped point only when the
-    field has a point (``point``).
+    The proof of the frame and the <iframe> owners above it run as in the pin; the
+    browser's hit tests at the field's mapped point only when the field has a
+    point (``point``).
     """
     from .browser_card import CardTargetError, secure_url
     try:
-        proof = card_processor.prove(cdp, top, request, secure_url, CardTargetError)
-        guard, owner = card_processor.merchant_guard(cdp, top, request, proof, CardTargetError, 'frame-owner')
+        proof, path = card_processor.prove(cdp, sessions, request, secure_url, CardTargetError)
+        guards, owners = card_processor.merchant_guards(cdp, path, request, CardTargetError, 'frame-owner', track=False)
         if not point:
             return None
         result = cdp.call('Runtime.evaluate', dict(expression='(' + PROBE + ')(' + json.dumps(request['selector']) + ')',
@@ -221,7 +202,7 @@ def _merchant_reason(cdp, top, session, context, request, point=True):
         obj = result.get('result', {}).get('objectId')
         if 'exceptionDetails' in result or not obj:
             return None
-        state = dict(session=session, obj=obj, top_session=top, guard=guard, proof=proof, owner_node=owner,
+        state = dict(session=session, obj=obj, sessions=sessions, guards=guards, owners=owners, proof=proof,
                      input_node=card_hit_test.retained_node(cdp, session, obj))
         # False: the merchant side refused; None: a cause in the field's own frame stays generic.
         return 'frame-owner' if card_processor.check(cdp, state, request, secure_url, CardTargetError) is False \
@@ -286,7 +267,7 @@ def capture(cards, request):
                 raise _Unread('page-changed')
             top = cdp.call('Target.attachToTarget', dict(targetId=request['page_id'], flatten=True))['sessionId']
             request = card_processor.resolve_frame(cdp, top, request, _Unread)
-            session = _frame_session(cdp, top, request)
+            sessions, session = _frame_sessions(cdp, top, request)
             context = cdp.call('Page.createIsolatedWorld', dict(frameId=request['frame_id'],
                                worldName='akdbx-shape-v1'), session)['executionContextId']
 
@@ -316,7 +297,7 @@ def capture(cards, request):
             if relation in ('site', 'processor', 'address') and not CHANGED & set(diagnosed):
                 # The card pin's checks of the frame's owner on the merchant page, also after a reason
                 # of the field itself: a capture lists every reason.
-                owner = _merchant_reason(cdp, top, session, context, request,
+                owner = _merchant_reason(cdp, sessions, session, context, request,
                                          point=not NO_POINT & set(diagnosed))
                 if owner:
                     diagnosed.append(owner)

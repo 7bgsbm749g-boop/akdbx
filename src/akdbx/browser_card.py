@@ -18,7 +18,7 @@ from . import card_hit_test
 from .runtime import open_private_runtime_directory
 from . import cdp_peer
 from . import browser_slots
-from . import field_rules, reasons
+from . import field_rules, password_frames, reasons
 from .field_rules import DIAGNOSE
 
 DELIVERY = 'cdp-card-element-v1'
@@ -177,12 +177,12 @@ class CDP:
         self.socket = connection
         self.counter = 0
 
-    def call(self, method, params=None, session=None):
+    def call(self, method, params=None, session=None, *, timeout=2):
         self.counter += 1
         request = dict(id=self.counter, method=method, params=params or {})
         if session:
             request['sessionId'] = session
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + timeout
         self.socket.send(json.dumps(request, separators=(',', ':')))
         for _ in range(128):
             remaining = deadline - time.monotonic()
@@ -343,7 +343,7 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
     if (identity && (!doc.hasFocus() || !focused() || (select && el.multiple))) return false;
     if (!exposed(el, doc)) return false;
     // A cross-origin card frame cannot inspect its parents. The retained
-    // merchant-side guard and browser frame ancestry supply that check.
+    // merchant-side guards and browser frame ancestry supply that check.
     const rect = el.getBoundingClientRect();
     let x = rect.left + rect.width/2, y = rect.top + rect.height/2;
     const point={x,y,width:innerWidth,height:innerHeight,rootX:x+scrollX,rootY:y+scrollY};
@@ -566,6 +566,8 @@ class BrowserCards:
 
     @staticmethod
     def _close(pin):
+        # The guards on the frames between watch for changes until they are released.
+        password_frames.release_guards(pin['cdp'], pin.get('owners', ()))
         try:
             pin['cdp'].close()
         except Exception:

@@ -361,10 +361,11 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
   document. From fill extension 0.30.0, the browser binds long checkout URLs
   (up to 256 KiB) by SHA-256 even when it discovers the URL itself.
   Cards go only to a frame of the merchant's own site or of a listed
-  processor origin, below frames of the top origin: the
+  processor origin, below frames of the top origin or, from 0.105.0, of the
+  top page's site: the
   [card frame rule](cards.md#card-frames-one-rule-0630) (0.63.0). A frame of
-  another origin needs fill extension 0.27.0 or newer; the broker never asks
-  an older extension for one. `--processor` is ignored.
+  another origin needs fill extension 0.27.0 or newer, and one below a frame of
+  another origin of the site needs 0.34.0; the broker refuses an older one. `--processor` is ignored.
 - SMS codes (fill extension 0.13.0+): `pin-code-target --route extension`, then
   `fill-sms-code MESSAGE_ID --target PIN`. Require `extension_code_protocol: 1`
   and a paired browser in `extension_browsers` whose version is at least
