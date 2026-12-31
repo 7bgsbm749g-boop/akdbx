@@ -414,7 +414,7 @@ jobs:
           AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
           AKDBX_TEST_EXTENSION_BROWSER: ${{ runner.temp }}/cft/chrome-linux64/chrome
           AKDBX_TEST_BROWSER_NO_SANDBOX: '1'
-        run: python -m pytest -q -rs tests/test_totp_browser.py -k extension --basetemp="${{ runner.temp }}/akdbx-totp-extension" --junitxml="${{ runner.temp }}/extension-totp.xml"
+        run: python -m pytest -q -rs tests/test_totp_browser.py tests/test_sms_boxes.py -k extension --basetemp="${{ runner.temp }}/akdbx-totp-extension" --junitxml="${{ runner.temp }}/extension-totp.xml"
       - name: Authenticator QR capture on the CDP and extension routes
         env:
           AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
@@ -474,7 +474,7 @@ jobs:
       - name: TOTP delivery through real extension pins
         run: |
           umask 077
-          python -m pytest -q -rs tests/test_totp_browser.py -k extension --basetemp="$HOME/totp" --junitxml="$RUNNER_TEMP/extension-totp.xml"
+          python -m pytest -q -rs tests/test_totp_browser.py tests/test_sms_boxes.py -k extension --basetemp="$HOME/totp" --junitxml="$RUNNER_TEMP/extension-totp.xml"
       - name: Authenticator QR capture on the CDP and extension routes
         env:
           AKDBX_REQUIRE_QR_CHROMIUM: '1'
@@ -765,7 +765,7 @@ jobs:
       - name: Extension route in Edge, with Chrome CDP
         run: python -m pytest -q -rs tests/test_extension_browser.py --basetemp="$env:LOCALAPPDATA/akdbx-tests" --junitxml="$env:RUNNER_TEMP/akdbx-windows-extension.xml"
       - name: Windows TOTP delivery through Chrome CDP and Edge extension pins
-        run: python -m pytest -q -rs tests/test_totp_browser.py --basetemp="$env:LOCALAPPDATA/akdbx-totp-extension" --junitxml="$env:RUNNER_TEMP/extension-totp.xml"
+        run: python -m pytest -q -rs tests/test_totp_browser.py tests/test_sms_boxes.py --basetemp="$env:LOCALAPPDATA/akdbx-totp-extension" --junitxml="$env:RUNNER_TEMP/extension-totp.xml"
       - name: Require every Windows extension case to run
         shell: pwsh
         run: |

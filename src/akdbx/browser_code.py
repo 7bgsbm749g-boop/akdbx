@@ -2,7 +2,9 @@
 
 It reuses the card transport and its same-origin, hit-tested DOM guards, with
 a derived pin script: one focused, visible, enabled plain input; any
-autocomplete value. The shared card script stays unchanged. The browser
+autocomplete value. A code that the page takes one digit at a time goes to its
+boxes, by the same rules as an authenticator code (field_rules.CODE_BOXES).
+The shared card script stays unchanged. The browser
 extension embeds both: its code pins (``--route extension``) run this derived
 script, so both routes apply the same field rules.
 """
@@ -25,7 +27,18 @@ def _derive(script: str) -> str:
         ("  const kind = identity ? 'identity' : 'card';",
          "  const kind = code ? 'code' : identity ? 'identity' : 'card';"),
         ("    if (identity && (!doc.hasFocus() || !focused() || (select && el.multiple))) return false;",
-         "    if ((identity || code) && (!doc.hasFocus() || doc.activeElement !== el || (select && el.multiple))) return false;"),
+         "    if ((identity || code) && (!doc.hasFocus() || doc.activeElement !== el || (select && el.multiple))) return false;\n"
+         "    // Each box passes the same checks as the pinned one.\n"
+         "    if (boxes && !(RULES.sameBoxes(boxes, RULES.SMS_BOXES) && boxes.every(place))) return false;"),
+        ("  if (!valid()) return null;\n  const pinnedAt",
+         "  const boxes = code && field === 'one-time-code' && el.maxLength === 1 ? RULES.codeBoxes(el, RULES.SMS_BOXES) : null;\n"
+         "  if (!valid()) return null;\n  const pinnedAt"),
+        ("  return {node() { return el; },", "  return {node() { return el; },nodes() { return boxes || [el]; },"),
+        ("    if (aria) return choose(value, maxAgeMs);",
+         "    if (boxes) {\n"
+         "      if (typeof value !== 'string' || !/^[0-9]+$/.test(value) || value.length !== boxes.length) return 'refused';\n"
+         "      return RULES.fillBoxes(boxes, value, frameURL, pinnedAt + Math.min(30000, maxAgeMs)) ? 'delivered' : 'uncertain';\n"
+         "    }"),
     )
     for old, new in replacements:
         if script.count(old) != 1:

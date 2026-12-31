@@ -56,7 +56,7 @@ def own_part(cdp, session, obj, context, backend):
         cdp.call('Runtime.releaseObject', dict(objectId=resolved['objectId']), session)
 
 
-# Every element that draws the retained node, and each same-origin frame element above it
+# Every element that draws the retained node (or the boxes of a split code), and each same-origin frame element above it
 # (a closed root's slot is not visible to the page, so its host is the next element there).
 # The DOM getters come from the prototypes, so named form controls cannot steer the walk.
 # null when the chain is too long to check.
@@ -70,20 +70,22 @@ ANCESTORS = '''function() {
     if (next) return next;
     try { return hostOf.call(containerOf.call(node)); } catch { return null; }
   };
-  const out = [];
-  let node = this.node();
-  for (let depth = 0; node; ++depth) {
-    if (depth > 16) return null;
-    for (let next = up(node); next; next = up(next)) {
-      if (out.length >= 1024) return null;
-      out.push(next);
+  const out = new Set();
+  for (let node of this.nodes ? this.nodes() : [this.node()]) {
+    for (let depth = 0; node; ++depth) {
+      if (depth > 16) return null;
+      // Boxes in one row share what is above an ancestor that is already listed.
+      for (let next = up(node); next && !out.has(next); next = up(next)) {
+        if (out.size >= 1024) return null;
+        out.add(next);
+      }
+      const view = viewOf.call(documentOf.call(node));
+      let frame = null;
+      try { frame = view && view !== view.top ? view.frameElement : null; } catch { frame = null; }
+      node = frame;
     }
-    const view = viewOf.call(documentOf.call(node));
-    let frame = null;
-    try { frame = view && view !== view.top ? view.frameElement : null; } catch { frame = null; }
-    node = frame;
   }
-  return out;
+  return [...out];
 }'''
 
 

@@ -111,6 +111,8 @@ READ_FOCUS_VERSION = (0, 25, 0)
 TOTP_ALTERNATION_VERSION = (0, 25, 1)
 # TOTP fills to a code split over one box per digit. An older build refuses the first box at the fill.
 TOTP_SPLIT_VERSION = (0, 33, 0)
+# Texted-code fills to one box per digit. An older build refuses the pin of the first box (field-boxes).
+CODE_SPLIT_VERSION = (0, 36, 0)
 # Password and read pins that name one refusal: the page has no focus or is hidden
 # (target.PageFocusError), checked before any selector query. An older build gives
 # the generic refusal for it.
@@ -746,6 +748,7 @@ class ExtensionHub:
                      extension_read_focus_min_version='.'.join(map(str, READ_FOCUS_VERSION)),
                      extension_totp_alternation_min_version='.'.join(map(str, TOTP_ALTERNATION_VERSION)),
                      extension_totp_split_min_version='.'.join(map(str, TOTP_SPLIT_VERSION)),
+                     extension_code_split_min_version='.'.join(map(str, CODE_SPLIT_VERSION)),
                      extension_focus_refusal_min_version='.'.join(map(str, FOCUS_REFUSAL_VERSION)),
                      extension_capture_protocol=CAPTURE_PROTOCOL, extension_capture_delivery=CAPTURE_DELIVERY,
                      fill_routes=list(ROUTES),

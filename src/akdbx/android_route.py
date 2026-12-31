@@ -1935,9 +1935,11 @@ class AndroidTargets:
                 started = True
                 result = dom.call(0, 'function(value, notify, deadline) { return this.write(value, notify, deadline); }',
                                   value, notify_page, cutoff)
-                if result != 'filled':
+                if result not in ('filled', 'delivered'):
                     raise DeliveryError(result != 'refused')
-                dom.check_exposed()
+                # 'delivered': each box of a split code took its digit, and the page can already have removed them.
+                if result == 'filled':
+                    dom.check_exposed()
             key = 'target_delivery' if pin.mode == 'sms' else pin.mode + '_delivery'
             return dict(ok=True, filled=field, **{key: self.delivery(pin)})
         except DeliveryError as exc:
