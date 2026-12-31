@@ -10,7 +10,6 @@
 (() => {
   if (globalThis.__akdbxContent) return;
   const CAPTURE = __PASSWORD_CAPTURE__;
-  const totpField = __TOTP_FIELD__;
   const PASSWORD_FILL = __PASSWORD_FILL__;
   const READ_CAPTURE = __READ_CAPTURE__;
   // QR read pins (capture-totp --qr): the CDP route's QR checks and decode. The service
@@ -698,6 +697,8 @@
       if (!item.state.geometry()) return "refused";
       // A card expiry dropdown (an ARIA button) chooses its option across a few tasks.
       const state = await item.state.fill(values.value, maxAgeMs, values.notify_page === true);
+      // "delivered": each box of a split code took its digit; the page can already have removed them.
+      if (state === "delivered") return "filled";
       return state === "filled" || state === "refused" ? state : "uncertain";
     } catch {
       return "uncertain";
@@ -1242,7 +1243,7 @@
   }
 
   function liveOtp(id, digits = null) {
-    return liveProbe(id) && totpField(probes.get(id).focused, digits);
+    return liveProbe(id) && RULES.codeField(probes.get(id).focused, digits);
   }
 
   // Before the popup closes for a texted code: the probed field can take a code of this

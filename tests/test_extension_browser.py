@@ -2724,9 +2724,9 @@ def test_an_sms_code_reaches_only_the_focused_pinned_field_once(harness, private
     assert code_pin(harness, url, '#check') == named('field-kind', 'code')
     harness.focus('hook')
     assert code_pin(harness, url, '#hook') == named('field-kind', 'code')
-    # A one-digit box takes one digit, never the whole code: only a window pin fills a row of them.
+    # A single one-digit box is no group for a code: it never takes the whole code.
     harness.focus('boxes')
-    assert code_pin(harness, url, '#boxes') == named('field-boxes', 'code')
+    assert code_pin(harness, url, '#boxes') == named('field-box-group', 'code')
     # A webhook-URL pin never takes a code.
     harness.focus('hook')
     pin = code_pin(harness, url, '#hook', field='webhook-url')

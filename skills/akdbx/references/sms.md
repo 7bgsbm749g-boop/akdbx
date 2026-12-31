@@ -203,13 +203,23 @@ requesting diagnostics. An older broker or an unscoped wait may also omit
    checks; `--browser-slot` does not apply to it. The code travels sealed
    from the broker to the pinned element and fills it once.
 
-   For six one-digit boxes, use
-   a window pin. A page pin takes one whole-code input: from 0.105.0 it refuses
-   such a box with `field-boxes`, which names this route (before 0.105.0 the pin
-   succeeded and the fill refused). The window pin (on Linux this requires X11 or XWayland; on Windows use an HWND): `pin-target --pid ... --window ...`, then
+   **One box for each digit.** From 0.106.0 (fill extension 0.36.0 on the
+   extension route, `extension_code_split_min_version`) the same two commands
+   fill such a code: focus the first box and pin it with a selector that matches
+   only that box. The page must show 4 to 8 boxes with `maxlength="1"` in one
+   row, as many as the code has digits (`sms-wait` shows its length), all
+   visible and editable. The digits go in one at a time. If the page closes a
+   box or changes the URL before the last digit, the outcome is uncertain:
+   check the page. Many such pages submit the code themselves after the last
+   digit. Other boxes refuse the pin with `field-box-group` (an older broker or
+   extension: `field-boxes`), and the text stays in the inbox. Then use a window
+   pin (on Linux this requires X11 or XWayland; on Windows use an HWND):
+   `pin-target --pid ... --window ...`, then
    `fill-sms-code MESSAGE_ID --target WINDOW_PIN --target-url-file URL_FILE`
    (a mode-0600 file with the verified challenge URL; use `--target-url URL`
-   only for a URL that holds no token).
+   only for a URL that holds no token). The window pin needs a broker that runs
+   in the same account as the browser. A broker in its own account answers
+   `window pins are not available`: ask the user to type the code there.
    In a native app, pin the focused, editable, unmasked whole-code control
    with `pin-native-target --mode code --service-url HTTPS_URL`, then run
    `fill-sms-code MESSAGE_ID --target NATIVE_PIN`. Verify the app and service

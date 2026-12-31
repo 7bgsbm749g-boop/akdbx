@@ -144,9 +144,13 @@ returns it to the inbox. `pin-code-target` pins one focused, visible, enabled
 card transport's same-origin, hit-tested DOM guards). It uses the CDP route
 or, with `--route extension` (fill extension 0.13.0+, `extension_code_protocol: 1`),
 the paired browser extension, which applies the same checks on Linux,
-Windows and macOS. For six
-one-digit boxes, `fill-sms-code` also takes a `pin-target` token (on Linux, an X11 or XWayland window; on Windows, an HWND) with
+Windows and macOS. From 0.106.0 (fill extension 0.36.0,
+`extension_code_split_min_version`) both routes also fill a code that the page
+takes in one box for each digit: pin the first of the 4 to 8 boxes.
+`fill-sms-code` also takes a `pin-target` token (on Linux, an X11 or XWayland window; on Windows, an HWND) with
 `--target-url`, or `--target-url-file` for a challenge URL that holds a token.
+That window pin types into the focused window, so its broker must run in the
+same account as the browser; a broker in its own account refuses it.
 For a native app, use `pin-native-target --mode code` and the same
 `fill-sms-code` command. Status lists supported SMS destinations in
 `sms_fill_routes`. Only a 0.49.x macOS broker reports an empty list: it can

@@ -52,14 +52,14 @@ def test_unfocused_and_wrong_type_inputs_are_refused(page):
     assert pin(page, '#hook')['ok'] is False  # a URL input is not a code field
 
 
-def test_one_box_for_each_digit_refuses_the_page_pin_and_names_the_window_pin(page):
-    # Such boxes need keyboard delivery. The refusal comes before any text is read, so none is used up.
+def test_a_single_one_digit_box_refuses_the_page_pin_and_names_the_window_pin(page):
+    # One such box is no group for a code. The refusal comes before any text is read, so none is used up.
     message_id = message(page)
     refused = pin(page, '#boxes')
-    assert refused == reasons.refusal('field-boxes', 'code fill')
+    assert refused == reasons.refusal('field-box-group', 'code fill')
     assert 'pin-target --pid PID --window WINDOW' in refused['error'] and '--target-url-file' in refused['error']
     shape = capture(page, '#boxes', 'code', 'one-time-code')
-    assert shape['ok'] and shape['reasons'] == ['field-boxes'], shape
+    assert shape['ok'] and shape['reasons'] == ['field-box-group'], shape
     assert evaluate(page, 'document.querySelector("#boxes").value') == ''
     assert [m['id'] for m in page.broker.dispatch(dict(action='sms-wait', sms_protocol=1))['messages']] == [message_id]
 

@@ -45,9 +45,15 @@ REASONS = {
     'field-form': 'the username and password fields are not in one form',
     'field-place': ('the box is not the one for this digit, or the page shows another number of boxes '
                     '(check --phone-digit and --of-last)'),
+    # Only from a fill extension before 0.36.0, whose code pin fills one field.
     'field-boxes': ('the page takes the code in one box for each digit, and this pin fills one field; focus the first '
                     'box and use a window pin on Linux or Windows (`akdbx pin-target --pid PID --window WINDOW`, then '
                     '`akdbx fill-sms-code MESSAGE --target WINDOW_PIN --target-url-file FILE`)'),
+    'field-box-group': ('the page takes the code in one box for each digit, and the pinned box is not the first of 4 to '
+                        '8 such boxes in one row, all visible and editable; focus and pin the first box, or use a '
+                        'window pin on Linux or Windows, which needs a broker in the same account as the browser '
+                        '(`akdbx pin-target --pid PID --window WINDOW`, then `akdbx fill-sms-code MESSAGE --target '
+                        'WINDOW_PIN --target-url-file FILE`)'),
     'token-conflict': "the field's autocomplete token names another detail",
     'token-missing': ("the field has no autocomplete token for this detail; check the field on the page, "
                       "then name its purpose (a username field takes no purpose)"),

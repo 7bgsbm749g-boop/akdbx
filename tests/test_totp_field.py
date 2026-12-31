@@ -1,11 +1,11 @@
-"""TOTP_FIELD's whole-code pattern check, run in Node.js on stub inputs (no browser, no secret)."""
+"""CODE_FIELD's whole-code pattern check, run in Node.js on stub inputs (no browser, no secret)."""
 import json
 import shutil
 import subprocess
 
 import pytest
 
-from akdbx.browser_password import TOTP_FIELD
+from akdbx.field_rules import CODE_FIELD
 
 GITHUB = '([0-9]{6})|([0-9a-fA-F]{5}-?[0-9a-fA-F]{5})'
 
@@ -55,7 +55,7 @@ class HTMLInputElement extends Element {
     this.minLength = 'minlength' in attrs ? +attrs.minlength : -1;
   }
 }
-const totpField = (__TOTP_FIELD__);
+const codeField = (__CODE_FIELD__);
 const vFlag = (() => { try { new RegExp('', 'v'); return true; } catch { return false; } })();
 const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 process.stdout.write(JSON.stringify(cases.map(([attrs, digits]) => {
@@ -64,7 +64,7 @@ process.stdout.write(JSON.stringify(cases.map(([attrs, digits]) => {
   // Node.js 18 has no v flag: then skip only this comparison.
   let browser = vFlag ? null : 'unchecked';
   if (vFlag) try { browser = new RegExp('^(?:' + attrs.pattern + ')$', 'v').test(digits === 6 ? '012345' : '01234567'); } catch {}
-  return [totpField(e), totpField(e, digits), browser];
+  return [codeField(e), codeField(e, digits), browser];
 })));
 '''
 
@@ -73,7 +73,7 @@ def run(cases):
     node = shutil.which('node')
     if node is None:
         pytest.skip('Node.js runs the page script checks')
-    program = PROGRAM.replace('__TOTP_FIELD__', TOTP_FIELD)
+    program = PROGRAM.replace('__CODE_FIELD__', CODE_FIELD)
     result = subprocess.run([node, '-e', program], input=json.dumps(cases), capture_output=True,
                             text=True, timeout=30, check=True)
     return json.loads(result.stdout)

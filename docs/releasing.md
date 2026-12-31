@@ -51,7 +51,7 @@ The `Release` workflow then:
 
 - refuses a tag that is not `vX.Y.Z`, that does not match both version
   strings, or whose commit is not on `main`;
-- runs the `Tests` (Linux, Windows and, [for a macOS change](#macos-jobs), macOS), `Card safety`, `Password field
+- runs the `Tests` (Linux and Windows, [never macOS](#macos-jobs)), `Card safety`, `Password field
   safety` and `Private authenticator import` workflows on the tagged commit, except a workflow
   that CI already passed on exactly that code (`tools/release_ci.py`): the push run on `main`
   for the tagged commit, or the pull request run for the merged head whose test merge (read from
@@ -60,7 +60,7 @@ The `Release` workflow then:
   or timed-out workflow stops the release. Merge an up-to-date pull request and tag at once, and
   the release starts building in a minute;
 - builds one sdist and one universal wheel, writes `SHA256SUMS`, and installs
-  the wheel into clean Linux and Windows environments, and macOS for a macOS change
+  the wheel into clean Linux and Windows environments
   (`tools/check_install.sh`, which the `package` job of `Tests` also runs on Linux and
   Windows for every pull request, so an install failure shows before the tag);
 - installs that wheel once more and writes the generic browser extension
@@ -91,9 +91,13 @@ GitHub's macOS runners are scarce, so the macOS jobs run only for a change that
 is specific to macOS (`tools/ci_macos.py`): a file in `src` or `tests` with
 `macos` in its name, or a line that names macOS or Darwin in `src`,
 `pyproject.toml` or `tools/check_install.sh`. A pull request is compared with
-its base branch, and a tag with the previous version tag. In other pull requests
-and releases these jobs are skipped, and nothing waits for them. A change to
+its base branch, and a push to `main` with the commits before it. In other pull
+requests these jobs are skipped, and nothing waits for them. A change to
 shared code that breaks only macOS is then not found until the next macOS change.
+
+A release never runs or waits for a macOS job, also when it holds a macOS change:
+those jobs ran on the pull request and on `main`. The released wheel is not
+installed on macOS before it is published.
 
 ## npm
 

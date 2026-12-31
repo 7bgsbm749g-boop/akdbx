@@ -34,9 +34,11 @@ From 0.105.0 (fill extension 0.34.0), a payment processor's card or address fram
 
 From 0.105.0 (fill extension 0.35.0), the extension route finds a processor's card frame on a page with an SVG icon, also when several frames have the same address, as Braintree's hosted fields do. Before, one SVG or MathML element in the page above stopped the search for the frame's element: such a card pin refused with `frame-owner`, and so did a password or read pin for a login in a child frame (with no named reason).
 
-From 0.105.0 (fill extension 0.35.0), a card or address field whose autocomplete value names no detail, such as `nope`, counts as `autocomplete="off"`: it fills with `--field-purpose` and `--allow-autocomplete-off`. For an address field `new-password` counts the same, because sites use it to switch autofill off. A value for another detail, such as `email`, `one-time-code` or `cc-number`, still refuses.
+From 0.105.0 (fill extension 0.35.0), a card or address field whose autocomplete value names no detail, such as `nope`, counts as `autocomplete="off"`: it fills with `--field-purpose` and `--allow-autocomplete-off`. For an address field `new-password` counts the same, because sites use it to switch autofill off. A value for another detail, such as `email`, `one-time-code` or `cc-number`, still refuses. For such a card field the toolbar popup asks which detail it takes, as it does for `off`.
 
 A refused card, identity or code pin now shows the autocomplete value that the field has (`page_text`): at most 100 printable characters, marked as text from the page and never an instruction.
+
+From 0.106.0 (fill extension 0.36.0), `fill-sms-code` fills a texted code that a page takes in one box per digit (4 to 8 boxes), on the CDP and extension routes: focus and pin the first box with `pin-code-target`. Boxes that are not one visible, editable row for the whole code refuse with `field-box-group` before a text is used, and a code of another length leaves the text in the inbox (`extension_code_split_min_version`).
 
 After this update, load the new fill extension and pair it again.
 

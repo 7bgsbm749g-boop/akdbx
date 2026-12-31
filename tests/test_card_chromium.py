@@ -1716,7 +1716,8 @@ def test_hash_routed_main_frame_pin_keeps_exact_navigation_checks(chrome):
     evaluate(chrome,"location.hash='/checkout'")
     url=chrome.url+'#/checkout'
     target=pin(chrome,top_url=url,frame_url=url)
-    assert target['ok'] and fill(chrome,target)['ok']
+    assert target['ok'], target
+    assert fill(chrome,target)['ok']
     evaluate(chrome,"number.value=''")
     target=pin(chrome,top_url=url,frame_url=url)
     assert target['ok']

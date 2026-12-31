@@ -801,7 +801,8 @@ If the wait returns no code, [check the result](references/sms.md#interpret-an-e
 before requesting another. A saved source does not confirm that the iPhone
 automation is on. An earlier `empty` result cannot explain a later request.
 For a matching masked preview, use `fill-sms-code` with a fresh
-`pin-code-target` pin. In the paired browser, check for `extension` in
+`pin-code-target` pin. For one box per digit, focus and pin the first box
+(0.106.0+; extension 0.36.0+, `extension_code_split_min_version`). In the paired browser, check for `extension` in
 `sms_fill_routes` and pin with `--route extension`; on the CDP route
 (also on macOS from 0.50.1 with a configured profile) check for `cdp`.
 For a native application, check for `native` in
