@@ -222,18 +222,15 @@ def test_removed_macos_code_is_a_macos_change(repo, monkeypatch, capsys):
     assert macos(monkeypatch, capsys)
 
 
-def test_a_tag_counts_every_change_since_the_previous_version(repo, monkeypatch, capsys):
+def test_a_version_tag_never_needs_macos(repo, monkeypatch, capsys):
     save(repo, 'src/akdbx/macos.py', 'one\n')
     repo('tag', 'v1.0.0')
-    # The first version has nothing to compare with.
-    assert macos(monkeypatch, capsys, 'refs/tags/v1.0.0')
-    repo.commit('other')
-    repo('tag', 'v1.0.1')
-    assert not macos(monkeypatch, capsys, 'refs/tags/v1.0.1')
     save(repo, 'src/akdbx/macos.py', 'two\n')
-    repo.commit('later')
-    repo('tag', 'v1.0.2')
-    assert macos(monkeypatch, capsys, 'refs/tags/v1.0.2')
+    repo('tag', 'v1.0.1')
+    assert macos(monkeypatch, capsys)
+    assert not macos(monkeypatch, capsys, 'refs/tags/v1.0.1')
+    # The release's own jobs name no macOS runner either.
+    assert 'macos-' not in (ROOT / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8')
 
 
 def test_a_push_counts_every_pushed_commit(repo, monkeypatch, capsys):

@@ -1,13 +1,14 @@
 """Whether the code under test changes something specific to macOS.
 
-GitHub's macOS runners are scarce, so the macOS jobs of the Tests and Release
-workflows run only when this prints true. The change counts when it touches:
+GitHub's macOS runners are scarce, so the macOS jobs of the Tests workflow run
+only when this prints true. A version tag always prints false: a release never
+waits for a macOS runner, and the change ran these jobs before its tag, on its
+pull request and on the push to main. Else the change counts when it touches:
 - a file in src or tests with "macos" in its name;
 - a line that names macOS or Darwin in src, pyproject.toml or the install check.
 
-The change is, for a tag, everything since the previous version tag; for a pull
-request, its test merge against the base branch; for a branch push, the pushed
-commits. Without an earlier version tag to compare with, the macOS jobs run.
+The change is, for a pull request, its test merge against the base branch; for a
+branch push, the pushed commits.
 
 Usage: python tools/ci_macos.py  (in a full checkout; GITHUB_REF and BEFORE set)
 Prints `macos=true|false` and, with GITHUB_OUTPUT, writes it there.
@@ -28,10 +29,8 @@ def git(*args: str, check: bool = True) -> str:
                           check=check).stdout
 
 
-def base(ref: str, before: str) -> str | None:
-    """The commit to compare HEAD with, or None if a tag has no earlier version tag."""
-    if ref.startswith('refs/tags/'):
-        return git('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', 'HEAD^', check=False).strip() or None
+def base(before: str) -> str:
+    """The commit to compare HEAD with."""
     if before and git('rev-parse', '--quiet', '--verify', f'{before}^{{commit}}', check=False):
         return before
     return 'HEAD^'
@@ -45,9 +44,12 @@ def changed(since: str) -> bool:
 
 
 def main() -> int:
-    since = base(os.environ.get('GITHUB_REF', ''), os.environ.get('BEFORE', ''))
-    result = f'macos={"true" if since is None or changed(since) else "false"}'
-    print(f'{result} (compared with {since})')
+    if os.environ.get('GITHUB_REF', '').startswith('refs/tags/'):
+        result, why = 'macos=false', 'a release does not wait for macOS'
+    else:
+        since = base(os.environ.get('BEFORE', ''))
+        result, why = f'macos={"true" if changed(since) else "false"}', f'compared with {since}'
+    print(f'{result} ({why})')
     if output := os.environ.get('GITHUB_OUTPUT'):
         with open(output, 'a', encoding='utf-8') as stream:
             stream.write(result + '\n')

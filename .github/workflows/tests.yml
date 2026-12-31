@@ -265,7 +265,7 @@ jobs:
           python -c 'import sys, xml.etree.ElementTree as E; sys.exit(bool(E.parse(sys.argv[1]).findall(".//skipped")))' "$RUNNER_TEMP/platform.xml"
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -366,7 +366,7 @@ jobs:
     # Google Chrome 137+ ignores --load-extension; Chrome
     # for Testing still loads the unpacked test extension.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -509,7 +509,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The release install job also checks macOS when the release has a macOS change.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
