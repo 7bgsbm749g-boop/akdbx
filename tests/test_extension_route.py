@@ -504,6 +504,19 @@ def test_a_card_frame_whose_probe_bound_owner_src_is_on_its_site_fills():
         extension.owner_origin = origin
         assert card_pin(broker, channel, 'HABANERO') == refusal('frame-owner', 'card fill'), origin
         assert not broker.extension.pins and not extension.pins and extension.calls[-1] == 'release'
+    # A blob: src belongs to the document that holds the iframe, so it must have exactly that document's origin.
+    page = route._origin(TOP)
+    extension.owner_origin = 'blob:' + page
+    fills_card_number(broker, channel, 'HABANERO')
+    for origin in ('blob:https://js.stripe.com', 'blob:https://evil.example.net', 'blob:null', 'blob:', 'blob:blob:' + page,
+                   'blob:' + page + '/', 'BLOB:' + page, page):
+        extension.owner_origin = origin
+        assert card_pin(broker, channel, 'HABANERO') == refusal('frame-owner', 'card fill'), origin
+        assert not broker.extension.pins and not extension.pins and extension.calls[-1] == 'release'
+    # The document that holds the iframe, not the top page.
+    chain = [dict(url=url) for url in (TOP, 'https://pay.example.com/step', HABANERO)]
+    assert route.owner_passes('blob:https://pay.example.com', chain) and not route.owner_passes('blob:' + page, chain)
+    assert not route.owner_passes('blob:' + page, chain[:1]) and not route.owner_passes('https://js.stripe.com', chain[2:])
     assert route.owner_on_site('https://payments.example.co.uk', 'https://hpp.example.co.uk/s')
     assert not route.owner_on_site('https://a.co.uk', 'https://b.co.uk/s')
 

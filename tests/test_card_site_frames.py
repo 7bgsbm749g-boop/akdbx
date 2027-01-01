@@ -25,11 +25,12 @@ isolated = pytest.mark.isolate_origins(f'https://{SHOP}')
 class Checkout:
     """The top page of ``hosts[0]`` with one frame inside the other, one for each further host."""
 
-    def __init__(self, chrome, *hosts):
+    def __init__(self, chrome, *hosts, query=''):
         self.chrome = chrome
         chrome.broker.card_targets.approved = chrome.broker.identity_targets.approved = \
             lambda: (f'https://{PROCESSOR}',)
-        self.urls = [f'https://{host}/chain/{"/".join(hosts[i + 1:])}' for i, host in enumerate(hosts)]
+        self.urls = [f'https://{host}/chain/{"/".join(hosts[i + 1:])}{query if hosts[i + 1:] else ""}'
+                     for i, host in enumerate(hosts)]
         chrome.cdp.call('Page.navigate', {'url': self.urls[0]}, chrome.session)
         self.path = self.loaded()
         self.request = dict(top_url=self.urls[0], frame_url=self.urls[-1], frame_id=self.path[-1]['frame']['id'])
@@ -113,6 +114,96 @@ def test_an_address_beside_the_card_fills_below_a_frame_of_the_site(chrome):
     manager = chrome.broker.identity_targets
     assert manager.fill(manager.consume(target['target']), 'AB12 3CD', 'postal-code', lambda: True)['ok']
     assert checkout.run(-1, "document.querySelector('#bill_to_address_postal_code').value") == 'AB12 3CD'
+
+
+# ----- a card frame that a document of the page opened -----------------------------
+SOURCE = "document.querySelector('#next').src"
+
+
+@pytest.mark.parametrize('hosts', [
+    pytest.param((TOP, PROCESSOR), id='top-page'),
+    pytest.param((TOP, SHOP, PROCESSOR), id='site'),
+    pytest.param((TOP, SHOP, PROCESSOR), marks=isolated, id='site-own-process'),
+])
+def test_a_card_form_opened_by_a_blob_document_of_the_page_fills(chrome, hosts):
+    """The src of the <iframe> stays the blob: URL of the page's own document that opened the card form."""
+    checkout = Checkout(chrome, *hosts, query='?blob')
+    assert checkout.run(-2, SOURCE).startswith(f'blob:https://{hosts[-2]}/')
+    shape = checkout.capture()
+    assert shape['ok'] and shape['reasons'] == [] and shape['shape']['hit'] == 'target', shape
+    target = checkout.pin()
+    assert target['ok'], target
+    assert fill(chrome, target, 'cc-number') == {'ok': True, 'filled': 'cc-number', 'card_delivery': DELIVERY}
+    assert checkout.run(-1, "document.querySelector('#card_number').value") == CARD['number']
+
+
+@pytest.mark.parametrize('source', [
+    pytest.param(f'blob:https://{THIRD}/0b6c2c5e-7d0f-4a57-9f0e-3c1f1c6f0a11', id='blob-of-another-site'),
+    pytest.param(f'blob:https://{TOP}/0b6c2c5e-7d0f-4a57-9f0e-3c1f1c6f0a11', id='blob-of-the-top-page'),
+    pytest.param(f'blob:https://{PROCESSOR}/0b6c2c5e-7d0f-4a57-9f0e-3c1f1c6f0a11', id='blob-of-the-processor'),
+    pytest.param('blob:null/0b6c2c5e-7d0f-4a57-9f0e-3c1f1c6f0a11', id='blob-of-no-origin'),
+    pytest.param(f'https://{SHOP}/chain/x', id='page-of-the-same-origin'),
+    pytest.param(f'https://{PROCESSOR}/chain//', id='another-page-of-the-processor'),
+    pytest.param('data:text/html,x', id='data'),
+])
+def test_a_card_form_in_an_iframe_with_another_src_refuses(chrome, source):
+    checkout = Checkout(chrome, TOP, SHOP, PROCESSOR, query='?blob')
+    # The page opens the card form again after the new src loaded, or after the browser refused to load it.
+    checkout.run(1, "(() => { const f = document.querySelector('#next'); const open = () => { f.onload = null; "
+                    f"clearTimeout(late); f.contentWindow.location.replace({json.dumps(checkout.urls[-1])}); "
+                    "document.title = 'opened'; }; const late = setTimeout(open, 700); "
+                    f"f.onload = open; f.src = {json.dumps(source)}; }})()")
+    deadline = time.monotonic() + 10
+    while checkout.run(1, "document.title") != 'opened':
+        assert time.monotonic() < deadline, source
+        time.sleep(.05)
+    checkout.path = checkout.loaded()
+    checkout.request['frame_id'] = checkout.path[-1]['frame']['id']
+    assert checkout.run(1, SOURCE) == source
+    checkout.refuses('frame-owner')
+
+
+@pytest.mark.parametrize('sandbox', ['', 'allow-scripts', 'allow-same-origin allow-forms allow-popups',
+                                     'allow-scripts allow-same-origin'])
+def test_a_card_form_in_a_sandboxed_blob_frame_needs_scripts_and_the_origin(chrome, sandbox):
+    """With less, the page shows a document that it does not trust: a link in it can open a card form."""
+    checkout = Checkout(chrome, TOP, SHOP, PROCESSOR, query='?blob')
+    # Without scripts the document cannot open the card form itself: the page does it, as a click on a link would.
+    follow = '' if 'allow-scripts' in sandbox else f"f.contentWindow.location.replace({json.dumps(checkout.urls[-1])}); "
+    checkout.run(1, "(() => { const f = document.querySelector('#next'); f.onload = () => { f.onload = null; " + follow +
+                    f"document.title = 'opened'; }}; f.setAttribute('sandbox', {json.dumps(sandbox)}); f.src = f.src; }})()")
+    deadline = time.monotonic() + 10
+    while True:
+        assert time.monotonic() < deadline, sandbox
+        try:
+            if checkout.run(1, 'document.title') == 'opened':
+                checkout.path = checkout.loaded()
+                if (checkout.run(-1, 'origin') == 'null') is not ('allow-same-origin' in sandbox):
+                    break
+        except CardTargetError:  # The frame was replaced between the two calls.
+            pass
+        time.sleep(.05)
+    checkout.request['frame_id'] = checkout.path[-1]['frame']['id']
+    if sandbox == 'allow-scripts allow-same-origin':
+        target = checkout.pin()
+        assert target['ok'] and fill(chrome, target)['ok'], target
+    else:
+        refused = checkout.pin()
+        assert not refused['ok'] and refused.get('reason') == 'frame-owner', refused
+        assert checkout.empty() and not chrome.broker.card_targets.pins
+
+
+def test_an_iframe_opened_by_a_blob_document_that_gets_another_blob_src_after_the_pin_refuses(chrome):
+    checkout = Checkout(chrome, TOP, SHOP, PROCESSOR, query='?blob')
+    for change in ("f.src = URL.createObjectURL(new Blob(['x'], {type: 'text/html'}))",
+                   "f.contentWindow.location.replace(f.src)"):
+        target = checkout.pin()
+        assert target['ok'], target
+        checkout.run(1, "(() => { const f = document.querySelector('#next'); " + change + " })()")
+        result = fill(chrome, target)
+        assert not result['ok'] and result['delivery'] == 'not-started', (change, result)
+        assert not chrome.broker.card_targets.pins, change
+        checkout = Checkout(chrome, TOP, SHOP, PROCESSOR, query='?blob')
 
 
 # ----- who may be between --------------------------------------------------------
