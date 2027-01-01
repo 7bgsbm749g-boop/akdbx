@@ -152,6 +152,16 @@ DRAWERS_REFUSED = {
     'closed-phone': '<div id="closed-host">' + drawer('closed-phone', 'inset(-32px 0px -32px -32px)') + '</div>',
     'open-phone': '<div id="open-host">' + drawer('open-phone', 'inset(-32px)') + '</div>',
 }
+# What each refusal says: the clip, or nothing when only the shadow tree around a good inset refuses.
+DRAWER_TEXTS = {
+    'cut-phone': 'clip-path: inset(0px 0px 0px 40px) on <div>',
+    'touch-phone': 'clip-path: inset(8px 0px 0px) on <div>',
+    'round-phone': 'clip-path: inset(-32px round 8px) on <div>',
+    'shape-phone': 'clip-path: polygon(0px 0px, 100% 0px, 100% 100%, 0px 100%) on <div>',
+    'scaled-phone': 'clip-path: inset(-32px) on <div>',
+    'svg-phone': 'clip-path: inset(-32px) on <div>',
+    'closed-phone': None, 'open-phone': None,
+}
 DRAWER_PAGE = ('<!doctype html><meta charset="utf-8"><form>' + ''.join(DRAWERS_ACCEPTED.values())
                + ''.join(DRAWERS_REFUSED.values()) + '</form><script>'
                'document.getElementById("closed-host").attachShadow({mode: "closed"}).innerHTML = '
@@ -323,6 +333,13 @@ chip.style.top = (box.bottom + scrollY - 30) + 'px';</script>''',
     '/checkout-icon': f'''<!doctype html><meta charset="utf-8"><h1>Merchant {ICON}</h1>
 <iframe id="stripe" src="{STRIPE}" style="width:400px;height:200px;border:0"></iframe>
 <iframe src="{STRIPE}" style="width:400px;height:200px;border:0"></iframe>''',
+    # A dialog as payment pages draw it, on a zoomed page: one frame for each field, all with the same
+    # address, in boxes whose sizes are not whole pixels.
+    '/checkout-dialog': f'''<!doctype html><meta charset="utf-8"><style>html{{zoom:1.1}}
+.back{{backdrop-filter:blur(4px);perspective:600px}} .box{{scale:1;filter:drop-shadow(0 2px 8px #000);translate:calc(1% + 3px) 2px}}
+.box div{{width:300.7px;height:150.5px}} iframe{{border:0;width:100%;height:100%;float:left}}</style>
+<div class="back"><div class="box"><div><iframe id="stripe" src="{STRIPE}"></iframe></div>
+<div><iframe src="{STRIPE}"></iframe></div></div></div>''',
     # A frame between the merchant page and the processor frame: of the top origin, of another host of
     # its site, two such frames, and of another site.
     '/pay-step': f'''<!doctype html><meta charset="utf-8"><h1>Payment step</h1>
@@ -1911,8 +1928,10 @@ def test_an_ancestor_clip_path_inset_that_holds_the_field_fills_and_others_refus
     lab, broker = harness.lab, harness.broker
     url = lab.navigate('/drawer')
     purpose = dict(field_purpose='tel')
-    for field in DRAWERS_REFUSED:
-        assert identity_pin(harness, url, '#' + field, **purpose) == named('field-style', 'identity'), field
+    refused = {field: identity_pin(harness, url, '#' + field, **purpose) for field in DRAWERS_REFUSED}
+    assert {field: answer.get('page_text') for field, answer in refused.items()} == DRAWER_TEXTS
+    for field, answer in refused.items():
+        assert answer == named('field-style', 'identity', DRAWER_TEXTS[field]), field
     assert lab.untouched()
     for field in DRAWERS_ACCEPTED:
         target = identity_pin(harness, url, '#' + field, **purpose)
@@ -2274,10 +2293,10 @@ def test_user_click_route_fills_a_processor_frame_below_a_frame_of_the_merchant_
         assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == expected
 
 
-def test_processor_frames_with_one_address_fill_on_a_page_with_an_icon(harness):
-    """The extension finds the frame's element by its window, and searches the page's shadow roots for it."""
+def fill_frames_with_one_address(harness, page):
+    """Pin and fill both card frames of ``page``; returns the pin request of the first one."""
     lab, broker = harness.lab, harness.broker
-    url = lab.navigate('/checkout-icon')
+    url = lab.navigate(page)
     lab.wait("document.readyState === 'complete'")
     harness.frame_session(STRIPE)
     frames = harness.frames(url)
@@ -2289,11 +2308,25 @@ def test_processor_frames_with_one_address_fill_on_a_page_with_an_icon(harness):
                                       field='cc-number', route='extension'))
         assert target['ok'], target
         assert card_fill(broker, target) == dict(ok=True, filled='cc-number', card_delivery=route.DELIVERY)
+    return dict(action='pin-card-target', card_protocol=1, page_id=frames['page_id'], frame_id=cards[0]['frame_id'],
+                top_url=url, selector='#payment-numberInput', field='cc-number', route='extension')
+
+
+def test_processor_frames_with_one_address_fill_on_a_page_with_an_icon(harness):
+    """The extension finds the frame's element by its window, and searches the page's shadow roots for it."""
+    fill_frames_with_one_address(harness, '/checkout-icon')
+
+
+def test_processor_frames_with_one_address_in_a_zoomed_dialog_fill(harness):
+    request = fill_frames_with_one_address(harness, '/checkout-dialog')
+    # A style that can hide the frame refuses, and the refusal names it.
+    harness.lab.evaluate("document.querySelector('.box').style.filter = 'blur(3px)'")
+    assert harness.broker.dispatch(request) == named('frame-owner', page_text='filter: blur(3px) on <div>')
 
 
 def test_a_processor_field_refuses_an_opaque_cover_in_the_merchant_page(harness):
     """The merchant-side owner guard hit-tests the field's point in the merchant page."""
-    assert processor_pin(harness, '/checkout-opaque')[1] == named('frame-owner')
+    assert processor_pin(harness, '/checkout-opaque')[1] == named('frame-owner', page_text='covered by <div>')
 
 
 def test_a_processor_frame_that_moved_inside_its_iframe_fills(harness):
@@ -2342,10 +2375,16 @@ def test_a_processor_frame_opened_by_a_document_of_the_page_fills(harness, page)
     assert harness.lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
 
 
-@pytest.mark.parametrize('page', ['/checkout-blob-sandboxed', '/checkout-blob-scriptless', '/checkout-blob-foreign',
-                                  '/checkout-blob-beside-moved'])
-def test_a_blob_src_of_another_origin_or_of_another_iframe_binds_no_processor_frame(harness, page):
-    assert processor_pin(harness, page)[1] == named('frame-owner')
+OTHER_ADDRESS = 'its element has another address than a card form may have, or is in a shadow root'
+
+
+@pytest.mark.parametrize('page,why', [
+    ('/checkout-blob-sandboxed', 'it did not get the message that finds its element'),
+    ('/checkout-blob-scriptless', OTHER_ADDRESS), ('/checkout-blob-foreign', OTHER_ADDRESS),
+    ('/checkout-blob-beside-moved', None),  # The broker refuses the address that the extension reports.
+])
+def test_a_blob_src_of_another_origin_or_of_another_iframe_binds_no_processor_frame(harness, page, why):
+    assert processor_pin(harness, page)[1] == named('frame-owner', page_text=why)
     assert_no_guard_left(harness)
 
 

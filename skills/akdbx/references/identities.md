@@ -207,8 +207,10 @@ refuse it, because they have no page to notify.
 ### Field inside a clipped drawer or modal (0.36.3)
 
 Card and identity pins refuse a field when the field or an ancestor has CSS
-that can hide part of it: `clip`, masks, filters, `backdrop-filter`, a blend
-mode, and `clip-path`. From 0.36.3, the extension route (fill extension 0.7.2)
+that can hide part of it: `clip`, masks, filters, a blend mode, and
+`clip-path`. From 0.107.0 `backdrop-filter`, `drop-shadow()` and a filter that
+changes nothing (`blur(0px)`) pass, and the refusal (`field-style`) names the
+style and the element in `page_text`. From 0.36.3, the extension route (fill extension 0.7.2)
 accepts one `clip-path`: `inset(...)` with only `px` or `%` lengths, on an HTML
 block or atomic inline element with one box, when the field's whole border box
 lies inside the inset rectangle of that element's border box (each inset

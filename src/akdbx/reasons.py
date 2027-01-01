@@ -10,7 +10,8 @@ field, the delivery itself and every fill-time re-check answer only "target
 unavailable, changed or unsupported" (target.failure). Add a code here only for
 a check that runs before any entry is read.
 
-The two token codes also carry the field's autocomplete value (0.105.0).
+The two token codes also carry the field's autocomplete value (0.105.0), and the two style
+and frame codes what the check found (0.107.0).
 A page script reports it as ``CODE: TEXT``. The page chose that text, so it is
 bounded, printable ASCII, quoted, and marked as text from the page.
 """
@@ -62,6 +63,8 @@ REASONS = {
 }
 # The codes that can carry a text from the page, with their sentence before that text.
 PAGE_TEXT = {
+    'field-style': REASONS['field-style'],
+    'frame-owner': REASONS['frame-owner'],
     'token-conflict': REASONS['token-conflict'],
     'token-off': ("the field's autocomplete value names no detail; check the field on the page, then name its "
                   "purpose and allow autocomplete=off"),

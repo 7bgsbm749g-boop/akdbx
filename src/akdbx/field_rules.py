@@ -417,7 +417,10 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
   const rules = __FIELD_RULES__, found = [];
   // Password pins have no style guard (README "Visibility checks").
   const guarded = ['card','identity','code'].includes(kind);
-  const add = code => { if (!found.includes(code)) found.push(code); };
+  // `text`: what the check found on the page (reasons.split).
+  const add = (code, text='') => {
+    if (!found.some(f => f.split(': ')[0] === code)) found.push(text ? code + ': ' + text : code);
+  };
   const top = window === window.top;
   if (!isSecureContext) add('page-insecure');
   if (location.href !== frameURL) add(top ? 'page-changed' : 'frame-changed');
@@ -450,12 +453,13 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
     boxes !== null && boxes.length === digit.count && boxes[digit.index] === el ? null : 'field-place') :
     custom ? rules.token(el, kind, field, attested, allowOff) : rules.purpose(el, kind, field, attested, allowOff);
   const hint = (Element.prototype.getAttribute.call(el, 'autocomplete') || '').trim();
-  // The value itself, as text of the page (reasons.split): bounded and printable.
-  if (wrong) add(wrong === 'token-conflict' || wrong === 'token-off' && !/^off$/i.test(hint) ?
-    wrong + ': ' + ('autocomplete=' + hint).replace(/[^ -~]+/g, '?').slice(0, 100) : wrong);
+  if (wrong) add(wrong, wrong === 'token-conflict' || wrong === 'token-off' && !/^off$/i.test(hint) ?
+    pageText('autocomplete=' + hint) : '');
+  let style = '';
+  const note = text => { style = text; };
   const hidden = rules.shown(el, true, false);  // page-focus is noted above
   if (hidden) add(hidden);
-  else if (guarded && styleChain(el, document, false, shadowRootOf) === false) add('field-style');
+  else if (guarded && styleChain(el, document, false, shadowRootOf, note) === false) add('field-style', style);
   if (kind !== 'card' && document.activeElement !== el) add('field-focus');
   if (!hidden) {
     const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -470,8 +474,9 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
       const frame = view.frameElement;
       if (!frame) break;
       const owner = frame.ownerDocument;
+      style = '';
       let held = i < 16 && frame && !rules.shown(frame, false, false) && frame.offsetWidth && frame.offsetHeight &&
-        !(guarded && styleChain(frame, owner, true, shadowRootOf) === false);
+        !(guarded && styleChain(frame, owner, true, shadowRootOf, note) === false);
       if (held) {
         const box = frame.getBoundingClientRect();
         x = box.left + (frame.clientLeft + x) * box.width / frame.offsetWidth;
@@ -479,7 +484,7 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
         held = owner.elementFromPoint(x, y) === frame;
       }
       if (!held) {
-        add('frame-owner');
+        add('frame-owner', style);
         break;
       }
     }

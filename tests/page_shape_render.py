@@ -7,7 +7,7 @@ RENDERED = ('display', 'visibility', 'opacity', 'position', 'transform', 'clip-p
             'overflow', 'pointer-events', 'z-index', 'content-visibility')
 VOID = {'input', 'br', 'img', 'hr'}
 # Preserve the style guard's refusal without loading a resource during replay.
-REDACTED = {'filter': 'blur(0px)', 'clip-path': 'circle(100%)', 'mask-image': 'linear-gradient(black, black)'}
+REDACTED = {'filter': 'blur(1px)', 'clip-path': 'circle(100%)', 'mask-image': 'linear-gradient(black, black)'}
 
 
 def _style(node, extra=''):

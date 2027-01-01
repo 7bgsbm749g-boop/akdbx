@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from akdbx import cli, extension_host, page_shape
+from akdbx import cli, extension_host, page_shape, reasons
 from akdbx.browser_card import BrowserCards, CardTargetError, DELIVERY
 from akdbx.browser_identity import BrowserIdentities
 from akdbx.card_processor import RULE, document_url, frame_kind, https_origin
@@ -648,8 +648,8 @@ def test_merchant_ancestor_changes_refuse_before_secret_dispatch(chrome,mutation
 @pytest.mark.parametrize('owner',[
     "merchant.contentDocument.getElementById('processor')",'merchant','document.body'])
 @pytest.mark.parametrize('effect',[
-    'rotate:180deg','translate:1px 1px 1px','scale:-1','perspective:100px',
-    'filter:opacity(0)','backdrop-filter:blur(1px)',
+    'rotate:180deg','translate:1px 1px 1px','scale:-1','scale:1.01','rotate:1deg','transform:translateZ(9px)',
+    'filter:opacity(0)','filter:blur(1px)','filter:blur(0px) opacity(0)','mix-blend-mode:screen',
     'mask-image:linear-gradient(transparent,transparent)','clip-path:inset(100%)',
     '-webkit-mask-box-image-source:linear-gradient(transparent,transparent)',
     'clip:rect(0px,0px,0px,0px)','offset-path:path("M 0 0 L 100 100")'])
@@ -658,9 +658,14 @@ def test_unsupported_owner_and_ancestor_effects_never_receive_card(chrome,owner,
     target=pin(chrome,**request);assert target['ok']
     evaluate(chrome,'('+owner+').style.cssText += '+json.dumps(';'+effect))
     result=fill(chrome,target)
-    assert not result['ok'] and result['delivery']=='not-started'
+    assert not result['ok'] and result['delivery']=='not-started' and 'page_text' not in result
     assert child(chrome,session,"number.value === ''")
-    assert not pin(chrome,**request)['ok']
+    # A fresh pin names the property and the element that has it.
+    refused=pin(chrome,**request)
+    tag='body' if 'body' in owner else 'iframe'
+    assert refused['reason']=='frame-owner' and reasons.valid_refusal(refused,'card fill'),refused
+    assert refused['page_text'].startswith(effect.split(':')[0]+': ') and refused['page_text'].endswith(f' on <{tag}>'),refused
+    assert json.dumps(refused['page_text']) in refused['error']
     assert not chrome.broker.card_targets.pins and chrome.broker.typer.events==[]
 
 
@@ -674,6 +679,54 @@ def test_a_moved_dialog_is_accepted_for_every_frame(chrome,owner,effect):
     evaluate(chrome,'('+owner+').style.cssText += '+json.dumps(';'+effect))
     assert fill(chrome,target)==dict(ok=True,filled='cc-number',card_delivery=DELIVERY)
     assert child(chrome,session,'number.value')==CARD['number']
+
+
+@pytest.mark.parametrize('owner',[
+    "merchant.contentDocument.getElementById('processor')",'merchant','document.body'])
+@pytest.mark.parametrize('effect',[
+    'backdrop-filter:blur(4px)','perspective:600px','scale:1','rotate:0deg','translate:calc(1% + 4px) 2px',
+    'filter:blur(0px) brightness(1)','filter:drop-shadow(0 2px 8px rgba(0,0,0,.4))'])
+def test_a_style_that_hides_and_moves_nothing_is_accepted_for_every_frame(chrome,owner,effect):
+    request,session=prepare(chrome)
+    evaluate(chrome,'('+owner+').style.cssText += '+json.dumps(';'+effect))
+    target=pin(chrome,**request);assert target['ok'],target
+    assert fill(chrome,target)==dict(ok=True,filled='cc-number',card_delivery=DELIVERY)
+    assert child(chrome,session,'number.value')==CARD['number']
+
+
+FRAME="merchant.contentDocument.getElementById('processor')"
+
+
+def test_a_frame_that_differs_from_its_page_by_the_rounding_of_one_pixel_fills(chrome):
+    """On a scaled screen or a zoomed page, the browser rounds the box and its page on their own."""
+    request,session=prepare(chrome)
+    evaluate(chrome,f"document.documentElement.style.zoom='1.1';{FRAME}.scrollIntoView({{block:'center'}})")
+    for step in range(40):
+        height=evaluate(chrome,f"{FRAME}.style.height='{160+step*.3:.1f}px';{FRAME}.clientHeight")
+        # The page gets its new size a moment after the box: wait for it, then for a last change.
+        end=time.monotonic()+10
+        while abs(child(chrome,session,'innerHeight')-height)>1:
+            assert time.monotonic()<end
+            time.sleep(.02)
+        time.sleep(.25)
+        if child(chrome,session,'innerHeight')!=height:
+            break
+    assert abs(child(chrome,session,'innerHeight')-height)==1
+    target=pin(chrome,**request);assert target['ok'],target
+    assert fill(chrome,target)==dict(ok=True,filled='cc-number',card_delivery=DELIVERY)
+    assert child(chrome,session,'number.value')==CARD['number']
+
+
+def test_a_refused_frame_names_a_size_that_does_not_fit_and_what_covers_it(chrome):
+    request,session=prepare(chrome)
+    evaluate(chrome,FRAME+".style.padding='6px'")
+    refused=pin(chrome,**request)
+    assert refused['reason']=='frame-owner' and refused['page_text'].startswith('its box is '),refused
+    evaluate(chrome,FRAME+".style.padding='';document.body.insertAdjacentHTML('beforeend',"
+             "'<my-cover style=\"position:fixed;inset:0;background:white\"></my-cover>')")
+    refused=pin(chrome,**request)
+    assert refused['reason']=='frame-owner' and refused['page_text']=='covered by <my-cover>',refused
+    assert reasons.valid_refusal(refused,'card fill') and empty(chrome,session)
 
 
 @pytest.mark.parametrize('location',['top','merchant','processor'])

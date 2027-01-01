@@ -165,10 +165,11 @@ function drawnBy(node, shadowRootOf=null) {
 }
 // The style guard on every element that draws `node`: true when no ancestor's style hides,
 // moves or distorts it, false when one does, null when the walk cannot finish (a closed
-// shadow root with no slot for it, or a tree deeper than 64). An ancestor's clip-path inset
+// shadow root with no slot for it, or a tree deeper than 64). `note` gets the style that
+// refused as text (styleText). An ancestor's clip-path inset
 // that holds the node's whole border box is accepted; from that ancestor up, nothing may
 // scale, rotate or reparent it. The card, identity and code pins and their diagnosis share it.
-function styleChain(node, owner, forbidTransform=false, shadowRootOf=null) {
+function styleChain(node, owner, forbidTransform=false, shadowRootOf=null, note=null) {
   const rect = node.getBoundingClientRect();
   let ancestor = node, flat = false;
   for (let i = 0; ancestor !== null; ++i, ancestor = drawnBy(ancestor, shadowRootOf)) {
@@ -177,22 +178,42 @@ function styleChain(node, owner, forbidTransform=false, shadowRootOf=null) {
     let inset = false;
     const clipped = value => inset = insetContains(value, clipper, rect, style);
     // A frame may be in a moved dialog: a 2D translation keeps its axes, as in the card guard.
-    if (!supportedStyle(style,forbidTransform,forbidTransform,clipped)) return false;
+    if (!supportedStyle(style,forbidTransform,forbidTransform,clipped,note && (k => note(styleText(style,k,clipper)))))
+      return false;
     flat = flat || inset;
     if (flat && !flatChain(ancestor, style, shadowRootOf)) return false;
   }
   return true;
 }
-function supportedStyle(style, mapping=false, allowTranslation=false, clipped=null) {
-  if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0 ||
-      style.getPropertyValue('content-visibility') === 'hidden') return false;
-  const blend = style.getPropertyValue('mix-blend-mode').trim();
-  if (blend !== '' && blend !== 'normal') return false;
-  const visual=['filter','backdrop-filter','clip','clip-path','mask-image','-webkit-mask-image',
+// Page markup for a refusal: bounded and printable (reasons.split checks it again).
+const pageText = text => text.replace(/[^ -~]+/g, '?').slice(0, 100);
+const tagOf = element => '<' + domGet(Element.prototype, 'localName').call(element) + '>';
+// A URL in a style can hold a private query, so it is left out.
+const styleText = (style, property, element) =>
+  pageText(property + ': ' + style.getPropertyValue(property).trim().replace(/url\(.*/is, 'url(...)')).slice(0, 80) +
+  ' on ' + pageText(tagOf(element)).slice(0, 16);
+// Filters that change no pixel, and a drop shadow, which is drawn behind the element.
+const FILTER = '(?:blur\\(0px\\)|(?:brightness|contrast|saturate|opacity)\\(1\\)|(?:grayscale|sepia|invert)\\(0\\)|' +
+  'hue-rotate\\(0deg\\)|drop-shadow\\((?:[^()]|\\([^()]*\\))*\\))';
+const PLAIN_FILTER = new RegExp('^' + FILTER + '(?: ' + FILTER + ')*$');
+// Whether this style neither hides, moves nor distorts what the element draws. `note` gets the
+// property that does. Not in the lists, because they cannot: `backdrop-filter` changes only what
+// is behind the element, and `perspective` only moves descendants with a depth (a 3D transform
+// or translation), which `mapping` refuses on every element below.
+function supportedStyle(style, mapping=false, allowTranslation=false, clipped=null, note=null) {
+  const get = k => style.getPropertyValue(k).trim();
+  const hidden = {display:v => v === 'none', visibility:v => v !== 'visible', opacity:v => Number(v) === 0,
+    'content-visibility':v => v === 'hidden', 'mix-blend-mode':v => v !== '' && v !== 'normal'};
+  const visual=['filter','clip','clip-path','mask-image','-webkit-mask-image',
                 '-webkit-mask-box-image-source','mask-border-source'];
-  const geometry=mapping ? ['transform','rotate','translate','scale','perspective','offset-path'] : [];
-  return [...visual,...geometry].every(k => {
-    const value=style.getPropertyValue(k).trim();
+  const geometry=mapping ? ['transform','rotate','translate','scale','offset-path'] : [];
+  const wrong = Object.keys(hidden).find(k => hidden[k](get(k))) ?? [...visual,...geometry].find(k => !plain(k));
+  if (wrong !== undefined && note) note(wrong);
+  return wrong === undefined;
+  function plain(k) {
+    const value=get(k);
+    if (k === 'filter' && PLAIN_FILTER.test(value) || k === 'scale' && value === '1' || k === 'rotate' && value === '0deg')
+      return true;
     if (clipped && k === 'clip-path' && value.startsWith('inset(')) return clipped(value);
     if (allowTranslation && k === 'transform' && value.startsWith('matrix(')) {
       const m = new DOMMatrixReadOnly(value);
@@ -200,10 +221,12 @@ function supportedStyle(style, mapping=false, allowTranslation=false, clipped=nu
         Number.isFinite(m.e) && Number.isFinite(m.f);
     }
     if (allowTranslation && k === 'translate' && value !== '' && value !== 'none') {
-      return /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|%)(?: -?(?:\d+(?:\.\d+)?|\.\d+)(?:px|%))?$/.test(value);
+      // Two lengths at most: a third one is a depth.
+      const length = '(?:-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px|%)|calc\\([-+*/ .\\d%px()]+\\))';
+      return new RegExp('^' + length + '(?: ' + length + ')?$').test(value);
     }
     return value === '' || value === 'none' || k === 'clip' && value === 'auto';
-  });
+  }
 }'''
 
 
@@ -425,41 +448,55 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false, documents
     if (last) break;
     view = view.parent;
   }
+  // What the last check() refused, for the refusal of a pin: fixed words, or a style or tag of the page.
+  let why = '';
+  const no = text => { why = text; return false; };
   function shown(node, owner) {
     for (let e=node, i=0; e !== null; e=drawnBy(e, shadowRootOf), ++i) {
-      if (e === false || i >= 64) return false;
+      if (e === false || i >= 64) return no('an element around it cannot be read');
       const s=owner.defaultView.getComputedStyle(e);
-      if (!supportedStyle(s, true, true) ||
-          e.hasAttribute('inert')) return false;
+      if (!supportedStyle(s, true, true, null, k => no(styleText(s, k, e)))) return false;
+      if (e.hasAttribute('inert')) return no('inert on ' + pageText(tagOf(e)));
     }
-    return owner.visibilityState === 'visible';
+    return owner.visibilityState === 'visible' || no('the page is not visible');
   }
-  return {node() { return frame; }, check(point) {
+  return {node() { return frame; }, why() { return why; }, check(point) {
+    why = '';
     if (!point || view.location.href !== topURL || !frame.isConnected ||
         frame.ownerDocument !== doc || frame.getRootNode() !== doc ||
         frame.parentElement !== parent || frame.contentWindow !== childWindow ||
         frame.src !== source || frame.hasAttribute('srcdoc') ||
-        attributes.some((v,i) => frame.getAttribute(['src','srcdoc','sandbox','name'][i]) !== v) ||
-        frame.clientWidth !== point.width || frame.clientHeight !== point.height ||
-        !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
-        point.x < 0 || point.y < 0 || point.x >= point.width || point.y >= point.height) return false;
+        attributes.some((v,i) => frame.getAttribute(['src','srcdoc','sandbox','name'][i]) !== v))
+      return no('the frame element changed');
+    // On a scaled screen or a zoomed page the browser rounds the box and its page to CSS pixels
+    // on their own, so an unchanged frame can differ by one.
+    if (!(Math.abs(frame.clientWidth - point.width) <= 1 && Math.abs(frame.clientHeight - point.height) <= 1))
+      return no(`its box is ${frame.clientWidth}x${frame.clientHeight} and its page ${Number(point.width)}x${Number(point.height)}`);
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+        point.x < 0 || point.y < 0 || point.x >= point.width || point.y >= point.height)
+      return no('the field is outside the frame');
     if (posted && (!post.isConnected || post.ownerDocument !== doc ||
         post.getRootNode() !== doc || post.parentElement !== postParent ||
         postAttributes.some((v,i)=>post.getAttribute(['method','target','action'][i]) !== v) ||
-        postForms().length !== 1 || postForms()[0] !== post)) return false;
+        postForms().length !== 1 || postForms()[0] !== post)) return no('the form that loads the frame changed');
     for (const a of ancestors) {
       if (a.view.document !== a.doc || a.doc.documentElement !== a.root ||
-          a.view.location.href !== a.url || a.view !== view && a.view.frameElement !== a.owner) return false;
+          a.view.location.href !== a.url || a.view !== view && a.view.frameElement !== a.owner)
+        return no('a page around the frame changed');
       if (a.owner && (a.owner.parentElement !== a.ownerParent ||
-          a.attributes.some((v,i)=>a.owner.getAttribute(['src','srcdoc','sandbox','name'][i]) !== v))) return false;
+          a.attributes.some((v,i)=>a.owner.getAttribute(['src','srcdoc','sandbox','name'][i]) !== v)))
+        return no('a frame element around it changed');
     }
     let ownerFrame=frame, x=point.x, y=point.y;
     for (const a of ancestors) {
-      if (!ownerFrame || !shown(ownerFrame,a.doc) || !ownerFrame.offsetWidth || !ownerFrame.offsetHeight) return false;
+      if (!ownerFrame || !shown(ownerFrame,a.doc)) return false;
+      if (!ownerFrame.offsetWidth || !ownerFrame.offsetHeight) return no('the frame has no size');
       const box=ownerFrame.getBoundingClientRect();
       x=box.left+(ownerFrame.clientLeft+x)*box.width/ownerFrame.offsetWidth;
       y=box.top+(ownerFrame.clientTop+y)*box.height/ownerFrame.offsetHeight;
-      if (a.doc.elementFromPoint(x,y) !== ownerFrame) return false;
+      const hit=a.doc.elementFromPoint(x,y);
+      if (hit !== ownerFrame) return no(hit ? 'covered by ' + pageText(tagOf(hit)) :
+        'the field is outside the visible part of the page');
       if (a.view === view) return {x,y,width:view.innerWidth,height:view.innerHeight,
         rootX:x+view.scrollX,rootY:y+view.scrollY};
       ownerFrame=a.owner;
@@ -663,7 +700,7 @@ def pin(cdp, top_session, request, pin_script, secure_url, error, clock, purpose
             # A cause in the field's own frame: only a closed shadow root that draws the field is named (0.69.0).
             if held is None and diagnose is not None and card_hit_test.closed_root(cdp, session, obj):
                 raise error('field-shadow')
-            raise error(owner_reason if held is False else None)
+            raise error(owner_reason and owner_reason + _why(cdp, state) if held is False else None)
     except BaseException:
         password_frames.release_guards(cdp, owners)
         raise
@@ -686,6 +723,17 @@ def check(cdp, state, request, secure_url, error):
     if not password_frames.guards_hold(cdp,state['owners']):
         return False
     return _shown_above(cdp, state, geometry, request['frame_id'])
+
+
+def _why(cdp, state):
+    """``: TEXT`` with what the refusing guard noted (GUARD ``why``), or nothing for a check outside the guards."""
+    for guard in state['guards']:
+        noted = cdp.call('Runtime.callFunctionOn', {'objectId':guard['obj'], 'functionDeclaration':
+            'function() { return this.why(); }', 'returnByValue':True, 'silent':True}, guard['session'])
+        text = noted.get('result', {}).get('value')
+        if 'exceptionDetails' not in noted and isinstance(text, str) and text:
+            return ': ' + text
+    return ''
 
 
 def _shown_above(cdp, state, point, frame):
