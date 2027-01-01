@@ -307,6 +307,8 @@ chip.style.top = (box.bottom + scrollY - 30) + 'px';</script>''',
 {script}</script>''' for name, other, script in (
         ('', '', OPEN_BY_BLOB),
         ('-sandboxed', '', "stripe.setAttribute('sandbox', 'allow-scripts'); " + OPEN_BY_BLOB),
+        ('-scriptless', '', "stripe.setAttribute('sandbox', 'allow-same-origin allow-forms'); stripe.src = page('A note');"
+                            f"setTimeout(() => stripe.contentWindow.location.replace({STRIPE!r}), 300)"),
         ('-foreign', '', "stripe.src = 'blob:https://js.stripe.com/0b6c2c5e-7d0f-4a57-9f0e-3c1f1c6f0a11';"
                          f"setTimeout(() => stripe.contentWindow.location.replace({STRIPE!r}), 300)"),
         ('-beside', '<iframe id="other" style="width:400px;height:40px;border:0"></iframe>',
@@ -2340,7 +2342,8 @@ def test_a_processor_frame_opened_by_a_document_of_the_page_fills(harness, page)
     assert harness.lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
 
 
-@pytest.mark.parametrize('page', ['/checkout-blob-sandboxed', '/checkout-blob-foreign', '/checkout-blob-beside-moved'])
+@pytest.mark.parametrize('page', ['/checkout-blob-sandboxed', '/checkout-blob-scriptless', '/checkout-blob-foreign',
+                                  '/checkout-blob-beside-moved'])
 def test_a_blob_src_of_another_origin_or_of_another_iframe_binds_no_processor_frame(harness, page):
     assert processor_pin(harness, page)[1] == named('frame-owner')
     assert_no_guard_left(harness)

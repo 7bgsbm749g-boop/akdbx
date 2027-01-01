@@ -163,19 +163,34 @@ def test_a_card_form_in_an_iframe_with_another_src_refuses(chrome, source):
     checkout.refuses('frame-owner')
 
 
-def test_a_card_form_opened_by_a_sandboxed_blob_document_refuses(chrome):
-    """The page shows such a document without its own origin: it did not open the card form itself."""
+@pytest.mark.parametrize('sandbox', ['', 'allow-scripts', 'allow-same-origin allow-forms allow-popups',
+                                     'allow-scripts allow-same-origin'])
+def test_a_card_form_in_a_sandboxed_blob_frame_needs_scripts_and_the_origin(chrome, sandbox):
+    """With less, the page shows a document that it does not trust: a link in it can open a card form."""
     checkout = Checkout(chrome, TOP, SHOP, PROCESSOR, query='?blob')
-    checkout.run(1, "(() => { const f = document.querySelector('#next'); f.setAttribute('sandbox', 'allow-scripts'); "
-                    "f.src = f.src; })()")
+    # Without scripts the document cannot open the card form itself: the page does it, as a click on a link would.
+    follow = '' if 'allow-scripts' in sandbox else f"f.contentWindow.location.replace({json.dumps(checkout.urls[-1])}); "
+    checkout.run(1, "(() => { const f = document.querySelector('#next'); f.onload = () => { f.onload = null; " + follow +
+                    f"document.title = 'opened'; }}; f.setAttribute('sandbox', {json.dumps(sandbox)}); f.src = f.src; }})()")
     deadline = time.monotonic() + 10
-    while checkout.run(-1, 'origin') != 'null':
-        assert time.monotonic() < deadline, checkout.path[-1]
-        checkout.path = checkout.loaded()
+    while True:
+        assert time.monotonic() < deadline, sandbox
+        try:
+            if checkout.run(1, 'document.title') == 'opened':
+                checkout.path = checkout.loaded()
+                if (checkout.run(-1, 'origin') == 'null') is not ('allow-same-origin' in sandbox):
+                    break
+        except CardTargetError:  # The frame was replaced between the two calls.
+            pass
+        time.sleep(.05)
     checkout.request['frame_id'] = checkout.path[-1]['frame']['id']
-    refused = checkout.pin()
-    assert not refused['ok'] and refused.get('reason') == 'frame-owner', refused
-    assert checkout.empty() and not chrome.broker.card_targets.pins
+    if sandbox == 'allow-scripts allow-same-origin':
+        target = checkout.pin()
+        assert target['ok'] and fill(chrome, target)['ok'], target
+    else:
+        refused = checkout.pin()
+        assert not refused['ok'] and refused.get('reason') == 'frame-owner', refused
+        assert checkout.empty() and not chrome.broker.card_targets.pins
 
 
 def test_an_iframe_opened_by_a_blob_document_that_gets_another_blob_src_after_the_pin_refuses(chrome):

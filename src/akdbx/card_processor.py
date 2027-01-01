@@ -371,8 +371,9 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false, documents
   // origin: a page can write a small document, show it in the iframe and let it
   // open the card page (a form post). Only a document of that origin can create
   // such a URL, so it says that this page put the frame there. A sandbox without
-  // allow-same-origin refuses: there the page shows a document that it does not
-  // trust with its origin, and that document may have opened the card page.
+  // both allow-scripts and allow-same-origin refuses, as for framed logins: there
+  // the page shows a document that it does not trust, and that document (a link
+  // in it is enough) may have opened the card page.
   // Without a proof the src says nothing about the document in the iframe.
   // No src, or any other one, refuses here.
   // The prototype getters: a form control named action, method or target (or an
@@ -397,7 +398,7 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false, documents
     try {
       const url = new URL(a);
       return url.protocol === 'blob:' && location.protocol === 'https:' && url.origin === location.origin &&
-        (!frame.hasAttribute('sandbox') || frame.sandbox.contains('allow-same-origin'));
+        (!frame.hasAttribute('sandbox') || ['allow-scripts','allow-same-origin'].every(t => frame.sandbox.contains(t)));
     } catch {
       return false;
     }

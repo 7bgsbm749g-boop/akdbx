@@ -349,8 +349,8 @@ every frame:
   processor rules to the card frame's own document. The probe
   listener starts at `document_start`, so a checkout that was open before the
   extension loaded or updated refuses until it reloads: reload the payment
-  page, then list the frames and pin again. The CDP route keeps the exact-`src`
-  rule.
+  page, then list the frames and pin again. The CDP route does not take a moved page
+  with an HTTPS `src`.
 - the owner's `src` is a `blob:` URL of exactly the origin of the document that
   holds the `<iframe>` (akdbx 0.106.0; on the extension route fill extension
   0.37.0): the page wrote a small document of its own into the frame, and that
@@ -360,8 +360,10 @@ every frame:
   the CDP route, the owner probe above on the extension route. A `blob:` URL of
   another origin, also of the card frame's own origin or of the top page above
   another document, refuses with `frame-owner`. So does an `<iframe>` with a
-  `sandbox` that has no `allow-same-origin` (the page shows a document there
-  that it does not trust), and an `src` that changes after the pin.
+  `sandbox` that lacks `allow-scripts` or `allow-same-origin` (the page shows a
+  document there that it does not trust), and an `src` that changes after the pin.
+  Before you fill, check that the page is a checkout: a page that shows somebody
+  else's HTML in a `blob:` frame without a `sandbox` looks the same to akdbx.
 
 A moved dialog (a two-dimensional translation of the frame or an ancestor) is
 accepted for every frame; rotation, scaling, perspective and covers refuse.
