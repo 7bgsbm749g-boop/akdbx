@@ -542,6 +542,17 @@ async function frameGuardCheck(tabId, chain, pinId, guards) {
   return true;
 }
 
+// The reason of a pin whose frame owner refused, with what the refusing guard found (reasons.split).
+async function ownerReason(tabId, bound) {
+  if (bound?.why) return "frame-owner: " + bound.why;
+  for (const guard of bound?.guards || []) {
+    const why = await run(tabId, guard.documentId, id => globalThis.__akdbxContent.guardWhy(id), [guard.id])
+      .catch(() => null);
+    if (typeof why === "string" && why) return "frame-owner: " + why;
+  }
+  return "frame-owner";
+}
+
 // A card or address frame of another origin than the top page (the merchant's site or a
 // payment processor; the broker decides which may take cards): the documents above it hold
 // its iframe owners. From the browser's own chain, never the page.
@@ -564,7 +575,7 @@ function originRuns(chain) {
 
 // One guard for each run, on the <iframe> of the card frame or of the document where the next inner
 // run ends. The latter is found and held by the owner guards of framed passwords (`owners`).
-// Null when an <iframe> does not pass; `ownerOrigin` as in ownedGuard.
+// {why}, a fixed text or null, when an <iframe> does not pass; `ownerOrigin` as in ownedGuard.
 async function checkoutGuards(tabId, chain) {
   const guards = [], owners = [], frameURL = chain[chain.length - 1].url;
   let ownerOrigin = null, complete = false;
@@ -580,19 +591,20 @@ async function checkoutGuards(tabId, chain) {
         // No iframe whose src is the frame's URL: the hosted page may have navigated inside its iframe.
         if (typeof id !== "string") {
           const owned = await ownedGuard(tabId, chain, frameURL, topURL, documents);
-          id = owned ? owned.id : null;
+          if (owned.why) return {why: owned.why};
+          id = owned.id;
           // The frame's own origin keeps the reply of fill extension 0.30.1; only another one needs the broker's check.
-          ownerOrigin = owned && owned.origin !== new URL(frameURL).origin ? owned.origin : null;
+          ownerOrigin = owned.origin !== new URL(frameURL).origin ? owned.origin : null;
         }
       } else {
         const held = await holdOwners(tabId, [chain[inner], chain[inner + 1]]);
-        if (!held) return null;
+        if (!held) return {why: null};
         owners.push(...held);
         id = await run(tabId, parent,
           (owner, url, top, count) => globalThis.__akdbxContent.guardBetween(owner, url, top, count),
           [held[0].guard, chain[inner + 1].url, topURL, documents]);
       }
-      if (typeof id !== "string") return null;
+      if (typeof id !== "string") return {why: null};
       guards.push({documentId: parent, id});
     }
     complete = true;
@@ -656,7 +668,7 @@ async function holdOwners(tabId, chain, once = false) {
 // listening (`listen`), must hear exactly one. Throws when it does not.
 async function probeOwner(tabId, parent, child, listen, childOrigin) {
   const probe = await run(tabId, parent, origin => globalThis.__akdbxContent.ownerProbe(origin), [childOrigin]);
-  if (typeof probe !== "string") throw new Error();
+  if (typeof probe !== "string") throw new Error("the page has an embed, or too many frames or elements to search");
   let heard = [];
   const until = Date.now() + OWNER_WAIT_MS;
   while (Date.now() < until) {
@@ -667,7 +679,10 @@ async function probeOwner(tabId, parent, child, listen, childOrigin) {
   // A page that repeats a nonce it saw adds a second one: wait a moment for it.
   await pause(OWNER_SETTLE_MS);
   heard = await run(tabId, child, id => globalThis.__akdbxContent.ownerHeard(id), [listen]);
-  if (!Array.isArray(heard) || heard.length !== 1) throw new Error();
+  if (!Array.isArray(heard) || heard.length !== 1) {
+    throw new Error(heard?.length ? "the page repeats the message that finds its element" :
+      "it did not get the message that finds its element");
+  }
   return {probe, nonce: heard[0]};
 }
 
@@ -675,23 +690,25 @@ async function probeOwner(tabId, parent, child, listen, childOrigin) {
 // (the hosted page navigated inside its iframe): the owner probe finds the iframe
 // that holds the card frame's window. {id, origin}: the guard and the iframe src's
 // origin, which the broker checks against the frame's site ("blob:" and the origin for a blob: src,
-// against the document that holds the iframe). Null when no single iframe does.
+// against the document that holds the iframe). {why}: what stopped the search.
 async function ownedGuard(tabId, chain, frameURL, topURL, documents) {
   const parent = chain[chain.length - 2], child = chain[chain.length - 1];
   const parentOrigin = new URL(parent.url).origin, childOrigin = new URL(child.url).origin;
-  if (parentOrigin === "null" || childOrigin === "null") return null;
+  if (parentOrigin === "null" || childOrigin === "null") return {why: "a page around it has no origin"};
   await inject(tabId, child.document_id);
   const listen = await run(tabId, child.document_id, origin => globalThis.__akdbxContent.ownerListen(origin),
     [parentOrigin]);
-  if (typeof listen !== "string") return null;
+  if (typeof listen !== "string") return {why: "the extension did not start with this frame; load the page again"};
   try {
     const {probe, nonce} = await probeOwner(tabId, parent.document_id, child.document_id, listen, childOrigin);
     const id = await run(tabId, parent.document_id,
       (probeId, heard, url, top, count) => globalThis.__akdbxContent.guardOwned(probeId, heard, url, top, count),
       [probe, nonce, frameURL, topURL, documents]);
-    return id && typeof id.id === "string" && typeof id.origin === "string" ? {id: id.id, origin: id.origin} : null;
-  } catch {
-    return null;
+    return id && typeof id.id === "string" && typeof id.origin === "string" ? {id: id.id, origin: id.origin} :
+      {why: "its element has another address than a card form may have, or is in a shadow root"};
+  } catch (error) {
+    // Only probeOwner's own fixed texts; a browser error can hold more.
+    return {why: /^(the page|it) [a-z ,]+$/.test(error?.message || "") ? error.message : "the search for its element failed"};
   } finally {
     await run(tabId, child.document_id, id => globalThis.__akdbxContent.ownerDone(id), [listen]).catch(() => {});
   }
@@ -858,17 +875,18 @@ async function pin(message) {
     let bound = null, held = null;
     try {
       bound = await checkoutGuards(message.tab_id, chain);
-      held = Boolean(bound) && await ownersHold(message.tab_id, bound.owners) &&
+      held = Boolean(bound.guards) && await ownersHold(message.tab_id, bound.owners) &&
         await frameGuardCheck(message.tab_id, chain, pinId, bound.guards);
     } catch {
       held = null;
     }
-    if (bound) ({owners, ownerOrigin} = bound);
+    if (bound?.guards) ({owners, ownerOrigin} = bound);
     if (held !== true) {
+      const reason = held === false ? await ownerReason(message.tab_id, bound) : null;
       await releaseOwners(message.tab_id, owners);
       await release({tab_id: message.tab_id, document_id: message.document_id, pin_id: pinId, chain});
       // The card frame passed its own checks; frame-owner only when its owner on the merchant page did not.
-      return refuse(held === false ? "frame-owner" : null);
+      return refuse(reason);
     }
     frameGuards.set(pinId, bound.guards);
   }

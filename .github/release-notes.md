@@ -42,6 +42,10 @@ From 0.106.0 (fill extension 0.36.0), `fill-sms-code` fills a texted code that a
 
 From 0.106.0 (fill extension 0.37.0), a processor's card form also fills when the shop's page opens it through a document of its own, as Oracle's sign-up does: the frame's element then has a `blob:` address of the page that holds it. Before, both routes refused such a form with `frame-owner`. The browser must prove that this element holds the card frame, and a `blob:` address of any other origin still refuses.
 
+From 0.107.0 (fill extension 0.38.0), a payment processor's frame fills at a display scale or page zoom such as 110% and 125%. There the browser can round the frame's box and its page to sizes that differ by one pixel, and the pin refused with `frame-owner`. Effects that hide nothing no longer refuse either: `backdrop-filter`, a filter that changes no pixel, `drop-shadow()`, `perspective` and `scale: 1`. A frame that is hidden, covered, moved, distorted or changed still refuses.
+
+A card, identity or code pin that refuses with `field-style` or `frame-owner` now also says in `page_text` what the check found: the style and its element, the cover, or the two frame sizes.
+
 After this update, load the new fill extension and pair it again.
 
 From 0.61.7 (fill extension 0.25.1), `fill-totp` fills GitHub's sudo authenticator box, whose `pattern` also accepts a recovery code: `([0-9]{6})|([0-9a-fA-F]{5}-?[0-9a-fA-F]{5})`. A pattern with top-level `|` alternatives is accepted when one alternative is exactly a supported whole-code digit pattern for the code's length, alone or in one group; the pattern is only parsed, never run against a code, and anything unclear (over 128 characters, unbalanced, nested groups, lookarounds, backreferences) still refuses. This applies to the CDP route, the extension route and the extension popup (`extension_totp_alternation_min_version`).

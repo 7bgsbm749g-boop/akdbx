@@ -962,6 +962,11 @@
     }
   }
 
+  // What the last refusing guardCheck found, for the refusal of a pin.
+  function guardWhy(id) {
+    return guards.get(id)?.state.why() || "";
+  }
+
   // ----- user-click route ------------------------------------------------
   function tokens(el) {
     const list = (el.getAttribute("autocomplete") || "").toLowerCase().match(/[^\t\n\f\r ]+/g) || [];
@@ -1408,7 +1413,7 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    namecheapLayout: 5, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardBetween, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    namecheapLayout: 5, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardBetween, guardCheck, guardWhy, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,

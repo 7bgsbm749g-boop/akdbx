@@ -283,6 +283,14 @@ Every frame between the top page and the card frame must be the merchant's:
   `<iframe>` when several card frames have the same address (Braintree gives one
   to each field) and the shop's page has an SVG icon. Before, each pin on such a
   page refused with `frame-owner`: use the CDP route there.
+- From 0.107.0 (fill extension 0.38.0) a `frame-owner` refusal says what failed in
+  `page_text`: the style and the element (`transform: … on <section>`), the cover
+  (`covered by <div>`), the two sizes (`its box is 300x40 and its page 300x90`), or
+  why the extension found no single `<iframe>` (`the extension did not start
+  with this frame; load the page again`). Fix that state, then pin again. The
+  same version accepts a frame at a display scale or zoom such as 110% or 125%,
+  and effects that hide nothing (`backdrop-filter`, `blur(0px)`, `drop-shadow()`,
+  `perspective`, `scale: 1`).
 
 ### The user's approved processors (0.64.0)
 
@@ -433,7 +441,7 @@ and browser-native hit testing before and after dispatch. The native hit tests
 skip click-through layers (`pointer-events:none`, from 0.61.4) and require the
 retained input and iframe-owner nodes. A cover that takes pointer events, even a
 transparent one, refuses.
-Mask-box images and other unsupported CSS effects are refused. From 0.36.3 the
+Mask-box images and other CSS effects that can hide, move or distort the field are refused. From 0.36.3 the
 extension route (Firefox needs fill extension 0.11.1+) accepts an ancestor `clip-path: inset(...)` that holds the whole
 input ([clipped drawer or modal](identities.md#field-inside-a-clipped-drawer-or-modal-0363));
 the CDP route, other clip shapes and an inset on the merchant's iframe owner

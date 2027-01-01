@@ -1739,7 +1739,8 @@ test("a refused card, identity or code pin names its first failed check, as the 
   assert.deepEqual(await pin({...card, frame_url: top + "#other"}), {ok: false, reason: "frame-changed"});
   // A card frame of another origin that passed its own checks: its owner on the merchant page did not.
   frames = [...frames, {frameId: 4, parentFrameId: 0, documentId: "CARD", parentDocumentId: "DOC", url: processor}];
-  assert.deepEqual(await pin({...card, document_id: "CARD"}), {ok: false, reason: "frame-owner"});
+  assert.deepEqual(await pin({...card, document_id: "CARD"}), {ok: false,
+    reason: "frame-owner: the extension did not start with this frame; load the page again"});
   // The owner guard holds, but its <iframe> does not hold the field's point: frame-owner. A card frame that
   // gives no field point changed its field, not its owner: generic (crossfire A5).
   let point = {x: 4, y: 4}, holds = false;
@@ -1835,7 +1836,10 @@ test("a card frame that moved inside its iframe binds its owner through the owne
   for (const [nonces, guard] of [[["a", "b"], owned], [[], owned], [["nonce"], null], [["nonce"], "o".repeat(32)]]) {
     heard = nonces;
     owned = guard;
-    assert.deepEqual(await pin(card), {ok: false, reason: "frame-owner"});
+    const refused = await pin(card);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.reason, "frame-owner: " + (nonces.length > 1 ? "the page repeats the message that finds its element" :
+      nonces.length ? "its element has another address than a card form may have, or is in a shadow root" : "it did not get the message that finds its element"));
   }
 });
 

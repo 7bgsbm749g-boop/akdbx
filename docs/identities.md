@@ -60,7 +60,8 @@ and identity pins on the extension route (Firefox requires fill extension 0.11.1
 inset rectangle and nothing from that ancestor up scales, rotates, zooms,
 slots it into a shadow tree or puts it in an SVG viewport: a side drawer
 whose negative inset only trims its shadow. Every other clip
-shape, `clip`, masks, filters and `backdrop-filter` still refuse. The CDP
+shape, `clip`, masks and filters that change the field still refuse (from 0.107.0 `backdrop-filter`,
+which only changes what is behind an element, passes). The CDP
 route still refuses every `clip-path`, because its page script cannot inspect closed shadow
 roots. From 0.60.5 (fill extension 0.23.2; 0.60.3 and 0.60.4 were tagged but not published), the style guard also checks the wrappers of a
 shadow root that a field (or a processor's card frame) is slotted into: the extension route sees

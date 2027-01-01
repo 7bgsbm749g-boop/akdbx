@@ -112,7 +112,7 @@ Only production HTTPS `checkoutshopper-live.adyen.com` secured-field iframes
 attested by Chrome to the selected merchant tab are accepted. All intermediate
 merchant frames must be same-origin with the top page. The broker retains
 the input and iframe-owner elements in isolated worlds, refuses unsupported CSS
-transforms, motion paths, filters, masks (including Chromium mask-box images) and clip shapes (from 0.36.3 the extension route accepts an
+transforms, motion paths, filters that change the frame, masks (including Chromium mask-box images) and clip shapes (from 0.36.3 the extension route accepts an
 ancestor `clip-path: inset(...)` that holds the whole input), and checks exact URLs,
 frame ancestry, identity and occlusion before and after dispatch, and preserves
 the single-use pin, deadline and receipt-only contract. Child input checks run

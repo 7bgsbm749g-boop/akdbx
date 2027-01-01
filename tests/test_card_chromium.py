@@ -446,7 +446,7 @@ def test_a_refused_card_pin_names_its_reason_before_any_entry_is_read(chrome, mu
     if reason is None:
         assert 'reason' not in response and response['error'].startswith('card fill not started: target unavailable')
     else:
-        text = 'autocomplete=street-address' if reason == 'token-conflict' else None
+        text = {'token-conflict': 'autocomplete=street-address', 'field-style': 'filter: opacity(0) on <body>'}.get(reason)
         assert response == reasons.refusal(reason, 'card fill', text)
     assert chrome.broker.card_targets.pins == {}
     assert evaluate(chrome, "Array.from(document.querySelectorAll('input')).every(e=>e.value==='')")
@@ -538,6 +538,8 @@ def test_page_shape_keeps_the_style_refusal_without_any_resource_url(chrome):
     reply = capture(chrome, **request)
     assert reply['reasons'] == ['field-style']
     assert all(marker not in json.dumps(reply) for marker in ('private-', 'url('))
+    refused = shape_pin(chrome, request)
+    assert (refused['reason'], refused['page_text']) == ('field-style', 'filter: url(...) on <input>')
     evaluate(chrome, 'document.body.innerHTML=' + json.dumps(render(reply['shape'])) +
              ";document.getElementById('tel').focus()")
     assert shape_pin(chrome, request).get('reason') == 'field-style'
@@ -1351,7 +1353,7 @@ def test_the_extension_names_a_refused_pin_as_the_cdp_route_does(chrome, kind, f
     run = content_world(chrome)
     arguments = json.dumps([kind, dict(selector=selector, field=field), chrome.url, chrome.url, False])
     assert run(f'globalThis.__akdbxContent.pin(...{arguments})') is None
-    assert run(f'globalThis.__akdbxContent.diagnose(...{arguments})')[0] == reason
+    assert reasons.split(run(f'globalThis.__akdbxContent.diagnose(...{arguments})')[0])[0] == reason
     action = 'pin-identity-target' if kind == 'identity' else 'pin-card-target'
     refused = chrome.broker.dispatch(dict(action=action, **{kind + '_protocol': 1}, page_id=chrome.page,
                                           frame_id=chrome.frame, top_url=chrome.url, frame_url=chrome.url,
