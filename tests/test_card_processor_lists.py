@@ -6,6 +6,7 @@ master password. All vaults, keys, origins and shops are synthetic.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from importlib import resources
@@ -210,7 +211,7 @@ def test_approval_with_the_master_password_adds_one_line_for_every_card_and_shop
     assert code == 200 and 'Approved' in body and MASTER not in body
     assert listed(path) == (PROCESSOR,)
     entry = reopened(path).find_entries(title=processor_list.LIST_TITLE, first=True)
-    assert 'approved 2026-' in entry.notes and 'first seen on https://shop.example.test' in entry.notes
+    assert re.search(r'  \(approved \d{4}-\d\d-\d\d, first seen on https://shop\.example\.test\)', entry.notes)
     assert 'cart=synthetic' not in entry.notes and not entry.password
     assert status(broker, result) == {'ok': True, 'state': 'saved'}
     assert broker.approved_processors() == (PROCESSOR,)
