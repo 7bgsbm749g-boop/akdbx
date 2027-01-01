@@ -206,6 +206,51 @@ def test_an_iframe_opened_by_a_blob_document_that_gets_another_blob_src_after_th
         checkout = Checkout(chrome, TOP, SHOP, PROCESSOR, query='?blob')
 
 
+# ----- a frame with padding ------------------------------------------------------
+@pytest.mark.parametrize('between', [pytest.param(SHOP, id='site'), pytest.param(SHOP, marks=isolated, id='own-process')])
+@pytest.mark.parametrize('padding,zoom', [('0 21px', 1), ('9.4px 5.3px 17.7px 30.5px', 1), ('3% 21px', 1.1)])
+def test_each_card_field_fills_in_a_padded_frame_of_a_scrolled_page(chrome, between, padding, zoom):
+    """The card page begins inside the padding of its <iframe>, and its size does not hold the padding."""
+    checkout = Checkout(chrome, TOP, between, PROCESSOR, query='?blob')
+    checkout.run(0, "document.body.style.height = '3000px'; const f = document.querySelector('#next'); "
+                    "f.style.position = 'fixed'; f.style.left = f.style.top = '0'; scrollTo(0, 247)")
+    checkout.run(1, f"document.documentElement.style.zoom = '{zoom}'; "
+                    f"document.querySelector('#next').style.padding = '{padding}'")
+    checkout.run(-1, "document.body.style.padding = '900px 0'; scrollTo(0, 850)")
+    assert checkout.capture()['reasons'] == []
+    for field, selector, options, expected in (
+            ('cc-number', '#card_number', NUMBER, CARD['number']), ('cc-exp-month', '#card_expiry_month', {}, '09'),
+            ('cc-exp-year', '#card_expiry_year', {}, '2031'),
+            ('cc-csc', '#card_cvn', dict(field_purpose='cc-csc', allow_autocomplete_off=True), CARD['csc'])):
+        target = checkout.pin(field, **dict(options, selector=selector))
+        assert target['ok'], (field, target)
+        chosen = dict(format='YYYY') if field == 'cc-exp-year' else {}
+        assert fill(chrome, target, field, **chosen) == {'ok': True, 'filled': field, 'card_delivery': DELIVERY}
+        assert checkout.run(-1, f'document.querySelector({json.dumps(selector)}).value') == expected
+
+
+@pytest.mark.parametrize('hosts', [
+    pytest.param((TOP, SHOP, PROCESSOR), id='processor'), pytest.param((TOP, TOP, TOP), id='top-origin')])
+def test_a_cover_over_the_field_in_a_padded_frame_refuses_and_one_beside_it_does_not(chrome, hosts):
+    """The checked point moves with the padding, so it is the place where the field shows."""
+    checkout = Checkout(chrome, *hosts)
+    x, y = checkout.run(-1, "(() => { const b = document.querySelector('#card_number').getBoundingClientRect(); "
+                            "return [b.left + b.width / 2, b.top + b.height / 2]; })()")
+    checkout.run(1, "document.querySelector('#next').style.padding = '60px 0 0 140px'")
+    for left, top, covered in ((0, 0, False), (140, 60, True)):
+        checkout.run(1, "(() => { document.querySelector('#cover')?.remove(); const c = document.createElement('div'); "
+                        "const b = document.querySelector('#next').getBoundingClientRect(); c.id = 'cover'; "
+                        "c.style.cssText = 'position:fixed;width:8px;height:8px;background:white;' + "
+                        f"`left:${{b.left + {2 + left + x - 4}}}px;top:${{b.top + {2 + top + y - 4}}}px`; "
+                        "document.body.append(c); })()")
+        if covered:
+            checkout.refuses('frame-owner')
+        else:
+            assert checkout.capture()['reasons'] == []
+            assert checkout.pin()['ok']
+            chrome.broker.card_targets.pins.clear()
+
+
 # ----- who may be between --------------------------------------------------------
 @pytest.mark.parametrize('hosts', [
     pytest.param((ONE, TWO, PROCESSOR), id='two-customers-of-a-hosting-domain'),

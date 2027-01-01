@@ -329,6 +329,13 @@ chip.style.top = (box.bottom + scrollY - 30) + 'px';</script>''',
     '/pay-step-blob': f'''<!doctype html><meta charset="utf-8"><h1>Payment step</h1>
 <iframe id="stripe" style="width:400px;height:200px;border:0"></iframe>
 <script>const page = text => URL.createObjectURL(new Blob([text], {{type: 'text/html'}})); {OPEN_BY_BLOB}</script>''',
+    # The same iframe with padding, in a fixed frame of a scrolled page.
+    '/pay-step-padded': f'''<!doctype html><meta charset="utf-8"><h1>Payment step</h1>
+<iframe id="stripe" style="width:400px;height:200px;border:0;padding:0 21px"></iframe>
+<script>const page = text => URL.createObjectURL(new Blob([text], {{type: 'text/html'}})); {OPEN_BY_BLOB}</script>''',
+    '/checkout-below-site-padded': '''<!doctype html><meta charset="utf-8"><body style="height:3000px">
+<iframe id="next" src="https://auth.example.com/pay-step-padded" style="position:fixed;left:0;top:0;width:520px;height:430px">
+</iframe><script>scrollTo(0, 247)</script>''',
     # One frame for each field, all with the same address, on a page with an icon and a formula.
     '/checkout-icon': f'''<!doctype html><meta charset="utf-8"><h1>Merchant {ICON}</h1>
 <iframe id="stripe" src="{STRIPE}" style="width:400px;height:200px;border:0"></iframe>
@@ -2366,7 +2373,8 @@ def test_a_processor_frame_that_moved_from_another_host_of_its_site_fills(harnes
     assert lab.observer.evaluate("digest('payment-numberInput')", session, await_promise=True) == sha(CARD['number'])
 
 
-@pytest.mark.parametrize('page', ['/checkout-blob', '/checkout-below-site-blob', '/checkout-blob-beside'])
+@pytest.mark.parametrize('page', ['/checkout-blob', '/checkout-below-site-blob', '/checkout-below-site-padded',
+                                  '/checkout-blob-beside'])
 def test_a_processor_frame_opened_by_a_document_of_the_page_fills(harness, page):
     """The iframe's src is a blob: URL of the document that holds it; the owner probe binds the iframe."""
     session, target = processor_pin(harness, page)

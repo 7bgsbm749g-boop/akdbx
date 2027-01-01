@@ -283,12 +283,12 @@ Every frame between the top page and the card frame must be the merchant's:
   `<iframe>` when several card frames have the same address (Braintree gives one
   to each field) and the shop's page has an SVG icon. Before, each pin on such a
   page refused with `frame-owner`: use the CDP route there.
-- From 0.107.0 (fill extension 0.38.0) a `frame-owner` refusal says what failed in
+- From 0.107.0 (fill extension 0.38.1) a `frame-owner` refusal says what failed in
   `page_text`: the style and the element (`transform: … on <section>`), the cover
   (`covered by <div>`), the two sizes (`its box is 300x40 and its page 300x90`), or
   why the extension found no single `<iframe>` (`the extension did not start
   with this frame; load the page again`). Fix that state, then pin again. The
-  same version accepts a frame at a display scale or zoom such as 110% or 125%,
+  same version accepts an `<iframe>` with padding, a display scale or zoom such as 110% or 125%,
   and effects that hide nothing (`backdrop-filter`, `blur(0px)`, `drop-shadow()`,
   `perspective`, `scale: 1`).
 

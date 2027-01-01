@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from akdbx import cli, extension_host, page_shape, reasons
+from akdbx import card_processor, cli, extension_host, page_shape, reasons
 from akdbx.browser_card import BrowserCards, CardTargetError, DELIVERY
 from akdbx.browser_identity import BrowserIdentities
 from akdbx.card_processor import RULE, document_url, frame_kind, https_origin
@@ -717,12 +717,17 @@ def test_a_frame_that_differs_from_its_page_by_the_rounding_of_one_pixel_fills(c
     assert child(chrome,session,'number.value')==CARD['number']
 
 
-def test_a_refused_frame_names_a_size_that_does_not_fit_and_what_covers_it(chrome):
+def test_a_refused_frame_names_a_size_that_does_not_fit_and_what_covers_it(chrome,monkeypatch):
     request,session=prepare(chrome)
-    evaluate(chrome,FRAME+".style.padding='6px'")
-    refused=pin(chrome,**request)
-    assert refused['reason']=='frame-owner' and refused['page_text'].startswith('its box is '),refused
-    evaluate(chrome,FRAME+".style.padding='';document.body.insertAdjacentHTML('beforeend',"
+    width,height=evaluate(chrome,f"[{FRAME}.clientWidth,{FRAME}.clientHeight]")
+    shown=card_processor._shown_above
+    with monkeypatch.context() as patch:  # No accepted style gives the two different sizes.
+        patch.setattr(card_processor,'_shown_above',lambda cdp,state,point,frame:
+                      shown(cdp,state,dict(point,width=point['width']+2),frame))
+        refused=pin(chrome,**request)
+    assert refused['reason']=='frame-owner',refused
+    assert refused['page_text']==f'its box is {width}x{height} and its page {width+2}x{height}'
+    evaluate(chrome,"document.body.insertAdjacentHTML('beforeend',"
              "'<my-cover style=\"position:fixed;inset:0;background:white\"></my-cover>')")
     refused=pin(chrome,**request)
     assert refused['reason']=='frame-owner' and refused['page_text']=='covered by <my-cover>',refused
