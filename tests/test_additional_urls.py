@@ -469,6 +469,10 @@ def test_real_cdp_route_refuses_a_pinned_document_on_another_listed_origin(deplo
     assert not typer.events
 
 
+CHANGED = {'ok': False, 'error': 'entry or group changed, or the same account was added; no password filled; '
+                                 'search and start again'}
+
+
 def test_additional_url_removed_after_generation_no_longer_permits_a_fill(deployed):
     broker, typer, path, _ = deployed
     add_secure_url(broker)
@@ -477,11 +481,10 @@ def test_additional_url_removed_after_generation_no_longer_permits_a_fill(deploy
     # a reload of a synchronized file) is read from the entry at fill time.
     [entry] = [e for e in broker.vault.entries if e.title == 'Synthetic site']
     entry.delete_custom_property('KP2A_URL')
-    assert generated_fill(broker, staged['fill_handles']['password'], RESET) == {
-        'ok': False, 'error': 'target site mismatch; no password filled'}
-    # The main origin still works for the other reference.
-    assert generated_fill(broker, staged['fill_handles']['confirmation'], 'https://example.test/reset')['ok']
-    assert not commit(broker, staged)['ok'] and len(typer.events) == 1
+    assert generated_fill(broker, staged['fill_handles']['password'], RESET) == CHANGED
+    # The password belongs to the entry as it was: the main origin gets no fill either.
+    assert generated_fill(broker, staged['fill_handles']['confirmation'], 'https://example.test/reset') == CHANGED
+    assert not commit(broker, staged)['ok'] and not typer.events
 
 
 def test_remove_url_or_metadata_change_between_generate_and_fill_refuses(deployed):
@@ -491,9 +494,8 @@ def test_remove_url_or_metadata_change_between_generate_and_fill_refuses(deploye
     handle = broker.dispatch({'action': 'search', 'query': 'Synthetic site'})['entries'][0]['handle']
     assert broker.dispatch({'action': 'remove-url', 'handle': handle, 'url': SECURE,
                             'additional_urls_protocol': 1})['ok']
-    # A successful vault write retires every pending generated reference.
-    assert generated_fill(broker, staged['fill_handles']['password'], RESET) == {
-        'ok': False, 'error': 'unknown or expired generated fill handle; start again'}
+    # A successful write to this entry retires its pending generated password.
+    assert generated_fill(broker, staged['fill_handles']['password'], RESET) == CHANGED
     # A metadata change (no broker write) refuses as a changed entry.
     add_secure_url(broker)
     staged = begin(broker, 'generate-password')

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import ipaddress
 import re
 import secrets
@@ -17,7 +18,7 @@ from urllib.parse import quote, urlsplit
 import idna
 
 from .persistence import SaveError
-from .versions import active_entries, is_archive_group
+from .versions import active_entries, entry_signature, is_archive_group
 from .totp import TotpError, configured as totp_configured, https_origin, parse_setup
 
 MAX_WRITES = 64
@@ -43,6 +44,10 @@ AUTH_METHOD = 'akdbx.auth-method'
 
 class WriteError(ValueError):
     """Only fixed, non-secret messages may cross RPC."""
+
+
+class WriteConflict(WriteError):
+    """The destination of a generated password is not the one it was staged on."""
 
 
 def _entry_write_clock(entry, wall_clock, *, latest=None):
@@ -96,8 +101,60 @@ def generated_capabilities():
 
     generated_additional_urls: a generated fill accepts the selected entry's
     exact KP2A_URL* origins as well as its main URL origin (0.31.2+).
+    generated_as_new_entry: a generated password outlives the save of another
+    entry, and commit-password saves it as a new entry after a conflict (0.106.0+).
     """
-    return dict(generated_entry_protocol=1, generated_single_field=True, generated_additional_urls=True)
+    return dict(generated_entry_protocol=1, generated_single_field=True, generated_additional_urls=True,
+                generated_as_new_entry=True)
+
+
+GENERATED_CONFLICT = ('the entry or its group changed after the password was generated, or the same account was added; '
+                      'nothing was saved. The filled password is kept for a few minutes: save it as a new entry in '
+                      'the same group with commit-password --site-accepted --as-new-entry')
+AS_NEW_ENTRY_NOTE = ('This password was already set on the site, but the entry of this account had changed before it '
+                     'could be saved there. Check which entry signs in, then delete the other one.')
+
+
+def _generated_basis(vault, uuid, values):
+    """What a generated password is staged on: the group's UUID and, for an existing entry, a digest of it.
+
+    Raises when the destination cannot take the password. The digest covers every field
+    and time of the entry except its last access and use count. It is None for an entry
+    that has no canonical form, so a caller cannot tell whether that entry changed.
+    """
+    if uuid is None:
+        if duplicate(vault, values):
+            raise WriteError('duplicate site/account; select an existing entry')
+        return group_for(vault, values['group']).uuid, b''
+    same = [entry for entry in active_entries(vault) if metadata(entry) == values]
+    if len(same) != 1 or same[0].uuid != uuid:
+        raise WriteError('entry changed; search again')
+    try:
+        digest = hashlib.sha256(entry_signature(same[0])).digest()
+    except Exception:
+        digest = None
+    return same[0].group.uuid, digest
+
+
+def _check_basis(vault, op):
+    """Refuse a generated write whose entry or group is not exactly the staged one."""
+    try:
+        unchanged = _generated_basis(vault, op.uuid, op.values) == op.basis
+    except WriteError:
+        unchanged = False
+    if not unchanged:
+        raise WriteConflict(GENERATED_CONFLICT)
+
+
+def _free_title(vault, title):
+    """The title for a password saved beside its changed entry; it differs from every other title."""
+    taken = {(entry.title or '').casefold() for entry in active_entries(vault)}
+    number = 1
+    while True:
+        candidate = f'{title} (new password{"" if number == 1 else f" {number}"})'
+        if candidate.casefold() not in taken:
+            return candidate
+        number += 1
 
 
 SSO_AUTH_METHOD_EDIT_PROTOCOL = 1
@@ -694,6 +751,12 @@ class Write:
     # Generated writes: set once at staging for a form with one new-password
     # field and no confirmation field. It never changes afterwards.
     single_field: bool = False
+    # Generated writes: the group's UUID and the entry's digest at staging. A
+    # write that has it is checked against them before each fill and at the
+    # commit, so the save of another entry does not end it.
+    basis: tuple | None = field(default=None, repr=False)
+    # A commit found a changed destination: only then may it save a new entry.
+    conflict: bool = False
     # Identity and card save pages: the wall-clock expiry the page shows.
     expires_at: float | None = None
     # False for a generated password: it has no page, and the agent commits
@@ -804,16 +867,29 @@ class WriteManager:
                     self._publish(handle, op, op.state)
                     break
 
-    def invalidate_revision(self, current=None):
+    def entry_saved(self, current=None):
+        """Start a new revision after this broker saved an entry.
+
+        The private pages of the other pending writes end. A generated password
+        may already be set on its site, so it stays: its commit checks again
+        that its own entry and group are the staged ones.
+        """
+        self.invalidate_revision(current, keep_generated=True)
+
+    def invalidate_revision(self, current=None, *, keep_generated=False):
+        """Start a new revision and end the other pending writes: the vault was locked, merged or replaced."""
         self.revision += 1
         self.broker.extension.clear_selections()
         for other in self.operations.values():
             if other is not current:
                 other.import_candidates = ()
                 other.import_nonce = None
-            # Every pending write is now stale: a page token and a generated
-            # commit both need the current revision. Fail them at once, so a
-            # waiting page subscription gets its result now.
+            if keep_generated and other.state == 'pending' and other.basis is not None:
+                other.revision = self.revision
+                continue
+            # Every other pending write is now stale: a page token needs the
+            # current revision. Fail them at once, so a waiting page
+            # subscription gets its result now.
             if other is not current and other.state == 'pending':
                 other.state = 'failed'
                 other.error = 'stale write; search and start again'
@@ -829,7 +905,7 @@ class WriteManager:
             op.token = secrets.token_urlsafe(32)
             op.values = ({key: op.values[key] for key in ('title', 'group')}
                          if op.kind in {'card', 'identity'} and op.state == 'saved' else {})
-            op.uuid = op.password = op.import_nonce = None
+            op.uuid = op.password = op.import_nonce = op.basis = None
             op.filled.clear()
             op.fill_refs.clear()
             op.import_candidates = ()
@@ -911,7 +987,7 @@ class WriteManager:
             raise
         except Exception:
             raise WriteError('save failed; vault update not confirmed') from None
-        self.invalidate_revision()
+        self.entry_saved()
         return dict(ok=True, state='saved', metadata=dict(values), auth_method=method, passwordless=True)
 
     def save_secret(self, request):
@@ -1006,7 +1082,7 @@ class WriteManager:
             raise WriteError('save failed; vault update not confirmed') from None
         finally:
             secret = None
-        self.invalidate_revision()
+        self.entry_saved()
         return dict(ok=True, state='saved', saved='updated' if updating else 'created', metadata=dict(values))
 
     def change_additional_url(self, request):
@@ -1022,7 +1098,7 @@ class WriteManager:
         _check_url_change(entry, origin, adding=adding)
         _entry_write_clock(entry, self.broker.wall_clock)
         saved = self._save_url_change(uuid, values, origin, serialized, adding=adding)
-        self.invalidate_revision()
+        self.entry_saved()
         return dict(ok=True, state='saved', metadata=values, additional_urls=additional_urls(saved),
                     changed='added' if adding else 'removed', url=serialized + '/')
 
@@ -1137,7 +1213,7 @@ class WriteManager:
             _check_url_change(current[0], origin, adding=True, cross_site=True)
             _unique_metadata(self.broker.vault, op.values)
             self._save_url_change(op.uuid, op.values, origin, serialized, adding=True, cross_site=True)
-            self.invalidate_revision(op)
+            self.entry_saved(op)
             op.state = 'saved'
             self.notify_result(op)
             return {'ok': True, 'state': 'saved'}
@@ -1262,7 +1338,7 @@ class WriteManager:
                         raise WriteError('processor list save verification failed; vault update not confirmed')
 
                 self.broker.vault = vault._akdbx_store.commit(vault, mutate, verify_candidate=verify_saved)
-                self.invalidate_revision(op)
+                self.entry_saved(op)
                 op.state = 'saved'
                 if send:
                     try:
@@ -1339,7 +1415,7 @@ class WriteManager:
                 raise
             except Exception:
                 raise WriteError('save failed; vault update not confirmed') from None
-            self.invalidate_revision()
+            self.entry_saved()
             existing = processor_list.public_line(self.broker.vault)
         return {'ok': True, 'created': existing is not None and vault is not self.broker.vault,
                 'submission_key': existing, 'submission_key_trusted': processor_list.trusted(self.broker.vault),
@@ -1433,7 +1509,7 @@ class WriteManager:
                 self.broker.vault = vault._akdbx_store.commit(vault, mutate, verify_candidate=verify_saved)
             finally:
                 password = None
-            self.invalidate_revision(op)
+            self.entry_saved(op)
             op.state = 'saved'
             self.notify_result(op)
             return {'ok': True, 'state': 'saved'}
@@ -1554,7 +1630,7 @@ class WriteManager:
             raise WriteError('save failed; vault update not confirmed') from None
         finally:
             password = None
-        self.invalidate_revision()
+        self.entry_saved()
         return dict(ok=True, state='saved', changed='edited', previous=values, metadata=updated,
                     **({} if method is None else dict(previous_auth_method=previous_method, auth_method=method)))
 
@@ -1597,7 +1673,7 @@ class WriteManager:
             raise
         except Exception:
             raise WriteError('save failed; vault update not confirmed') from None
-        self.invalidate_revision()
+        self.entry_saved()
         return dict(ok=True, state='saved', changed='created', group=path)
 
     def organize_entry(self, request):
@@ -1688,7 +1764,7 @@ class WriteManager:
             raise WriteError('save failed; vault update not confirmed') from None
         finally:
             password = None
-        self.invalidate_revision()
+        self.entry_saved()
         return dict(ok=True, state='saved', changed='moved' if moving else 'deleted',
                     metadata=values, group=expected)
 
@@ -1778,6 +1854,8 @@ class WriteManager:
                 if all(any(c in group for c in password) for group in (string.ascii_lowercase, string.ascii_uppercase, string.digits, *([symbols] if symbols else []))):
                     break
             op.password = password
+            basis = _generated_basis(self.broker.vault, op.uuid, op.values)
+            op.basis = basis if basis[1] is not None else None
             op.private_page = False
             op.single_field = single_field
             modes = GENERATED_SINGLE_MODES if single_field else GENERATED_MODES
@@ -1840,7 +1918,7 @@ class WriteManager:
                 return ('failed', op.error) if op.state == 'failed' else ('expired', None)
         return 'expired', None
 
-    def submit(self, op, password, confirmation, confirmed, *, destination=None):
+    def submit(self, op, password, confirmation, confirmed, *, destination=None, as_new_entry=False):
         if op.kind != 'password' or op.state != 'pending' or op.expires <= self.broker.clock():
             return {'ok': False, 'error': 'unknown or expired write; start again'}
         blank_entry = op.needs_destination
@@ -1879,7 +1957,15 @@ class WriteManager:
             if op.revision != self.revision:
                 raise WriteError('stale write; search and start again')
             vault = self.broker.vault
+            created = {}
             def mutate(candidate):
+                if as_new_entry:
+                    group = next((group for group in candidate.groups if group.uuid == op.basis[0]), candidate.root_group)
+                    created.update(op.values, title=_free_title(candidate, op.values['title']), group=_group_path(group))
+                    _append_entry(candidate, group, created, password, notes=AS_NEW_ENTRY_NOTE)
+                    return
+                if op.basis is not None:
+                    _check_basis(candidate, op)
                 if op.uuid is not None:
                     entries = [e for e in active_entries(candidate) if e.uuid == op.uuid]
                     if len(entries) != 1 or metadata(entries[0]) != op.values:
@@ -1897,12 +1983,21 @@ class WriteManager:
                     group = group_for(candidate, values['group'], exclude_recycle_bin=blank_entry)
                     _append_entry(candidate, group, values, password)
             self.broker.vault = vault._akdbx_store.commit(vault, mutate)
-            self.invalidate_revision(op)
+            self.entry_saved(op)
             op.state = 'saved'
+            op.error = None
             op.password = None
             op.fill_refs.clear()
             self.notify_result(op)
-            return {'ok': True, 'state': 'saved'}
+            return {'ok': True, 'state': 'saved', **({'metadata': created} if created else {})}
+        except WriteConflict as exc:
+            # The site already uses this password: keep it, so that it can still be saved.
+            if not op.conflict:
+                op.conflict = True
+                op.expires = self.broker.clock() + self.broker.handle_ttl
+            op.state = 'pending'
+            op.error = str(exc)
+            return {'ok': False, 'state': 'pending', 'error': op.error}
         except (SaveError, WriteError) as exc:
             op.error = str(exc)
         except ValueError:
@@ -1991,7 +2086,7 @@ class WriteManager:
                     raise WriteError('TOTP encrypted save verification failed; target not replaced')
 
             self.broker.vault = vault._akdbx_store.commit(vault, mutate, verify_candidate=verify_saved)
-            self.invalidate_revision(op)
+            self.entry_saved(op)
             op.state = 'saved'
             self.notify_result(op)
             return {'ok': True, 'state': 'saved'}
@@ -2027,6 +2122,12 @@ class WriteManager:
                 raise WriteError('entry changed; search again')
             entry = entries[0]
             latest, _ = _entry_write_clock(entry, self.broker.wall_clock)
+        if op.basis is not None:
+            try:
+                _check_basis(self.broker.vault, op)
+            except WriteConflict:
+                raise WriteError('entry or group changed, or the same account was added; '
+                                 'no password filled; search and start again') from None
 
         def checked_ready():
             nonlocal preflight_error
@@ -2070,9 +2171,10 @@ class WriteManager:
 
     def commit_generated(self, request):
         # The fill count is fixed when the write is staged. A commit cannot
-        # carry options, so it cannot switch a write to single-field mode.
-        if set(request) - {'action', 'write_handle', 'site_accepted'}:
-            raise WriteError('commit accepts only a write handle and explicit site acceptance')
+        # carry generation options, so it cannot switch a write to single-field mode.
+        as_new_entry = request.get('as_new_entry', False)
+        if set(request) - {'action', 'write_handle', 'site_accepted', 'as_new_entry'} or type(as_new_entry) is not bool:
+            raise WriteError('commit accepts only a write handle, explicit site acceptance and as_new_entry')
         op = self.get(request.get('write_handle'))
         if op is None or op.state != 'pending' or op.password is None:
             raise WriteError('unknown or expired generated password; start again')
@@ -2081,4 +2183,7 @@ class WriteManager:
                 raise WriteError('the password fill and explicit site acceptance are required')
         elif request.get('site_accepted') is not True or op.filled != set(GENERATED_MODES):
             raise WriteError('both fills and explicit site acceptance are required')
-        return self.submit(op, op.password, op.password, True)
+        if as_new_entry and not op.conflict:
+            raise WriteError('as_new_entry is only for a commit that was refused because the entry changed; '
+                             'commit without it first')
+        return self.submit(op, op.password, op.password, True, as_new_entry=as_new_entry)

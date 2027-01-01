@@ -40,11 +40,15 @@ A refused card, identity or code pin now shows the autocomplete value that the f
 
 From 0.106.0 (fill extension 0.36.0), `fill-sms-code` fills a texted code that a page takes in one box per digit (4 to 8 boxes), on the CDP and extension routes: focus and pin the first box with `pin-code-target`. Boxes that are not one visible, editable row for the whole code refuse with `field-box-group` before a text is used, and a code of another length leaves the text in the inbox (`extension_code_split_min_version`).
 
+From 0.106.0 (fill extension 0.37.0), a processor's card form also fills when the shop's page opens it through a document of its own, as Oracle's sign-up does: the frame's element then has a `blob:` address of the page that holds it. Before, both routes refused such a form with `frame-owner`. The browser must prove that this element holds the card frame, and a `blob:` address of any other origin still refuses.
+
 After this update, load the new fill extension and pair it again.
 
 From 0.61.7 (fill extension 0.25.1), `fill-totp` fills GitHub's sudo authenticator box, whose `pattern` also accepts a recovery code: `([0-9]{6})|([0-9a-fA-F]{5}-?[0-9a-fA-F]{5})`. A pattern with top-level `|` alternatives is accepted when one alternative is exactly a supported whole-code digit pattern for the code's length, alone or in one group; the pattern is only parsed, never run against a code, and anything unclear (over 128 characters, unbalanced, nested groups, lookarounds, backreferences) still refuses. This applies to the CDP route, the extension route and the extension popup (`extension_totp_alternation_min_version`).
 
 From 0.61.6 (fill extension 0.25.0), an extension read pin (`pin-password-target --mode read [--qr] --route extension`) focuses the setup key or QR code element itself before its checks, so `capture-totp` works in the person's own browser on pages such as GitHub's two-factor setup, where the key and the QR code are not focusable and no script can focus them. Every other check is unchanged (`extension_read_focus_min_version`).
+
+From 0.106.0, a generated password that is already set on its site survives the save of another entry. Before, each successful save discarded every other pending write, so an agent could lose a password that the website had just accepted. `commit-password` now checks the entry and its group again and saves. When that entry itself changed, or the same account was added, it saves nothing and keeps the password: `commit-password --site-accepted --as-new-entry` saves it as a new entry in the same group (`generated_as_new_entry`). Private pages, and every pending write at a lock, a merge or a change of the file by another program, still end as before.
 
 From 0.61.5, `akdbx edit-card HANDLE --title EXACT_TITLE --group EXACT_GROUP --name "NEW NAME"` (`card_edit_protocol: 1`) fixes a saved card's cardholder name without a private page. It changes only that field, keeps the previous version in the entry's history, and never returns or changes the number, expiry or security code; the receipt does not repeat the name.
 

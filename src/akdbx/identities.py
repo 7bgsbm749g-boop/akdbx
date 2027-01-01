@@ -548,7 +548,7 @@ class IdentityManager:
         op.state = 'saved'
         # write-status reports the title that was saved.
         op.values = dict(op.values, title=title)
-        self.broker.writes.invalidate_revision(op)
+        self.broker.writes.entry_saved(op)
         self.broker.writes.notify_result(op)
         return dict(ok=True, state='saved', **op.values)
 

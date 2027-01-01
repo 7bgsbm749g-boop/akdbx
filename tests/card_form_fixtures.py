@@ -202,6 +202,7 @@ def amazon_page(host, target):
 # A checkout whose top page and card form have frames between them. `/chain/B/C` on host A is a page of A with a
 # frame of B, that has a frame of C. The last host serves the form: a processor's hosted card page, with the
 # number in a `tel` input that has autocomplete off, inside a clipping container, as such pages have it.
+# With `?blob` the page above the card form writes a document of its own into the frame, which opens the form.
 CHAIN_HOSTS = ('signup.cloud.example.com', 'shop.example.com', 'pay.example.com', 'example.com', 'ads.example.net',
                'one.github.io', 'two.github.io', 'cards.processor.test')
 HOSTED_CARD = """<!doctype html><title>Synthetic hosted card page</title>
@@ -219,9 +220,15 @@ def chain_page(path):
     """The page of a `/chain/...` path, else None."""
     if not path.startswith('/chain/'):
         return None
+    path, query, _ = path.partition('?blob')
     hosts = [host for host in path[len('/chain/'):].split('/') if host]
     if not hosts:
         return HOSTED_CARD.encode()
     size = 300 + 50 * len(hosts)  # Each frame holds the next one whole.
-    return (f'<!doctype html><iframe id=next src="https://{hosts[0]}/chain/{"/".join(hosts[1:])}" '
+    if query and len(hosts) == 1:
+        return (f'<!doctype html><iframe id=next style="width:{size}px;height:{size}px"></iframe><script>'
+                f'const opener = "<script>location.replace(\\"https://{hosts[0]}/chain/\\")</" + "script>";'
+                'document.querySelector("#next").src = URL.createObjectURL(new Blob([opener], {type: "text/html"}))'
+                '</script>').encode()
+    return (f'<!doctype html><iframe id=next src="https://{hosts[0]}/chain/{"/".join(hosts[1:])}{query}" '
             f'style="width:{size}px;height:{size}px"></iframe>').encode()

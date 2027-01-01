@@ -120,7 +120,7 @@ def test_each_page_cancel_stale_and_expiry_resume_the_waiter(deployed, events, k
     elif result == 'failed':
         # Another save changes the vault: the open page is stale at once.
         with broker._vault_lock:
-            broker.writes.invalidate_revision()
+            broker.writes.entry_saved()
     else:
         # The real one-shot page deadline, not a polling job.
         manager.status(receipt['subscription_id'], cancel=True)

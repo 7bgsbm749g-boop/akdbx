@@ -370,7 +370,7 @@ class CardManager:
             raise WriteError(EDIT_ERRORS['failed']) from None
         finally:
             values = updated = name = None
-        self.broker.writes.invalidate_revision()
+        self.broker.writes.entry_saved()
         return dict(ok=True, state='saved', title=saved['title'], group=saved['group'], name_changed=True)
 
     def begin(self, request):
@@ -461,7 +461,7 @@ class CardManager:
             op.state = 'saved'
             # write-status reports the final non-secret destination.
             op.values = destination
-            self.broker.writes.invalidate_revision(op)
+            self.broker.writes.entry_saved(op)
             self.broker.writes.notify_result(op)
             return dict(ok=True, state='saved', reason='saved', **destination)
         except Exception:

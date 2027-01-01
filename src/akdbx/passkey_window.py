@@ -381,7 +381,7 @@ class PasskeyWindow:
                         raise WriteError('passkey save verification failed; vault update not confirmed')
 
                 broker.vault = broker.vault._akdbx_store.commit(broker.vault, mutate, verify_candidate=verify)
-                broker.writes.invalidate_revision()
+                broker.writes.entry_saved()
             else:
                 entries = [e for e in live_entries(broker.vault) if e.uuid == uuid]
                 if len(entries) != 1 or configured(entries[0]) or pending(entries[0]):

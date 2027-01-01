@@ -459,7 +459,7 @@ class SshKeys:
             return {'ok': False, 'error': 'save failed; vault update not confirmed'}
         finally:
             data = private = None
-        writes.invalidate_revision()
+        writes.entry_saved()
         line = line_from_blob(blob)
         return {'ok': True, 'state': 'saved', 'title': title, 'group': group, 'attachment': attachment,
                 'type': line.split()[0], 'fingerprint': fingerprint(blob), 'public_key': line}

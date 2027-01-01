@@ -165,7 +165,8 @@ reset page on another exact origin of the same site, such as
 `https://example.test/`, needs that origin as an additional URL on the entry
 (`add-url`, see [additional URLs](#additional-urls-0180)) and a running broker
 whose `status` reports `generated_additional_urls: true` (0.31.2+). Add the URL
-before `generate-password`: a successful `add-url` makes pending writes stale.
+before `generate-password`: a successful `add-url` changes the entry, so a
+password generated before it is not saved to that entry.
 Do not falsify the URL to bypass this check. Never inspect password field values,
 read the clipboard, capture an unmasked secret, or evaluate page input values.
 
@@ -183,8 +184,39 @@ write) plus explicit site acceptance.
 It saves the same staged secret to the selected entry UUID, preserves old
 password history and other vault data, and returns only `state: "saved"` after
 verified encrypted persistence. Fresh searches and fills use the saved vault
-immediately. All previous search handles and other pending write revisions
+immediately. All previous search handles and the other pending private pages
 become stale after any successful write. Search again for later login fills.
+
+### Other saves while a generated password waits (0.106.0)
+
+Another agent, the user or the extension can save an entry between your fill and
+your commit. A generated password stays valid then: `commit-password` checks the
+entry again and saves to the vault as it is now. Nothing changes in your steps.
+An older broker (no `generated_as_new_entry: true` in `status`) refuses the
+commit with `stale write` and discards the password: with it, let no other save
+run between the first fill and the commit.
+
+The commit still refuses when **the entry itself** changed (any field, its group
+or its place), or, for `generate-entry`, when the same account was added in the
+meantime. Nothing is saved, and the reply has `state: "pending"`. The site already
+uses the new password, so the broker keeps it for about five more minutes. Do not
+reset the site again. Save the password as a new entry:
+
+```bash
+akdbx commit-password --site-accepted --as-new-entry -- WRITE_HANDLE
+```
+
+The receipt has the new entry's `metadata`: the same username, URL and group, and
+the title `TITLE (new password)`. The changed entry stays as the other save left
+it. The new entry has only the main URL, no additional URLs, TOTP or passkey. Then
+sign in with the new entry, tell the user that the account now has two entries,
+and ask which one to delete. The option works only after such a refusal; the
+password is never shown. `cancel-write` discards it.
+
+A fill checks the same things first: if the entry changed before the password
+reached the site, `fill-generated` types nothing, and you search and start again.
+A lock, a broker restart, a merge and a change of the vault file by another
+program still discard a generated password.
 
 ## Privately chosen passwords and new entries
 
@@ -306,7 +338,7 @@ method; do not use that as support for creation or bypass the CLI refusal.
 On a locked response, use the existing private unlock link. On timeout,
 disconnect or rejected receipt, check status and a fresh narrow search before
 any deliberate retry; a lost response does not prove failure. Successful saves
-invalidate old search handles and pending write revisions. Recovery blocks
+invalidate old search handles and pending private pages. Recovery blocks
 must be resolved by the originating workflow as described below.
 
 The source-only repair thread must leave the live broker, vault, services,
@@ -409,7 +441,7 @@ Search also exposes only the provider/passwordless flags, not custom properties
 in general. Login/password fills and update/generation refuse an SSO record
 before typing; username-only fills still consume a fresh single-use handle.
 Incomplete SSO markers also block password use. A successful save invalidates
-old search handles and pending write revisions. Check a fresh site/account
+old search handles and pending private pages. Check a fresh site/account
 search; a durable save receipt confirms the vault write, not website sign-in.
 
 Locked-vault errors return the existing private unlock URL. Share it privately
@@ -623,8 +655,8 @@ Rules:
   exist yet, and for an entry that is already in it.
 - Card and identity records refuse.
 - The receipt is `{"ok": true, "state": "saved", "changed": "moved"|"deleted",
-  "metadata": {...}, "group": "NEW_GROUP"}`. Every handle and pending write is
-  stale afterwards: search again.
+  "metadata": {...}, "group": "NEW_GROUP"}`. Every handle and pending private
+  page is stale afterwards: search again.
 
 ## Edit an entry or create a group (0.39.0)
 
@@ -681,7 +713,9 @@ akdbx write-status -- WRITE_HANDLE
   Cancel and deliberately restart the reset when the site's state is resolved.
 - **Expired/stale references:** never fabricate, reuse or store them. Writes
   expire after five minutes; a broker restart loses all pending secrets and
-  references. A concurrent successful save invalidates other write revisions.
+  references. Another successful save ends the pending private pages; for a
+  generated password see
+  [other saves](#other-saves-while-a-generated-password-waits-01050).
 - **Save failure before replacement:** the active broker vault and file remain
   unchanged; the failed staged secret is discarded. Status reports `failed`.
   If the site already accepted, the site and vault now differ. Preserve the
@@ -797,7 +831,7 @@ the update form with a selected handle instead.
 after the same verified encrypted save as other writes: vault lock, on-disk
 change detection, encrypted backup, atomic replace, reopen and exact
 comparison of the saved value and its protection flag. The save invalidates
-earlier search handles and pending writes. Errors are fixed text; the CLI
+earlier search handles and pending private pages. Errors are fixed text; the CLI
 withholds any receipt with an unexpected shape or one that repeats the value.
 
 **Agent rules.**
