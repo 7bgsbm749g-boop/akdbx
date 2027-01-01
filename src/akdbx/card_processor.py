@@ -185,6 +185,14 @@ function styleChain(node, owner, forbidTransform=false, shadowRootOf=null, note=
   }
   return true;
 }
+// Where an <iframe> draws its page, in its own CSS pixels: inside its border and its padding.
+function pageArea(frame) {
+  const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+  const [left, top, right, bottom] = ['left','top','right','bottom'].map(k =>
+    parseFloat(style.getPropertyValue('padding-' + k)) || 0);
+  return {left:frame.clientLeft + left, top:frame.clientTop + top,
+    width:Math.round(frame.clientWidth - left - right), height:Math.round(frame.clientHeight - top - bottom)};
+}
 // Page markup for a refusal: bounded and printable (reasons.split checks it again).
 const pageText = text => text.replace(/[^ -~]+/g, '?').slice(0, 100);
 const tagOf = element => '<' + domGet(Element.prototype, 'localName').call(element) + '>';
@@ -470,8 +478,9 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false, documents
       return no('the frame element changed');
     // On a scaled screen or a zoomed page the browser rounds the box and its page to CSS pixels
     // on their own, so an unchanged frame can differ by one.
-    if (!(Math.abs(frame.clientWidth - point.width) <= 1 && Math.abs(frame.clientHeight - point.height) <= 1))
-      return no(`its box is ${frame.clientWidth}x${frame.clientHeight} and its page ${Number(point.width)}x${Number(point.height)}`);
+    const area = pageArea(frame);
+    if (!(Math.abs(area.width - point.width) <= 1 && Math.abs(area.height - point.height) <= 1))
+      return no(`its box is ${area.width}x${area.height} and its page ${Number(point.width)}x${Number(point.height)}`);
     if (!Number.isFinite(point.x) || !Number.isFinite(point.y) ||
         point.x < 0 || point.y < 0 || point.x >= point.width || point.y >= point.height)
       return no('the field is outside the frame');
@@ -491,9 +500,9 @@ GUARD = r'''function(frameURL, topURL, shadowRootOf=null, owned=false, documents
     for (const a of ancestors) {
       if (!ownerFrame || !shown(ownerFrame,a.doc)) return false;
       if (!ownerFrame.offsetWidth || !ownerFrame.offsetHeight) return no('the frame has no size');
-      const box=ownerFrame.getBoundingClientRect();
-      x=box.left+(ownerFrame.clientLeft+x)*box.width/ownerFrame.offsetWidth;
-      y=box.top+(ownerFrame.clientTop+y)*box.height/ownerFrame.offsetHeight;
+      const box=ownerFrame.getBoundingClientRect(), inside=pageArea(ownerFrame);
+      x=box.left+(inside.left+x)*box.width/ownerFrame.offsetWidth;
+      y=box.top+(inside.top+y)*box.height/ownerFrame.offsetHeight;
       const hit=a.doc.elementFromPoint(x,y);
       if (hit !== ownerFrame) return no(hit ? 'covered by ' + pageText(tagOf(hit)) :
         'the field is outside the visible part of the page');

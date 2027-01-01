@@ -478,9 +478,9 @@ DIAGNOSE = r"""(selector, kind, field, frameURL, topURL, crossOrigin, attested, 
       let held = i < 16 && frame && !rules.shown(frame, false, false) && frame.offsetWidth && frame.offsetHeight &&
         !(guarded && styleChain(frame, owner, true, shadowRootOf, note) === false);
       if (held) {
-        const box = frame.getBoundingClientRect();
-        x = box.left + (frame.clientLeft + x) * box.width / frame.offsetWidth;
-        y = box.top + (frame.clientTop + y) * box.height / frame.offsetHeight;
+        const box = frame.getBoundingClientRect(), inside = pageArea(frame);
+        x = box.left + (inside.left + x) * box.width / frame.offsetWidth;
+        y = box.top + (inside.top + y) * box.height / frame.offsetHeight;
         held = owner.elementFromPoint(x, y) === frame;
       }
       if (!held) {

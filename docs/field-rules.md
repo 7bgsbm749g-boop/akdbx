@@ -63,9 +63,9 @@ parent page (shown, style guard, and the hit test at the field's centre mapped
 through each frame: `frame-owner`). A card frame of another origin cannot see
 its parents, so the broker checks its `<iframe>` element on the merchant page
 and the browser's hit test at the field's mapped point (`frame-owner`). The frame's
-box must have the size of its page, with a difference of at most one CSS pixel
-(0.107.0): at a display scale such as 110% or 125% the browser rounds the two
-numbers separately. From 0.105.0 the merchant page may itself be in frames of several origins of its
+box, inside its border and padding, must have the size of its page, with a
+difference of at most one CSS pixel (0.107.0): at a display scale such as 110%
+or 125% the browser rounds the two numbers separately. From 0.105.0 the merchant page may itself be in frames of several origins of its
 site. Then the same check runs once for each origin on the way: each one maps
 the point through its own frames and hands only that point to the next one. The broker checks
 the request against the tab first: an HTTP page (`page-insecure`), another page
@@ -166,7 +166,7 @@ the delivery, a fill-time check) stays generic.
 
 From 0.105.0 (fill extension 0.35.0 on the extension route) `token-conflict` and
 `token-off` on a card, identity or code pin also show the field's autocomplete
-value, and from 0.107.0 (fill extension 0.38.0) `field-style` and `frame-owner`
+value, and from 0.107.0 (fill extension 0.38.1) `field-style` and `frame-owner`
 say what the check found, in `page_text` and in the error text:
 
 | Code | `page_text`, for example |

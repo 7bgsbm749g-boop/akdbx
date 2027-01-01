@@ -360,9 +360,9 @@ PIN_SCRIPT = r'''(selector, field, frameURL, topURL, crossOrigin=false, identity
     for (let i = 0; view !== view.top; ++i) {
       const frame = view.frameElement, owner = view.parent.document;
       if (i >= 16 || !frame || !shown(frame, owner, true) || !frame.offsetWidth || !frame.offsetHeight) return false;
-      const box = frame.getBoundingClientRect();
-      x = box.left + (frame.clientLeft + x) * box.width / frame.offsetWidth;
-      y = box.top + (frame.clientTop + y) * box.height / frame.offsetHeight;
+      const box = frame.getBoundingClientRect(), inside = pageArea(frame);
+      x = box.left + (inside.left + x) * box.width / frame.offsetWidth;
+      y = box.top + (inside.top + y) * box.height / frame.offsetHeight;
       if (owner.elementFromPoint(x,y) !== frame) return false;
       view = view.parent;
     }
